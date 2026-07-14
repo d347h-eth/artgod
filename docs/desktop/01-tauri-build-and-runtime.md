@@ -36,6 +36,10 @@ For the current local runtime trust boundary and retained identity direction, se
 
 - `docs/desktop/07-local-runtime-trust.md`
 
+For the proposed implementation sequence and release gates, see:
+
+- [Strict-composition roadmap](08-strict-composition-roadmap.md)
+
 For release signing procurement and CI secret setup, see:
 
 - `docs/desktop/06-release-signing-runbook.md`
