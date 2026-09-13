@@ -42,8 +42,6 @@ boundary is in
 [Wallet Keystore and Bot Unlock](../desktop/03-wallet-keystore-and-bot-unlock.md);
 the local-origin trust boundary is in
 [Local Runtime Trust](../desktop/07-local-runtime-trust.md).
-The proposed [strict-composition roadmap](../desktop/08-strict-composition-roadmap.md)
-defines the future mutation boundary and its bidding admission gates.
 
 ## User-Facing Surfaces
 
