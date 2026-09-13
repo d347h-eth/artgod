@@ -52,6 +52,6 @@ sequenceDiagram
   routes.
 - Wallet secrets, native authorization, bot process start/stop, and desktop
   runtime control remain in the Admin/Rust boundary.
-- The proposed [strict-composition roadmap](../desktop/08-strict-composition-roadmap.md)
-  removes privileged mutations from the system-browser ingress; that cutover is
-  not implemented.
+- The proposed [local runtime trust boundary](../desktop/07-local-runtime-trust.md#current-limits-and-future-direction)
+  moves privileged mutations behind authenticated native controls; that cutover
+  is not implemented.
