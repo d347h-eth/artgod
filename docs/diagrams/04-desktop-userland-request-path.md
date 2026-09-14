@@ -53,5 +53,5 @@ sequenceDiagram
 - Wallet secrets, native authorization, bot process start/stop, and desktop
   runtime control remain in the Admin/Rust boundary.
 - The proposed [local runtime trust boundary](../desktop/07-local-runtime-trust.md#current-limits-and-future-direction)
-  moves privileged mutations behind authenticated native controls; that cutover
-  is not implemented.
+  keeps Userland writable over authenticated HTTPS with native session admission
+  and backend permission checks; that cutover is not implemented.
