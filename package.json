@@ -91,6 +91,7 @@
         "config:generate": "node ./scripts/config/generate-env-example.mjs",
         "config:check": "node ./scripts/config/generate-env-example.mjs --check",
         "check:docs": "node ./scripts/docs/verify-documentation.mjs",
+        "test:security:trusted-userland": "node ./scripts/security/trusted-userland-poc/run.mjs",
         "test:docs": "node --test ./scripts/docs/verify-documentation.test.mjs",
         "simulation": "node ./scripts/simulation/workbench.mjs",
         "simulation:inputs": "node ./scripts/simulation/provision-inputs.mjs",
