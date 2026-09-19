@@ -1,0 +1,51 @@
+{
+  "browser": "148.0.7778.96",
+  "assertions": 32,
+  "checks": [
+    "Application response carries restrictive production CSP",
+    "Trusted bootstrap hash runs without unsafe-inline",
+    "Unapproved inline scripts, handlers and eval are blocked",
+    "Application external connections are blocked",
+    "Synthetic EIP-6963 discovery preserves EIP-1193 user rejection",
+    "srcdoc artwork executes with opaque message origin",
+    "srcdoc artwork cannot use parentDom",
+    "srcdoc artwork cannot use cookie",
+    "srcdoc artwork cannot use storage",
+    "srcdoc artwork cannot use topNavigation",
+    "srcdoc artwork cannot use popup",
+    "srcdoc artwork cannot use serviceWorker",
+    "srcdoc artwork cannot navigate its parent",
+    "data artwork executes with opaque message origin",
+    "data artwork cannot use parentDom",
+    "data artwork cannot use cookie",
+    "data artwork cannot use storage",
+    "data artwork cannot use topNavigation",
+    "data artwork cannot use popup",
+    "data artwork cannot use serviceWorker",
+    "data artwork cannot navigate its parent",
+    "HTTPS artwork executes with opaque message origin",
+    "HTTPS artwork cannot use parentDom",
+    "HTTPS artwork cannot use cookie",
+    "HTTPS artwork cannot use storage",
+    "HTTPS artwork cannot use topNavigation",
+    "HTTPS artwork cannot use popup",
+    "HTTPS artwork cannot use serviceWorker",
+    "HTTPS artwork cannot navigate its parent",
+    "Renderer rejects executable navigation schemes",
+    "Response sandbox blocks storage even without an iframe sandbox attribute",
+    "Actual production Userland build hydrates under static response CSP"
+  ],
+  "sources": {
+    "backend/scripts/verify-userland-content-security.ts": "2d74582fd27bd12959254dbfcf4e97e1857ad0abc5dfb29fe1831f4d0d50383c",
+    "backend/src/http/common/userland-static.ts": "5ff9b61fe020f16d0ff483cd934d5de9730f4c20a2312a810e4554c451f88a12",
+    "backend/src/http/common/userland-content-security.ts": "9b4f2ee868e6b70b01d4fecda5e19bde16fcf4c4ea6a465c4dcabbf4f16fe832",
+    "shared/media/token-media-frame.ts": "66263f9b07a4c3be428d8cc44c8d1f7674e9265442015939179954a1fe85e9e0",
+    "frontend/src/lib/components/TokenMediaFrame.svelte": "6c7189848662bfd71f7ce34bbd931cad3fe8da6a8b090a1f54226d5f67d92db0",
+    "frontend/src/lib/token-media.ts": "2aa6e5d3fc888106286b79b10d294c18799fed2c0fe58d85fd9c1eca9c965686"
+  },
+  "boundaries": [
+    "Synthetic provider only; no real extension or wallet",
+    "Static response and opaque media isolation; native gateway authorization verified separately",
+    "HTTP loopback browser harness; production certificate trust verified separately"
+  ]
+}

@@ -1,0 +1,73 @@
+import { createHash } from "node:crypto";
+import { TOKEN_MEDIA_FRAME, isAllowedTokenMediaUrl } from "@artgod/shared/media/token-media-frame";
+
+/** Hash the trusted build's bootstrap scripts; arbitrary inline scripts stay blocked. */
+export function userlandContentSecurityPolicy(html: string): string {
+    const hashes = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)]
+        .filter(([, attributes, body]) => !/\bsrc\s*=/i.test(attributes!) && body!.trim())
+        .map(([, , body]) => `'sha256-${createHash("sha256").update(body!).digest("base64")}'`);
+    return [
+        "default-src 'none'",
+        `script-src 'self' ${[...new Set(hashes)].join(" ")}`.trim(),
+        "script-src-attr 'none'",
+        // Svelte's dynamic styles/transitions and existing image previews require inline CSS.
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' https: data: blob:",
+        "font-src 'self' data:",
+        "connect-src 'self'",
+        "frame-src 'self'",
+        "worker-src 'none'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+    ].join("; ");
+}
+
+/** This policy belongs only to the isolated renderer, never to the application. */
+export const TOKEN_MEDIA_CONTENT_SECURITY_POLICY = [
+    "sandbox allow-scripts",
+    "default-src 'none'",
+    "script-src 'unsafe-inline' 'unsafe-eval' https: data: blob:",
+    "style-src 'unsafe-inline' https: data:",
+    "img-src https: data: blob:",
+    "media-src https: data: blob:",
+    "font-src https: data:",
+    "connect-src https:",
+    "frame-src https: data: blob:",
+    "worker-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'self'",
+].join("; ");
+
+/**
+ * A network document starts a separate CSP policy context. Its nested sandboxed
+ * frame inherits this renderer policy for data:/srcdoc artwork, not the application's
+ * strict script policy. Neither document has the application's origin or authority.
+ */
+export function tokenMediaFrameDocument(): string {
+    return `<!doctype html><html><head><meta charset="utf-8"><title>Token media</title><style>html,body,iframe{margin:0;width:100%;height:100%;border:0;display:block;overflow:hidden}</style></head><body><script>
+const contract = ${JSON.stringify(TOKEN_MEDIA_FRAME)};
+const allowedUrl = ${isAllowedTokenMediaUrl.toString()};
+const parentOrigin = new URL(location.href).origin;
+addEventListener('message', function render(event) {
+    if (parent === window || event.source !== parent || event.origin !== parentOrigin) return;
+    const message = event.data;
+    if (!message || message.type !== contract.messageType || !message.source) return;
+    const source = message.source;
+    if (typeof source.value !== 'string' || source.value.length > contract.maxSourceCharacters) return;
+    if (source.kind !== 'srcdoc' && (source.kind !== 'src' || !allowedUrl(source.value))) return;
+    removeEventListener('message', render);
+    const artwork = document.createElement('iframe');
+    artwork.title = 'Token artwork';
+    // The relay needs scripts; inert metadata previews must keep their child inert.
+    artwork.sandbox = message.allowScripts === false ? '' : 'allow-scripts';
+    artwork.referrerPolicy = 'no-referrer';
+    if (source.kind === 'srcdoc') artwork.srcdoc = source.value;
+    else artwork.src = source.value;
+    document.body.append(artwork);
+});
+</script></body></html>`;
+}
