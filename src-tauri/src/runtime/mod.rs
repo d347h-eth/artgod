@@ -1,6 +1,9 @@
 mod app_config;
 mod app_config_manifest;
-mod backend_collection_catalog;
+mod backend_bidding_policy;
+pub(crate) use backend_bidding_policy::{
+    BiddingPolicyRevision, CanonicalBiddingPolicy, load_bidding_policy,
+};
 mod bidding_mandate;
 mod bot_lifecycle;
 mod bot_runtime;
@@ -10,8 +13,14 @@ mod http_client;
 mod http_fetch_resilience;
 mod http_routes;
 mod log_files;
+mod nats_guard;
 mod nats_store;
+pub use nats_guard::run_nats_guard_child;
 mod process_registry;
+#[allow(dead_code)]
+mod runtime_roles {
+    include!(concat!(env!("OUT_DIR"), "/runtime_roles.rs"));
+}
 mod recovery;
 mod resource_contract;
 mod rpc_auto_sourcing;
@@ -22,22 +31,16 @@ pub use app_config::{
     AppConfigState, SaveAppConfigInput, ensure_desktop_config_paths, load_app_config_state,
     load_effective_app_config_values, save_app_config, use_default_app_config,
 };
-pub(crate) use backend_collection_catalog::BackendCollectionCatalogError;
-pub use backend_collection_catalog::{
-    BackendCollectionCatalog, BiddingChainIdentity, BiddingCollectionCandidate,
-    BiddingCollectionCatalog,
-};
 pub use bidding_mandate::{
-    BIDDING_MANDATE_MAX_OFFER_QUANTITY, BiddingCollectionMandate, BiddingCollectionMandateDraft,
-    BiddingCollectionTokenScopeSummary, BiddingMandate, BiddingMandateDraft, BiddingStartPolicy,
-    format_wei_as_eth, format_wei_as_gwei,
+    BiddingCollectionMandate, BiddingCollectionTokenScopeSummary, BiddingMandate,
+    BiddingStartPolicy, format_wei_as_eth, format_wei_as_gwei,
 };
 #[cfg(test)]
 pub(crate) use bidding_mandate::{BiddingPendingNoncePolicy, BiddingWethApprovalPolicy};
 pub(crate) use bot_lifecycle::BotStartReservation;
 pub use bot_runtime::{
     BotCriticalDependencyStatus, BotRuntimeSnapshot, BotRuntimeState, bot_runtime_spec,
-    build_trading_secret_envelope,
+    build_trading_secret_envelope_with_runtime,
 };
 pub(crate) use config::BotRuntimeLaunchConfig;
 pub use config::{DesktopRuntimeConfig, DesktopWalletConfig};
@@ -50,3 +53,8 @@ pub use rpc_auto_sourcing::{
     RpcEndpointBenchmarkInput, RpcEndpointBenchmarkResult, benchmark_rpc_endpoints,
 };
 pub use supervisor::{RuntimeEndpoints, RuntimeManager, RuntimeStatus};
+
+mod userland;
+pub use userland::UserlandStatus;
+
+mod nats_security;

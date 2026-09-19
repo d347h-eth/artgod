@@ -3,6 +3,10 @@ use std::{
     process::{Child, Command},
 };
 
+mod parent_bound_child;
+pub use parent_bound_child::run as run_parent_bound_child;
+pub use parent_bound_child::run_with_observer as run_parent_bound_child_with_observer;
+
 /// Prepared platform containment that must be attached immediately after spawning the child.
 #[must_use = "prepared containment must be attached to the spawned child"]
 pub struct PreparedProcessContainment {

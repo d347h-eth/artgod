@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -16,7 +16,6 @@ use zeroize::Zeroizing;
 use super::app_config::load_app_config_state;
 use super::bot_lifecycle::{BotLifecycleCoordinator, BotStartReservation, BotWorkerLifecycleLease};
 use super::env_keys::{NATS_STREAM_PREFIX_ENV_KEY, NODE_OPTIONS_ENV_KEY, NODE_PATH_ENV_KEY};
-use super::http_routes::runtime_api_routes;
 use super::nats_store::{
     PREPARE_STORE_ARG, PREPARE_STORE_PROCESS_NAME, acquire_runtime_store_lock,
 };
@@ -41,14 +40,6 @@ use crate::runtime::process_registry::{
 };
 use crate::wallet::domain::BotKind;
 
-/// Enables JetStream for the embedded NATS server.
-const NATS_JETSTREAM_ENABLE_ARG: &str = "-js";
-/// NATS client-listener bind flag used by the embedded runtime supervisor.
-const NATS_CLIENT_BIND_ARG: &str = "--addr";
-/// NATS server port flag used by the embedded runtime supervisor.
-const NATS_PORT_ARG: &str = "-p";
-/// NATS server storage flag that keeps JetStream data inside app-data.
-const NATS_STORE_DIR_ARG: &str = "--store_dir";
 const STARTUP_PORT_TIMEOUT: Duration = Duration::from_secs(30);
 const STARTUP_RUNTIME_HEALTH_TIMEOUT: Duration = Duration::from_secs(30);
 // Both serial backend waits plus an allowance for spawning the enabled workers.
@@ -159,6 +150,7 @@ struct ManagedBotRuntimeStatus {
 
 #[derive(Clone)]
 pub struct RuntimeManager {
+    pub userland: super::userland::UserlandManager,
     status: Arc<Mutex<RuntimeStatus>>,
     controller: Arc<Mutex<Option<RuntimeController>>>,
     lifecycle_gate: Arc<Mutex<()>>,
@@ -171,6 +163,7 @@ pub struct RuntimeManager {
 impl RuntimeManager {
     pub fn new() -> Self {
         Self {
+            userland: super::userland::UserlandManager::default(),
             status: Arc::new(Mutex::new(RuntimeStatus {
                 operation_id: 0,
                 revision: 0,
@@ -278,6 +271,9 @@ impl RuntimeManager {
     fn stop_locked(&self, app: AppHandle) -> Result<RuntimeStatus, String> {
         // Invalidate prompt/decrypt work before waiting for every bot generation to stop.
         self.bot_lifecycle.invalidate_core();
+        if let Ok(security) = self.userland.current() {
+            security.close_admission();
+        }
         self.stop_all_bots(&app)?;
 
         let controller = {
@@ -296,6 +292,7 @@ impl RuntimeManager {
             let _ = controller.stop_tx.send(());
             let _ = controller.join_handle.join();
         }
+        self.userland.stop();
 
         self.update_status(&app, |status| {
             status.state = "stopped".to_owned();
@@ -403,6 +400,7 @@ impl RuntimeManager {
         let status_ref = Arc::clone(&self.status);
         let core_running_since_ref = Arc::clone(&self.core_running_since);
         let bot_lifecycle = self.bot_lifecycle.clone();
+        let userland = self.userland.clone();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let app_handle = app.clone();
         let join_handle = thread::spawn(move || {
@@ -412,6 +410,7 @@ impl RuntimeManager {
                 status_ref,
                 core_running_since_ref,
                 bot_lifecycle,
+                userland,
                 stop_rx,
             );
         });
@@ -775,10 +774,11 @@ impl RuntimeManager {
 
 fn run_supervisor_loop(
     app: AppHandle,
-    config: DesktopRuntimeConfig,
+    mut config: DesktopRuntimeConfig,
     status_ref: Arc<Mutex<RuntimeStatus>>,
     core_running_since_ref: Arc<Mutex<Option<Instant>>>,
     bot_lifecycle: BotLifecycleCoordinator,
+    userland: super::userland::UserlandManager,
     stop_rx: Receiver<()>,
 ) {
     let mut restart_count: u32 = 0;
@@ -796,6 +796,25 @@ fn run_supervisor_loop(
     );
 
     loop {
+        // Epoch rotation invalidates browser sessions and every private service
+        // credential before any child of this composition is launched.
+        config.runtime_security.take();
+        match userland.restart(&app, &config) {
+            Ok(security) => {
+                update_status(&status_ref, &app, |status| {
+                    status.backend_http_base_url = security.origin().to_owned();
+                    status.nats_url = security.endpoints().nats.url;
+                });
+                config.runtime_security = Some(security);
+            }
+            Err(error) => {
+                update_status(&status_ref, &app, |status| {
+                    status.state = "stopped".to_owned();
+                    status.last_error = Some(error);
+                });
+                break;
+            }
+        }
         // Every core startup/restart is a new generation for wallet-bound bot starts.
         bot_lifecycle.invalidate_core();
         update_status(&status_ref, &app, |status| {
@@ -931,7 +950,12 @@ fn run_supervisor_loop(
             "Runtime processes are running",
         );
 
-        let monitor_outcome = monitor_processes(&mut processes, &stop_rx, &stop_signal);
+        let monitor_outcome = monitor_processes(
+            &mut processes,
+            &stop_rx,
+            &stop_signal,
+            config.runtime_security.as_ref(),
+        );
         // Cancel native prompts immediately when a running core generation ends.
         bot_lifecycle.invalidate_core();
         match monitor_outcome {
@@ -1732,6 +1756,8 @@ fn spawn_trading_bot_process(
 
     Ok(SpawnedBotProcess {
         process: ManagedProcess {
+            _parent_liveness: None,
+            _containment: None,
             name: spec.process_name.to_owned(),
             child,
             output_threads,
@@ -1757,7 +1783,7 @@ fn configure_key_bearing_node_environment(
 ) {
     // Prevent launcher-controlled Node and dynamic-loader settings from running before key intake.
     command.env_clear();
-    command.envs(process_env);
+    command.env_clear().envs(process_env);
 }
 
 fn spawn_contained_trading_bot_child(
@@ -2327,11 +2353,15 @@ fn spawn_runtime_processes(
         SUPERVISOR_LOG_LEVEL_INFO,
         "Waiting for NATS port binding",
     );
-    let listener = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, config.nats_port));
     let outcome = wait_for_recovery_service(
         &mut processes.last_mut().expect("NATS was just spawned").child,
         deadline,
-        || TcpStream::connect_timeout(&listener, STARTUP_WAIT_POLL_INTERVAL).is_ok(),
+        || {
+            config
+                .runtime_security
+                .as_ref()
+                .is_some_and(|runtime| runtime.probe_nats().unwrap_or(false))
+        },
         || stop_requested(stop_rx, stop_signal),
         STARTUP_WAIT_POLL_INTERVAL,
     );
@@ -2526,7 +2556,7 @@ fn spawn_runtime_processes(
         "Waiting for backend semantic runtime health",
     );
     if let Err(error) = wait_for_backend_runtime_health(
-        config.backend_port,
+        config,
         STARTUP_RUNTIME_HEALTH_TIMEOUT
             .min(services_deadline.saturating_duration_since(Instant::now())),
         stop_rx,
@@ -2550,7 +2580,7 @@ fn spawn_runtime_processes(
 fn is_opensea_worker(process_name: &str) -> bool {
     matches!(
         process_name,
-        "indexer-opensea-stream-worker" | "indexer-opensea-bootstrap-worker"
+        super::runtime_roles::INDEXER_OPEN_SEA_STREAM | super::runtime_roles::INDEXER_OPEN_SEA_BOOTSTRAP
     )
 }
 
@@ -2593,28 +2623,28 @@ fn spawn_nats_process(
     app: &AppHandle,
     config: &DesktopRuntimeConfig,
 ) -> Result<ManagedProcess, String> {
-    let args = build_nats_process_args(config);
+    let nats_config = super::nats_security::write_config(config)?;
+    let args = build_nats_process_args(&config.nats_bin, &nats_config);
     spawn_process(
         app,
         config,
         ProcessSpec {
             name: NATS_PROCESS_NAME.to_owned(),
-            command: config.nats_bin.to_string_lossy().into_owned(),
+            command: std::env::current_exe()
+                .map_err(|error| format!("Cannot locate NATS guard: {error}"))?
+                .to_string_lossy()
+                .into_owned(),
             args,
             cleanup: None,
         },
     )
 }
 
-fn build_nats_process_args(config: &DesktopRuntimeConfig) -> Vec<String> {
+fn build_nats_process_args(binary: &std::path::Path, config_path: &std::path::Path) -> Vec<String> {
     vec![
-        NATS_JETSTREAM_ENABLE_ARG.to_owned(),
-        NATS_CLIENT_BIND_ARG.to_owned(),
-        config.nats_host.clone(),
-        NATS_PORT_ARG.to_owned(),
-        config.nats_port.to_string(),
-        NATS_STORE_DIR_ARG.to_owned(),
-        config.nats_store_dir.to_string_lossy().into_owned(),
+        super::nats_guard::NATS_GUARD_ARG.to_owned(),
+        binary.to_string_lossy().into_owned(),
+        config_path.to_string_lossy().into_owned(),
     ]
 }
 
@@ -2794,6 +2824,8 @@ struct ProcessCleanupSpec {
 }
 
 struct ManagedProcess {
+    _parent_liveness: Option<ChildStdin>,
+    _containment: Option<ChildProcessContainment>,
     name: String,
     child: Child,
     output_threads: Vec<JoinHandle<()>>,
@@ -2832,11 +2864,21 @@ fn spawn_process(
     command
         .args(&spec.args)
         .current_dir(&config.runtime_dir)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-
     configure_runtime_process_environment(&mut command, &config.process_env);
-
+    let security_contract = artgod_runtime_authority::contract();
+    command.env(
+        security_contract["env"]["runtimeMode"]
+            .as_str()
+            .expect("runtime mode key"),
+        security_contract["modes"]["installed"]
+            .as_str()
+            .expect("installed mode"),
+    );
+    let prepared = prepare_process_containment(&mut command)
+        .map_err(|error| format!("Failed to prepare runtime containment: {error}"))?;
     let mut child = command.spawn().map_err(|error| {
         let message = format!(
             "Failed to spawn process {} via {} {}: {error}",
@@ -2847,6 +2889,47 @@ fn spawn_process(
         emit_supervisor_log(app, &config.logs_dir, "error", &message);
         message
     })?;
+    let containment = prepared.attach(&mut child).map_err(|error| {
+        let _ = child.kill();
+        let _ = child.wait();
+        format!("Failed to attach runtime containment: {error}")
+    })?;
+    let mut parent_liveness = child.stdin.take();
+    if spec.command == config.node_bin.to_string_lossy() {
+        let bootstrap = config
+            .runtime_security
+            .as_ref()
+            .ok_or("Native runtime identity is missing")?
+            .bootstrap(&spec.name)?;
+        let payload = Zeroizing::new(
+            serde_json::to_vec(&bootstrap).map_err(|_| "Runtime bootstrap serialization failed")?,
+        );
+        if payload.len()
+            > security_contract["bootstrap"]["maxFrameBytes"]
+                .as_u64()
+                .expect("bootstrap limit") as usize
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Runtime bootstrap exceeded its size limit".to_owned());
+        }
+        // Reuse bounded, cancellable write mechanics. The parent retains this
+        // writer after intake so EOF fences a child after native process death.
+        let mut frame = Zeroizing::new(Vec::with_capacity(payload.len() + 4));
+        frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&payload);
+        let handoff = start_bot_secret_handoff(parent_liveness.take(), frame)?;
+        match handoff.result_rx.recv_timeout(BOT_SECRET_HANDOFF_TIMEOUT) {
+            Ok(Ok(stdin)) => {
+                parent_liveness = Some(stdin);
+                join_bot_secret_handoff(handoff)?;
+            }
+            _ => {
+                abort_bot_secret_handoff(&mut child, handoff)?;
+                return Err("Native runtime bootstrap intake failed".to_owned());
+            }
+        }
+    }
     emit_supervisor_log(
         app,
         &config.logs_dir,
@@ -2875,6 +2958,8 @@ fn spawn_process(
     }
 
     Ok(ManagedProcess {
+        _parent_liveness: parent_liveness,
+        _containment: Some(containment),
         name: spec.name,
         child,
         output_threads,
@@ -2955,6 +3040,7 @@ fn monitor_processes(
     processes: &mut [ManagedProcess],
     stop_rx: &Receiver<()>,
     stop_signal: &AtomicBool,
+    security: Option<&Arc<artgod_runtime_authority::NativeRuntime>>,
 ) -> MonitorOutcome {
     loop {
         match stop_rx.recv_timeout(MONITOR_POLL_INTERVAL) {
@@ -2969,6 +3055,10 @@ fn monitor_processes(
             Err(RecvTimeoutError::Timeout) => {}
         }
 
+        if !security.is_some_and(|security| security.is_accepting()) {
+            return MonitorOutcome::ProcessFailure { process: SUPERVISOR_PROCESS_NAME.to_owned(),
+                error: "Native runtime identity needs renewal; restarting the authenticated composition".to_owned() };
+        }
         for process in processes.iter_mut() {
             match process.child.try_wait() {
                 Ok(Some(status)) => {
@@ -3233,13 +3323,8 @@ fn wait_for_port(
     }
 }
 
-#[derive(Deserialize)]
-struct BackendRuntimeHealthResponse {
-    ok: bool,
-}
-
 fn wait_for_backend_runtime_health(
-    backend_port: u16,
+    config: &DesktopRuntimeConfig,
     timeout: Duration,
     stop_rx: &Receiver<()>,
     stop_signal: &AtomicBool,
@@ -3252,7 +3337,12 @@ fn wait_for_backend_runtime_health(
             return Err(StartupWaitError::Cancelled);
         }
 
-        match probe_backend_runtime_health(backend_port) {
+        match config
+            .runtime_security
+            .as_ref()
+            .ok_or_else(|| "Native runtime identity is missing".to_owned())
+            .and_then(|runtime| runtime.probe_backend())
+        {
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(error) => {
@@ -3273,44 +3363,6 @@ fn wait_for_backend_runtime_health(
 
         thread::sleep(STARTUP_WAIT_POLL_INTERVAL);
     }
-}
-
-fn probe_backend_runtime_health(backend_port: u16) -> Result<bool, String> {
-    let addr = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, backend_port));
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(250))
-        .map_err(|error| format!("connect failed: {error}"))?;
-    stream
-        .set_read_timeout(Some(Duration::from_millis(500)))
-        .map_err(|error| format!("set read timeout failed: {error}"))?;
-    stream
-        .set_write_timeout(Some(Duration::from_millis(500)))
-        .map_err(|error| format!("set write timeout failed: {error}"))?;
-
-    let request = format!(
-        "GET {} HTTP/1.1\r\nHost: {DESKTOP_IPV4_LOOPBACK_HOST}:{backend_port}\r\nConnection: close\r\n\r\n",
-        runtime_api_routes().health
-    );
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|error| format!("request write failed: {error}"))?;
-
-    let mut raw_response = String::new();
-    stream
-        .read_to_string(&mut raw_response)
-        .map_err(|error| format!("response read failed: {error}"))?;
-
-    let mut parts = raw_response.splitn(2, "\r\n\r\n");
-    let headers = parts.next().unwrap_or_default();
-    let body = parts.next().unwrap_or_default();
-
-    let status_line = headers.lines().next().unwrap_or_default();
-    if !status_line.contains(" 200 ") {
-        return Ok(false);
-    }
-
-    let payload: BackendRuntimeHealthResponse = serde_json::from_str(body)
-        .map_err(|error| format!("invalid runtime health response: {error}"))?;
-    Ok(payload.ok)
 }
 
 fn update_status<F>(status_ref: &Arc<Mutex<RuntimeStatus>>, app: &AppHandle, update: F)
@@ -3494,6 +3546,7 @@ mod tests {
         let app_data_dir = PathBuf::from("/app-data");
 
         DesktopRuntimeConfig {
+            runtime_security: None,
             env_file_path: PathBuf::from("config/.env"),
             node_bin: PathBuf::from("/runtime/node/node"),
             nats_bin: PathBuf::from("/runtime/nats/nats-server"),
@@ -3594,9 +3647,10 @@ mod tests {
     }
 
     #[test]
-    fn nats_launch_binds_numeric_ipv4_loopback_and_uses_configured_store_root() {
+    fn nats_launch_uses_native_generated_tls_configuration() {
         let config = build_test_runtime_config();
-        let args = build_nats_process_args(&config);
+        let path = config.runtime_dir.join("security/nats.conf");
+        let args = build_nats_process_args(&config.nats_bin, &path);
 
         assert_eq!(config.nats_host, DESKTOP_IPV4_LOOPBACK_HOST);
         assert_eq!(
@@ -3606,13 +3660,9 @@ mod tests {
         assert_eq!(
             args,
             vec![
-                NATS_JETSTREAM_ENABLE_ARG.to_owned(),
-                NATS_CLIENT_BIND_ARG.to_owned(),
-                DESKTOP_IPV4_LOOPBACK_HOST.to_owned(),
-                NATS_PORT_ARG.to_owned(),
-                config.nats_port.to_string(),
-                NATS_STORE_DIR_ARG.to_owned(),
-                config.nats_store_dir.to_string_lossy().into_owned(),
+                super::super::nats_guard::NATS_GUARD_ARG.to_owned(),
+                config.nats_bin.to_string_lossy().into_owned(),
+                path.to_string_lossy().into_owned()
             ]
         );
     }

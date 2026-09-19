@@ -1,0 +1,32 @@
+The `installed_fixture` example runs the production native gateway/session authority,
+installed backend, and bundled NATS against a synthetic directory inside worktree
+`tmp/`. It never invokes Tauri, opens a wallet, changes host trust, or starts indexer
+network workers. Build it with:
+
+```sh
+cargo build --offline --manifest-path src-tauri/crates/artgod-runtime-authority/Cargo.toml --example installed_fixture
+```
+
+Pass one JSON configuration file with `directory`, absolute `nodeBinary`,
+`backendArtifact`, `maintenanceArtifact`, `natsBinary`, `environment` (the complete
+explicit fixture environment), `chainId`, and `streamPrefix`. Supply fresh synthetic
+database/media paths. The driver forces installed security mode, issues production
+epoch identities, provisions streams through the installed maintenance artifact,
+and requires authenticated NATS and backend readiness. Child logs stay in private
+epoch directories. Tests retain their temporary artifacts for diagnosis.
+
+Control uses bounded, newline-delimited JSON on private stdin/stdout pipes. The
+first response is `{event:"ready",status:{...}}`. Commands are `status`, `admit`
+with `challenge` and `scopes`, `revoke` with `sessionId`, `revokeAll`, `restart`, and
+`stop`. Each reply is `{ok:true,result:...}` or `{ok:false,error:...}`. Admission
+returns `result.ticketUrl` **only over this private pipe**; the parent browser
+runner must never print or persist that reply. Status contains only public origin,
+issuer metadata, session handles/scopes, and managed child PIDs.
+
+The browser runner may enroll `browser-root.pem` only in isolated test NSS/profile
+stores, using the maintained identity browser-test namespace pattern. It must not
+disable certificate verification. Use the displayed pairing challenge, request
+native admission, then navigate that same browser tab to the privately received
+ticket URL. Restart preserves the origin and synthetic database but replaces the
+epoch and rejects prior cookies. EOF stops the fixture; a hard-killed driver closes
+the actual backend liveness pipe and the native NATS guard pipe.

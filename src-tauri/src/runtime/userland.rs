@@ -1,0 +1,401 @@
+//! Native composition adapter for browser trust, admission, and private services.
+use std::{
+    path::PathBuf,
+    sync::{Arc, Condvar, Mutex, Weak},
+    thread::{self, JoinHandle},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use artgod_runtime_authority::{
+    AdmissionInput, NativeRuntime, RuntimeBootstrap, Scope, SessionView, contract,
+};
+use artgod_runtime_identity::{
+    BrowserIdentity,
+    trust::{TrustManager, TrustPaths, TrustStatus},
+};
+use serde::Serialize;
+use tauri::AppHandle;
+
+use super::{DesktopRuntimeConfig, ensure_desktop_config_paths};
+
+#[derive(Clone, Default)]
+pub struct UserlandManager {
+    inner: Arc<Mutex<Inner>>,
+}
+#[derive(Default)]
+struct Inner {
+    browser: Option<BrowserIdentity>,
+    runtime: Option<Arc<NativeRuntime>>,
+    maintenance: Option<CertificateMaintenance>,
+    maintenance_error: Option<String>,
+}
+
+/// An owned worker with interruptible waiting. It holds only a weak reference
+/// between checks, so native teardown cannot keep the identity alive forever.
+struct CertificateMaintenance {
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    worker: Option<JoinHandle<()>>,
+}
+impl CertificateMaintenance {
+    fn start(inner: Weak<Mutex<Inner>>) -> Self {
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let signal = stop.clone();
+        let worker = thread::spawn(move || {
+            loop {
+                let (lock, condition) = &*signal;
+                let Ok(stopped) = lock.lock() else {
+                    break;
+                };
+                let Ok((stopped, _)) =
+                    condition.wait_timeout_while(stopped, Duration::from_secs(60), |value| !*value)
+                else {
+                    break;
+                };
+                if *stopped {
+                    break;
+                }
+                drop(stopped);
+                let Some(owner) = inner.upgrade() else {
+                    break;
+                };
+                let Ok(mut state) = owner.lock() else {
+                    break;
+                };
+                if state.runtime.is_some()
+                    && let Err(error) = maintain_certificates(&mut state)
+                {
+                    if let Some(runtime) = state.runtime.take() {
+                        runtime.stop();
+                    }
+                    // Private epoch rotation requires supervised children to restart;
+                    // never issue them a new CA independently from the supervisor.
+                    state.maintenance_error = Some(error);
+                }
+            }
+        });
+        Self {
+            stop,
+            worker: Some(worker),
+        }
+    }
+}
+impl Drop for CertificateMaintenance {
+    fn drop(&mut self) {
+        let (lock, condition) = &*self.stop;
+        if let Ok(mut stopped) = lock.lock() {
+            *stopped = true;
+            condition.notify_all();
+        }
+        if let Some(worker) = self.worker.take()
+            && worker.thread().id() != thread::current().id()
+        {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn maintain_certificates(inner: &mut Inner) -> Result<(), String> {
+    let now = SystemTime::now();
+    if let Some(runtime) = &inner.runtime {
+        let seconds = now
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "System clock is invalid")?
+            .as_secs() as i64;
+        if runtime.expires_at() <= seconds + 300 {
+            return Err(
+                "Local runtime identity is due for renewal. Stop and start the local runtime."
+                    .to_owned(),
+            );
+        }
+    }
+    let browser = inner
+        .browser
+        .as_mut()
+        .ok_or("Installation identity is unavailable")?;
+    if browser
+        .renew_if_due(now)
+        .map_err(|error| error.to_string())?
+        && let Some(runtime) = &inner.runtime
+    {
+        runtime.refresh_browser_certificate(browser)?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserlandStatus {
+    pub origin: String,
+    pub installation_id: String,
+    pub epoch: String,
+    pub trust: TrustStatus,
+    pub available_scopes: Vec<Scope>,
+    pub absolute_lifetime_seconds: u64,
+    pub idle_timeout_seconds: u64,
+    pub sessions: Vec<SessionView>,
+    pub runtime_error: Option<String>,
+}
+
+impl UserlandManager {
+    fn initialize_identity(inner: &mut Inner, app: &AppHandle) -> Result<(), String> {
+        if inner.browser.is_none() {
+            let directory = identity_directory(app)?;
+            match BrowserIdentity::load_or_create(&directory) {
+                Ok(browser) => inner.browser = Some(browser),
+                Err(error) => {
+                    // Expiry must not hide native removal/replacement controls.
+                    // A malformed bundle is handled through its public issuer only.
+                    inner.browser = BrowserIdentity::load_for_repair(&directory).ok();
+                    return Err(error.to_string());
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn ensure(
+        &self,
+        app: &AppHandle,
+        config: &DesktopRuntimeConfig,
+    ) -> Result<Arc<NativeRuntime>, String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Native Userland state is unavailable")?;
+        if let Some(error) = &inner.maintenance_error {
+            return Err(error.clone());
+        }
+        Self::initialize_identity(&mut inner, app)?;
+        if let Err(error) = maintain_certificates(&mut inner) {
+            if let Some(runtime) = inner.runtime.take() {
+                runtime.stop();
+            }
+            inner.maintenance_error = Some(error.clone());
+            return Err(error);
+        }
+        if let Some(runtime) = &inner.runtime {
+            return Ok(runtime.clone());
+        }
+        let runtime = Arc::new(NativeRuntime::start(
+            inner.browser.as_ref().expect("initialized identity"),
+            config.backend_port,
+            config.nats_port,
+        )?);
+        inner.runtime = Some(runtime.clone());
+        if inner.maintenance.is_none() {
+            inner.maintenance = Some(CertificateMaintenance::start(Arc::downgrade(&self.inner)));
+        }
+        Ok(runtime)
+    }
+    pub(crate) fn restart(
+        &self,
+        app: &AppHandle,
+        config: &DesktopRuntimeConfig,
+    ) -> Result<Arc<NativeRuntime>, String> {
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .map_err(|_| "Native Userland state is unavailable")?;
+            if let Some(previous) = inner.runtime.take() {
+                previous.stop();
+            }
+            inner.maintenance_error = None;
+        }
+        self.ensure(app, config)
+    }
+    pub(crate) fn current(&self) -> Result<Arc<NativeRuntime>, String> {
+        self.inner
+            .lock()
+            .map_err(|_| "Native Userland state is unavailable")?
+            .runtime
+            .clone()
+            .ok_or("Start the local runtime first".to_owned())
+    }
+    pub(crate) fn stop(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            if let Some(runtime) = inner.runtime.take() {
+                runtime.stop();
+            }
+            inner.maintenance_error = None;
+        }
+    }
+    pub fn status(&self, app: &AppHandle) -> Result<UserlandStatus, String> {
+        let config = DesktopRuntimeConfig::load_or_create(app)?;
+        let attempt = self.ensure(app, &config);
+        let mut runtime_error = attempt.as_ref().err().cloned();
+        let summary = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| "Native Userland state is unavailable")?;
+            match &inner.browser {
+                Some(browser) => browser.summary(),
+                None => BrowserIdentity::public_summary(&identity_directory(app)?)
+                    .map_err(|error| error.to_string())?,
+            }
+        };
+        let trust = match self
+            .trust_manager(app)
+            .and_then(|manager| manager.status().map_err(|error| error.to_string()))
+        {
+            Ok(trust) => trust,
+            Err(error) => {
+                runtime_error = Some(error);
+                TrustStatus {
+                    fingerprint: summary.root_fingerprint,
+                    expires_at: summary.root_expires_at,
+                    targets: Vec::new(),
+                }
+            }
+        };
+        if let Ok(runtime) = attempt {
+            let mut authority = runtime
+                .authority
+                .lock()
+                .map_err(|_| "Native authority is unavailable")?;
+            return Ok(UserlandStatus {
+                origin: runtime.origin().to_owned(),
+                installation_id: authority.installation_id().to_owned(),
+                epoch: runtime.epoch().to_owned(),
+                trust,
+                available_scopes: authority.scopes().to_vec(),
+                absolute_lifetime_seconds: authority.absolute_lifetime_seconds(),
+                idle_timeout_seconds: authority.idle_timeout_seconds(),
+                sessions: authority.sessions(),
+                runtime_error,
+            });
+        }
+        Ok(UserlandStatus {
+            origin: format!("https://{}:{}", summary.hostname, config.backend_port),
+            installation_id: summary.installation_id,
+            epoch: String::new(),
+            trust,
+            available_scopes: configured_scopes()?,
+            absolute_lifetime_seconds: lifetime("absoluteSeconds")?,
+            idle_timeout_seconds: lifetime("idleSeconds")?,
+            sessions: Vec::new(),
+            runtime_error,
+        })
+    }
+    pub fn admit_url(&self, input: AdmissionInput) -> Result<String, String> {
+        let runtime = self.current()?;
+        let ticket = runtime
+            .authority
+            .lock()
+            .map_err(|_| "Native authority is unavailable")?
+            .admit(input)?;
+        let browser = contract()
+            .get("browser")
+            .ok_or("Missing browser contract")?;
+        let path = browser
+            .get("connectPath")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("Missing connect route")?;
+        let parameter = browser
+            .get("ticketParameter")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("Missing ticket parameter")?;
+        Ok(format!("{}{path}#{parameter}={ticket}", runtime.origin()))
+    }
+    pub fn revoke(&self, session_id: &str) -> Result<(), String> {
+        self.current()?
+            .authority
+            .lock()
+            .map_err(|_| "Native authority is unavailable")?
+            .revoke(session_id);
+        Ok(())
+    }
+    pub fn revoke_all(&self) -> Result<(), String> {
+        self.current()?
+            .authority
+            .lock()
+            .map_err(|_| "Native authority is unavailable")?
+            .revoke_all();
+        Ok(())
+    }
+    pub fn trust_manager(&self, app: &AppHandle) -> Result<TrustManager, String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Native Userland state is unavailable")?;
+        let _ = Self::initialize_identity(&mut inner, app);
+        let paths = TrustPaths::current_user().map_err(|error| error.to_string())?;
+        match &inner.browser {
+            Some(browser) => TrustManager::discover(browser, paths),
+            None => TrustManager::discover_for_removal(&identity_directory(app)?, paths),
+        }
+        .map_err(|error| error.to_string())
+    }
+
+    /// The command adapter first stops supervised children. Native replacement
+    /// independently proves old trust is absent and closes all interactive state.
+    pub fn replace_identity(
+        &self,
+        app: &AppHandle,
+        expected_fingerprint: &str,
+    ) -> Result<UserlandStatus, String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Native Userland state is unavailable")?;
+        let _ = Self::initialize_identity(&mut inner, app);
+        let directory = identity_directory(app)?;
+        let paths = TrustPaths::current_user().map_err(|error| error.to_string())?;
+        let manager = match &inner.browser {
+            Some(browser) => TrustManager::discover(browser, paths),
+            None => TrustManager::discover_for_removal(&directory, paths),
+        }
+        .map_err(|error| error.to_string())?;
+        let removal_guard = manager
+            .assert_removed(expected_fingerprint)
+            .map_err(|error| error.to_string())?;
+        if let Some(runtime) = inner.runtime.take() {
+            runtime.stop();
+        }
+        match &mut inner.browser {
+            Some(browser) => browser
+                .replace_after_trust_removal(expected_fingerprint)
+                .map_err(|error| error.to_string())?,
+            None => {
+                inner.browser = Some(
+                    BrowserIdentity::replace_damaged_after_trust_removal(
+                        &directory,
+                        expected_fingerprint,
+                    )
+                    .map_err(|error| error.to_string())?,
+                )
+            }
+        }
+        inner.maintenance_error = None;
+        drop(removal_guard);
+        drop(inner);
+        self.status(app)
+    }
+    pub(crate) fn bootstrap(
+        &self,
+        app: &AppHandle,
+        role: &str,
+    ) -> Result<RuntimeBootstrap, String> {
+        let runtime = match self.current() {
+            Ok(runtime) => runtime,
+            Err(_) => self.ensure(app, &DesktopRuntimeConfig::load_or_create(app)?)?,
+        };
+        runtime.bootstrap(role)
+    }
+}
+
+fn identity_directory(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(ensure_desktop_config_paths(app)?
+        .app_data_dir
+        .join("security/userland"))
+}
+fn lifetime(key: &str) -> Result<u64, String> {
+    contract()
+        .get("lifetimes")
+        .and_then(|values| values.get(key))
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "Missing native session lifetime".to_owned())
+}
+fn configured_scopes() -> Result<Vec<Scope>, String> {
+    artgod_runtime_authority::installed_scopes()
+}
