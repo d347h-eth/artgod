@@ -92,7 +92,7 @@ pub struct TrustManager {
 /// Held through identity replacement to prevent a concurrent native enrollment
 /// from restoring the old issuer between absence verification and replacement.
 pub struct TrustRemovalGuard {
-    _lock: fs::File,
+    _lock: storage::DirectoryLock,
 }
 
 impl TrustManager {
@@ -427,7 +427,7 @@ impl TrustManager {
             .find(|t| t.id == id)
             .ok_or(IdentityError::InvalidInput("unknown native trust target"))
     }
-    fn mutation_lock(&self) -> Result<fs::File> {
+    fn mutation_lock(&self) -> Result<storage::DirectoryLock> {
         storage::lock_named(
             self.root_path
                 .parent()

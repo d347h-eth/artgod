@@ -7,7 +7,6 @@ use rcgen::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::File,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -75,7 +74,7 @@ pub struct BrowserIdentity {
     directory: PathBuf,
     stored: StoredIdentity,
     summary: BrowserIdentitySummary,
-    _lock: File,
+    _lock: storage::DirectoryLock,
 }
 
 impl BrowserIdentity {
