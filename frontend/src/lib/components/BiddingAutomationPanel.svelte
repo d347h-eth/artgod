@@ -90,7 +90,7 @@
 	import { isKeyboardTextEntryTarget } from '$lib/components/keyboard-targets';
 	import PlaceBidIcon from '$lib/components/PlaceBidIcon.svelte';
 	import BiddingPolicyStatus from '$lib/components/BiddingPolicyStatus.svelte';
-	import { getFrontendBuildTarget } from '$lib/runtime/frontend-target';
+	import { IS_INSTALLED_USERLAND_TARGET } from '$lib/runtime/frontend-target';
 	import { TEST_IDS } from '$lib/test-ids';
 
 	const BIDDING_PANEL_SELECTION_ACTION_PREFIX = 'selection-job';
@@ -1101,7 +1101,7 @@
 			<h2 class="panel-title">bidding</h2>
 			<button type="button" class="button-link" onclick={hidePanel}>hide</button>
 		</header>
-		{#if getFrontendBuildTarget() === 'userland'}
+		{#if IS_INSTALLED_USERLAND_TARGET}
 			<BiddingPolicyStatus jobId={currentJob?.jobId} />
 		{/if}
 

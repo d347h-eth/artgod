@@ -34,6 +34,7 @@
 	import { LIVE_REFRESH_RELATIVE_TIME_TICK_MS } from '$lib/live-refresh';
 	import ListPagesTabs from '$lib/components/ListPagesTabs.svelte';
 	import { APP_VERSION_WITH_COMMIT } from '$lib/runtime/app-version';
+	import { IS_INSTALLED_USERLAND_TARGET } from '$lib/runtime/frontend-target';
 	import {
 		COLLECTION_STATUS,
 		COLLECTION_STATUSES,
@@ -546,14 +547,16 @@
 												: 'resume opensea stream'}
 										</button>
 									{/if}
-									<button
-										type="button"
-										class="button-link collection-purge-button"
-										onclick={() => openPurgeModal(collection)}
-										disabled={collectionActionPending !== null}
-									>
-										purge
-									</button>
+									{#if !IS_INSTALLED_USERLAND_TARGET}
+										<button
+											type="button"
+											class="button-link collection-purge-button"
+											onclick={() => openPurgeModal(collection)}
+											disabled={collectionActionPending !== null}
+										>
+											purge
+										</button>
+									{/if}
 								</div>
 							</td>
 						</tr>

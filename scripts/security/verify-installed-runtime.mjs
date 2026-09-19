@@ -368,6 +368,7 @@ try {
         contract.scopes.biddingConfigure,
         contract.scopes.catalogRead,
         contract.scopes.catalogConfigure,
+        contract.scopes.runtimeInspect,
     ]);
     const operationId = randomUUID();
     const first = await mutate(page, operationId);
@@ -455,6 +456,16 @@ try {
             JSON.stringify(catalogRetry.body) ===
                 JSON.stringify(catalogReply.body) &&
             JSON.stringify(catalogRows()) === JSON.stringify(publishedRows),
+    );
+    await page.goto(`${status.origin}/ethereum`, { waitUntil: "networkidle" });
+    await page
+        .getByRole("link", { name: fixture.collectionSlug, exact: true })
+        .waitFor({ state: "visible" });
+    check(
+        "Installed workspace displays the collection and omits unavailable purge",
+        (await page
+            .getByRole("button", { name: "purge", exact: true })
+            .count()) === 0,
     );
     await page.screenshot({ path: join(run, "connected.png"), fullPage: true });
 
@@ -637,6 +648,9 @@ try {
         "frontend/src/lib/session/browser-operation-recovery.ts",
         "frontend/src/lib/session/browser-session-controller.ts",
         "frontend/src/lib/session/BrowserSessionBoundary.svelte",
+        "frontend/src/lib/runtime/frontend-target.ts",
+        "frontend/src/lib/components/CollectionsPageView.svelte",
+        "frontend/src/routes/+layout.svelte",
         "src-tauri/crates/artgod-runtime-authority/Cargo.toml",
         "src-tauri/crates/artgod-runtime-authority/Cargo.lock",
         "shared/security/nats-role-permissions.json",
