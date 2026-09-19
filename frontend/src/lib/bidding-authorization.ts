@@ -20,7 +20,7 @@ export function biddingAuthorizationLabel(authorization: ApiBiddingAuthorization
 	return BIDDING_AUTHORIZATION_STATUS_LABELS[authorization.status];
 }
 
-// Explains the exact Admin action that can restore placement authority for an enabled job.
+// Configuration authority belongs to saved Userland jobs; wallet startup stays in Admin.
 export function biddingAuthorizationRecoveryMessage(
 	authorization: ApiBiddingAuthorization | null,
 	collectionName: string
@@ -29,13 +29,13 @@ export function biddingAuthorizationRecoveryMessage(
 		return null;
 	}
 	if (authorization.status === TRADING_BIDDING_AUTHORIZATION_STATUS.NotIncluded) {
-		return `Stop and start the bidding bot in Admin, then include ${collectionName} in the new bidding authorization.`;
+		return `Save and enable a bidding job for ${collectionName} in this connected workspace.`;
 	}
 	if (authorization.status === TRADING_BIDDING_AUTHORIZATION_STATUS.UpdateRequired) {
-		return `Stop and start the bidding bot in Admin, then review ${collectionName} in the new bidding authorization.`;
+		return `Review and save the current bidding jobs for ${collectionName}. Check the policy status for any offer awaiting a confirmed result.`;
 	}
 	if (authorization.status === TRADING_BIDDING_AUTHORIZATION_STATUS.Unavailable) {
-		return 'Stop and start the bidding bot in Admin to refresh its active bidding authorization.';
+		return 'Refresh bidding policy in Admin. Resolve any pending offer results before starting again.';
 	}
 	return null;
 }

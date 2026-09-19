@@ -14,6 +14,10 @@
 		setTokenPreviewControllerContext
 	} from '$lib/components/token-preview-controller';
 	import { IS_ADMIN_FRONTEND_TARGET } from '$lib/runtime/frontend-target';
+	import { getFrontendBuildTarget } from '$lib/runtime/frontend-target';
+	import { page } from '$app/state';
+	import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
+	import BrowserSessionBoundary from '$lib/session/BrowserSessionBoundary.svelte';
 
 	let { children, data } = $props();
 
@@ -51,7 +55,15 @@
 {#if IS_ADMIN_FRONTEND_TARGET}
 	<AdminShell />
 {:else}
-	{#key scopeKey}{@render children()}{/key}
-	<TokenGridProgress media={gridMedia} />
-	<TokenPreviewOverlay />
+	{#if getFrontendBuildTarget() === 'userland' && page.url.pathname !== RUNTIME_SECURITY.browser.connectPath}
+		<BrowserSessionBoundary>
+			{#key scopeKey}{@render children()}{/key}
+			<TokenGridProgress media={gridMedia} />
+			<TokenPreviewOverlay />
+		</BrowserSessionBoundary>
+	{:else}
+		{#key scopeKey}{@render children()}{/key}
+		<TokenGridProgress media={gridMedia} />
+		<TokenPreviewOverlay />
+	{/if}
 {/if}

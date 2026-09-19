@@ -265,9 +265,7 @@ describe('BiddingAutomationPanel', () => {
 
 		expect(body).toContain('>authorization required</span>');
 		expect(body).not.toContain('>queued</span>');
-		expect(body).toContain(
-			'Stop and start the bidding bot in Admin, then include milady in the new bidding authorization.'
-		);
+		expect(body).toContain('Save and enable a bidding job for milady in this connected workspace.');
 		expect(body).not.toContain('native bidding mandate rejected offer');
 	});
 
