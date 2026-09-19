@@ -1,14 +1,7 @@
 import { escapeHtml } from '$lib/html';
+import { isAllowedTokenMediaUrl, type TokenMediaFrameSource } from '@artgod/shared/media/token-media-frame';
 
-export type TokenMediaIframeSource =
-	| {
-			kind: 'src';
-			value: string;
-	  }
-	| {
-			kind: 'srcdoc';
-			value: string;
-	  };
+export type TokenMediaIframeSource = TokenMediaFrameSource;
 
 export function tokenMediaTitle(tokenId: string): string {
 	return `token ${tokenId}`;
@@ -19,7 +12,7 @@ export function resolveTokenMediaIframeSource(
 	imageUrl: string | null,
 	title: string
 ): TokenMediaIframeSource | null {
-	if (animationUrl) {
+	if (animationUrl && isAllowedTokenMediaUrl(animationUrl)) {
 		return {
 			kind: 'src',
 			value: animationUrl
