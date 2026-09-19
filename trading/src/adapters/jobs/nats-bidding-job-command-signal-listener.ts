@@ -1,4 +1,10 @@
 import {
+    resolveNatsConnectionOptions,
+    runtimeNatsInboxPrefix,
+} from "@artgod/shared/security/nats-runtime";
+import { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";
+import { NATS_TRADING_SIGNAL_MAX_AGE_NANOS } from "@artgod/shared/queue/nats-trading-signals";
+import {
     JSONCodec,
     RetentionPolicy,
     StorageType,
@@ -41,7 +47,9 @@ export class NatsBiddingJobCommandSignalListener {
     private readonly streamName: string;
     private readonly subject: string;
 
-    constructor(private readonly config: BiddingJobCommandSignalListenerConfig) {
+    constructor(
+        private readonly config: BiddingJobCommandSignalListenerConfig,
+    ) {
         this.streamName = tradingJobSignalStreamName(config.streamPrefix);
         this.subject = tradingBiddingJobsChangedSubject(config.streamPrefix);
     }
@@ -49,7 +57,9 @@ export class NatsBiddingJobCommandSignalListener {
     async start(
         handler: BiddingJobCommandSignalHandler,
     ): Promise<BiddingJobCommandSignalListenerHandle> {
-        const connection = await connect({ servers: this.config.natsUrl });
+        const connection = await connect(
+            resolveNatsConnectionOptions(this.config.natsUrl),
+        );
         const js = connection.jetstream();
         const jsm = await connection.jetstreamManager();
         await ensureTradingSignalStream(jsm, this.streamName, this.subject);
@@ -57,10 +67,12 @@ export class NatsBiddingJobCommandSignalListener {
         const codec = JSONCodec<TradingBiddingJobsChangedSignal>();
         const options = consumerOpts();
         options.durable(this.config.consumerName);
+        options.consumerName(this.config.consumerName);
+        options.bindStream(this.streamName);
         options.manualAck();
         options.ackExplicit();
         options.deliverNew();
-        options.deliverTo(createInbox());
+        options.deliverTo(createInbox(runtimeNatsInboxPrefix()));
         options.filterSubject(this.subject);
 
         // Subscribe to JetStream wake-up signals so DB Outbox processing can run immediately after CRUD.
@@ -102,10 +114,14 @@ export class NatsBiddingJobCommandSignalListener {
                     }
 
                     try {
-                        log.info("signalReceived", "Received bidding job wake-up signal", {
-                            commandCount: signal.commandIds.length,
-                            jobCount: signal.jobIds.length,
-                        });
+                        log.info(
+                            "signalReceived",
+                            "Received bidding job wake-up signal",
+                            {
+                                commandCount: signal.commandIds.length,
+                                jobCount: signal.jobIds.length,
+                            },
+                        );
                         await handler(signal);
                         message.ack();
                     } catch (error) {
@@ -145,13 +161,15 @@ async function ensureTradingSignalStream(
     try {
         await jsm.streams.info(streamName);
         return;
-    } catch {}
+    } catch (error) {
+        if (runtimeSecurityRequired()) throw error;
+    }
 
     await jsm.streams.add({
         name: streamName,
         subjects: [subject],
         retention: RetentionPolicy.Limits,
         storage: StorageType.File,
-        max_age: 24 * 60 * 60 * 1_000_000_000,
+        max_age: NATS_TRADING_SIGNAL_MAX_AGE_NANOS,
     });
 }
