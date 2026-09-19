@@ -8,6 +8,8 @@ import {
 import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import { InspectBootstrapSampleUseCase } from "./application/use-cases/bootstrap/inspect-bootstrap-sample.js";
+import { ACCEPTED_MUTATION_UNIT } from "./infra/security/sqlite-accepted-operation.js";
+import { startBackendCommandPublisher } from "./infra/queue/backend-command-publisher.js";
 import { pathToFileURL } from "node:url";
 import type { FastifyInstance } from "fastify";
 import { db, setDbPath } from "@artgod/shared/database";
@@ -121,7 +123,7 @@ import {
     createNoopBackendHttpObservability,
     type BackendHttpObservability,
 } from "./http/common/observability.js";
-import { NatsBootstrapCommandQueue } from "./infra/bootstrap/nats-bootstrap-command-queue.js";
+import { SqliteBootstrapCommandQueue } from "./infra/bootstrap/sqlite-bootstrap-command-queue.js";
 import { MemoryQueryCache } from "./infra/cache/memory.js";
 import { SqliteBootstrapRunsRepository } from "./infra/bootstrap/sqlite-bootstrap-runs.js";
 import { OpenSeaCollectionSlugProbeAdapter } from "./infra/bootstrap/opensea-collection-slug-probe.js";
@@ -144,10 +146,10 @@ import {
     SqliteRuntimeHealthAdapter,
 } from "./infra/runtime-health/sqlite-runtime-health.js";
 import { ViemBackendRpcClient } from "./infra/rpc/viem-backend-rpc.js";
-import { NatsTokenImageCacheCommandQueue } from "./infra/media/nats-token-image-cache-command-queue.js";
+import { SqliteTokenImageCacheCommandQueue } from "./infra/media/sqlite-token-image-cache-command-queue.js";
 import { SqliteTokenImageCacheMaintenance } from "./infra/media/sqlite-token-image-cache-maintenance.js";
-import { NatsSyncBackfillCommandQueue } from "./infra/sync-backfill/nats-sync-backfill-command-queue.js";
-import { NatsOpenSeaCommandQueue } from "./infra/offchain/nats-opensea-command-queue.js";
+import { SqliteSyncBackfillCommandQueue } from "./infra/sync-backfill/sqlite-sync-backfill-command-queue.js";
+import { SqliteOpenSeaCommandQueue } from "./infra/offchain/sqlite-opensea-command-queue.js";
 import { SqlitePublicBlockspaceCoverage } from "./infra/sync-backfill/sqlite-public-blockspace-coverage.js";
 import { SqliteSyncBackfillRepository } from "./infra/sync-backfill/sqlite-sync-backfill-repository.js";
 import { NatsTradingJobCommandSignalPublisher } from "./infra/trading/nats-trading-job-command-signals.js";
@@ -160,12 +162,24 @@ import {
     type QueryCachePort,
 } from "./ports/query-cache.js";
 import { initBackendMetrics } from "./observability/metrics.js";
+import {
+    initializeRuntimeSecurity,
+    getRuntimeBootstrap,
+} from "@artgod/shared/security/runtime-bootstrap";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { CanonicalBiddingPolicyUseCase } from "./application/use-cases/trading/canonical-bidding-policy.js";
+import { SqliteBiddingPolicy } from "./infra/security/sqlite-bidding-policy.js";
+import { registerCanonicalBiddingPolicyRoutes } from "./http/handlers/trading/canonical-bidding-policy.js";
+import { authorizeApplicationPort } from "./application/security/authorized-application.js";
+import { NativeApplicationAuthority } from "./infra/security/native-application-authority.js";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
 export async function startBackendServer(
     config: BackendConfig,
 ): Promise<FastifyInstance> {
+    // Authenticate startup before migrations or any local-state access.
+    const bootstrap = getRuntimeBootstrap();
     setDbPath(config.dbPath);
     const migrationRunner = createMigrationRunner();
     await migrationRunner.runMigrations();
@@ -189,8 +203,10 @@ export async function startBackendServer(
         deploymentMode: config.deployment.mode,
     });
 
+    let app: FastifyInstance | undefined;
+    let commands: ReturnType<typeof startBackendCommandPublisher> | undefined;
     try {
-        const app = createBackendApp(config, {
+        app = createBackendApp(config, {
             apm: runtimeApm.apm,
             metrics: runtimeMetrics.metrics,
             deploymentMode: config.deployment.mode,
@@ -198,13 +214,19 @@ export async function startBackendServer(
         let stopStorageHealth: (() => void) | undefined;
         app.addHook("onClose", async () => {
             stopStorageHealth?.();
+            await commands?.stop();
             flushPendingLogReports();
             await runtimeMetrics.stop();
             await runtimeApm.stop();
         });
+        commands = startBackendCommandPublisher(config);
         await app.listen({
-            port: config.port,
-            host: config.host,
+            port: bootstrap
+                ? Number(new URL(bootstrap.backend.url).port)
+                : config.port,
+            host: bootstrap
+                ? new URL(bootstrap.backend.url).hostname
+                : config.host,
         });
         stopStorageHealth = startSqliteHealthSampling(
             db.raw.name,
@@ -212,9 +234,13 @@ export async function startBackendServer(
         );
         return app;
     } catch (error) {
-        flushPendingLogReports();
-        await runtimeMetrics.stop();
-        await runtimeApm.stop();
+        if (app) await app.close();
+        else {
+            await commands?.stop();
+            flushPendingLogReports();
+            await runtimeMetrics.stop();
+            await runtimeApm.stop();
+        }
         throw error;
     }
 }
@@ -287,11 +313,7 @@ export function createBackendApp(
     const syncBackfillRepository = new SqliteSyncBackfillRepository(
         backendObservability.apm,
     );
-    const syncBackfillCommandQueue = new NatsSyncBackfillCommandQueue(
-        config.natsUrl,
-        config.natsStreamPrefix,
-        backendObservability.apm,
-    );
+    const syncBackfillCommandQueue = new SqliteSyncBackfillCommandQueue();
     const collectionPurgeRepository = new SqliteCollectionPurgeRepository();
     const openSeaCollectionSyncRepository =
         new SqliteOpenSeaCollectionSyncRepository();
@@ -303,18 +325,9 @@ export function createBackendApp(
             config.natsStreamPrefix,
         );
     const bootstrapRunsRepository = new SqliteBootstrapRunsRepository();
-    const bootstrapCommandQueue = new NatsBootstrapCommandQueue(
-        config.natsUrl,
-        config.natsStreamPrefix,
-    );
-    const openSeaCommandQueue = new NatsOpenSeaCommandQueue(
-        config.natsUrl,
-        config.natsStreamPrefix,
-    );
-    const tokenImageCacheCommandQueue = new NatsTokenImageCacheCommandQueue(
-        config.natsUrl,
-        config.natsStreamPrefix,
-    );
+    const bootstrapCommandQueue = new SqliteBootstrapCommandQueue();
+    const openSeaCommandQueue = new SqliteOpenSeaCommandQueue();
+    const tokenImageCacheCommandQueue = new SqliteTokenImageCacheCommandQueue();
     const tokenImageCacheMaintenance = new SqliteTokenImageCacheMaintenance(
         config.mediaCache.tokenImagesDir,
     );
@@ -347,6 +360,7 @@ export function createBackendApp(
         builtInCollectionExtensionResolver,
         extensionAwareCollectionCustomization,
         bootstrapCommandQueue,
+        ACCEPTED_MUTATION_UNIT,
     );
     const startPreparedCollectionBootstrapUseCase =
         new StartPreparedCollectionBootstrapUseCase(
@@ -357,6 +371,7 @@ export function createBackendApp(
             builtInCollectionExtensionResolver,
             extensionAwareCollectionCustomization,
             bootstrapCommandQueue,
+            ACCEPTED_MUTATION_UNIT,
         );
     const probeCollectionContractUseCase = new ProbeCollectionContractUseCase(
         config.defaultChainId,
@@ -406,6 +421,7 @@ export function createBackendApp(
             chainsReadModel,
             bootstrapRunsRepository,
             bootstrapCommandQueue,
+            ACCEPTED_MUTATION_UNIT,
         );
     const applyBootstrapRunStepActionUseCase =
         new ApplyBootstrapRunStepActionUseCase(
@@ -413,6 +429,7 @@ export function createBackendApp(
             chainsReadModel,
             bootstrapRunsRepository,
             bootstrapCommandQueue,
+            ACCEPTED_MUTATION_UNIT,
         );
     const getDefaultChainUseCase = new GetDefaultChainUseCase(
         config.defaultChainId,
@@ -452,6 +469,7 @@ export function createBackendApp(
         syncBackfillRepository,
         syncBackfillCommandQueue,
         backendObservability.apm,
+        ACCEPTED_MUTATION_UNIT,
     );
     const purgeCollectionUseCase = new PurgeCollectionUseCase(
         config.defaultChainId,
@@ -459,6 +477,7 @@ export function createBackendApp(
         collectionsReadModel,
         collectionPurgeRepository,
         tokenImageCacheMaintenance,
+        ACCEPTED_MUTATION_UNIT,
     );
     const startOpenSeaCollectionSyncUseCase =
         new StartOpenSeaCollectionSyncUseCase(
@@ -468,6 +487,7 @@ export function createBackendApp(
             openSeaCollectionSyncRepository,
             openSeaCommandQueue,
             openSeaCollectionIdentityVerifier,
+            ACCEPTED_MUTATION_UNIT,
         );
     const updateOpenSeaStreamIngestionUseCase =
         new UpdateOpenSeaStreamIngestionUseCase(
@@ -617,7 +637,7 @@ export function createBackendApp(
             extensionAwareCollectionCustomization,
             {
                 deleteCollectionImageCache: (input) =>
-                    tokenImageCacheMaintenance.deleteCollectionImageCache(
+                    tokenImageCacheMaintenance.enqueueCollectionImageCacheDeletion(
                         input,
                     ),
                 publishCollectionImageCacheRefresh: (input) =>
@@ -625,6 +645,7 @@ export function createBackendApp(
                         input,
                     ),
             },
+            ACCEPTED_MUTATION_UNIT,
         );
     const listCollectionBiddingBidBookUseCase =
         new ListCollectionBiddingBidBookUseCase(
@@ -869,6 +890,24 @@ export function createBackendApp(
               )
             : null,
     );
+    const installedRuntime = getRuntimeBootstrap();
+    if (installedRuntime) {
+        const policy = new CanonicalBiddingPolicyUseCase(
+            new SqliteBiddingPolicy(),
+            config.defaultChainId,
+            installedRuntime.epoch,
+        );
+        registerCanonicalBiddingPolicyRoutes(
+            app,
+            policy,
+            authorizeApplicationPort(
+                policy,
+                RUNTIME_SECURITY.scopes.biddingRead,
+                new NativeApplicationAuthority(installedRuntime),
+                "canonicalBiddingPolicy",
+            ),
+        );
+    }
     collectionDetail.lifecycle?.start();
     app.addHook("preClose", async () => {
         await Promise.all([
@@ -1084,6 +1123,7 @@ function createPublicCollectionDetailCacheInput(scope: {
 }
 
 async function main() {
+    await initializeRuntimeSecurity(RUNTIME_SECURITY.roles.backend);
     const config = loadBackendConfig(process.env);
     const app = await startBackendServer(config);
 
