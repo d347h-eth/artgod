@@ -13,4 +13,6 @@ export const DESKTOP_CARGO_PROJECTS = Object.freeze({
     Desktop: project("src-tauri"),
     SecretPrompt: project("src-tauri/sidecars/artgod-secret-prompt"),
     SensitiveProcess: project("src-tauri/crates/artgod-sensitive-process"),
+    RuntimeAuthority: project("src-tauri/crates/artgod-runtime-authority"),
+    RuntimeIdentity: project("src-tauri/crates/artgod-runtime-identity"),
 });
