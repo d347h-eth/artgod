@@ -39,6 +39,7 @@ const manifest = {
     directory,
     database,
     collectionId: Number(inserted.lastInsertRowid),
+    collectionSlug: collection,
     environment: {
         ARTGOD_WORKSPACE_ROOT: root,
         ARTGOD_ENV_FILE: emptyEnv,
