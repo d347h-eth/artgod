@@ -2,6 +2,9 @@ import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.j
 import { QUEUE_NAMES } from "../domain/queues.js";
 import { embeddedPassiveMarkets } from "@artgod/shared/extensions/built-ins";
 import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
+import { natsJobConsumerName } from "../domain/nats-consumers.js";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-bootstrap";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -38,6 +41,9 @@ import { initRuntimeApm } from "@artgod/shared/observability/apm";
 
 async function main() {
     try {
+        await initializeRuntimeSecurity(
+            RUNTIME_SECURITY.roles.indexerOpenSeaReconcile,
+        );
         const config = loadOrderbookConfig();
         setDbPath(config.dbPath);
         const runtimeApm = await initRuntimeApm({
@@ -170,7 +176,7 @@ async function main() {
                     queue,
                     {
                         queue: fetchQueue(venue),
-                        consumerName: `${venue}-reconcile-${config.chainId}`,
+                        consumerName: natsJobConsumerName(fetchQueue(venue), config.chainId),
                         ...OPENSEA_RECONCILE_WORKER_POLICY,
                         maxAttempts: ORDERBOOK_POLICY.attempts,
                         deadLetterQueue: QUEUE_NAMES.DeadLetter,

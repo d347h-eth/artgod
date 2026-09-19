@@ -1,6 +1,8 @@
 import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import { connectIndexerRpcBudget } from "./rpc-budget.js";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-bootstrap";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -24,6 +26,7 @@ import { RpcRollbackOwnershipSnapshot } from "../infra/ownership/rpc-rollback-sn
 
 async function main() {
     try {
+        await initializeRuntimeSecurity(RUNTIME_SECURITY.roles.indexerReorg);
         const config = loadConfig();
         setDbPath(config.dbPath);
         const runtimeApm = await initRuntimeApm({

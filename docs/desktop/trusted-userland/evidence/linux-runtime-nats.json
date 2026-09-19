@@ -1,0 +1,37 @@
+{
+  "natsVersion": "2.14.7",
+  "epoch": "2aa7b614298b628a2014110f8636f466",
+  "assertions": [
+    "supervisor TLS identity reaches broker",
+    "verified pinned NATS 2.14.7",
+    "maintenance provisions only owned streams",
+    "domain outbox publisher can issue collection-extension followups",
+    "backend publishes and correct worker consumes/acks owned queue",
+    "backend cannot provision streams",
+    "indexer cannot issue trading wakeups",
+    "bidder cannot publish indexer jobs",
+    "backend cannot create consumers",
+    "worker cannot use unfiltered consumer API",
+    "filtered consumer API rejects payload filter substitution",
+    "domain worker creates its exact filtered consumer",
+    "allowed consumer update cannot broaden its payload filter to wildcard",
+    "backend cannot publish to another role inbox",
+    "missing client certificate is rejected",
+    "wrong server identity is rejected",
+    "plaintext client is rejected",
+    "backend publishes and bidder consumes/acks only bidding wakeups",
+    "backend cannot subscribe to another role inbox",
+    "prior-generation client certificate is rejected",
+    "production worker adapter updates existing filtered consumer and receives work"
+  ],
+  "sourceHashes": {
+    "indexer/scripts/verify-runtime-nats-security.ts": "459345702ff8e10f12d868aaab011ffa8ec47fd678ac526e56d0599b6b9a6d07",
+    "indexer/src/infra/queue/nats.ts": "5535835f20751b3a9a588c36571711bd1f5162fc054cc068a2e147a25fab6938",
+    "shared/security/nats-runtime.ts": "3c0245e80b709555ccce196e5f6a6f76858fc0439764cfec5c0e19575ac7b14f",
+    "shared/security/nats-role-permissions.json": "414bb308da96164667cf26084218a30f544db009df2d2b7526016b116b44485f",
+    "scripts/security/generate-nats-role-permissions.ts": "bb0e34283e8ec93d466d2f0fc536e46ef6ba4f873ccf664f299da6879f77c936",
+    "scripts/build/native-runtime-dependencies.mjs": "5fd9158406cc001891e80e6579c607caebe759340a59409d84542f6a2cc92fde",
+    "src-tauri/crates/artgod-runtime-authority/src/nats.rs": "2b7a771758124a07e3493705880c9df9a857aa0eee0ae4db347235ee1916e0d9"
+  },
+  "brokerSha256": "667bfa7d71ac190ab745e00bd1f9a037338b719b3293cda25bd44aef24b457fa"
+}

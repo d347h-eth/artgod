@@ -2,6 +2,8 @@ import { observeBestEffort } from "../application/processing-observability.js";
 import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
 import { embeddedPassiveMarkets } from "@artgod/shared/extensions/built-ins";
 import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-bootstrap";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -19,6 +21,9 @@ import { initRuntimeApm } from "@artgod/shared/observability/apm";
 
 async function main() {
     try {
+        await initializeRuntimeSecurity(
+            RUNTIME_SECURITY.roles.indexerOpenSeaReconcileScheduler,
+        );
         const config = loadOrderbookConfig();
         setDbPath(config.dbPath);
         const runtimeApm = await initRuntimeApm({

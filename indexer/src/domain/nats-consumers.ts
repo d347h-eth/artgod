@@ -1,7 +1,9 @@
 import { QUEUE_NAMES, type QueueName } from "./queues.js";
+import { ORDER_CONSUMER_PREFIX } from "./order-processing.js";
 
 /** Durable identity is shared by worker creation and the native broker ACL. */
 const CONSUMER_NAMES: Partial<Record<QueueName, string>> = {
+    ...ORDER_CONSUMER_PREFIX,
     [QUEUE_NAMES.RealtimeSync]: "sync-realtime",
     [QUEUE_NAMES.BackfillSync]: "sync-backfill",
     [QUEUE_NAMES.BlockCheck]: "reorg-check",
@@ -13,8 +15,6 @@ const CONSUMER_NAMES: Partial<Record<QueueName, string>> = {
     [QUEUE_NAMES.OffchainOrdersRaw]: "offchain-ingest",
     [QUEUE_NAMES.OrdersDomain]: "orders-domain",
     [QUEUE_NAMES.OrdersUpsert]: "orders-upsert",
-    [QUEUE_NAMES.OrdersUpdateByMaker]: "orders-update-by-maker",
-    [QUEUE_NAMES.OrdersUpdateById]: "orders-update-by-id",
     [QUEUE_NAMES.ActivityUpsert]: "activity-upsert",
     [QUEUE_NAMES.CollectionExtensionArtifacts]:
         "collection-extension-artifacts",

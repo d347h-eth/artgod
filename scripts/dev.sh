@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
+# Source development is an explicit, isolated deployment mode.
+export ARTGOD_RUNTIME_MODE=development
+
 echo "🚀 Starting ArtGod development environment..."
 
 # Ensure generated SvelteKit files exist after clean builds.
