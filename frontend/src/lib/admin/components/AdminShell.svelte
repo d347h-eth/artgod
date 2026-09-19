@@ -12,6 +12,7 @@
 	import AdminRuntimePanel from '$lib/admin/runtime/AdminRuntimePanel.svelte';
 	import AdminBotsPanel from '$lib/admin/bots/AdminBotsPanel.svelte';
 	import AdminWalletsPanel from '$lib/admin/wallets/AdminWalletsPanel.svelte';
+	import AdminSessionsPanel from '$lib/admin/sessions/AdminSessionsPanel.svelte';
 	import InfoTooltip from '$lib/components/InfoTooltip.svelte';
 	import { RUNTIME_BUSY_ACTIONS, getAdminRuntimeStore, provideAdminRuntimeStore } from '$lib/admin/runtime/store';
 	import { APP_VERSION_WITH_COMMIT } from '$lib/runtime/app-version';
@@ -25,7 +26,7 @@
 	import { OPENSEA_API_KEY_ENV } from '@artgod/shared/config/opensea-integration';
 	import { RPC_ENDPOINT_LIST_ENV_KEY } from '@artgod/shared/config/rpc-endpoints';
 
-	type AdminShellTab = 'config' | 'system' | 'wallets' | 'bots';
+	type AdminShellTab = 'config' | 'system' | 'wallets' | 'bots' | 'browser';
 
 	let { runtimeStore = getAdminRuntimeStore(), configPort = createTauriAdminConfigPort() }: {
 		runtimeStore?: import('$lib/runtime/desktop-runtime-store').DesktopRuntimeStore;
@@ -56,6 +57,7 @@
 	const tabs: Array<{ id: AdminShellTab; label: string }> = [
 		{ id: 'system', label: 'system' },
 		{ id: 'wallets', label: 'wallets' },
+		{ id: 'browser', label: 'browser' },
 		{ id: 'bots', label: 'bots' }
 	];
 
@@ -438,6 +440,8 @@
 					/>
 				{:else if activeTab === 'wallets'}
 					<AdminWalletsPanel />
+				{:else if activeTab === 'browser'}
+					<AdminSessionsPanel />
 				{:else}
 					<AdminBotsPanel {config} {configLoading} />
 				{/if}

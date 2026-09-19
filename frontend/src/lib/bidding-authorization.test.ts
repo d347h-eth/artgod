@@ -19,15 +19,15 @@ describe('bidding authorization presentation', () => {
 	it.each([
 		[
 			TRADING_BIDDING_AUTHORIZATION_STATUS.NotIncluded,
-			'Stop and start the bidding bot in Admin, then include milady in the new bidding authorization.'
+			'Save and enable a bidding job for milady in this connected workspace.'
 		],
 		[
 			TRADING_BIDDING_AUTHORIZATION_STATUS.UpdateRequired,
-			'Stop and start the bidding bot in Admin, then review milady in the new bidding authorization.'
+			'Review and save the current bidding jobs for milady. Check the policy status for any offer awaiting a confirmed result.'
 		],
 		[
 			TRADING_BIDDING_AUTHORIZATION_STATUS.Unavailable,
-			'Stop and start the bidding bot in Admin to refresh its active bidding authorization.'
+			'Refresh bidding policy in Admin. Resolve any pending offer results before starting again.'
 		]
 	])('provides the recovery action for %s', (status, message) => {
 		expect(biddingAuthorizationRecoveryMessage(authorization(status), 'milady')).toBe(message);

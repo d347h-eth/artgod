@@ -1,12 +1,6 @@
 import { browser } from '$app/env';
-import type {
-	AdminBiddingCollectionCatalog,
-	AdminBiddingMandateDraft,
-	AdminBotKind,
-	AdminBotPort,
-	AdminBotRecord,
-	AdminBotStateListener
-} from '../ports';
+import type { CanonicalBiddingPolicy } from '@artgod/shared/security/bidding-policy';
+import type { AdminBotKind, AdminBotPort, AdminBotRecord, AdminBotStateListener } from '../ports';
 
 type TauriInvoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 type TauriListen = <T>(
@@ -33,9 +27,9 @@ export function createTauriAdminBotPort(): AdminBotPort {
 			return invoke<AdminBotRecord[]>(ADMIN_BOT_TAURI_COMMAND.List);
 		},
 
-		async loadBiddingCollectionCatalog(): Promise<AdminBiddingCollectionCatalog> {
+		async loadBiddingPolicy(): Promise<CanonicalBiddingPolicy> {
 			const invoke = await requireInvoke();
-			return invoke<AdminBiddingCollectionCatalog>(ADMIN_BOT_TAURI_COMMAND.ListBiddingCollections);
+			return invoke<CanonicalBiddingPolicy>(ADMIN_BOT_TAURI_COMMAND.ListBiddingCollections);
 		},
 
 		async assignWallet(botKind: AdminBotKind, walletId: string | null): Promise<AdminBotRecord> {
@@ -46,12 +40,9 @@ export function createTauriAdminBotPort(): AdminBotPort {
 			});
 		},
 
-		async startBot(
-			botKind: AdminBotKind,
-			biddingMandate: AdminBiddingMandateDraft | null
-		): Promise<AdminBotRecord> {
+		async startBot(botKind: AdminBotKind): Promise<AdminBotRecord> {
 			const invoke = await requireInvoke();
-			return invoke<AdminBotRecord>(ADMIN_BOT_TAURI_COMMAND.Start, { botKind, biddingMandate });
+			return invoke<AdminBotRecord>(ADMIN_BOT_TAURI_COMMAND.Start, { botKind });
 		},
 
 		async stopBot(botKind: AdminBotKind): Promise<AdminBotRecord> {

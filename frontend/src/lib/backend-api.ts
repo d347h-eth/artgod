@@ -109,6 +109,10 @@ import type {
 	PriceHistory,
 	CollectionPriceChartContext
 } from '@artgod/shared/types/price-history';
+import { notifyBrowserSessionRejected } from '$lib/session/browser-session-rejection';
+import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
+import type { CanonicalBiddingPolicy } from '@artgod/shared/security/bidding-policy';
+import { BrowserOperationRecovery } from '$lib/session/browser-operation-recovery';
 import {
 	TRADING_BATCH_TOKEN_BIDDING_JOB_SELECTION_KIND,
 	type CollectionBiddingBidBookOwnershipFilter,
@@ -159,6 +163,7 @@ const CSRF_REJECTION_MESSAGES = new Set(['Invalid CSRF token', 'Missing CSRF hea
 const NON_SNAPSHOT_TOKEN_MEDIA_GET_INIT: RequestInit = { cache: 'no-store' };
 let csrfTokenCache: string | null = null;
 let csrfTokenInflight: Promise<void> | null = null;
+let browserOperationRecovery: BrowserOperationRecovery | null = null;
 
 export type BackendJsonResponse<T> = {
 	payload: T;
@@ -172,6 +177,7 @@ export class BackendApiError extends Error {
 	) {
 		super(message);
 		this.name = 'BackendApiError';
+		if (browser && status === 401) notifyBrowserSessionRejected();
 	}
 }
 
@@ -262,6 +268,10 @@ export async function getPriceChartContext(
 
 export async function getRuntimeConfig(fetchFn: typeof fetch): Promise<RuntimeConfigApiResponse> {
 	return requestJson<RuntimeConfigApiResponse>(fetchFn, '/api/runtime/config');
+}
+
+export async function getBiddingPolicy(fetchFn: typeof fetch): Promise<CanonicalBiddingPolicy> {
+	return requestJson<CanonicalBiddingPolicy>(fetchFn, RUNTIME_SECURITY.routes.biddingPolicyStatus);
 }
 
 export async function getCollectionsPage(
@@ -1242,11 +1252,31 @@ async function requestJsonWithBody<T>(
 	body: unknown,
 	output?: BootstrapRequestOutput
 ): Promise<T> {
+	// Bind recovery identity and every network attempt to the same JSON snapshot,
+	// even if the caller edits its draft while CSRF initialization or hashing waits.
+	const serializedBody = JSON.stringify(body);
+	const inputSnapshot = serializedBody === undefined ? undefined : JSON.parse(serializedBody);
 	await ensureCsrfToken(fetchFn);
 	const backendOrigin = await resolveBackendOrigin();
 	const url = `${backendOrigin}${path}`;
 	const requestFetch = selectRequestFetch(fetchFn, backendOrigin);
 
+	// Uncertain results keep their identity across CSRF/manual retries and tab reload.
+	// SSR callers never share this browser recovery map.
+	if (browser && !browserOperationRecovery) {
+		let storage: Storage | undefined;
+		try {
+			storage = window.sessionStorage;
+		} catch {
+			/* Browser policy may block storage. */
+		}
+		browserOperationRecovery = new BrowserOperationRecovery(storage);
+	}
+	const operation = await (browserOperationRecovery ?? new BrowserOperationRecovery()).begin(
+		method,
+		url,
+		inputSnapshot
+	);
 	for (let attempt = 0; attempt < 2; attempt += 1) {
 		const requestLog = createSsrBackendRequestLogContext(method, url);
 		let response: Response;
@@ -1261,9 +1291,10 @@ async function requestJsonWithBody<T>(
 						headers: {
 							'content-type': 'application/json',
 							...(output ? { accept: BOOTSTRAP_STREAM_CONTENT_TYPE } : {}),
+							[RUNTIME_SECURITY.headers.operationId]: operation.id,
 							[API_CSRF_HEADER_NAME]: csrfTokenCache ?? ''
 						},
-						body: JSON.stringify(body)
+						body: serializedBody
 					},
 					requestLog
 				)
@@ -1272,9 +1303,24 @@ async function requestJsonWithBody<T>(
 			logSsrBackendApiFailure(requestLog, cause);
 			throw cause;
 		}
-		const payload = (await readApiPayload<T>(response, output)) as { message?: string } | null;
+		let payload: { message?: string } | null;
+		try {
+			payload = (await readApiPayload<T>(response, output)) as { message?: string } | null;
+		} catch (error) {
+			if (error instanceof BackendApiError) throw error;
+			// A successful status alone cannot confirm the result if its JSON body
+			// was lost or truncated. Keep the operation ID for receipt recovery.
+			if (response.ok) {
+				throw new BackendApiError(
+					'The command result was not received. Retry to recover it.',
+					response.status
+				);
+			}
+			payload = null;
+		}
 		logSsrBackendApiResponse(requestLog, response);
 		if (response.ok) {
+			operation.complete();
 			return payload as T;
 		}
 		if (attempt === 0 && isCsrfRejection(response.status, payload?.message)) {
@@ -1283,6 +1329,9 @@ async function requestJsonWithBody<T>(
 			await ensureCsrfToken(fetchFn);
 			continue;
 		}
+		// An earlier attempt may have committed before its response was lost.
+		// Rejection of this retry (including expired admission or changed state)
+		// cannot prove that the original operation had no effect.
 		throw new BackendApiError(
 			payload?.message ?? `Backend request failed with ${response.status}`,
 			response.status
@@ -1348,7 +1397,14 @@ async function readApiPayload<T>(
 			throw error;
 		}
 	}
-	return response.json().catch(() => null) as Promise<T | null>;
+	try {
+		return await response.json() as T;
+	} catch {
+		if (response.ok) {
+			throw new BackendApiError('The command result was not received. Retry to recover it.', response.status);
+		}
+		return null;
+	}
 }
 
 async function ensureCsrfToken(fetchFn: typeof fetch): Promise<void> {

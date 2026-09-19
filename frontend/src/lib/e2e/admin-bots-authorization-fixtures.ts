@@ -1,12 +1,16 @@
 import { BIDDING_CONFIG_ENV_KEY } from '@artgod/shared/config/bidding';
 import { EVM_PENDING_NONCE_POLICY } from '@artgod/shared/evm/transactions';
-import { TRADING_BOT_KIND } from '@artgod/shared/types';
+import type { CanonicalBiddingPolicy } from '@artgod/shared/security/bidding-policy';
+import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
+import {
+	TRADING_JOB_STATUS,
+	TRADING_JOB_TARGET_KIND,
+	TRADING_BOT_KIND
+} from '@artgod/shared/types';
 import type { AdminConfigField, AdminConfigState } from '$lib/admin/configuration/ports';
 import {
 	ADMIN_BOT_STATE,
-	type AdminBiddingCollectionCatalog,
 	type AdminBiddingMandate,
-	type AdminBiddingMandateDraft,
 	type AdminBotKind,
 	type AdminBotPort,
 	type AdminBotRecord,
@@ -29,6 +33,7 @@ export const ADMIN_BOTS_AUTHORIZATION_SCENARIO = {
 	Bootstrapping: 'bootstrapping',
 	Active: 'active',
 	ConfigDrift: 'config_drift',
+	RecoveryOnly: 'recovery_only',
 	ValidationError: 'validation_error',
 	InfrastructureOffline: 'infrastructure_offline'
 } as const;
@@ -44,24 +49,46 @@ const WALLET: AdminWalletRecord = {
 	status: 'stored'
 };
 
-const CATALOG: AdminBiddingCollectionCatalog = {
+const POLICY: CanonicalBiddingPolicy = {
 	chain: { chainId: 1, name: 'Ethereum' },
-	maxOfferQuantity: 1,
+	requestedRevision: 4,
+	effectiveRevision: 4,
+	contentDigest: 'test-policy-digest',
+	legacyJobCount: 0,
+	invalidatedJobCount: 0,
+	unresolvedLeases: [],
 	collections: [
 		{
-			chainId: 1,
 			collectionId: 7,
-			artgodSlug: 'example',
+			name: 'Example',
+			slug: 'example',
 			contractAddress: '0x2222222222222222222222222222222222222222',
 			openseaSlug: 'example-opensea',
-			tokenScope: {
-				label: 'token range',
-				items: [
-					{ label: 'start token', value: '0' },
-					{ label: 'total supply', value: '9911' }
-				]
+			maxUnitBidWei: '1250000000000000000',
+			maxQuantity: 1
+		}
+	],
+	jobs: [
+		{
+			jobId: 'test-job',
+			revision: 4,
+			acceptedOperationId: 'test-accepted-operation',
+			status: TRADING_JOB_STATUS.Enabled,
+			collectionId: 7,
+			contractAddress: '0x2222222222222222222222222222222222222222',
+			openseaSlug: 'example-opensea',
+			target: {
+				targetKind: TRADING_JOB_TARGET_KIND.Token,
+				tokenId: '42',
+				quantity: 1,
+				targetTraits: [],
+				competitorTraits: []
 			},
-			jobCeilingPrefillEth: '1.25'
+			config: {
+				floorWei: '100000000000000000',
+				ceilingWei: '1250000000000000000',
+				deltaWei: '10000000000000000'
+			}
 		}
 	]
 };
@@ -85,7 +112,13 @@ const ACTIVE_MANDATE: AdminBiddingMandate = {
 			artgodSlug: 'example',
 			contractAddress: '0x2222222222222222222222222222222222222222',
 			openseaSlug: 'example-opensea',
-			tokenScope: CATALOG.collections[0].tokenScope,
+			tokenScope: {
+				label: 'token range',
+				items: [
+					{ label: 'start token', value: '0' },
+					{ label: 'total supply', value: '9911' }
+				]
+			},
 			maxUnitBidWei: '1250000000000000000',
 			maxQuantity: 1
 		}
@@ -117,17 +150,41 @@ export function createAdminBotsAuthorizationFixture(scenario: AdminBotsAuthoriza
 		async listBots() {
 			return [record];
 		},
-		async loadBiddingCollectionCatalog() {
+		async loadBiddingPolicy() {
 			if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.InfrastructureOffline) {
 				throw new Error(ADMIN_BOTS_INFRASTRUCTURE_OFFLINE_MESSAGE);
 			}
-			return CATALOG;
+			if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.RecoveryOnly) {
+				return {
+					...POLICY,
+					requestedRevision: 5,
+					effectiveRevision: 4,
+					collections: [],
+					jobs: [],
+					unresolvedLeases: [
+						{
+							leaseId: 'fixture-unresolved-signature',
+							epoch: 'previous-fixture-epoch',
+							jobId: POLICY.jobs[0].jobId,
+							jobRevision: 4,
+							policyRevision: 4,
+							contentDigest: POLICY.contentDigest,
+							orderDigest: `0x${'a'.repeat(64)}`,
+							makerAddress: WALLET.address,
+							orderHash: `0x${'b'.repeat(64)}`,
+							expiresAt: 1800000000,
+							outcome: RUNTIME_SECURITY.signingLeaseOutcomes.uncertain
+						}
+					]
+				};
+			}
+			return POLICY;
 		},
 		async assignWallet(_botKind: AdminBotKind, walletId: string | null) {
 			record = { ...record, assignedWallet: walletId ? assignedWallet() : null };
 			return record;
 		},
-		async startBot(_botKind: AdminBotKind, _draft: AdminBiddingMandateDraft | null) {
+		async startBot(_botKind: AdminBotKind) {
 			record = { ...record, state: ADMIN_BOT_STATE.Starting, biddingMandate: ACTIVE_MANDATE };
 			return record;
 		},
