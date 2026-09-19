@@ -1,5 +1,33 @@
 # Experiment and acceptance record
 
+## Production identity follow-up, 2026-09-19
+
+The production Rust [identity crate](../../../src-tauri/crates/artgod-runtime-identity/README.md)
+has ten passing lifecycle tests and a separate
+[32-assertion Chromium/Firefox record](evidence/linux-production-identity.json).
+The maintained command is
+`yarn node src-tauri/crates/artgod-runtime-identity/tests/browser-trust.mjs`.
+The retained run is `tmp/runtime-identity/browser-a34oLi/evidence.json`;
+the snapshot includes SHA-256 hashes of its five identity/harness source files.
+
+This fixture calls production certificate generation and production NSS trust
+enrollment. Chromium 148 and Firefox 155 accept its exact installation hostname
+as a secure context and reject other DNS names, child hostnames, IPv4 and IPv6
+certificates. The same-key unconstrained root accepts those controls, attributing
+rejection to name constraints. Firefox reports `SEC_ERROR_CERT_NOT_IN_NAME_SPACE`.
+Both browsers use isolated profiles/stores with certificate validation enabled;
+no host trust, personal profile, or real wallet is used.
+
+The lifecycle suite covers stable identity and offline leaf renewal, expiry and
+damaged-secret recovery, key mismatch, private file permissions, symlinks,
+stale fingerprints, exact removal preserving unrelated trust, remembered Firefox
+targets, and exclusion of concurrent enrollment during replacement. This result
+does **not** establish packaged installer, macOS, wallet, complete native GUI,
+gateway/backend authorization, or live runtime readiness. The discovery evidence
+and implementation staging below are distinct records.
+
+## Original discovery experiment
+
 This discovery tests a Linux feasibility boundary. It does not enable trusted
 sessions in the production desktop. The
 [recommendation](README.md), [protocol](01-session-protocol.md),

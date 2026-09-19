@@ -1,0 +1,77 @@
+{
+  "date": "2026-09-19T01:19:19.580Z",
+  "platform": "linux",
+  "architecture": "x64",
+  "productionIdentity": true,
+  "productionNssEnrollment": true,
+  "hostTrustModified": false,
+  "personalProfilesUsed": false,
+  "ignoreHTTPSErrors": false,
+  "browsers": {
+    "chromium": "148.0.7778.96",
+    "firefox": "155.0"
+  },
+  "assertions": [
+    "Chromium production constrained: server accepted",
+    "Chromium server: secure context",
+    "Chromium production constrained: other rejected by certificate validation",
+    "Chromium production constrained: subdomain rejected by certificate validation",
+    "Chromium production constrained: ip rejected by certificate validation",
+    "Chromium production constrained: ip6 rejected by certificate validation",
+    "Chromium unconstrained control: server accepted",
+    "Chromium server: secure context",
+    "Chromium unconstrained control: other accepted",
+    "Chromium other: secure context",
+    "Chromium unconstrained control: subdomain accepted",
+    "Chromium subdomain: secure context",
+    "Chromium unconstrained control: ip accepted",
+    "Chromium ip: secure context",
+    "Chromium unconstrained control: ip6 accepted",
+    "Chromium ip6: secure context",
+    "Firefox production constrained: server accepted",
+    "Firefox server: secure context and expected document",
+    "Firefox production constrained: other rejected by name constraints",
+    "Firefox production constrained: subdomain rejected by name constraints",
+    "Firefox production constrained: ip rejected by name constraints",
+    "Firefox production constrained: ip6 rejected by name constraints",
+    "Firefox unconstrained control: server accepted",
+    "Firefox server: secure context and expected document",
+    "Firefox unconstrained control: other accepted",
+    "Firefox other: secure context and expected document",
+    "Firefox unconstrained control: subdomain accepted",
+    "Firefox subdomain: secure context and expected document",
+    "Firefox unconstrained control: ip accepted",
+    "Firefox ip: secure context and expected document",
+    "Firefox unconstrained control: ip6 accepted",
+    "Firefox ip6: secure context and expected document"
+  ],
+  "limitations": [
+    "No macOS, installer, wallet extension or browser session authorization tested."
+  ],
+  "sources": {
+    "src/certificates.rs": "27fa006c2fa765309df6c12d3fd86819875150ec9e688e9b6603f44b7ebe24f3",
+    "src/storage.rs": "77dbc12c7a06a1fa59a13e3b9d76120adb86f1b93398a80e20827deaf91f50a0",
+    "src/trust.rs": "c894c979da241c36ddda716318b176de69311b1cb62d6b7e1e87378aa8bab7a8",
+    "examples/browser_fixture.rs": "abb03c615ab517d38e52bd10c0aa5d8cc851cdcd3dbe81e1a60d368988da5aba",
+    "tests/browser-trust.mjs": "16723455cd78741ac6ab65646c196c78a74e9ee2f5c345eba763a62f5983c562"
+  },
+  "firefoxRejections": {
+    "other": {
+      "error": "Error: unknown error: Error: NS_ERROR_GENERATE_FAILURE(NS_ERROR_MODULE_SECURITY, SEC_ERROR_CERT_NOT_IN_NAME_SPACE)",
+      "document": "about:certerror?e=nssBadCert&u=https%3A//unrelated.localhost%3A45595/&c=UTF-8&d=%20&a="
+    },
+    "subdomain": {
+      "error": "Error: unknown error: Error: NS_ERROR_GENERATE_FAILURE(NS_ERROR_MODULE_SECURITY, SEC_ERROR_CERT_NOT_IN_NAME_SPACE)",
+      "document": "about:certerror?e=nssBadCert&u=https%3A//child.artgod-7e7eedea7210f3a8056ce37ecec6a11f.localhost%3A44621/&c=UTF-8&d=%20&a="
+    },
+    "ip": {
+      "error": "Error: unknown error: Error: NS_ERROR_GENERATE_FAILURE(NS_ERROR_MODULE_SECURITY, SEC_ERROR_CERT_NOT_IN_NAME_SPACE)",
+      "document": "about:certerror?e=nssBadCert&u=https%3A//127.0.0.1%3A37895/&c=UTF-8&d=%20&a="
+    },
+    "ip6": {
+      "error": "Error: unknown error: Error: NS_ERROR_GENERATE_FAILURE(NS_ERROR_MODULE_SECURITY, SEC_ERROR_CERT_NOT_IN_NAME_SPACE)",
+      "document": "about:certerror?e=nssBadCert&u=https%3A//%5B%3A%3A1%5D%3A35019/&c=UTF-8&d=%20&a="
+    }
+  },
+  "passed": true
+}
