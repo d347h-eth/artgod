@@ -36,11 +36,24 @@ pub(crate) fn private_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn lock_directory(path: &Path) -> Result<File> {
+pub(crate) struct DirectoryLock {
+    file: File,
+}
+
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        // Closing this descriptor alone can leave flock held by a concurrent
+        // fork until the child execs. The critical section ends here, so release
+        // the shared open-file-description lock before closing our descriptor.
+        let _ = self.file.unlock();
+    }
+}
+
+pub(crate) fn lock_directory(path: &Path) -> Result<DirectoryLock> {
     lock_named(path, "identity.lock")
 }
 
-pub(crate) fn lock_named(path: &Path, name: &str) -> Result<File> {
+pub(crate) fn lock_named(path: &Path, name: &str) -> Result<DirectoryLock> {
     let lock_path = path.join(name);
     reject_symlink(&lock_path)?;
     let mut options = OpenOptions::new();
@@ -52,7 +65,7 @@ pub(crate) fn lock_named(path: &Path, name: &str) -> Result<File> {
     }
     let file = options.open(lock_path)?;
     file.try_lock().map_err(|_| IdentityError::IdentityBusy)?;
-    Ok(file)
+    Ok(DirectoryLock { file })
 }
 
 pub(crate) fn reject_symlink(path: &Path) -> Result<()> {
@@ -112,4 +125,33 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::rename(&temporary, path)?;
     File::open(parent)?.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_does_not_wait_for_inherited_file_description() {
+        let base =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tmp/runtime-identity/lock-tests");
+        fs::create_dir_all(&base).unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix("lock-")
+            .tempdir_in(base)
+            .unwrap()
+            .keep();
+        let lock = lock_directory(&directory).unwrap();
+        // dup and fork retain the same open-file description. A concurrent
+        // child can retain it briefly before exec even with close-on-exec set.
+        let inherited = lock.file.try_clone().unwrap();
+        assert!(lock_directory(&directory).is_err());
+        drop(lock);
+        let next = lock_directory(&directory);
+        drop(inherited);
+        assert!(
+            next.is_ok(),
+            "leaving the critical section must release its lock"
+        );
+    }
 }
