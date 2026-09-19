@@ -3,7 +3,8 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { strict as assert } from "node:assert";
-import { beforeEach, describe, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, vi } from "vitest";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { db, setDbPath } from "@artgod/shared/database";
 import { EMBEDDED_COLLECTION_EXTENSION_SCOPE_KIND } from "@artgod/shared/extensions";
 import { createMigrationRunner } from "@artgod/shared/migrations";
@@ -16,7 +17,9 @@ import {
     TRADING_JOB_STATUS,
     TRADING_JOB_TARGET_KIND,
 } from "@artgod/shared/types";
-import { SqliteBiddingJobCommandRepository } from "./sqlite-bidding-job-command-repository.js";
+import { SqliteBiddingJobCommandRepository, BIDDING_COMMAND_ADMISSION_MISSING } from "./sqlite-bidding-job-command-repository.js";
+
+afterEach(() => vi.unstubAllEnvs());
 import { BIDDING_COMMAND_QUEUE_STATUS } from "../../application/use-cases/bidding/bidding-command-queue-health.js";
 
 // Command repository tests seed an isolated collection fixture.
@@ -150,6 +153,39 @@ describe("SqliteBiddingJobCommandRepository", () => {
         setDbPath(await createTempDbPath());
         await createMigrationRunner().runMigrations();
         jobId = seedJob(seedCollection());
+    });
+
+    it("quarantines legacy commands before installed workers can claim them", async () => {
+        const commandId = seedCommand({ jobId, status: TRADING_JOB_COMMAND_STATUS.Pending });
+        vi.stubEnv(RUNTIME_SECURITY.env.runtimeMode, RUNTIME_SECURITY.modes.installed);
+        const commands = await new SqliteBiddingJobCommandRepository().claimNextBatch({ limit: 10, claimTimeoutMs: 300_000 });
+        assert.deepEqual(commands, []);
+        const row = getCommandRow(commandId);
+        assert.equal(row.status, TRADING_JOB_COMMAND_STATUS.FailedTerminal);
+        assert.equal(row.last_error, BIDDING_COMMAND_ADMISSION_MISSING);
+        assert.equal(row.attempts, 0);
+    });
+
+    it("keeps accepted work from a prior native epoch while denying unrelated scopes", async () => {
+        const acceptedCommand = seedCommand({ jobId, status: TRADING_JOB_COMMAND_STATUS.Pending });
+        const deniedCommand = seedCommand({ jobId, status: TRADING_JOB_COMMAND_STATUS.Pending });
+        const insert = db.prepare<{ id: string; action: string }>(
+            "INSERT INTO runtime_accepted_operations " +
+            "(operation_id, client_operation_id, principal_id, session_handle, epoch, action, resource, payload_digest, accepted_at) " +
+            "VALUES (@id, @id, 'installation-operator', 'expired-browser', 'prior-epoch', @action, 'fixture', 'digest', '2026-09-19T00:00:00Z')",
+        );
+        insert.run({ id: 'accepted', action: RUNTIME_SECURITY.scopes.biddingConfigure });
+        insert.run({ id: 'wrong-scope', action: RUNTIME_SECURITY.scopes.catalogRead });
+        const update = db.prepare<{ commandId: number; id: string }>(
+            "UPDATE trading_job_commands SET accepted_operation_id = @id WHERE command_id = @commandId",
+        );
+        update.run({ commandId: acceptedCommand, id: 'accepted' });
+        update.run({ commandId: deniedCommand, id: 'wrong-scope' });
+        vi.stubEnv(RUNTIME_SECURITY.env.runtimeMode, RUNTIME_SECURITY.modes.installed);
+        const commands = await new SqliteBiddingJobCommandRepository().claimNextBatch({ limit: 10, claimTimeoutMs: 300_000 });
+        assert.equal(commands.length, 1);
+        assert.equal(commands[0]?.commandId, acceptedCommand);
+        assert.equal(getCommandRow(deniedCommand).status, TRADING_JOB_COMMAND_STATUS.FailedTerminal);
     });
 
     it("claims pending commands and marks them completed", async () => {

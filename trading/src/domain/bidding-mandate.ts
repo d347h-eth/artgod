@@ -216,11 +216,13 @@ export class BiddingMandate {
             );
         }
         const startPolicy = BiddingStartPolicy.parse(raw.startPolicy);
-        if (!Array.isArray(raw.collections) || raw.collections.length === 0) {
+        if (!Array.isArray(raw.collections)) {
             throw new BiddingMandateViolationError(
-                "mandate must authorize at least one collection",
+                "mandate collections must be an array",
             );
         }
+        // Empty authority permits read-only order recovery after every job is paused.
+        // assertOfferAuthorized still denies every collection until canonical admission.
 
         const seenCollectionIds = new Set<number>();
         const collections = raw.collections.map((value, index) => {
@@ -234,6 +236,11 @@ export class BiddingMandate {
             return collection;
         });
         return new BiddingMandate(chainId, startPolicy, collections);
+    }
+
+    /** An empty startup grant permits recovery reads, never a trading runtime. */
+    public hasOfferAuthority(): boolean {
+        return this.collectionsById.size > 0;
     }
 
     // Missing or changed marketplace identity excludes all bidding work for this process.

@@ -1,12 +1,40 @@
 import { TRADING_BOT_KIND } from "@artgod/shared/types";
 import { verifyTypedData } from "viem";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { toErrorLogFields } from "../utils/bidding-log.js";
 import { SECRET_KEY_LENGTH_BYTES } from "./secret-envelope.js";
 import { createSecretEnvelopeTestFrame } from "./secret-envelope-test-fixture.js";
 import { consumeTradingSigningAuthority } from "./trading-signing-authority.js";
 
 describe("consumeTradingSigningAuthority", () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("rejects a legacy envelope in installed mode and wipes the key frame", () => {
+        vi.stubEnv(
+            RUNTIME_SECURITY.env.runtimeMode,
+            RUNTIME_SECURITY.modes.installed,
+        );
+        const fixture = createSecretEnvelopeTestFrame();
+        expect(() =>
+            consumeTradingSigningAuthority(
+                fixture.frame,
+                TRADING_BOT_KIND.Bidding,
+            ),
+        ).toThrow("requires native service identity");
+        expectEveryByteZero(fixture.frame);
+    });
+
+    it("rejects malformed service credentials before returning a signing capability", () => {
+        const fixture = createSecretEnvelopeTestFrame({ runtimeBootstrap: {} });
+        expect(() =>
+            consumeTradingSigningAuthority(
+                fixture.frame,
+                TRADING_BOT_KIND.Bidding,
+            ),
+        ).toThrow("bootstrap version");
+        expectEveryByteZero(fixture.frame);
+    });
     it("wipes the complete frame and key alias before the returned signer is used", async () => {
         const fixture = createSecretEnvelopeTestFrame();
         const keyAlias = fixture.frame.subarray(-SECRET_KEY_LENGTH_BYTES);
