@@ -1,6 +1,6 @@
 services:
     nats:
-        image: nats:2.10
+        image: nats:2.14.7
         command: ["-js", "-sd", "/data", "-p", "42720", "-m", "42723"]
         ports:
             - "127.0.0.1:42720:42720"

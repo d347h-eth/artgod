@@ -1,3 +1,10 @@
+import { resolveNatsConnectionOptions } from "@artgod/shared/security/nats-runtime";
+import { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";
+import { NATS_TRADING_SIGNAL_MAX_AGE_NANOS } from "@artgod/shared/queue/nats-trading-signals";
+import {
+    tradingJobSignalStreamName,
+    tradingBiddingJobsChangedSubject,
+} from "@artgod/shared/types";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -61,7 +68,9 @@ export class NatsJobStreamMaintenanceAdapter {
         natsUrl: string;
         streamPrefix: string;
     }): Promise<NatsJobStreamMaintenanceAdapter> {
-        const connection = await connect({ servers: input.natsUrl });
+        const connection = await connect(
+            resolveNatsConnectionOptions(input.natsUrl),
+        );
         try {
             const jetStream = connection.jetstream({
                 timeout: NATS_JOB_STREAM_ADMIN_REQUEST_TIMEOUT_MS,
@@ -69,6 +78,27 @@ export class NatsJobStreamMaintenanceAdapter {
             const manager = await connection.jetstreamManager({
                 timeout: NATS_JOB_STREAM_ADMIN_REQUEST_TIMEOUT_MS,
             });
+            if (runtimeSecurityRequired()) {
+                // Only this supervised pre-start role provisions transport infrastructure.
+                const stream = tradingJobSignalStreamName(input.streamPrefix);
+                try {
+                    await manager.streams.info(stream);
+                } catch (error) {
+                    if (!["404", 404].includes(readErrorCode(error) ?? ""))
+                        throw error;
+                    await manager.streams.add({
+                        name: stream,
+                        subjects: [
+                            tradingBiddingJobsChangedSubject(
+                                input.streamPrefix,
+                            ),
+                        ],
+                        retention: RetentionPolicy.Limits,
+                        storage: StorageType.File,
+                        max_age: NATS_TRADING_SIGNAL_MAX_AGE_NANOS,
+                    });
+                }
+            }
             return new NatsJobStreamMaintenanceAdapter(
                 connection,
                 jetStream,

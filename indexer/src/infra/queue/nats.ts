@@ -9,6 +9,11 @@ import { createHash } from "node:crypto";
 import { retainFailure } from "./sqlite-failure-reports.js";
 import { registerPublicationWake } from "../../application/queue-outbox/wake.js";
 import {
+    resolveNatsConnectionOptions,
+    runtimeNatsInboxPrefix,
+} from "@artgod/shared/security/nats-runtime";
+import { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";
+import {
     connect,
     consumerOpts,
     createInbox,
@@ -103,7 +108,7 @@ export class NatsJetStreamQueue implements QueuePort {
 
     static async connect(config: NatsQueueConfig): Promise<NatsJetStreamQueue> {
         const nc = await connect({
-            servers: config.natsUrl,
+            ...resolveNatsConnectionOptions(config.natsUrl),
             ...(config.waitOnFirstConnect && {
                 waitOnFirstConnect: true,
                 maxReconnectAttempts: -1,
@@ -194,9 +199,13 @@ export class NatsJetStreamQueue implements QueuePort {
         const opts = consumerOpts();
 
         opts.durable(options.consumerName);
+        // nats.js defaults config.name to an empty string; name it explicitly so
+        // the filtered consumer-create API is used instead of the legacy bypass.
+        opts.consumerName(options.consumerName);
+        opts.bindStream(this.streamName);
         opts.manualAck();
         opts.ackExplicit();
-        opts.deliverTo(createInbox());
+        opts.deliverTo(createInbox(runtimeNatsInboxPrefix()));
         opts.filterSubject(subject);
         opts.deliverAll();
         if (options.maxInFlight !== undefined) {
@@ -459,12 +468,21 @@ export class NatsJetStreamQueue implements QueuePort {
         if (existing) {
             this.streamId = `${existing.config.name}:${existing.created}`;
             if (existing.config.max_age !== NATS_JOB_STREAM_MAX_AGE_NANOS) {
+                if (runtimeSecurityRequired())
+                    throw new Error(
+                        "Jobs stream requires native startup maintenance",
+                    );
                 await this.jsm.streams.update(this.streamName, {
                     max_age: NATS_JOB_STREAM_MAX_AGE_NANOS,
                 });
             }
             return;
         }
+
+        if (runtimeSecurityRequired())
+            throw new Error(
+                "Jobs stream must be provisioned before worker startup",
+            );
 
         const created = await this.jsm.streams.add({
             name: this.streamName,
@@ -511,10 +529,22 @@ export class NatsJetStreamQueue implements QueuePort {
         });
         if (Object.keys(update).length === 0) return;
 
+        // Preserve the exact subject and explicit name on the update path too;
+        // nats.js otherwise falls back to its broader legacy consumer API.
+        const filteredUpdate: Partial<ConsumerUpdateConfig> &
+            Pick<
+                ConsumerInfo["config"],
+                "name" | "filter_subject" | "filter_subjects"
+            > = {
+            ...update,
+            name: options.consumerName,
+            filter_subject: subject,
+            filter_subjects: undefined,
+        };
         await this.jsm.consumers.update(
             this.streamName,
             options.consumerName,
-            update,
+            filteredUpdate,
         );
     }
 }
@@ -532,7 +562,10 @@ function assertConsumerSubjectMatches(
     }
 
     const filterSubjects = info.config.filter_subjects;
-    if (filterSubjects && !filterSubjects.includes(subject)) {
+    if (
+        filterSubjects &&
+        (filterSubjects.length !== 1 || filterSubjects[0] !== subject)
+    ) {
         throw new Error(
             `Durable consumer ${consumerName} does not filter ${subject}`,
         );
