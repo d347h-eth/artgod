@@ -3,12 +3,14 @@
 ## Production identity follow-up, 2026-09-19
 
 The production Rust [identity crate](../../../src-tauri/crates/artgod-runtime-identity/README.md)
-has ten passing lifecycle tests and a separate
+has eleven passing storage/lifecycle tests and a separate
 [32-assertion Chromium/Firefox record](evidence/linux-production-identity.json).
 The maintained command is
 `yarn node src-tauri/crates/artgod-runtime-identity/tests/browser-trust.mjs`.
-The retained run is `tmp/runtime-identity/browser-a34oLi/evidence.json`;
-the snapshot includes SHA-256 hashes of its five identity/harness source files.
+The retained run is `tmp/runtime-identity/browser-U0iIXE/evidence.json`;
+the snapshot includes SHA-256 hashes of its seven identity/harness and Cargo
+manifest/lock files. It uses the final locked dependency graph, including rcgen
+0.14.9.
 
 This fixture calls production certificate generation and production NSS trust
 enrollment. Chromium 148 and Firefox 155 accept its exact installation hostname
@@ -21,10 +23,79 @@ no host trust, personal profile, or real wallet is used.
 The lifecycle suite covers stable identity and offline leaf renewal, expiry and
 damaged-secret recovery, key mismatch, private file permissions, symlinks,
 stale fingerprints, exact removal preserving unrelated trust, remembered Firefox
-targets, and exclusion of concurrent enrollment during replacement. This result
+targets, exclusion of concurrent enrollment during replacement, and release of
+locks whose open-file description a concurrent child briefly inherited. This result
 does **not** establish packaged installer, macOS, wallet, complete native GUI,
 gateway/backend authorization, or live runtime readiness. The discovery evidence
 and implementation staging below are distinct records.
+
+## Production content security follow-up, 2026-09-19
+
+The static Userland response now carries a restrictive CSP. Only bundled scripts
+and hashes of the trusted HTML bootstrap may execute; inline event handlers,
+`eval`, external application connections, workers, objects, forms, base changes
+and embedding the application are blocked. Inline CSS remains necessary for
+Svelte's dynamic styles. Static files must resolve inside the distribution
+directory, including symlink resolution.
+
+Artwork uses a separate fixed network renderer, with both an HTTP
+`sandbox allow-scripts` policy and iframe sandbox attributes. Its nested artwork
+frame can execute HTTPS, data and srcdoc artwork without sharing the application's
+origin. This separate policy preserves inline Terraforms animation while keeping
+the application script policy strict. Only the exact parent window and origin
+may submit a bounded artwork source; artwork messages grant no application
+authority. Executable navigation schemes and sources over 8,388,608
+characters are rejected. The sandbox restrictions also apply when the renderer
+is opened directly. These choices follow the browser's
+[CSP sandbox semantics](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/sandbox)
+and [iframe origin isolation](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/iframe).
+
+The [32-assertion Chromium 148 record](evidence/linux-content-security.json)
+checks the actual production response functions, three artwork source types,
+blocked cookie/storage/parent access, navigation/popups/service workers,
+rejected executable schemes, direct-navigation sandboxing, and hydration of the
+built production connection page. Twenty related static-routing, source-policy,
+component and preview-controller tests also pass. The screenshot review confirms
+the artwork fixture renders and the production connection page renders its
+expected unavailable-runtime recovery state.
+
+Reproduce with `yarn build:userland`, then
+`yarn workspace @artgod/backend exec node --import tsx scripts/verify-userland-content-security.ts`.
+This maintained harness uses project-owned temporary browser profiles and
+loopback fixture servers. The retained run is
+`tmp/userland-content-security/run-kLciOL/`; the sanitized snapshot binds six
+source files by SHA-256. Browser trust is covered separately above. This gate
+uses HTTP loopback and does not establish gateway/backend authorization or a
+complete collection media journey. EIP-6963 discovery and EIP-1193 user rejection
+are tested with a synthetic provider only: real extension injection, wallet
+connection, Firefox/macOS media behavior and packaged QA remain open.
+
+## Common-authority text transport follow-up, 2026-09-19
+
+The [text peer adapter](../../../backend/src/infra/chat/README.md) reuses native
+effect admission for sends and a separate pure scope-validation operation for
+reads and idle subscriptions. This prevents periodic checks from producing
+effect receipts or extending the session idle lifetime. The domain permits
+bounded text only; peer content has no command dispatcher.
+
+The [16-assertion transport record](evidence/linux-text-chat.json) uses the actual
+production native authority's private mTLS listener and two actual TLS 1.3 peer
+streams, with distinct synthetic issuer/certificate material. It verifies native
+scope separation, forged-session rejection, idle and per-message revocation,
+wrong/missing peer credentials, exact leaf pins, frame bounds, strict fields and
+UTF-8 validation. Six related application/domain tests pass, including bounded
+queues, credential separation and synchronous transport-close cleanup.
+Independent review led to two lifecycle corrections before the final run.
+
+The retained run is `tmp/text-chat-security/run-Yq1Mqx/`; the sanitized snapshot
+binds nine source/manifest/lock files and the compiled native fixture by SHA-256.
+It uses the final locked production dependency versions. Reproduction
+commands and delivery semantics are in the adapter README. A message already
+admitted can finish across revocation; a transport acknowledgment does not mean
+durable or human delivery. This gate does not expose chat scopes in the installed
+product and does not add chat UI, peer discovery, real-peer provisioning,
+persistent messaging or a public service. Those remain distinct product and
+release gates.
 
 ## Original discovery experiment
 
@@ -123,7 +194,7 @@ native UI actions; Rust itself performs the admission and authorization.
 | Real browser validated HTTPS → native admission → harmless write → revocation/rejection   | Maintained runner and successful JSON assertions cover the complete chain using actual Chromium, TLS and Rust processes. Synthetic effect owner and native test-operator boundary are explicit.                                                                                                                                       |
 | Wrong runtime/certificate, unauthorized clients/origins, bootstrap reuse, expiry, restart | Executed browser/raw/native cases above and successful snapshot. Wrong-key TLS rejection is distinct from an honest fresh runtime using the same test key; hostile server-key theft is explicitly outside the claimed defense.                                                                                                        |
 | Reuse across subsystems, migrate bidding away from duplicate native manifests             | Two-scope experiment plus [source-backed migration](03-authority-and-migration.md). Canonical Userland policy replaces duplicate input; domain validation, signer final-payload policy, custody and revision fences remain.                                                                                                           |
-| Platform/browser matrix with tested versus source-supported versus unresolved             | [Matrix](02-tls-and-platforms.md#platform-and-browser-matrix) identifies the one executed Linux browser and untested Firefox/Chrome/Edge/Safari/macOS/Windows variants, including older Safari `.localhost` resolution and normal extension-wallet gaps.                                                                              |
+| Platform/browser matrix with tested versus source-supported versus unresolved             | [Matrix](02-tls-and-platforms.md#platform-and-browser-matrix) separates the original Chromium discovery from the later production identity tests in Chromium and Firefox. Installed Chrome, other browser packaging, macOS/Windows, older Safari resolution and real wallet integration remain separate gates. |
 | Independent adversarial review, material findings resolved, staged backlog plan           | [Review record](04-adversarial-review.md) records independent findings and evidence-based closure. [Staged gates](#staged-implementation-and-verification) and the authority document refine existing BKL IDs; BKL-052 stays Open.                                                                                                    |
 | Existing worktree, current main, preserve previous work, unsigned commits                 | Remote `main` verified at `96286094`; three discovery commits rebased with `--no-gpg-sign`. `git range-diff adc549a2..eb19a349 main..a68b661e` shows all three unchanged. Prior source findings and useful composition requirements remain in [runtime trust](../07-local-runtime-trust.md); superseded control topology is replaced. |
 | Isolated credentials/state/trust, no production cutover or external publication           | Source confines test state to the worktree and trust to browser namespaces; production code is unchanged. Changes consist of the PoC, one test command and discovery/backlog navigation. No wallet, live-data, host trust, public infrastructure, push, merge or release action is part of this work.                                 |
@@ -131,8 +202,10 @@ native UI actions; Rust itself performs the admission and authorization.
 ## Staged implementation and verification
 
 The [unified backlog](../../planning/01-unified-backlog.md) remains authoritative.
-All stages below are future production implementation, not unfinished actions
-silently claimed by this discovery.
+These stages were future production work at the discovery handoff. The
+[implementation record](06-production-implementation.md) tracks the subsequent
+production code and remaining platform evidence; the discovery results above
+remain historical.
 
 1. **TLS installation and native ceremony, BKL-052.** Select a tested identity
    strategy for each supported browser. Implement native key custody, unique

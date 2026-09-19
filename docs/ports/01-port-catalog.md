@@ -53,6 +53,7 @@ profile exporters use the configured Tempo and Pyroscope URLs.
 | `42708` | Admin observability E2E app        | Vite E2E server                                                   | `frontend/e2e/config-observability-harness.mjs`          |
 | `42709` | Two-host public web E2E edge       | Built SSR handler and production backend with disposable fixtures | `shared/testing/public-web.ts`                           |
 | `42710` | Backend HTTP API                   | Backend runtime, deploy Caddy proxy, frontend dev proxy           | `config/settings.manifest.toml`, `backend/src/config.ts` |
+| `42711` | Browser session E2E app            | Isolated browser and Admin UI harness                  | `frontend/src/lib/e2e/browser-session-fixtures.ts`       |
 
 ## Local Infra
 
