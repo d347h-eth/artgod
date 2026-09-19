@@ -1,0 +1,128 @@
+import { describe, expect, it } from "vitest";
+import {
+    ApplicationAuthorizationError,
+    type ApplicationAuthorityPort,
+} from "@artgod/shared/security/application-authority";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import {
+    authorizeApplicationPort,
+    currentAcceptedOperation,
+    withApplicationCaller,
+} from "./authorized-application.js";
+
+describe("application authority boundary", () => {
+    it("executes the same input snapshot whose digest was admitted", async () => {
+        let admit!: () => void;
+        const barrier = new Promise<void>((resolve) => {
+            admit = resolve;
+        });
+        const authority: ApplicationAuthorityPort = {
+            accept: async ({ sessionToken, ...input }) => {
+                await barrier;
+                return {
+                    ...input,
+                    principalId: sessionToken,
+                    sessionHandle: sessionToken,
+                    epoch: "epoch",
+                    acceptedAt: new Date().toISOString(),
+                };
+            },
+        };
+        const port = authorizeApplicationPort(
+            {
+                write: (input: { nested: { value: number } }) =>
+                    input.nested.value,
+            },
+            RUNTIME_SECURITY.scopes.catalogConfigure,
+            authority,
+            "catalog",
+        );
+        const input = { nested: { value: 1 } };
+        const pending = withApplicationCaller("operator", () =>
+            port.write(input),
+        );
+        input.nested.value = 999;
+        admit();
+        expect(await pending).toBe(1);
+    });
+    it("rejects direct invocation with no admitted caller before any read", async () => {
+        let reads = 0;
+        let accepts = 0;
+        const authority: ApplicationAuthorityPort = {
+            accept: async () => {
+                accepts++;
+                throw new Error("must not accept absent caller");
+            },
+        };
+        const port = authorizeApplicationPort(
+            { read: () => ++reads },
+            RUNTIME_SECURITY.scopes.catalogRead,
+            authority,
+            "catalog",
+        );
+        await expect(port.read()).rejects.toBeInstanceOf(
+            ApplicationAuthorizationError,
+        );
+        expect([reads, accepts]).toEqual([0, 0]);
+    });
+
+    it("keeps permission failure ahead of application state", async () => {
+        let writes = 0;
+        const authority: ApplicationAuthorityPort = {
+            accept: async () => {
+                throw new ApplicationAuthorizationError(403);
+            },
+        };
+        const port = authorizeApplicationPort(
+            { write: () => ++writes },
+            RUNTIME_SECURITY.scopes.biddingConfigure,
+            authority,
+            "bidding",
+        );
+        await expect(
+            withApplicationCaller("read-only", () => port.write()),
+        ).rejects.toMatchObject({ statusCode: 403 });
+        expect(writes).toBe(0);
+    });
+
+    it("isolates concurrent callers and retains accepted work across later revocation", async () => {
+        let revoked = false;
+        const authority: ApplicationAuthorityPort = {
+            accept: async (input) => {
+                if (revoked) throw new ApplicationAuthorizationError();
+                return {
+                    ...input,
+                    principalId: input.sessionToken,
+                    sessionHandle: input.sessionToken,
+                    epoch: "epoch",
+                    acceptedAt: new Date().toISOString(),
+                };
+            },
+        };
+        let release!: () => void;
+        const barrier = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const port = authorizeApplicationPort(
+            {
+                read: async () => {
+                    await barrier;
+                    return currentAcceptedOperation()?.principalId;
+                },
+            },
+            RUNTIME_SECURITY.scopes.catalogRead,
+            authority,
+            "catalog",
+        );
+        const first = withApplicationCaller("first", () => port.read());
+        const second = withApplicationCaller("second", () => port.read());
+        await Promise.resolve();
+        revoked = true;
+        release();
+        expect(await Promise.all([first, second])).toEqual(["first", "second"]);
+        await expect(
+            withApplicationCaller("first", () => port.read()),
+        ).rejects.toBeInstanceOf(ApplicationAuthorizationError);
+        expect(currentAcceptedOperation()).toBeUndefined();
+    });
+});

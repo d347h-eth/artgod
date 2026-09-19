@@ -1,5 +1,14 @@
 import { db, type BetterSqlite3NamedStatement } from "@artgod/shared/database";
-import type { PurgeCollectionDeletedRowCount } from "../../application/use-cases/collections/purge-collection.js";
+import {
+    PurgeCollectionConflictError,
+    type PurgeCollectionDeletedRowCount,
+} from "../../application/use-cases/collections/purge-collection.js";
+import { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";
+import {
+    TRADING_JOB_STATUS,
+    TRADING_JOB_COMMAND_STATUS,
+} from "@artgod/shared/types/trading";
+import { hasOutstandingCollectionCommand } from "../queue/sqlite-backend-command-outbox.js";
 
 type PurgeCollectionParams = {
     chainId: number;
@@ -145,7 +154,16 @@ export class SqliteCollectionPurgeRepository {
     purgeCollectionData(
         input: PurgeCollectionParams,
     ): PurgeCollectionDeletedRowCount[] {
+        // Installed workers and marketplace effects outlive browser admission.
+        // Until the supervisor supplies a verified quiescence lease, no SQLite
+        // snapshot can prove that every producer has stopped. There is no bypass.
+        if (runtimeSecurityRequired()) {
+            throw new PurgeCollectionConflictError(
+                "Collection purge is unavailable in the installed runtime. Keep this collection's data: stopping admission does not prove workers and marketplace activity have settled.",
+            );
+        }
         return db.raw.transaction((params: PurgeCollectionParams) => {
+            this.assertRecoveryCanBeRemoved(params);
             const deletedRows = this.deleteStatements.map(
                 ({ table, statement }) => ({
                     table,
@@ -157,6 +175,39 @@ export class SqliteCollectionPurgeRepository {
             this.assertNoCollectionScopedRowsRemain(params);
             return deletedRows;
         })(input);
+    }
+
+    private assertRecoveryCanBeRemoved(params: PurgeCollectionParams): void {
+        if (hasOutstandingCollectionCommand(params)) {
+            throw new PurgeCollectionConflictError(
+                "This collection has pending backend work. Let its commands finish before purging. Recovery records were kept.",
+            );
+        }
+        const history = db
+            .prepare<PurgeCollectionParams>(
+                "SELECT 1 FROM bidding_job_authorizations a JOIN trading_jobs j ON j.job_id=a.job_id " +
+                    "WHERE j.chain_id=@chainId AND j.collection_id=@collectionId LIMIT 1",
+            )
+            .get(params);
+        if (history) {
+            throw new PurgeCollectionConflictError(
+                "This collection has accepted bidding history. Keep its authorization, receipts, and recovery records; they cannot be purged.",
+            );
+        }
+        const unsafeWork = db
+            .prepare<
+                PurgeCollectionParams & { archived: string; completed: string }
+            >("SELECT 1 WHERE EXISTS (SELECT 1 FROM trading_jobs j WHERE j.chain_id=@chainId AND j.collection_id=@collectionId AND j.status != @archived) " + "OR EXISTS (SELECT 1 FROM trading_job_commands c JOIN trading_jobs j ON j.job_id=c.job_id WHERE j.chain_id=@chainId AND j.collection_id=@collectionId AND (c.status != @completed OR c.accepted_operation_id IS NOT NULL)) " + "OR EXISTS (SELECT 1 FROM trading_bidding_job_runtime_state r JOIN trading_jobs j ON j.job_id=r.job_id WHERE j.chain_id=@chainId AND j.collection_id=@collectionId AND (r.active_order_id IS NOT NULL OR (r.cancellation_requested_at IS NOT NULL AND r.cancellation_completed_at IS NULL) OR r.cancellation_error IS NOT NULL)) " + "OR EXISTS (SELECT 1 FROM trading_bidding_order_cancellations WHERE chain_id=@chainId AND collection_id=@collectionId AND completed_at IS NULL) " + "OR EXISTS (SELECT 1 FROM trading_bidding_runtime_authorized_collections WHERE chain_id=@chainId AND collection_id=@collectionId)")
+            .get({
+                ...params,
+                archived: TRADING_JOB_STATUS.Archived,
+                completed: TRADING_JOB_COMMAND_STATUS.Completed,
+            });
+        if (unsafeWork) {
+            throw new PurgeCollectionConflictError(
+                "Archive this collection's trading jobs and reconcile outstanding orders and commands before purging. Recovery records were kept.",
+            );
+        }
     }
 
     private deleteCollectionRows(table: string): DeleteStatement {

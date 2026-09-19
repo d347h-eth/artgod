@@ -1,17 +1,10 @@
-import {
-    JSONCodec,
-    connect,
-    type JetStreamClient,
-    type NatsConnection,
-} from "nats";
+import { enqueueBackendQueueEnvelope } from "../queue/sqlite-backend-command-outbox.js";
 import {
     BOOTSTRAP_JOB_ID_SCOPE,
     BOOTSTRAP_JOB_KIND,
     BOOTSTRAP_QUEUE_NAME,
 } from "@artgod/shared/bootstrap/jobs";
-import { resolveNatsJobSubjectPrefix } from "@artgod/shared/queue/nats-job-stream";
 import type { BootstrapCommandQueuePort } from "../../application/use-cases/bootstrap/ports.js";
-import { ensureNatsJobStream } from "../queue/nats-job-stream.js";
 
 type JobEnvelope<TPayload> = {
     jobId: string;
@@ -25,22 +18,13 @@ type JobEnvelope<TPayload> = {
     traceId?: string;
 };
 
-export class NatsBootstrapCommandQueue implements BootstrapCommandQueuePort {
-    private readonly subjectPrefix: string;
-
-    constructor(
-        private readonly natsUrl: string,
-        private readonly streamPrefix: string,
-    ) {
-        this.subjectPrefix = resolveNatsJobSubjectPrefix(streamPrefix);
-    }
-
-    async publishBootstrapStart(input: {
+export class SqliteBootstrapCommandQueue implements BootstrapCommandQueuePort {
+    publishBootstrapStart(input: {
         chainId: number;
         runId: number;
         collectionId: number;
-    }): Promise<void> {
-        await this.publishJob(
+    }): void {
+        this.publishJob(
             BOOTSTRAP_QUEUE_NAME.CollectionBootstrap,
             {
                 chainId: input.chainId,
@@ -54,7 +38,7 @@ export class NatsBootstrapCommandQueue implements BootstrapCommandQueuePort {
         );
     }
 
-    async publishBootstrapMetadataProcess(input: {
+    publishBootstrapMetadataProcess(input: {
         chainId: number;
         runId: number;
         collectionId: number;
@@ -64,8 +48,8 @@ export class NatsBootstrapCommandQueue implements BootstrapCommandQueuePort {
         anchorBlock: number;
         anchorHash: string;
         anchorTimestamp: number;
-    }): Promise<void> {
-        await this.publishJob(
+    }): void {
+        this.publishJob(
             BOOTSTRAP_QUEUE_NAME.CollectionBootstrap,
             {
                 chainId: input.chainId,
@@ -85,7 +69,7 @@ export class NatsBootstrapCommandQueue implements BootstrapCommandQueuePort {
         );
     }
 
-    async publishBootstrapImageCacheProcess(input: {
+    publishBootstrapImageCacheProcess(input: {
         chainId: number;
         runId: number;
         collectionId: number;
@@ -94,8 +78,8 @@ export class NatsBootstrapCommandQueue implements BootstrapCommandQueuePort {
         anchorBlock: number;
         anchorHash: string;
         anchorTimestamp: number;
-    }): Promise<void> {
-        await this.publishJob(
+    }): void {
+        this.publishJob(
             BOOTSTRAP_QUEUE_NAME.CollectionBootstrapImageCache,
             {
                 chainId: input.chainId,
@@ -114,34 +98,24 @@ export class NatsBootstrapCommandQueue implements BootstrapCommandQueuePort {
         );
     }
 
-    private async publishJob<TPayload>(
+    private publishJob<TPayload>(
         queueName: string,
         payload: TPayload,
         kind: string,
         jobId: string,
         chainId: number,
         collectionId: number,
-    ): Promise<void> {
-        const connection = await connect({ servers: this.natsUrl });
-        try {
-            const js = connection.jetstream();
-            const jsm = await connection.jetstreamManager();
-            await ensureNatsJobStream(jsm, this.streamPrefix);
-            const subject = `${this.subjectPrefix}.${queueName}`;
-            const codec = JSONCodec<JobEnvelope<TPayload>>();
-            const envelope: JobEnvelope<TPayload> = {
-                jobId,
-                kind,
-                queue: queueName,
-                payload,
-                attempt: 0,
-                scheduledAt: Date.now(),
-                chainId,
-                collectionId,
-            };
-            await js.publish(subject, codec.encode(envelope), { msgID: jobId });
-        } finally {
-            await connection.drain().catch(() => undefined);
-        }
+    ): void {
+        const envelope: JobEnvelope<TPayload> = {
+            jobId,
+            kind,
+            queue: queueName,
+            payload,
+            attempt: 0,
+            scheduledAt: Date.now(),
+            chainId,
+            collectionId,
+        };
+        enqueueBackendQueueEnvelope(envelope);
     }
 }

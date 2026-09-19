@@ -9,6 +9,7 @@ import {
     resolveNatsJobStreamName,
     resolveNatsJobStreamSubjectFilter,
 } from "@artgod/shared/queue/nats-job-stream";
+import { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";
 
 // Creates the jobs stream or reconciles mutable policy on an installed stream.
 export async function ensureNatsJobStream(
@@ -25,12 +26,21 @@ export async function ensureNatsJobStream(
 
     if (existing) {
         if (existing.config.max_age !== NATS_JOB_STREAM_MAX_AGE_NANOS) {
+            if (runtimeSecurityRequired())
+                throw new Error(
+                    "Jobs stream requires native startup maintenance",
+                );
             await manager.streams.update(streamName, {
                 max_age: NATS_JOB_STREAM_MAX_AGE_NANOS,
             });
         }
         return;
     }
+
+    if (runtimeSecurityRequired())
+        throw new Error(
+            "Jobs stream must be provisioned before backend startup",
+        );
 
     await manager.streams.add({
         name: streamName,

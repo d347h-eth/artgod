@@ -1,3 +1,4 @@
+import { resolveNatsConnectionOptions } from "@artgod/shared/security/nats-runtime";
 import { connect } from "nats";
 import type { RuntimeHealthQueuePort } from "../../application/use-cases/health/get-runtime-health.js";
 
@@ -8,7 +9,7 @@ export class NatsRuntimeHealthAdapter implements RuntimeHealthQueuePort {
 
     async assertJobsStreamExists(streamName: string): Promise<void> {
         const connection = await connect({
-            servers: this.natsUrl,
+            ...resolveNatsConnectionOptions(this.natsUrl),
             timeout: NATS_CONNECT_TIMEOUT_MS,
         });
 

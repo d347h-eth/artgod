@@ -1,3 +1,7 @@
+import {
+    DIRECT_MUTATION_UNIT,
+    type MutationUnitOfWorkPort,
+} from "../../security/mutation-unit-of-work.js";
 import { ReadModelNotFoundError } from "@artgod/shared/read-models/errors";
 import type { OpenSeaIntegrationStatus } from "@artgod/shared/config/opensea-integration";
 import {
@@ -95,11 +99,18 @@ export class StartPreparedCollectionBootstrapUseCase {
             }): ImageCachePolicyFeatureState;
         },
         private readonly bootstrapQueuePort: BootstrapCommandQueuePort,
+        private readonly mutationUnit: MutationUnitOfWorkPort = DIRECT_MUTATION_UNIT,
     ) {}
 
     async startBootstrap(
         input: StartPreparedCollectionBootstrapInput,
     ): Promise<CreateBootstrapRunOutput> {
+        return this.mutationUnit.run(() => this.applyMutation(input));
+    }
+
+    private applyMutation(
+        input: StartPreparedCollectionBootstrapInput,
+    ): CreateBootstrapRunOutput {
         const chain = this.chainRefResolverPort.resolveChainRef(
             input.chainRef,
             this.defaultChainId,
@@ -221,7 +232,7 @@ export class StartPreparedCollectionBootstrapUseCase {
                     payloadJson: null,
                 },
             });
-            await this.bootstrapQueuePort.publishBootstrapStart({
+            this.bootstrapQueuePort.publishBootstrapStart({
                 chainId: run.chainId,
                 runId: run.runId,
                 collectionId: run.collectionId,

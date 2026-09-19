@@ -16,6 +16,10 @@ import {
     type OpenSeaCollectionSyncSlugProbePort,
     type OpenSeaCollectionSyncState,
 } from "./start-opensea-collection-sync.js";
+import {
+    DIRECT_MUTATION_UNIT,
+    type MutationUnitOfWorkPort,
+} from "../../security/mutation-unit-of-work.js";
 
 const CHAIN = {
     id: 1,
@@ -48,6 +52,50 @@ const COLLECTION: OpenSeaCollectionSyncState = {
 };
 
 describe("StartOpenSeaCollectionSyncUseCase", () => {
+    it("rechecks slug ownership in the commit after verification", async () => {
+        let claimed = false;
+        const fixture = makeUseCase(
+            { resolveVerifiedSlug: async () => OPENSEA_SLUG },
+            COLLECTION,
+            {
+                run: (operation) => {
+                    claimed = true;
+                    return operation();
+                },
+            },
+            () => (claimed ? { collectionId: 999 } : null),
+        );
+        await expect(
+            fixture.useCase.startSync({
+                chainRef: CHAIN.slug,
+                collectionRef: COLLECTION_SLUG,
+                openseaSlug: OPENSEA_SLUG,
+            }),
+        ).rejects.toThrow("claimed during verification");
+        expect(fixture.markPendingInputs).toEqual([]);
+        expect(fixture.queueInputs).toEqual([]);
+    });
+    it("rejects a collection replaced during verification even with the same contract", async () => {
+        const collection = { ...COLLECTION };
+        const fixture = makeUseCase(
+            { resolveVerifiedSlug: async () => OPENSEA_SLUG },
+            collection,
+            {
+                run: (operation) => {
+                    collection.collectionId++;
+                    return operation();
+                },
+            },
+        );
+        await expect(
+            fixture.useCase.startSync({
+                chainRef: CHAIN.slug,
+                collectionRef: COLLECTION_SLUG,
+                openseaSlug: OPENSEA_SLUG,
+            }),
+        ).rejects.toThrow("identity changed");
+        expect(fixture.markPendingInputs).toEqual([]);
+    });
     it("probes a live collection through its locally owned sample", async () => {
         const verificationInputs: unknown[] = [];
         const fixture = makeUseCase({
@@ -167,6 +215,8 @@ describe("StartOpenSeaCollectionSyncUseCase", () => {
 function makeUseCase(
     slugProbePort: OpenSeaCollectionSyncSlugProbePort,
     collection: OpenSeaCollectionSyncState = COLLECTION,
+    mutationUnit: MutationUnitOfWorkPort = DIRECT_MUTATION_UNIT,
+    resolveOwner: () => { collectionId: number } | null = () => null,
 ) {
     const markPendingInputs: unknown[] = [];
     const queueInputs: unknown[] = [];
@@ -180,10 +230,10 @@ function makeUseCase(
         },
         {
             resolveCollectionRef() {
-                return collection;
+                return { ...collection };
             },
             resolveOpenSeaSlugOwner() {
-                return null;
+                return resolveOwner();
             },
             markOpenSeaPending(input) {
                 markPendingInputs.push(input);
@@ -204,6 +254,7 @@ function makeUseCase(
             },
         },
         slugProbePort,
+        mutationUnit,
     );
     return { useCase, markPendingInputs, queueInputs };
 }

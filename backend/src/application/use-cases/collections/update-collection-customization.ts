@@ -4,6 +4,10 @@ import {
     type CatalogScopeReadPort,
     resolveTraitScope,
 } from "./collection-views.js";
+import {
+    DIRECT_MUTATION_UNIT,
+    type MutationUnitOfWorkPort,
+} from "../../security/mutation-unit-of-work.js";
 import type {
     ChainRecord,
     CollectionCustomization,
@@ -120,20 +124,27 @@ export class UpdateCollectionCustomizationUseCase {
             deleteCollectionImageCache(input: {
                 chainId: number;
                 collectionId: number;
-            }): Promise<void> | void;
+            }): void;
             publishCollectionImageCacheRefresh(input: {
                 chainId: number;
                 collectionId: number;
                 requestedMaxDimension: number | null;
                 imageCacheMode: ImageCachePolicyConfig["imageCacheMode"];
                 reason: typeof TOKEN_IMAGE_CACHE_REFRESH_REASON.PolicyRefresh;
-            }): Promise<void> | void;
+            }): void;
         },
+        private readonly mutationUnit: MutationUnitOfWorkPort = DIRECT_MUTATION_UNIT,
     ) {}
 
     async updateCollectionCustomization(
         input: UpdateCollectionCustomizationInput,
     ): Promise<UpdateCollectionCustomizationOutput> {
+        return this.mutationUnit.run(() => this.applyMutation(input));
+    }
+
+    private applyMutation(
+        input: UpdateCollectionCustomizationInput,
+    ): UpdateCollectionCustomizationOutput {
         const chain = this.chainRefResolverPort.resolveChainRef(
             input.chainRef,
             this.defaultChainId,
@@ -207,7 +218,7 @@ export class UpdateCollectionCustomizationUseCase {
                 userConfig: input.mediaPurposePolicy.userConfig,
             });
 
-        await this.applyImageCachePolicyTransition({
+        this.applyImageCachePolicyTransition({
             chainId: chain.publicChainId,
             collectionId: collection.collectionId,
             previous: previousImageCachePolicy.effectiveConfig,
@@ -227,15 +238,15 @@ export class UpdateCollectionCustomizationUseCase {
         };
     }
 
-    private async applyImageCachePolicyTransition(input: {
+    private applyImageCachePolicyTransition(input: {
         chainId: number;
         collectionId: number;
         previous: ImageCachePolicyConfig;
         next: ImageCachePolicyConfig;
-    }): Promise<void> {
+    }): void {
         if (input.next.imageCacheMode === IMAGE_CACHE_MODE.Off) {
             if (isImageCachePolicyActive(input.previous)) {
-                await this.imageCachePolicyTransitionPort.deleteCollectionImageCache(
+                this.imageCachePolicyTransitionPort.deleteCollectionImageCache(
                     input,
                 );
             }
@@ -243,7 +254,7 @@ export class UpdateCollectionCustomizationUseCase {
         }
 
         if (!sameImageCachePolicy(input.previous, input.next)) {
-            await this.imageCachePolicyTransitionPort.publishCollectionImageCacheRefresh(
+            this.imageCachePolicyTransitionPort.publishCollectionImageCacheRefresh(
                 {
                     chainId: input.chainId,
                     collectionId: input.collectionId,
