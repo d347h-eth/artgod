@@ -6,7 +6,7 @@ verification added 2026-09-19. The Rust
 implements certificate persistence, constrained issuers, offline leaf renewal,
 explicit trust enrollment/repair/removal and guarded identity replacement.
 Its Linux Chromium/Firefox experiment passed 32 assertions and its lifecycle
-suite passed ten tests; see [production identity evidence](evidence/linux-production-identity.json).
+suite passed eleven tests; see [production identity evidence](evidence/linux-production-identity.json).
 All trust stores and profiles used for these tests were isolated. macOS trust
 commands, packaged installers, real wallets and full gateway/backend authorization
 remain separate verification gates. Earlier discovery results below remain

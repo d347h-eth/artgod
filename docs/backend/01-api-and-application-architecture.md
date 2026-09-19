@@ -108,18 +108,27 @@ Cross-row atomicity belongs behind the use case's outbound port.
 
 Current collection controls cover individual bootstrap steps, OpenSea stream
 ingestion, and bidding jobs, but do not establish a common collection shutdown
-boundary. `PurgeCollectionUseCase` checks confirmation, deletes collection data
-in one synchronous transaction through `SqliteCollectionPurgeRepository`, and
-then removes the image-cache directory. It does not wait for producers,
-claimed work, or marketplace cancellation to settle. File cleanup failures are
-logged without a durable recovery step.
+boundary. Installed purge therefore returns a conflict without deleting any
+data. There is no override: closing browser admission or stopping one process
+does not prove that all indexer producers, claimed commands, and marketplace
+effects have settled. A future supervisor-owned quiescence guarantee is needed
+before installed purge can become available.
 
-The purge deletes bidding commands, runtime state, and cancellation records
-directly, bypassing the normal job archive/cancellation workflow. Deleting the
-SQLite outbox does not retract messages already published to NATS. In-flight
-work can therefore outlive deletion; tables without collection foreign keys
-can accept stale writes afterward. Increasing SQLite retry limits does not
-establish a safe collection lifecycle.
+The development/public maintenance path checks confirmation and rejects
+unarchived trading jobs, unfinished commands, active orders, unresolved
+cancellations, and published native collection authority. It also retains all
+accepted bidding history, including receipts, authorizations, and terminal or
+uncertain signing leases. Consequently, collections with accepted bidding
+history cannot currently be purged, even after their jobs are archived. This
+conservative limitation preserves recovery evidence instead of failing with a
+foreign-key error or silently discarding it.
+
+For eligible legacy state, `PurgeCollectionUseCase` commits database deletion,
+its accepted result, and a durable image-cache cleanup command together. This
+does not prove quiescence outside the installed fail-closed path. Deleting an
+outbox cannot retract messages already published to NATS; late work may still
+outlive a maintenance deletion. Increasing SQLite retry limits does not solve
+that lifecycle problem.
 
 ### Deferred Design Constraints
 
@@ -154,8 +163,9 @@ design work, outside the regular SQLite contention baseline. The proposed
   database space reclamation a separate maintenance decision.
 
 Validate the eventual design with concurrent deliveries, restart during
-shutdown/deletion, and late messages after purge. Runtime behavior is unchanged
-by this deferral; the current transaction remains a documented
+shutdown/deletion, and late messages after purge. `BKL-065` remains open; the
+installed denial is a safety fence, not verified purge. The maintenance
+transaction remains a documented
 [SQLite policy outlier](../development/02-sqlite-write-contention.md#collection-purge-transaction).
 
 ## Query Caching
