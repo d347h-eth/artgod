@@ -94,6 +94,24 @@ fragment cleanup does not guarantee erasure of every external history observer.
 | Running automation                | An authenticated Userland command may create durable automation using canonical versioned job configuration. It continues according to its explicit start/stop policy after interactive session expiry. Native "revoke session" stops new interactive commands; "stop automation and revoke" is a separate operation with progress/results. | Recommendation only; no real bots run. This avoids silently stopping or silently granting endless interactive authority.                                                        |
 | External effect already submitted | Revocation cannot retract a transaction, signed/broadcast offer, or delivered peer message. Cancel/reconcile only where the domain supports it; preserve uncertain results and lookup IDs.                                                                                                                                                  | Existing bidding limitations retained; experiment has no external effects.                                                                                                      |
 
+### Production acceptance and durable work
+
+The production native authority serializes session acceptance with revocation.
+That acceptance is the interactive command's linearization point. An operation
+accepted before revocation may finish its database transaction afterward;
+revocation rejects subsequent admissions. Backend operation receipts commit with
+the owning domain effect and preserve replay across response loss. This is not a
+claim that the revocation acknowledgement waits for all previously accepted
+database transactions or external effects to finish.
+
+Bidding configuration is authoritative in Userland. Immediately before signing,
+the worker validates the current accepted job and acquires a durable lease bound
+to the job revision and full policy digest. The lease remains unresolved through
+submission. Requested and effective policy revisions are separate while older
+signatures or submissions remain unresolved. Session expiry does not stop that
+accepted automation; native stop and order reconciliation retain their own
+lifecycle and recovery boundaries.
+
 The durations are implementation proposals, not a hidden product dependency of
 this feasibility conclusion. The security requirements are bounded expiry,
 explicit renewal, no stale epochs, and honest operation/stream semantics.

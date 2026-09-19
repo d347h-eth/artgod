@@ -1,7 +1,8 @@
-# Trusted, writable browser Userland discovery
+# Trusted, writable browser Userland
 
-Status: bounded architecture discovery, 2026-09-14. Production implementation
-remains open under [BKL-052](../../planning/01-unified-backlog.md). The requirement
+The September 14 discovery is followed by the
+[installed runtime implementation](06-production-implementation.md). Platform
+qualification remains open under [BKL-052](../../planning/01-unified-backlog.md). The requirement
 is ordinary-browser Userland as the primary writable control interface for
 bidding, future bots, and P2P text chat. The earlier read-only browser/native
 control-surface recommendation is superseded.
@@ -23,8 +24,8 @@ enrollment, or certificate-renewal services. It is conditional on real browser
 constraint enforcement, key protection, installation/recovery, and platform
 testing. Direct leaf trust is the fallback to evaluate where issuing authority
 cannot be constrained safely. Do not silently substitute an unconstrained
-host-wide CA. This is a feasible Linux browser experiment and a staged proposal,
-not cross-platform production readiness.
+host-wide CA. Production issuer constraints have Linux Chromium and Firefox
+evidence; cross-platform readiness still requires the platform gates.
 
 ```mermaid
 flowchart LR
@@ -40,10 +41,10 @@ flowchart LR
     T --> U
 ```
 
-The diagram is the target composition. The isolated proof places harmless
+The diagram describes the architecture. The historical isolated proof placed harmless
 synthetic state beside Rust's authorization decision to demonstrate atomic
-revocation/write ordering. It does not change the existing backend, NATS,
-database, trading runtime, or wallet code.
+revocation/write ordering. The [implementation record](06-production-implementation.md)
+distinguishes that proof from the later backend, NATS, database and trading changes.
 
 ## Read in this order
 
@@ -57,6 +58,8 @@ database, trading runtime, or wallet code.
    resolutions, and the boundary of the evidence.
 5. [Experiment and acceptance record](05-experiment.md): reproducible command,
    executed results, retained artifacts, and requirement-by-requirement audit.
+6. [Installed runtime implementation](06-production-implementation.md): current
+   composition, canonical policy, recovery semantics and production-code gates.
 
 ## Decision boundaries
 

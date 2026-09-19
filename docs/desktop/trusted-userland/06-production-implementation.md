@@ -1,0 +1,182 @@
+# Installed runtime implementation
+
+This record describes production code added after the September discovery.
+The earlier experiment remains historical evidence. Platform qualification and
+packaged release QA remain separate gates; this work does not authorize a release.
+
+## Runtime and browser boundary
+
+The native [runtime authority](../../../src-tauri/crates/artgod-runtime-authority/src/lib.rs)
+terminates public HTTPS at a unique installation hostname. Its constrained
+[browser identity](../../../src-tauri/crates/artgod-runtime-identity/README.md)
+persists across restarts. A different private CA authenticates each runtime epoch,
+backend, gateway, supervisor, worker and broker role. Readiness checks require the
+expected certificate identity, epoch and nonce.
+
+[The shared contract](../../../shared/security/runtime-contract.json) owns scopes,
+roles, routes, headers and lifecycle vocabulary. Only composed scopes can be
+admitted. `yarn check:runtime-security` checks generated TypeScript bindings and
+broker permissions; `yarn security:generate` regenerates them. Installed artifacts
+select an immutable build policy: an environment variable cannot remove installed
+authentication. Source development and public deployments select modes explicitly.
+The desktop build checks the actual backend, indexer and trading dependency
+metafiles for the immutable policy and rejects the environment-selectable policy.
+
+Admin displays the canonical HTTPS origin, issuer fingerprint, trust targets,
+scope names and session deadlines. Enrollment, repair and removal identify the
+exact issuer. Replacement requires removal of every recorded trust enrollment;
+an unavailable store blocks replacement. Native credentials never enter Admin JS.
+
+The browser creates a pairing challenge. Native approval creates a short-lived,
+single-use ticket bound to that browser's pairing cookie. Userland removes the
+fragment synchronously before redemption. Session cookies are Secure, HttpOnly,
+host-only and SameSite Strict. Passive polling does not renew idle expiry. A locked
+session disables the mounted workspace while preserving drafts for reconnection.
+
+Native acceptance is the linearization point for a new interactive operation.
+Revocation denies subsequent admissions; accepted work may still finish. Durable
+commands retain nonsecret provenance. Automation stop, policy changes and external
+settlement have separate domain semantics.
+
+Catalog mutations commit desired state, the final response and queued work in one
+SQLite transaction. External identity probes run before that transaction, then
+the owning use case rechecks mutable identity and status inside it. The durable
+outbox preserves publication order and message identity, quarantines invalid
+provenance, and resumes interrupted claims under a new owner. Broker delivery is
+at-least-once; broker deduplication does not make downstream effects exactly-once.
+Image-cache deletion is an accepted after-commit action.
+
+## Private services and broker
+
+Children receive bounded bootstrap frames over inherited stdin, never credentials
+in argv or environment variables. Trading carries bootstrap in its existing secret
+envelope. Parent EOF closes child lifetime. NATS has a native parent guard to cover
+platforms without Linux PDEATHSIG. Broker permissions are generated from owning
+queue and consumer definitions, including exact management, delivery, reply and
+acknowledgment subjects. Provisioning belongs to the maintenance role. NATS is
+pinned to 2.14.7. Anonymous operator CLIs are excluded from installed composition.
+
+Private backend ports enforce their permitted service roles. Browser operations
+enter the common application authority through the gateway, which preserves CSRF
+and operation IDs, strips supplied authority headers and injects the actual session.
+
+## Canonical bidding and recovery
+
+Saved Userland jobs own their target, strategy, collection identity, quantity and
+price limits. Admin no longer collects duplicate per-bot manifests. Native startup
+still owns wallet unlock, recipient integrity, allowance cap, fees, nonce policy
+and SignedZone trust. Accepted bidding changes atomically persist the desired
+revision, policy, receipt and command. A stable browser operation ID recovers a
+committed response after connection loss or restart. Changed input conflicts.
+The browser retains only input digests and IDs in tab session storage. Failed
+retries, including expired admission and truncated responses, retain the same ID.
+Every attempt sends the same captured input; editing a draft creates a different
+operation. Recovery entries are bounded and uncertain entries are never evicted
+automatically.
+
+Immediately before signing, the signer reloads canonical policy and validates the
+exact job revision and final typed order. A SQLite lease atomically binds the full
+policy digest, requested revision, job revision, maker, Seaport order hash and
+expiry. It remains open through SDK submission. Canonical collection identity
+changes invalidate accepted jobs until the user reviews and saves them again.
+
+Requested and effective revisions describe the signer's rules for new offers;
+already published offers and cancellations retain their separate bid-book lifecycle.
+Older signatures and unknown
+submission results may keep earlier limits effective. Failed completion receipts
+block another signature until recorded. Browser expiry, restart and local time do
+not clear uncertainty. For the assigned wallet, finalized chain evidence of
+expiration, cancellation or full fill resolves unknown orders. Recovery verifies
+the chain and finalized block identity. The status call uses
+[EIP-1898](https://eips.ethereum.org/EIPS/eip-1898) with the finalized block hash
+and `requireCanonical: true`; unsupported RPC endpoints leave recovery pending.
+This retains the configured-RPC trust
+assumption. Current trading services can recover old-epoch leases.
+
+An empty startup grant permits recovery only. That path creates no transaction
+client, allowance action, marketplace SDK or command consumer. After enabling a
+job, stop and start the bot to activate normal bidding.
+
+Installed collection purge fails closed: a disabled collection or DB snapshot
+cannot prove that all workers and external effects have stopped. Recovery records
+are retained until a supervisor-owned quiescence protocol permits deletion.
+The installed workspace omits the unavailable purge action. This is an explicit
+operational limitation; BKL-065 remains open.
+
+## Content and subsystem boundaries
+
+Application CSP permits hashed trusted bootstrap scripts and blocks arbitrary
+inline scripts, handlers, eval, external connections, forms, workers and objects.
+Artwork uses a separate network document with a response-level opaque sandbox and
+another sandboxed child. It accepts one bounded message from the exact parent.
+Artwork cannot read application cookies, storage or DOM, open popups, navigate the
+application or register service workers.
+
+The text-chat reuse gate is an adapter boundary, not a shipped chat product. It
+uses the common native authority and bounded text-only peer transport with distinct
+peer credentials. Chat scopes remain unavailable in installed product composition.
+Future chain and bot work retains its existing backlog scope.
+
+## Local gates and remaining evidence
+
+The Cargo age gate retains a temporary, exact-version exception for Rustls
+0.23.45 until October 15, 2026. It fixes
+[GHSA-2mjx-qc3c-rqvc](https://github.com/rustls/rustls/security/advisories/GHSA-2mjx-qc3c-rqvc):
+earlier 0.23 versions could accept TLS 1.3 handshake messages at the wrong
+encryption level. The maintainer states that handshake authentication remains
+intact. Retaining the fixed release avoids reintroducing this protocol defect;
+the exception does not relax the 30-day policy for other dependencies.
+
+Run from the workspace root. Fixtures use fresh state under worktree `tmp/` and
+preserve artifacts. Browser namespaces enroll isolated stores, never host trust
+or personal profiles. Existing browser, NSS and namespace tooling are prerequisites.
+
+```sh
+yarn check:runtime-security
+yarn build:userland
+yarn build:desktop-runtime
+yarn test:security:browser-ui
+yarn test:bidding:authorization
+yarn test:security:content
+yarn node src-tauri/crates/artgod-runtime-identity/tests/browser-trust.mjs
+yarn test:security:installed-runtime "$ARTGOD_TEST_NATS_BINARY"
+```
+
+`ARTGOD_TEST_NATS_BINARY` names the verified 2.14.7 test artifact. The installed gate
+uses production native authority, compiled backend, SQLite migrations and real
+NATS. Admission replies stay in a private pipe; never copy tickets, profiles or
+keys into tracked evidence. See the [native driver contract](../../../src-tauri/crates/artgod-runtime-authority/examples/installed_fixture.md).
+
+The September 19 local verification includes:
+
+| Gate | Result and boundary |
+| --- | --- |
+| [Installed runtime](evidence/linux-installed-runtime.json) | 21 assertions: production native HTTPS, compiled backend, fresh migrated SQLite, actual broker publication, scope denial, response replay, workspace rendering without unavailable purge, revocation, epoch restart and hard-parent-death containment. Bidding stays paused; no domain worker or wallet runs. |
+| [Broker roles](evidence/linux-runtime-nats.json) | 21 assertions against NATS 2.14.7: anonymous/stale-generation and cross-role denial, malicious consumer-filter/update denial, actual queue delivery and role-owned follow-up publication. |
+| [Browser identity](evidence/linux-production-identity.json) | 32 Chromium/Firefox assertions against the final locked certificate graph, with isolated constrained and unconstrained issuer controls. |
+| [Content isolation](evidence/linux-content-security.json) | 32 Chromium assertions for application CSP, hostile artwork and synthetic wallet-provider compatibility. |
+| [Text transport](evidence/linux-text-chat.json) | 16 assertions against actual native mTLS authority and two peer TLS streams; six use-case unit tests also pass. |
+| Application suites | Backend: 417 tests / 65 files. Frontend: 457 tests / 83 files, followed by 15 passing API/recovery tests covering the six added review regressions. Trading: 353 tests / 48 files. Shared contracts: 206 tests / 35 files. |
+| Offline indexer | 396 tests / 68 files. The Docker/live-chain smoke test was excluded; no shared chain or storage fixture was used. |
+| Rendered journeys | Four browser-session and 16 canonical Admin bidding scenarios pass. Screenshots were inspected at desktop and narrow widths. |
+| Build and static checks | Userland/Admin builds, desktop backend/indexer/trading artifacts, TypeScript checks, native all-target checks, new native-crate Clippy checks, runtime registry, generated contracts/ACLs, config, version and documentation checks pass. Svelte reports zero errors and 86 existing warnings. |
+| Native and release inputs | 96 runtime tests pass (five platform/manual fixtures intentionally ignored), eight authority tests, 11 identity tests and 63 release-input tests pass. |
+| Cargo dependency age | All 701 main, 228 authority and 111 identity locked registry versions pass using checksum-matched cached publication metadata. Live crates.io requests were rate-limited; this verifies age, not current advisory or yank status. The exact Rustls exception above is the only fresh-version exception used by the final graph. |
+
+The [independent review record](04-adversarial-review.md#production-review-2026-09-19)
+records author/reviewer separation and the corrected findings. Raw local logs and
+screenshots remain under worktree `tmp/`; tracked evidence contains nonsecret
+assertions and source/artifact hashes.
+
+The installed-runtime replay checks reuse a committed operation ID to model a
+retry; they do not interrupt its HTTP response. Browser API tests separately
+inject lost/truncated responses and expired-session retries. Broker acknowledgment
+and completed outbox state establish publication, not downstream worker execution.
+
+Certificate constraints have Linux Chromium and Firefox evidence. The content gate
+covers the production Userland build and hostile srcdoc, data and HTTPS artwork
+in Chromium. Wallet-provider coverage is synthetic. Packaged Admin/native prompts,
+fresh installation, upgrade/uninstall, both macOS architectures, Safari and real
+extension journeys retain their explicit platform gates. Windows remains deferred
+with its ACL/containment requirements. These checks use no wallets, real funds,
+shared databases or public services.

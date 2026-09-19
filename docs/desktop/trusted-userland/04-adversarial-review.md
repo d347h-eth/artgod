@@ -1,5 +1,113 @@
 # Independent Adversarial Review
 
+## Production review, 2026-09-19
+
+This record covers the subsequent authorized production implementation. The
+September 14 proof-of-concept review below is preserved as historical evidence;
+its conclusions and test counts do not establish production readiness.
+
+The implementation used separate authoring and review assignments within the
+agent team. This is a bounded source and regression review, not an external
+security audit or a claim that every ArtGod path was examined.
+
+| Production area | Implementation owner | Independent review |
+| --- | --- | --- |
+| Persistent browser identity, trust lifecycle, native identity recovery | TLS/identity agent | Native-runtime agent inspected constraints, exact issuer checks, renewal, and trust removal/replacement. |
+| Native authority, public gateway, private mTLS and child bootstrap | Native-runtime agent | TLS/identity and backend-authority agents inspected admission, role separation, stream revocation, deadlines and process ownership; coordinating agent reviewed composition. |
+| Backend application authority, accepted operations, catalog transactions, durable outbox and broker ACLs | Backend-authority agent | TLS/identity and coordinating agents inspected replay, commit boundaries, async probes, provenance, ordering, recovery and cleanup. |
+| Canonical bidding, final signing fence and finalized-order recovery | Coordinating agent, with backend-authority agent owning SQL persistence | TLS/identity agent inspected the final typed order, lease acquisition, effective policy, completion uncertainty and recovery-only startup; backend-authority agent reviewed the shared contracts. |
+| Browser reconnect, operation recovery, Admin sessions and canonical policy display | Coordinating agent | TLS/identity and native-runtime agents inspected ticket handling, public DTOs, safe rendering, reconnect and recovery semantics. |
+| Content isolation and text-chat transport reuse gate | TLS/identity agent | Coordinating and native-runtime agents independently inspected CSP, opaque media frames, peer authentication, resource bounds and delivery admission. |
+
+### Production findings and resolutions
+
+The following findings concern production source. The linked tests exercise the
+specific correction; a unit test using a double is not represented as a real
+browser, broker, marketplace or packaged-runtime result.
+
+| Finding | Resolution and verification boundary |
+| --- | --- |
+| P1: Gateway connections, bodies and idle streams lacked complete resource bounds. | The native server now applies contract-owned connection and request limits, bounded upstream waits, stream idle expiry and periodic session revalidation even without events. Native server tests and the separate installed-runtime gate own execution evidence. Revalidation does not retract bytes already admitted or buffered. |
+| P2: Nested accepted writes could cache an intermediate repository result and skip later writes on replay. | [Accepted-operation persistence](../../../backend/src/infra/security/sqlite-accepted-operation.ts) now keeps the complete synchronous use-case result with the outer transaction. Repositories participate through subtransactions; asynchronous work cannot escape that boundary. [SQLite regressions](../../../backend/src/infra/security/sqlite-accepted-operation.test.ts) and [canonical-policy tests](../../../backend/src/infra/security/canonical-bidding-policy.test.ts) cover atomic multi-write behavior and receipt replay. |
+| P3: A same-revision change of canonical collection identity could invalidate a signed policy without blocking its effective display. | The signing lease binds the full policy digest and job revision in the acquisition transaction. Changed collection identity invalidates jobs, and old-digest leases block acknowledgement/effective status even if the numeric revision is unchanged. Canonical-policy tests exercise identity drift between acknowledgement and acquisition and while a lease is active. |
+| P4: A finalized block-number read could use a different fork through weighted RPC endpoints. | [Order-finality reads](../../../trading/src/adapters/wallet/viem-bidding-order-finality.ts) bind the contract call itself to the finalized block hash with `requireCanonical: true`, verify the chain, and check endpoint agreement. [Tests](../../../trading/src/adapters/wallet/viem-bidding-order-finality.test.ts) cover hash binding, wrong chain, disagreement and unsupported hash-bound calls with no height fallback. This retains trust in configured RPC responses; no live-chain transaction was performed. |
+| P5: A late uncertain/rejected completion after chain reconciliation could remain in the signer's retry queue forever. | [Lease completion](../../../backend/src/infra/security/sqlite-bidding-policy.ts) returns the already resolved expired/cancelled/filled outcome for late completion retries. Canonical-policy tests preserve the terminal chain result across late submitted, uncertain and rejected-before-sign reports. Unknown outcomes remain blocking until actual evidence resolves them. |
+| P6: An external OpenSea identity probe left an ownership/rebinding race before commit. | [Sync orchestration](../../../backend/src/application/use-cases/collections/start-opensea-collection-sync.ts) rechecks chain, collection ID, contract address, mutable status and slug ownership inside the mutation unit. [Regressions](../../../backend/src/application/use-cases/collections/start-opensea-collection-sync.test.ts) claim the slug or replace the collection between probe and commit and verify no state/queue mutation. |
+| P7: Outbox ordering, provenance and message identities could fail across retries. | [The durable outbox](../../../backend/src/infra/queue/sqlite-backend-command-outbox.ts) orders by a SQLite sequence, adds a persisted unique command ID to broker message IDs, quarantines malformed or unrelated provenance, and uses owner/generation fences for settlement. [Catalog tests](../../../backend/src/infra/security/catalog-accepted-operation.test.ts) cover same-timestamp ordering/identity, rollback, restart replay, stale-owner settlement and invalid-head progress. Broker delivery remains at-least-once; bounded broker deduplication is not an exactly-once effect guarantee. |
+| P8: Mutable invocation input could change between digest admission and execution. | [Application authorization](../../../backend/src/application/security/authorized-application.ts) snapshots input before awaiting acceptance. Its [regression](../../../backend/src/application/security/authorized-application.test.ts) mutates a nested caller object while acceptance waits and verifies the admitted snapshot is executed. Browser requests likewise serialize their input before asynchronous work and reuse those exact bytes on retry. |
+| P9: Publisher errors and shutdown could strand work or a connection created after stop. | [Publisher ownership](../../../backend/src/infra/queue/backend-command-publisher.ts) catches claim/settlement failures, retains durable work, bounds connection establishment and closes again after its loop joins. The [delayed-connect regression](../../../backend/src/infra/queue/backend-command-publisher.test.ts) stops during connection establishment and verifies closure without publication. Backend cleanup is registered before publisher construction and closes on listener/startup failure. |
+| P10: Purge could race queued work or erase recovery evidence. | [Purge persistence](../../../backend/src/infra/collections/sqlite-collection-purge-repository.ts) blocks pending/claimed backend commands in source development and retains accepted bidding history. Installed purge is explicitly unavailable until a supervisor-owned quiescence protocol proves worker/effect settlement. [Tests](../../../backend/src/infra/collections/sqlite-collection-purge-repository.test.ts) cover retained records and outstanding commands. This is an unresolved product capability, not a completed purge protocol. |
+| P11: Text-chat lifecycle could retain a listener after synchronous closure, and SNI admission referenced mutable construction input. | The [application subscription](../../../backend/src/application/use-cases/chat/text-chat.ts) handles synchronous close before starting its timer, with a [regression](../../../backend/src/application/use-cases/chat/text-chat.test.ts). The [peer adapter](../../../backend/src/infra/chat/pinned-tls-text-transport.ts) checks its frozen identity. Validation is per-delivery admission; an already admitted message may arrive after revoke acknowledgement. |
+| P12: A later rejected retry or truncated success response could discard an uncertain browser operation ID. | [The browser API](../../../frontend/src/lib/backend-api.ts) retains the ID until a valid successful JSON response, including across session rejection and reload. [Browser API regressions](../../../frontend/src/lib/backend-api-browser.test.ts) exercise lost-response retries followed by 401/403/404/409, truncated successful JSON and mutable input during CSRF retry. Only input hashes and nonsecret operation IDs are retained in tab storage. |
+| P13: A forked child could temporarily extend an identity/trust file lock after the owner left its critical section. | [Storage guards](../../../src-tauri/crates/artgod-runtime-identity/src/storage.rs) now explicitly unlock before closing their descriptor. A deterministic duplicated-descriptor regression reproduces the inherited open-file-description behavior: a second owner is rejected while the guard lives and can acquire immediately after it drops. The test failed before the correction; all eleven identity tests then passed. |
+
+The review also checked that an empty installed bidding grant selects a read-only
+recovery loop before creating the writable wallet client, allowance action,
+marketplace SDK or command consumer. Recovery does not sign a cancellation and
+does not abandon leases based on local time or a timeout. A new native bot start
+is needed when previously empty authority later gains enabled jobs.
+
+Browser ticket redemption removes the fragment before its asynchronous redemption
+request. Native admission opens the ticket URL itself and returns only status
+metadata to Admin; it does not return the URL, a session token, bootstrap material
+or private keys through the WebView DTO. Admin renders identity, scope and policy
+values as text. The locked browser workspace stays mounted for draft recovery,
+while authorization continues to be enforced by native/backend owners.
+
+### Production evidence and remaining limits
+
+The reviewer inspected the focused backend security output in
+`tmp/backend-authority-final-tests.log`: five files and 22 tests passed, including
+the delayed-connection shutdown case. The additional OpenSea ownership/rebinding
+regressions appear in the passing `tmp/catalog-security-new-tests.log` run.
+The coordinating agent reports 15 passing browser API/recovery tests after the
+operation-ID and input-snapshot corrections; their implementation was independently
+inspected. Full suite and installed-runtime results belong to the
+[production implementation record](06-production-implementation.md), so an
+earlier targeted count is not substituted for those later gates.
+
+Five bounded production fixtures have separate retained evidence:
+
+- [Browser identity](evidence/linux-production-identity.json): 32 assertions using
+  production certificate issuance and NSS enrollment in isolated Linux Chromium
+  and Firefox profiles, including constrained/unconstrained controls for unrelated
+  DNS names, child names, IPv4 and IPv6. Certificate validation and browser
+  sandboxing stay enabled; host trust and personal profiles are untouched.
+- [Content isolation](evidence/linux-content-security.json): 32 Chromium assertions
+  against production static-response functions, a built connection page, hostile
+  srcdoc/data/HTTPS media and a synthetic wallet provider. The harness uses HTTP
+  loopback for this CSP test; it does not establish a real extension journey.
+- [Text transport](evidence/linux-text-chat.json): 16 assertions against the actual
+  native authority mTLS listener and two real mutually authenticated peer streams,
+  with separate peer credentials, role/pin failures, bounded text frames and
+  revocation. Chat scopes are fixture-only and absent from installed product
+  composition; no chat UI, discovery service or broker credential is exposed.
+- [Installed runtime](evidence/linux-installed-runtime.json): 21 assertions against
+  the built Userland, native HTTPS authority, compiled backend, synthetic migrated
+  SQLite and real NATS. The gate checks actual policy state after a hostile-origin
+  mutation, preserves operation/command identity across retries and restart, and
+  verifies hard-parent-death containment. Repeated IDs model response-loss replay;
+  the separate browser API tests inject network loss and truncated response bodies.
+  No domain worker, wallet or external RPC runs.
+- [Broker roles](evidence/linux-runtime-nats.json): 21 assertions against pinned
+  NATS 2.14.7, including actual permission violations for cross-role subjects,
+  inbox access, malicious consumer filter/update payloads and stale credentials.
+  Positive controls exercise production queue delivery and metadata follow-ups.
+
+The [experiment record](05-experiment.md) gives reproduction commands, source
+hashes and fixture-specific limits. None of these fixtures alone proves the
+complete native approval, packaged installation and normal wallet journey.
+Linux Chrome packaging, both macOS architectures, native OS prompts, fresh
+installation, upgrade/uninstall, Safari, and real wallet extensions retain their
+explicit platform gates. Windows remains unsupported by the trust/containment
+implementation. No live wallets, funds, marketplace orders or shared data were
+used. Installed collection purge remains blocked, and accepted work can finish
+after browser revocation. Same-user credential theft, trusted-process compromise
+and same-origin script compromise retain the threat-model limits stated in the
+protocol and implementation records.
+
+## Original discovery review, 2026-09-14
+
 Review date: 2026-09-14. An agent independent of the proof-of-concept authors
 reviewed the source of [the browser runner](../../../scripts/security/trusted-userland-poc/run.mjs),
 [gateway](../../../scripts/security/trusted-userland-poc/gateway.mjs),

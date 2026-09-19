@@ -5,7 +5,7 @@ import type {
 } from '@artgod/shared/security/browser-session';
 
 export const SESSION_HARNESS = {
-	baseUrl: 'http://127.0.0.1:42709',
+	baseUrl: 'http://127.0.0.1:42711',
 	path: '/e2e-harness/security',
 	surfaceParameter: 'surface',
 	adminSurface: 'admin',
