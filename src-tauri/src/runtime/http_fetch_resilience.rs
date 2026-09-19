@@ -34,8 +34,20 @@ pub(crate) enum HttpFetchError {
     RetryDelay(String),
 }
 
+impl std::fmt::Display for HttpFetchError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport(error) | Self::Status(error) | Self::Decode(error) => {
+                error.fmt(formatter)
+            }
+            Self::RetryDelay(error) => error.fmt(formatter),
+        }
+    }
+}
+
 /// Reqwest adapter that applies the manifest-owned ordinary-HTTP resilience policy.
 pub(crate) struct HttpFetchClient {
+    request_timeout: Duration,
     client: Client,
     retry_policy: HttpFetchRetryPolicy,
 }
@@ -77,6 +89,7 @@ impl HttpFetchResilienceConfig {
 
 impl HttpFetchClient {
     /// Builds a client whose timeout covers headers and complete response-body consumption.
+    #[cfg(test)]
     pub(crate) fn new(config: &HttpFetchResilienceConfig) -> Result<Self, String> {
         let client = super::native_http_client_builder()?
             .timeout(Duration::from_millis(config.request_timeout_ms))
@@ -86,7 +99,17 @@ impl HttpFetchClient {
         Ok(Self {
             client,
             retry_policy: config.retry_policy.clone(),
+            request_timeout: Duration::from_millis(config.request_timeout_ms),
         })
+    }
+
+    /// Uses a native-authenticated service client with the ordinary bounded policy.
+    pub(crate) fn with_client(config: &HttpFetchResilienceConfig, client: Client) -> Self {
+        Self {
+            client,
+            retry_policy: config.retry_policy.clone(),
+            request_timeout: Duration::from_millis(config.request_timeout_ms),
+        }
     }
 
     /// Fetches one retry-safe JSON resource through the shared timeout and retry policy.
@@ -97,7 +120,14 @@ impl HttpFetchClient {
     {
         let mut attempt = 1;
         loop {
-            let response = match self.client.get(url).query(query).send().await {
+            let response = match self
+                .client
+                .get(url)
+                .timeout(self.request_timeout)
+                .query(query)
+                .send()
+                .await
+            {
                 Ok(response) => response,
                 Err(error) => {
                     if is_retryable_transport_error(&error)

@@ -3,7 +3,6 @@ use std::collections::{HashMap, HashSet};
 use alloy_primitives::U256;
 use serde::{Deserialize, Serialize};
 
-use super::backend_collection_catalog::BiddingCollectionCandidate;
 use super::env_keys::{
     BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ENV_KEY, BIDDING_TRAIT_OFFERS_ENABLED_ENV_KEY,
     BIDDING_TX_MAX_FEE_ENV_KEY, BIDDING_TX_MIN_PRIORITY_FEE_ENV_KEY,
@@ -19,17 +18,28 @@ const BIDDING_PENDING_NONCE_POLICY_FAIL_VALUE: &str = "fail";
 /// Fixed per-offer quantity while Userland supports only one-NFT offers.
 pub const BIDDING_MANDATE_MAX_OFFER_QUANTITY: u32 = 1;
 
-/// Untrusted Admin input proposed for one bidding bot start.
+/// Canonical job limits mapped by the native backend adapter for startup review.
 #[derive(Clone, Debug)]
 pub struct BiddingMandateDraft {
     pub collections: Vec<BiddingCollectionMandateDraft>,
 }
 
-/// Per-collection price limit proposed by the Admin WebView.
+/// Per-collection price limit derived from accepted Userland jobs.
 #[derive(Clone, Debug)]
 pub struct BiddingCollectionMandateDraft {
     pub collection_id: u64,
     pub max_unit_bid_eth: String,
+}
+
+/// Canonical identity resolved over the epoch-authenticated backend channel.
+#[derive(Clone, Debug)]
+pub(crate) struct BiddingCollectionCandidate {
+    pub chain_id: u64,
+    pub collection_id: u64,
+    pub artgod_slug: String,
+    pub contract_address: String,
+    pub opensea_slug: String,
+    pub token_scope: BiddingCollectionTokenScopeSummary,
 }
 
 /// Immutable authority granted to one running bidding process.
@@ -98,8 +108,8 @@ pub struct BiddingCollectionTokenScopeItem {
 }
 
 impl BiddingMandate {
-    /// Resolves untrusted collection ids against canonical collections with current bidding intent.
-    pub fn resolve(
+    /// Validates startup limits against canonical collections with current bidding intent.
+    pub(crate) fn resolve(
         chain_id: u64,
         start_policy: BiddingStartPolicy,
         draft: BiddingMandateDraft,
@@ -292,6 +302,7 @@ fn format_base_units(wei: &str, decimals: usize, error: &str) -> Result<String, 
 }
 
 /// Validates and canonicalizes a positive Ether-unit amount from a backend read model.
+#[cfg(test)]
 pub(crate) fn normalize_positive_eth(raw: &str) -> Result<String, String> {
     let wei = parse_eth_to_wei(raw)
         .map_err(|_| "Bidding authorization contains an invalid WETH amount.".to_owned())?;

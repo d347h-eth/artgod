@@ -50,6 +50,7 @@ const INDEXER_OBSERVABILITY_CONFIG_PATH = path.join(
     "observability-env.ts",
 );
 const ENV_EXAMPLE_PATH = path.join(rootDir, ".env.example");
+const RUNTIME_CONTRACT_PATH = path.join(rootDir, "shared/security/runtime-contract.json");
 const NON_RUNTIME_PROMETHEUS_RUNTIMES = new Set(["backend-api"]);
 
 function stableSorted(values) {
@@ -157,17 +158,34 @@ async function parseBuildTradingArtifacts() {
     return artifacts;
 }
 
-async function parseSupervisorWorkers() {
+async function parseRoleConstants() {
+    const { roles } = JSON.parse(await readFile(RUNTIME_CONTRACT_PATH, "utf8"));
+    if (!roles || typeof roles !== "object") throw new Error("Missing shared runtime roles");
+    return new Map(Object.entries(roles).map(([key, value]) => {
+        if (!/^[a-zA-Z][a-zA-Z0-9]*$/.test(key) || typeof value !== "string") throw new Error("Invalid shared runtime role");
+        // Matches the generated Rust identifier, while values remain JSON-owned.
+        return [key.replace(/[A-Z]/g, letter => `_${letter}`).toUpperCase(), value];
+    }));
+}
+
+async function parseSupervisorWorkers(roleConstants) {
     const source = await readFile(PROCESS_REGISTRY_PATH, "utf8");
+    const registry = source.match(/const INDEXER_WORKERS[^=]*=\s*&\[([\s\S]*?)\];/)?.[1];
+    if (!registry) throw new Error("Missing INDEXER_WORKERS definition");
     const processNames = new Set();
     const artifactNames = new Set();
     const pattern =
-        /\(\s*"(indexer-[a-z0-9-]+)"\s*,\s*"indexer\/dist-desktop\/([a-z0-9-]+)\.mjs"\s*,?\s*\)/g;
+        /\(\s*runtime_roles::([A-Z0-9_]+)\s*,\s*"indexer\/dist-desktop\/([a-z0-9-]+)\.mjs"\s*,?\s*\)/g;
 
-    for (const match of source.matchAll(pattern)) {
-        processNames.add(match[1]);
+    for (const match of registry.matchAll(pattern)) {
+        const role = roleConstants.get(match[1]);
+        if (role !== `indexer-${match[2]}`) throw new Error(`Worker role ${match[1]} does not match artifact ${match[2]}`);
+        if (processNames.has(role) || artifactNames.has(match[2])) throw new Error("Duplicate desktop worker entry");
+        processNames.add(role);
         artifactNames.add(match[2]);
     }
+
+    if (registry.replace(pattern, "").replace(/[\s,]/g, "")) throw new Error("Unrecognized INDEXER_WORKERS entry");
 
     if (artifactNames.size === 0) {
         throw new Error(
@@ -178,14 +196,16 @@ async function parseSupervisorWorkers() {
     return { processNames, artifactNames };
 }
 
-async function parseBotRuntimeArtifacts() {
+async function parseBotRuntimeArtifacts(roleConstants) {
     const source = await readFile(BOT_RUNTIME_PATH, "utf8");
     const artifacts = new Set();
     const pattern =
-        /artifact_relative_path:\s*"trading\/dist-desktop\/([a-z0-9-]+-bot-runtime)\.mjs"/g;
+        /pub const [A-Z0-9_]+: BotRuntimeSpec = BotRuntimeSpec \{[^}]*process_name:\s*super::runtime_roles::([A-Z0-9_]+),[^}]*artifact_relative_path:\s*"trading\/dist-desktop\/([a-z0-9-]+-bot-runtime)\.mjs"[^}]*\};/g;
 
     for (const match of source.matchAll(pattern)) {
-        artifacts.add(match[1]);
+        if (roleConstants.get(match[1]) !== `trading-${match[2].replace(/-runtime$/, "")}`) throw new Error(`Bot role ${match[1]} does not match artifact ${match[2]}`);
+        if (artifacts.has(match[2])) throw new Error("Duplicate desktop bot artifact");
+        artifacts.add(match[2]);
     }
 
     if (artifacts.size === 0) {
@@ -293,12 +313,13 @@ async function main() {
     const errors = [];
 
     const runtimeWorkers = await parseBuildArtifacts();
+    const roleConstants = await parseRoleConstants();
     const runtimeTradingArtifacts = await parseBuildTradingArtifacts();
     const {
         processNames: supervisorProcessNames,
         artifactNames: supervisorWorkers,
-    } = await parseSupervisorWorkers();
-    const botRuntimeArtifacts = await parseBotRuntimeArtifacts();
+    } = await parseSupervisorWorkers(roleConstants);
+    const botRuntimeArtifacts = await parseBotRuntimeArtifacts(roleConstants);
     const desktopRuntimeResourceChecks =
         await parseDesktopRuntimeResourceChecks();
     const tauriBundledResources = await parseTauriBundledResources();
