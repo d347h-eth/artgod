@@ -1,5 +1,7 @@
 import { db } from "@artgod/shared/database";
 import type { BetterSqlite3NamedStatement } from "@artgod/shared/database";
+import { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import {
     TRADING_BOT_KIND,
     TRADING_JOB_COMMAND_STATUS,
@@ -29,10 +31,14 @@ type TradingJobCommandRow = {
     claimed_at: string | null;
 };
 
+export const BIDDING_COMMAND_ADMISSION_MISSING =
+    "This job has no accepted browser command. Save it again in connected Userland to authorize its current configuration.";
+
 export class SqliteBiddingJobCommandRepository
     implements BiddingJobCommandRepository, BiddingCommandQueueHealthPort
 {
     private readonly selectQueueHealth;
+    private readonly selectAcceptedCommand;
     private readonly selectClaimableCommands: BetterSqlite3NamedStatement<{
         botKind: typeof TRADING_BOT_KIND.Bidding;
         claimCutoff: string;
@@ -56,6 +62,11 @@ export class SqliteBiddingJobCommandRepository
     }>;
 
     constructor() {
+        this.selectAcceptedCommand = db.prepare<{ commandId: number; action: string }>(
+            "SELECT 1 FROM trading_job_commands c " +
+            "JOIN runtime_accepted_operations a ON a.operation_id = c.accepted_operation_id " +
+            "WHERE c.command_id = @commandId AND a.action = @action",
+        );
         // Group in SQLite rather than materializing the queue; ignore unbounded completed history.
         this.selectQueueHealth = db.prepare<{
             botKind: string;
@@ -139,7 +150,18 @@ export class SqliteBiddingJobCommandRepository
                 limit: params.limit,
             }) as TradingJobCommandRow[];
 
-            return rows.map((row) => {
+            return rows.flatMap((row) => {
+                // Broker wake-ups are advisory; the durable command itself must carry acceptance.
+                // Previous runtime epochs remain valid accepted work, never transport credentials.
+                if (runtimeSecurityRequired() && !this.selectAcceptedCommand.get({
+                    commandId: row.command_id,
+                    action: RUNTIME_SECURITY.scopes.biddingConfigure,
+                })) {
+                    this.failCommandById.run({ commandId: row.command_id,
+                        status: TRADING_JOB_COMMAND_STATUS.FailedTerminal,
+                        lastError: BIDDING_COMMAND_ADMISSION_MISSING });
+                    return [];
+                }
                 this.claimCommandById.run({ commandId: row.command_id });
                 const claimed = this.selectCommandById.get({
                     commandId: row.command_id,
@@ -149,11 +171,11 @@ export class SqliteBiddingJobCommandRepository
                         `Failed to reload claimed trading job command ${row.command_id}`,
                     );
                 }
-                return {
+                return [{
                     ...this.mapRow(claimed),
                     reclaimed:
                         row.status === TRADING_JOB_COMMAND_STATUS.Processing,
-                };
+                }];
             });
         })();
     }

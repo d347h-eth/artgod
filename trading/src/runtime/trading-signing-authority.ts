@@ -1,5 +1,11 @@
 import { getAddress, toHex, type Address } from "viem";
 import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
+import { TRADING_BOT_KIND } from "@artgod/shared/types";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import {
+    installRuntimeBootstrap,
+    runtimeSecurityRequired,
+} from "@artgod/shared/security/runtime-bootstrap";
 import {
     parseSecretEnvelope,
     type TradingBotKind,
@@ -47,6 +53,21 @@ export function consumeTradingSigningAuthority(
         if (signingAccount.address !== expectedAddress) {
             throw new Error(
                 `Derived address mismatch: expected ${expectedAddress}, received ${signingAccount.address}`,
+            );
+        }
+
+        // Install service identity only after the complete native recipient is validated.
+        // Credentials never enter public metadata, lifecycle events or the returned capability.
+        if (envelope.runtimeBootstrap) {
+            installRuntimeBootstrap(
+                envelope.runtimeBootstrap,
+                expectedBotKind === TRADING_BOT_KIND.Bidding
+                    ? RUNTIME_SECURITY.roles.tradingBidding
+                    : RUNTIME_SECURITY.roles.tradingSniping,
+            );
+        } else if (runtimeSecurityRequired()) {
+            throw new Error(
+                "Installed trading runtime requires native service identity",
             );
         }
 

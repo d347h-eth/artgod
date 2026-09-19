@@ -56,8 +56,20 @@ describe("BiddingMandate", () => {
         );
     });
 
+    it("allows empty recovery authority while denying every offer", () => {
+        const mandate = BiddingMandate.parse(
+            { ...serializedMandate(), collections: [] },
+            1,
+        );
+        expect(mandate.snapshot().collections).toEqual([]);
+        expect(mandate.hasOfferAuthority()).toBe(false);
+        expect(() =>
+            mandate.assertOfferAuthorized(createCollectionJob(), 1n),
+        ).toThrow("is not authorized");
+    });
     it("authorizes only the exact collection identity within quantity and unit caps", () => {
         const mandate = createMandate();
+        expect(mandate.hasOfferAuthority()).toBe(true);
         const job = createCollectionJob();
 
         expect(() => mandate.assertOfferAuthorized(job, 20n)).not.toThrow();

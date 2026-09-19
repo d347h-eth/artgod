@@ -1,6 +1,9 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
 import type { Hex } from "viem";
+import type { BiddingSigningAuthority } from "../../application/use-cases/bidding/bidding-signing-authority.js";
+import type { CompleteSigningLeaseInput } from "@artgod/shared/security/bidding-policy";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import { BIDDING_DEFAULT_TRUST_OPENSEA_SIGNED_ZONE_TRAIT_OFFERS } from "../../config/bidding-defaults.js";
 import { BiddingMandate } from "../../domain/bidding-mandate.js";
@@ -17,10 +20,10 @@ import {
 import { OpenSeaBiddingService } from "./open-sea-bidding-service.js";
 import type { OpenSeaBiddingSdkClient } from "./open-sea-client.js";
 
-const MAKER = "0x00000000000000000000000000000000000000aA";
-const COLLECTION = "0x00000000000000000000000000000000000000bB";
-const OTHER_COLLECTION = "0x00000000000000000000000000000000000000cC";
-const FEE_RECIPIENT = "0x00000000000000000000000000000000000000dD";
+const MAKER = "0x00000000000000000000000000000000000000aa";
+const COLLECTION = "0x00000000000000000000000000000000000000bb";
+const OTHER_COLLECTION = "0x00000000000000000000000000000000000000cc";
+const FEE_RECIPIENT = "0x00000000000000000000000000000000000000dd";
 const SIGNATURE = `0x${"11".repeat(65)}` as Hex;
 const ORDER_HASH = `0x${"22".repeat(32)}` as Hex;
 const EXPIRATION_TIME = 2_000_000_000;
@@ -28,6 +31,153 @@ const COLLECTION_ID = 1;
 const COLLECTION_SLUG = "policy-test-collection";
 
 describe("OpenSeaPolicyWallet", () => {
+    it("holds the signing lease through submission and records an uncertain post failure", async () => {
+        const completions: CompleteSigningLeaseInput[] = [];
+        const signingAuthority: BiddingSigningAuthority = {
+            async acquire(input, orderDigest) {
+                assert.match(orderDigest, /^0x[a-f0-9]{64}$/);
+                return {
+                    leaseId: "lease",
+                    epoch: "test",
+                    jobId: input.job.id,
+                    jobRevision: input.job.revision,
+                    policyRevision: 7,
+                    contentDigest: "test-digest",
+                    makerAddress: input.makerAddress,
+                    orderHash: input.orderHash,
+                    expiresAt: input.expiresAt,
+                    orderDigest,
+                };
+            },
+            async complete(input) {
+                completions.push(input);
+            },
+        };
+        const wallet = createPolicyWallet({
+            allowanceCapWei: 100n,
+            signingAuthority,
+        });
+        const authorization = tokenAuthorization(100n);
+        await assert.rejects(
+            wallet.authorizeOffer(authorization, async () => {
+                await requestSignature(
+                    wallet,
+                    tokenOfferTypedData(authorization),
+                );
+                assert.equal(
+                    completions.length,
+                    0,
+                    "a returned signature does not finish submission",
+                );
+                throw new Error("post result lost");
+            }),
+            /post result lost/,
+        );
+        assert.deepEqual(completions, [
+            {
+                leaseId: "lease",
+                outcome: RUNTIME_SECURITY.signingLeaseOutcomes.uncertain,
+            },
+        ]);
+    });
+
+    it("denies a stale final lease before invoking the signer", async () => {
+        const signedInputs: unknown[] = [];
+        const wallet = createPolicyWallet({
+            allowanceCapWei: 100n,
+            signedInputs,
+            signingAuthority: {
+                async acquire() {
+                    throw new Error("policy changed");
+                },
+                async complete() {
+                    assert.fail("no lease acquired");
+                },
+            },
+        });
+        const authorization = tokenAuthorization(100n);
+        await assert.rejects(
+            wallet.authorizeOffer(
+                authorization,
+                async () =>
+                    await requestSignature(
+                        wallet,
+                        tokenOfferTypedData(authorization),
+                    ),
+            ),
+            /policy changed/,
+        );
+        assert.equal(signedInputs.length, 0);
+    });
+
+    it("settles a lease after SDK success and rejects before-sign failures without retrying its lease", async () => {
+        for (const signError of [undefined, new Error("signer failed")]) {
+            const completions: CompleteSigningLeaseInput[] = [];
+            let acquisitions = 0;
+            const wallet = createPolicyWallet({
+                allowanceCapWei: 100n,
+                signError,
+                signingAuthority: {
+                    async acquire(input, orderDigest) {
+                        acquisitions++;
+                        return {
+                            leaseId: "lease",
+                            epoch: "test",
+                            jobId: input.job.id,
+                            jobRevision: input.job.revision,
+                            policyRevision: 7,
+                            contentDigest: "test-digest",
+                            makerAddress: input.makerAddress,
+                            orderHash: input.orderHash,
+                            expiresAt: input.expiresAt,
+                            orderDigest,
+                        };
+                    },
+                    async complete(input) {
+                        completions.push(input);
+                    },
+                },
+            });
+            const authorization = tokenAuthorization(100n);
+            const operation = wallet.authorizeOffer(authorization, async () => {
+                if (signError) {
+                    await assert.rejects(
+                        requestSignature(
+                            wallet,
+                            tokenOfferTypedData(authorization),
+                        ),
+                        /signer failed/,
+                    );
+                    await assert.rejects(
+                        requestSignature(
+                            wallet,
+                            tokenOfferTypedData(authorization),
+                        ),
+                        /more than one signature/,
+                    );
+                    throw signError;
+                }
+                await requestSignature(
+                    wallet,
+                    tokenOfferTypedData(authorization),
+                );
+                assert.equal(completions.length, 0);
+                return "external-order";
+            });
+            if (signError) await assert.rejects(operation, /signer failed/);
+            else assert.equal(await operation, "external-order");
+            assert.equal(acquisitions, 1);
+            assert.deepEqual(completions, [
+                {
+                    leaseId: "lease",
+                    outcome: signError
+                        ? RUNTIME_SECURITY.signingLeaseOutcomes
+                              .rejectedBeforeSign
+                        : RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
+                },
+            ]);
+        }
+    });
     it("signs one fully validated token offer without exposing transaction authority", async () => {
         const signedInputs: unknown[] = [];
         const policyWallet = createPolicyWallet({
@@ -482,6 +632,7 @@ function createPolicyWallet(options: {
     signGate?: Promise<void>;
     trustOpenSeaSignedZoneTraitOffers?: boolean;
     biddingMandate?: BiddingMandate;
+    signingAuthority?: BiddingSigningAuthority;
 }): OpenSeaPolicyWallet {
     const signer: OpenSeaPolicyTypedDataSigner = {
         address: MAKER,
@@ -498,6 +649,7 @@ function createPolicyWallet(options: {
     };
     return new OpenSeaPolicyWallet(signer, {
         wethAddress: OPENSEA_MAINNET_SECURITY_POLICY.wethAddress,
+        signingAuthority: options.signingAuthority,
         biddingMandate:
             options.biddingMandate ??
             createBiddingMandate({
