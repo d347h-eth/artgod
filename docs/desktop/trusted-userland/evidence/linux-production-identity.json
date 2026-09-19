@@ -1,5 +1,5 @@
 {
-  "date": "2026-09-19T01:19:19.580Z",
+  "date": "2026-09-19T02:13:42.629Z",
   "platform": "linux",
   "architecture": "x64",
   "productionIdentity": true,
@@ -49,28 +49,30 @@
     "No macOS, installer, wallet extension or browser session authorization tested."
   ],
   "sources": {
-    "src/certificates.rs": "27fa006c2fa765309df6c12d3fd86819875150ec9e688e9b6603f44b7ebe24f3",
-    "src/storage.rs": "77dbc12c7a06a1fa59a13e3b9d76120adb86f1b93398a80e20827deaf91f50a0",
-    "src/trust.rs": "c894c979da241c36ddda716318b176de69311b1cb62d6b7e1e87378aa8bab7a8",
+    "Cargo.toml": "5462e07996ed2386ee7a30060ea05d66d4dfaea91cebf3461323e4d7489efe1f",
+    "Cargo.lock": "7c54737a11d7c8ccd7b097a130e0242e8a197e947b2f675efbdfcde8a9fcfcf6",
+    "src/certificates.rs": "66595da662beb070443c1da8aad10e9c468b531ed883382d73bbc9871ddd0c98",
+    "src/storage.rs": "d4681301730cbb2e171ae6e139c9576bf65d8c1501e7985b3b7559fdc62c586b",
+    "src/trust.rs": "9f9cb57e2d934397c85f1c0d8fd567684dd56656fbbc515705d025290240e6b8",
     "examples/browser_fixture.rs": "abb03c615ab517d38e52bd10c0aa5d8cc851cdcd3dbe81e1a60d368988da5aba",
-    "tests/browser-trust.mjs": "16723455cd78741ac6ab65646c196c78a74e9ee2f5c345eba763a62f5983c562"
+    "tests/browser-trust.mjs": "090c91cc1038118326247b3e00650981db7bd7a06ef72724a4d2d14bafd159c6"
   },
   "firefoxRejections": {
     "other": {
       "error": "Error: unknown error: Error: NS_ERROR_GENERATE_FAILURE(NS_ERROR_MODULE_SECURITY, SEC_ERROR_CERT_NOT_IN_NAME_SPACE)",
-      "document": "about:certerror?e=nssBadCert&u=https%3A//unrelated.localhost%3A45595/&c=UTF-8&d=%20&a="
+      "document": "about:certerror?e=nssBadCert&u=https%3A//unrelated.localhost%3A36831/&c=UTF-8&d=%20&a="
     },
     "subdomain": {
       "error": "Error: unknown error: Error: NS_ERROR_GENERATE_FAILURE(NS_ERROR_MODULE_SECURITY, SEC_ERROR_CERT_NOT_IN_NAME_SPACE)",
-      "document": "about:certerror?e=nssBadCert&u=https%3A//child.artgod-7e7eedea7210f3a8056ce37ecec6a11f.localhost%3A44621/&c=UTF-8&d=%20&a="
+      "document": "about:certerror?e=nssBadCert&u=https%3A//child.artgod-ba5c59a6453f3992fae22c9940f9c7b6.localhost%3A44905/&c=UTF-8&d=%20&a="
     },
     "ip": {
       "error": "Error: unknown error: Error: NS_ERROR_GENERATE_FAILURE(NS_ERROR_MODULE_SECURITY, SEC_ERROR_CERT_NOT_IN_NAME_SPACE)",
-      "document": "about:certerror?e=nssBadCert&u=https%3A//127.0.0.1%3A37895/&c=UTF-8&d=%20&a="
+      "document": "about:certerror?e=nssBadCert&u=https%3A//127.0.0.1%3A44481/&c=UTF-8&d=%20&a="
     },
     "ip6": {
       "error": "Error: unknown error: Error: NS_ERROR_GENERATE_FAILURE(NS_ERROR_MODULE_SECURITY, SEC_ERROR_CERT_NOT_IN_NAME_SPACE)",
-      "document": "about:certerror?e=nssBadCert&u=https%3A//%5B%3A%3A1%5D%3A35019/&c=UTF-8&d=%20&a="
+      "document": "about:certerror?e=nssBadCert&u=https%3A//%5B%3A%3A1%5D%3A34809/&c=UTF-8&d=%20&a="
     }
   },
   "passed": true
