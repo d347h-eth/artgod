@@ -1,5 +1,5 @@
 {
-  "date": "2026-09-19T02:17:38.689Z",
+  "date": "2026-09-19T02:20:38.538Z",
   "platform": "linux",
   "architecture": "x64",
   "hostTrustModified": false,
@@ -21,6 +21,7 @@
     "Canonical policy exposes accepted revision and paused job",
     "Accepted catalog command is published through authenticated NATS before outbox completion",
     "Catalog retry preserves the accepted result and sole durable command",
+    "Installed workspace displays the collection and omits unavailable purge",
     "Hostile browser origin cannot change the accepted database state",
     "Local HTTPS client without credentials cannot read private policy",
     "Native revocation denies subsequent browser mutation without deleting accepted work",
@@ -39,9 +40,9 @@
   "browser": "148.0.7778.96",
   "passed": true,
   "sources": {
-    "scripts/security/verify-installed-runtime.mjs": "0908f7af6db45639067f03a28e19b0fe3474c2ae8513186fd9753e85ca070156",
+    "scripts/security/verify-installed-runtime.mjs": "3d4c8b4ff50653754e79af3186ad0003837b6e816f08c1e685ee0c3818f1489c",
     "scripts/build/native-runtime-dependencies.mjs": "5fd9158406cc001891e80e6579c607caebe759340a59409d84542f6a2cc92fde",
-    "backend/scripts/prepare-installed-runtime-fixture.ts": "2cfa58d306367bd4523d4fa22757ca9c2c2e4ae5ded754852f8a4cf4c3349a82",
+    "backend/scripts/prepare-installed-runtime-fixture.ts": "8e940c840a661c45625cf6aad8cf68e7147522e7f182108dc04795b63f056d61",
     "src-tauri/crates/artgod-runtime-authority/examples/installed_fixture.rs": "48826d1eaf7ef7a7217085ed241d6171914731bc256f8e95e06bb2508a674107",
     "shared/security/runtime-contract.json": "192b954dd8ea989ac3eff2d4129e68ddc23bddef64788f11727e4c59a5c71190",
     "shared/security/runtime-bootstrap.ts": "8c898452987285194cec0b3a2fc1d197cd548603c2b09f44e5dc14b27d22c2b0",
@@ -58,6 +59,9 @@
     "frontend/src/lib/session/browser-operation-recovery.ts": "ddb284c03b88e36ddaeb1bbffbe8c9d1da0d485ec5bb6f9dd47759bed4bdf87e",
     "frontend/src/lib/session/browser-session-controller.ts": "f0cfc1dfc75de046b26d8286b5e3b9627c72f096225ec8ef3904c358105ed365",
     "frontend/src/lib/session/BrowserSessionBoundary.svelte": "3019d7dee6a4618d24d9352626e1ff9d0bdc25bc8db2ced16c44c96b52f011da",
+    "frontend/src/lib/runtime/frontend-target.ts": "3273fcd803e2fe1f18dc07e71a1ba7598daf9b35857379a2368f473617cd6998",
+    "frontend/src/lib/components/CollectionsPageView.svelte": "83e8c29660aecf322339c55d330f3379364652bec5f0f076ed2babee41195ae0",
+    "frontend/src/routes/+layout.svelte": "7b311db036b726da337e444bb4b0b44678426d78ccca33928b536a7e797bd968",
     "src-tauri/crates/artgod-runtime-authority/Cargo.toml": "f6ae06e4aceb2c73480e07be55024e6df9ee0a59360464a3126cd2f38a770695",
     "src-tauri/crates/artgod-runtime-authority/Cargo.lock": "f3771281e2c751032b58d6f577e6102f710dcdc82ffd8a0d034beddd84e56cd2",
     "shared/security/nats-role-permissions.json": "414bb308da96164667cf26084218a30f544db009df2d2b7526016b116b44485f",
@@ -71,7 +75,7 @@
     "src-tauri/crates/artgod-runtime-authority/src/session.rs": "b42156027a31043ffc1205ab2986c24faa06f61458ecb5e70e776d661886fde3"
   },
   "nativeFixtureBinarySha256": "ee468f12c11ab118759cff318649d60e4d56b2d2bb87a757bd0ce010d21221d2",
-  "userlandArtifactTreeSha256": "6992f27b763d6810f7e7ddd4b4be2f0c594d2d5bec52ab8ee5e53d1937f8831d",
+  "userlandArtifactTreeSha256": "575572f0d2c3f2e7970d3fce5acbfd94ccec155cc14bbb9d5349e9e43392371a",
   "runtimeArtifacts": {
     "backend/dist-desktop/server.mjs": "6dfacd4bab5f6e835f5c85e2accd5fb71fe0f91d4d30bcbdc940ce28be3354b8",
     "backend/dist-desktop/chunks/_esm-USLCD7I7.mjs": "0ef1450ad28a8fd5979483dee8707212095d934b93bb194944cb6c23c927a292",
