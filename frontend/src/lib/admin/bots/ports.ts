@@ -1,4 +1,5 @@
 import type { EvmPendingNoncePolicy } from '@artgod/shared/evm/transactions';
+import type { CanonicalBiddingPolicy } from '@artgod/shared/security/bidding-policy';
 
 export type AdminBotKind = 'bidding' | 'sniping';
 
@@ -73,27 +74,6 @@ export type AdminBiddingCollectionIdentity = {
 	tokenScope: AdminBiddingTokenScopeSummary;
 };
 
-// Catalog-only collection data used to initialize an authorization request.
-export type AdminBiddingCollectionCandidate = AdminBiddingCollectionIdentity & {
-	chainId: number;
-	jobCeilingPrefillEth: string;
-};
-
-export type AdminBiddingCollectionCatalog = {
-	chain: AdminBiddingChainIdentity;
-	maxOfferQuantity: number;
-	collections: AdminBiddingCollectionCandidate[];
-};
-
-export type AdminBiddingCollectionMandateDraft = {
-	collectionId: number;
-	maxUnitBidEth: string;
-};
-
-export type AdminBiddingMandateDraft = {
-	collections: AdminBiddingCollectionMandateDraft[];
-};
-
 export type AdminBiddingCollectionMandate = AdminBiddingCollectionIdentity & {
 	maxUnitBidWei: string;
 	maxQuantity: number;
@@ -134,12 +114,9 @@ export type AdminBotStateListener = () => void;
 
 export interface AdminBotPort {
 	listBots(): Promise<AdminBotRecord[]>;
-	loadBiddingCollectionCatalog(): Promise<AdminBiddingCollectionCatalog>;
+	loadBiddingPolicy(): Promise<CanonicalBiddingPolicy>;
 	assignWallet(botKind: AdminBotKind, walletId: string | null): Promise<AdminBotRecord>;
-	startBot(
-		botKind: AdminBotKind,
-		biddingMandate: AdminBiddingMandateDraft | null
-	): Promise<AdminBotRecord>;
+	startBot(botKind: AdminBotKind): Promise<AdminBotRecord>;
 	stopBot(botKind: AdminBotKind): Promise<AdminBotRecord>;
 	onStateChanged(listener: AdminBotStateListener): Promise<() => void>;
 }

@@ -8,19 +8,21 @@ import {
 
 const HARNESS_PATH = '/e2e-harness/admin/bots';
 
-test('renders stopped settings and draft authorization', async ({ page }, testInfo) => {
+test('starts from the canonical Userland policy without duplicate limit entry', async ({
+	page
+}, testInfo) => {
 	await openScenario(page, ADMIN_BOTS_AUTHORIZATION_SCENARIO.Stopped);
 	await expect(page.getByRole('heading', { name: 'bidding settings' })).toBeVisible();
 	await expect(page.getByText('13920 seconds (3 hours, 52 minutes)')).toHaveCount(2);
-	await expect(page.getByRole('heading', { name: /bidding authorization request/ })).toBeVisible();
+	await expect(page.getByRole('heading', { name: /Userland bidding policy/ })).toBeVisible();
+	await expect(page.getByText('Requested revision 4 · effective revision 4')).toBeVisible();
+	await expect(page.getByRole('checkbox')).toHaveCount(0);
 	await assertNoHorizontalOverflow(page);
 	await attachSurface(page, testInfo, ADMIN_BOTS_AUTHORIZATION_SCENARIO.Stopped);
 
-	await page.getByRole('checkbox').check();
-	const cap = page.getByLabel('max WETH for any one NFT');
-	await expect(cap).toBeEnabled();
-	await cap.fill('1.5');
 	await expect(page.getByRole('button', { name: 'start' })).toBeEnabled();
+	await page.getByRole('button', { name: 'start' }).click();
+	await expect(page.getByText('starting', { exact: true })).toBeVisible();
 	await assertNoHorizontalOverflow(page);
 	await attachSurface(page, testInfo, ADMIN_BOTS_AUTHORIZATION_SCENARIO.Draft);
 });
@@ -29,9 +31,26 @@ test('keeps stop available while awaiting native wallet unlock', async ({ page }
 	await openScenario(page, ADMIN_BOTS_AUTHORIZATION_SCENARIO.AwaitingUnlock);
 	await expect(page.getByText('waiting for wallet unlock', { exact: true })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'stop' })).toBeEnabled();
-	await expect(page.getByRole('checkbox')).toBeDisabled();
+	await expect(page.getByRole('button', { name: 'start' })).toBeDisabled();
 	await assertNoHorizontalOverflow(page);
 	await attachSurface(page, testInfo, ADMIN_BOTS_AUTHORIZATION_SCENARIO.AwaitingUnlock);
+});
+
+test('allows recovery with no enabled jobs and shows the unresolved order identity', async ({
+	page
+}, testInfo) => {
+	await openScenario(page, ADMIN_BOTS_AUTHORIZATION_SCENARIO.RecoveryOnly);
+	const policy = page.getByRole('region', { name: 'Userland bidding policy' });
+	await expect(policy.getByText('Requested revision 5 · effective revision 4')).toBeVisible();
+	await expect(
+		policy.getByText('No new offers are authorized. Start the bot to check the pending results.')
+	).toBeVisible();
+	await expect(policy.getByText(`0x${'b'.repeat(64)}`, { exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'start' })).toBeEnabled();
+	await assertNoHorizontalOverflow(page);
+	await attachSurface(page, testInfo, ADMIN_BOTS_AUTHORIZATION_SCENARIO.RecoveryOnly);
+	await page.getByRole('button', { name: 'start' }).click();
+	await expect(page.getByText('starting', { exact: true })).toBeVisible();
 });
 
 test('renders mandate-frozen policy during bootstrap', async ({ page }, testInfo) => {
@@ -39,9 +58,7 @@ test('renders mandate-frozen policy during bootstrap', async ({ page }, testInfo
 	await expect(page.getByText('preparing bidding', { exact: true })).toBeVisible();
 	await expect(page.getByRole('heading', { name: 'next-start bidding settings' })).toBeVisible();
 	await expect(page.getByRole('heading', { name: /active bidding authorization/ })).toBeVisible();
-	await expect(
-		page.getByRole('heading', { name: /next-start bidding authorization request/ })
-	).toBeVisible();
+	await expect(page.getByRole('heading', { name: /Userland bidding policy/ })).toBeVisible();
 	await expect(page.getByText('0.5 WETH for the OpenSea conduit')).toHaveCount(2);
 	await assertActiveAuthorizationComesFirst(page);
 	await expect(page.getByRole('button', { name: 'stop' })).toBeEnabled();
@@ -49,7 +66,7 @@ test('renders mandate-frozen policy during bootstrap', async ({ page }, testInfo
 	await attachSurface(page, testInfo, ADMIN_BOTS_AUTHORIZATION_SCENARIO.Bootstrapping);
 });
 
-test('renders active policy and collection caps from one frozen mandate', async ({
+test('renders native global limits alongside the current Userland policy', async ({
 	page
 }, testInfo) => {
 	await openScenario(page, ADMIN_BOTS_AUTHORIZATION_SCENARIO.Active);
@@ -57,9 +74,8 @@ test('renders active policy and collection caps from one frozen mandate', async 
 	await expect(page.getByText('0.1 Gwei per gas')).toHaveCount(2);
 	await expect(page.getByText('0.01 ETH per approval transaction')).toHaveCount(2);
 	await expect(page.getByText('0.01 ETH per onchain cancel transaction')).toHaveCount(2);
-	const activeAuthorization = page.getByRole('region', { name: 'Active bidding authorization' });
-	await expect(activeAuthorization.getByText('1.25 WETH', { exact: true })).toBeVisible();
-	await expect(activeAuthorization.getByText('1', { exact: true })).toBeVisible();
+	const policy = page.getByRole('region', { name: 'Userland bidding policy' });
+	await expect(policy.getByText('Up to 1.25 WETH per NFT · up to 1 NFTs per offer')).toBeVisible();
 	await assertNoHorizontalOverflow(page);
 	await attachSurface(page, testInfo, ADMIN_BOTS_AUTHORIZATION_SCENARIO.Active);
 });
@@ -112,7 +128,7 @@ test('renders actionable validation recovery without hiding safe bot state', asy
 test('keeps wallet unassignment available while infrastructure is offline', async ({ page }) => {
 	await openScenario(page, ADMIN_BOTS_AUTHORIZATION_SCENARIO.InfrastructureOffline);
 	const botState = page.getByRole('region', { name: 'Bot state' });
-	const authorization = page.getByRole('region', { name: 'Bidding authorization request' });
+	const authorization = page.getByRole('region', { name: 'Userland bidding policy' });
 	const walletSelect = page.getByRole('combobox');
 
 	await expect(botState.getByText('stopped', { exact: true })).toBeVisible();
@@ -142,6 +158,7 @@ async function openScenario(page: Page, scenario: AdminBotsAuthorizationScenario
 		waitUntil: 'networkidle'
 	});
 	await expect(page.getByLabel('Configured bot runtimes')).toBeVisible();
+	await page.waitForFunction(() => document.documentElement.dataset.artgodHydrated === '1');
 }
 
 async function assertNoHorizontalOverflow(page: Page): Promise<void> {

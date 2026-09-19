@@ -43,7 +43,8 @@
 		"test:prices:history": "yarn prepare && playwright test -c playwright.runtime-recovery.config.ts e2e/price-history.spec.ts",
 		"dev:e2e:runtime-recovery": "vite dev --host 127.0.0.1 --port 42707 --strictPort",
 		"dev:e2e:config-observability": "node e2e/start-config-observability-server.mjs",
-		"test:config:observability": "yarn prepare && playwright test -c playwright.config-observability.config.ts e2e/config-observability.spec.ts"
+		"test:config:observability": "yarn prepare && playwright test -c playwright.config-observability.config.ts e2e/config-observability.spec.ts",
+		"test:security:browser-ui": "yarn prepare && playwright test -c playwright.browser-session.config.ts"
 	},
 	"dependencies": {
 		"@artgod/shared": "workspace:*",
