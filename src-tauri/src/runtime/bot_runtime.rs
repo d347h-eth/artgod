@@ -48,7 +48,7 @@ pub struct BotRuntimeSpec {
 
 pub const BIDDING_BOT_SPEC: BotRuntimeSpec = BotRuntimeSpec {
     bot_kind: BotKind::Bidding,
-    process_name: "trading-bidding-bot",
+    process_name: super::runtime_roles::TRADING_BIDDING,
     artifact_relative_path: "trading/dist-desktop/bidding-bot-runtime.mjs",
     startup_reason: "start bidding bot",
     critical_processes: &[],
@@ -56,7 +56,7 @@ pub const BIDDING_BOT_SPEC: BotRuntimeSpec = BotRuntimeSpec {
 
 pub const SNIPING_BOT_SPEC: BotRuntimeSpec = BotRuntimeSpec {
     bot_kind: BotKind::Sniping,
-    process_name: "trading-sniping-bot",
+    process_name: super::runtime_roles::TRADING_SNIPING,
     artifact_relative_path: "trading/dist-desktop/sniping-bot-runtime.mjs",
     startup_reason: "start sniping bot",
     critical_processes: &[],
@@ -72,6 +72,8 @@ struct TradingSecretEnvelopeMetadata<'a> {
     bot_kind: BotKind,
     chain_id: u64,
     bidding_mandate: Option<&'a BiddingMandate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runtime_bootstrap: Option<&'a artgod_runtime_authority::RuntimeBootstrap>,
 }
 
 pub fn bot_runtime_spec(bot_kind: BotKind) -> &'static BotRuntimeSpec {
@@ -81,6 +83,7 @@ pub fn bot_runtime_spec(bot_kind: BotKind) -> &'static BotRuntimeSpec {
     }
 }
 
+#[cfg(test)]
 pub fn build_trading_secret_envelope(
     wallet_id: &WalletId,
     address: &str,
@@ -88,6 +91,26 @@ pub fn build_trading_secret_envelope(
     chain_id: u64,
     bidding_mandate: Option<&BiddingMandate>,
     private_key: &WalletPrivateKey,
+) -> Result<Vec<u8>, String> {
+    build_trading_secret_envelope_with_runtime(
+        wallet_id,
+        address,
+        bot_kind,
+        chain_id,
+        bidding_mandate,
+        private_key,
+        None,
+    )
+}
+
+pub fn build_trading_secret_envelope_with_runtime(
+    wallet_id: &WalletId,
+    address: &str,
+    bot_kind: BotKind,
+    chain_id: u64,
+    bidding_mandate: Option<&BiddingMandate>,
+    private_key: &WalletPrivateKey,
+    runtime_bootstrap: Option<&artgod_runtime_authority::RuntimeBootstrap>,
 ) -> Result<Vec<u8>, String> {
     match (bot_kind, bidding_mandate) {
         (BotKind::Bidding, None) => {
@@ -104,9 +127,12 @@ pub fn build_trading_secret_envelope(
         bot_kind,
         chain_id,
         bidding_mandate,
+        runtime_bootstrap,
     };
-    let metadata_json = serde_json::to_vec(&metadata)
-        .map_err(|error| format!("metadata serialize failed: {error}"))?;
+    let metadata_json = zeroize::Zeroizing::new(
+        serde_json::to_vec(&metadata)
+            .map_err(|error| format!("metadata serialize failed: {error}"))?,
+    );
     let mut payload = Vec::with_capacity(
         SECRET_ENVELOPE_MAGIC.len() + 1 + 4 + metadata_json.len() + WalletPrivateKey::BYTE_LENGTH,
     );

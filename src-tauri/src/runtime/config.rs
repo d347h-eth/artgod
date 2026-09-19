@@ -21,6 +21,7 @@ use super::resource_contract::{
 use super::runtime_integrity::verify_wallet_recipient_runtime;
 
 pub struct DesktopRuntimeConfig {
+    pub(crate) runtime_security: Option<std::sync::Arc<artgod_runtime_authority::NativeRuntime>>,
     pub env_file_path: PathBuf,
     pub node_bin: PathBuf,
     pub nats_bin: PathBuf,
@@ -206,6 +207,7 @@ impl DesktopRuntimeConfig {
         enforce_desktop_metrics_loopback(&mut merged_env);
 
         Ok(Self {
+            runtime_security: None,
             env_file_path,
             node_bin,
             nats_bin,
@@ -227,7 +229,10 @@ impl DesktopRuntimeConfig {
     }
 
     pub fn backend_http_base_url(&self) -> String {
-        format!("http://{DESKTOP_IPV4_LOOPBACK_HOST}:{}", self.backend_port)
+        self.runtime_security
+            .as_ref()
+            .map(|runtime| runtime.origin().to_owned())
+            .unwrap_or_default()
     }
 
     pub fn nats_url(&self) -> String {
@@ -658,6 +663,7 @@ mod tests {
         let app_data_dir = runtime_dir.join("app-data");
 
         DesktopRuntimeConfig {
+            runtime_security: None,
             env_file_path: app_data_dir.join("config/.env"),
             node_bin,
             nats_bin,

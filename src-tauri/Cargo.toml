@@ -25,6 +25,8 @@ tauri-build = { version = "2.6.3", features = [] }
 alloy-primitives = "1.4.1"
 k256 = { version = "0.14.0", default-features = false, features = ["arithmetic", "std"] }
 artgod-secret-prompt-protocol = { path = "crates/artgod-secret-prompt-protocol" }
+artgod-runtime-authority = { path = "crates/artgod-runtime-authority" }
+artgod-runtime-identity = { path = "crates/artgod-runtime-identity" }
 artgod-sensitive-process = { path = "crates/artgod-sensitive-process" }
 eth-keystore = { version = "0.5.0", default-features = false }
 futures-util = "0.3"

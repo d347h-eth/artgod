@@ -1,0 +1,28 @@
+[package]
+name = "artgod-runtime-authority"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93.1"
+license = "AGPL-3.0-only"
+
+[dependencies]
+artgod-runtime-identity = { path = "../artgod-runtime-identity" }
+axum = "0.8"
+futures-util = "0.3"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["server", "http1", "tokio", "service"] }
+rand = "0.8.6"
+reqwest = { version = "0.13.2", default-features = false, features = ["json", "stream", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+rustls-pemfile = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+time = { version = "0.3", features = ["formatting"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+zeroize = "1.8"
+
+[dev-dependencies]
+artgod-sensitive-process = { path = "../artgod-sensitive-process" }
+tempfile = "3.20"
