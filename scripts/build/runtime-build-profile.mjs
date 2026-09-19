@@ -15,6 +15,10 @@ export const RUNTIME_BUILD_PROFILE_MARKER_FILE_NAME =
 export const RUNTIME_BUILD_PROFILE_MARKER_VERSION = 1;
 export const DESKTOP_RUNTIME_EXPORT_CONDITION = "artgod-desktop-runtime";
 const ESBUILD_MODULE_EXPORT_CONDITION = "module";
+export const DESKTOP_RUNTIME_SECURITY_POLICY_INPUT =
+    "/shared/security/runtime-build-policy.desktop.ts";
+export const DEFAULT_RUNTIME_SECURITY_POLICY_INPUT =
+    "/shared/security/runtime-build-policy.ts";
 
 const PROM_CLIENT_PACKAGE = Object.freeze({
     packageName: "prom-client",
@@ -138,7 +142,8 @@ export function runtimeBuildConditions(profile) {
         : undefined;
 }
 
-// Rejects exporter packages outside the reviewed trading metrics graph.
+// Installed artifacts must contain immutable native admission, alongside the
+// reviewed observability graph. Environment configuration cannot select this policy.
 export function validateRuntimeBuildMetafile(profile, artifact, metafile) {
     if (requireRuntimeBuildProfile(profile) !== RUNTIME_BUILD_PROFILE.DESKTOP) {
         return;
@@ -216,6 +221,22 @@ export function validateRuntimeBuildMetafile(profile, artifact, metafile) {
         );
         throw new Error(
             `Desktop runtime artifact ${artifact} contains excluded observability packages or implementation inputs:\n- ${details.join("\n- ")}`,
+        );
+    }
+
+    const inputPaths = Object.keys(metafile.inputs ?? {}).map(
+        normalizeMetafileInputPath,
+    );
+    if (
+        !inputPaths.some((input) =>
+            input.endsWith(DESKTOP_RUNTIME_SECURITY_POLICY_INPUT),
+        ) ||
+        inputPaths.some((input) =>
+            input.endsWith(DEFAULT_RUNTIME_SECURITY_POLICY_INPUT),
+        )
+    ) {
+        throw new Error(
+            `Desktop runtime artifact ${artifact} must include the immutable desktop security policy and exclude the default environment-selectable policy.`,
         );
     }
 }

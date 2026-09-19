@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+import { build } from "esbuild";
 
 import {
     DESKTOP_RUNTIME_EXCLUDED_OBSERVABILITY_IMPLEMENTATIONS,
     DESKTOP_RUNTIME_EXCLUDED_OBSERVABILITY_PACKAGES,
     DESKTOP_RUNTIME_EXPORT_CONDITION,
+    DESKTOP_RUNTIME_SECURITY_POLICY_INPUT,
+    DEFAULT_RUNTIME_SECURITY_POLICY_INPUT,
     DESKTOP_TRADING_METRICS_ALLOWED_OBSERVABILITY_PACKAGES,
     RUNTIME_ARTIFACT,
     RUNTIME_BUILD_PROFILE,
@@ -53,6 +59,124 @@ test("rejects ambiguous and unsupported runtime build profiles", () => {
         () => resolveRuntimeBuildProfile(["--unknown"]),
         /Unknown runtime build argument/,
     );
+});
+
+test("every installed artifact rejects missing or environment-selectable native admission", () => {
+    for (const artifact of Object.values(RUNTIME_ARTIFACT)) {
+        for (const inputs of [
+            {},
+            {
+                [DEFAULT_RUNTIME_SECURITY_POLICY_INPUT]: {
+                    bytes: 1,
+                    imports: [],
+                },
+            },
+            {
+                [DEFAULT_RUNTIME_SECURITY_POLICY_INPUT]: {
+                    bytes: 1,
+                    imports: [],
+                },
+                [DESKTOP_RUNTIME_SECURITY_POLICY_INPUT]: {
+                    bytes: 1,
+                    imports: [],
+                },
+            },
+        ]) {
+            assert.throws(
+                () =>
+                    validateRuntimeBuildMetafile(
+                        RUNTIME_BUILD_PROFILE.DESKTOP,
+                        artifact,
+                        { inputs },
+                    ),
+                /immutable desktop security policy/,
+            );
+        }
+        assert.doesNotThrow(() =>
+            validateRuntimeBuildMetafile(
+                RUNTIME_BUILD_PROFILE.DESKTOP,
+                artifact,
+                {
+                    inputs: {
+                        [DESKTOP_RUNTIME_SECURITY_POLICY_INPUT]: {
+                            bytes: 1,
+                            imports: [],
+                        },
+                    },
+                },
+            ),
+        );
+    }
+});
+
+test("real bundled policy resolution prevents environment downgrade in installed artifact groups", async () => {
+    const root = fileURLToPath(new URL("../../", import.meta.url));
+    const contract = JSON.parse(
+        await readFile(
+            new URL(
+                "../../shared/security/runtime-contract.json",
+                import.meta.url,
+            ),
+        ),
+    );
+    for (const profile of Object.values(RUNTIME_BUILD_PROFILE)) {
+        const result = await build({
+            absWorkingDir: root,
+            stdin: {
+                contents:
+                    'export { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";',
+                resolveDir: fileURLToPath(
+                    new URL("../../backend/", import.meta.url),
+                ),
+            },
+            bundle: true,
+            platform: "node",
+            format: "cjs",
+            write: false,
+            metafile: true,
+            conditions: runtimeBuildConditions(profile),
+            logLevel: "silent",
+        });
+        const module = { exports: {} };
+        runInNewContext(result.outputFiles[0].text, {
+            module,
+            exports: module.exports,
+            require: createRequire(import.meta.url),
+        });
+        for (const mode of [
+            undefined,
+            contract.modes.development,
+            contract.modes.public,
+        ]) {
+            assert.equal(
+                module.exports.runtimeSecurityRequired({
+                    [contract.env.runtimeMode]: mode,
+                }),
+                profile === RUNTIME_BUILD_PROFILE.DESKTOP,
+            );
+        }
+        for (const artifact of Object.values(RUNTIME_ARTIFACT)) {
+            if (profile === RUNTIME_BUILD_PROFILE.DESKTOP) {
+                assert.doesNotThrow(() =>
+                    validateRuntimeBuildMetafile(
+                        profile,
+                        artifact,
+                        result.metafile,
+                    ),
+                );
+            } else {
+                assert.throws(
+                    () =>
+                        validateRuntimeBuildMetafile(
+                            RUNTIME_BUILD_PROFILE.DESKTOP,
+                            artifact,
+                            result.metafile,
+                        ),
+                    /immutable desktop security policy/,
+                );
+            }
+        }
+    }
 });
 
 test("rejects every excluded observability package in desktop metafiles", () => {
@@ -358,6 +482,7 @@ function createTradingMetricsMetafile() {
 
     return {
         inputs: {
+            [DESKTOP_RUNTIME_SECURITY_POLICY_INPUT]: { bytes: 1, imports: [] },
             "shared/observability/metrics/trading.ts": {
                 bytes: 1,
                 imports: [

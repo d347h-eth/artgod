@@ -1,0 +1,705 @@
+// Maintained Linux production-composition gate; use only fresh synthetic state.
+// Run after build:userland and build:desktop-runtime with yarn node --import tsx.
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import {
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    readdirSync,
+    writeFileSync,
+    existsSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { homedir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import https from "node:https";
+import http from "node:http";
+import {
+    API_CSRF_ROUTE_PATH,
+    API_CSRF_HEADER_NAME,
+} from "../../shared/http/api-security.ts";
+import { BLOCKSPACE_CONTEXT_ANY } from "../../shared/config/blockspace.ts";
+import { DEFAULT_DESKTOP_NATS_VERSION } from "../build/native-runtime-dependencies.mjs";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const require = createRequire(join(root, "package.json"));
+const frontendRequire = createRequire(join(root, "frontend/package.json"));
+const { chromium } = frontendRequire("playwright");
+const Database = require("better-sqlite3");
+const contract = JSON.parse(
+    readFileSync(join(root, "shared/security/runtime-contract.json"), "utf8"),
+);
+if (process.platform !== "linux")
+    throw new Error("This maintained gate requires Linux browser namespaces");
+const natsBinary = process.argv[2];
+if (!natsBinary || !existsSync(resolve(natsBinary)))
+    throw new Error(
+        `Supply the verified NATS ${DEFAULT_DESKTOP_NATS_VERSION} binary path as the first argument`,
+    );
+const brokerVersion = execFileSync(resolve(natsBinary), ["--version"], {
+    encoding: "utf8",
+}).trim();
+assert.equal(brokerVersion, `nats-server: v${DEFAULT_DESKTOP_NATS_VERSION}`);
+const brokerSha256 = createHash("sha256")
+    .update(readFileSync(resolve(natsBinary)))
+    .digest("hex");
+process.umask(0o077);
+const base = join(root, "tmp/installed-runtime-security");
+mkdirSync(base, { recursive: true });
+const run = mkdtempSync(join(base, "run-"));
+const directory = join(run, "runtime");
+execFileSync(
+    "yarn",
+    [
+        "node",
+        "--import",
+        "tsx",
+        "backend/scripts/prepare-installed-runtime-fixture.ts",
+        directory,
+    ],
+    { cwd: root, stdio: "pipe" },
+);
+const fixture = JSON.parse(
+    readFileSync(join(directory, "backend-fixture.json"), "utf8"),
+);
+const target = join(base, "target");
+execFileSync(
+    "cargo",
+    [
+        "build",
+        "--locked",
+        "--offline",
+        "--manifest-path",
+        join(root, "src-tauri/crates/artgod-runtime-authority/Cargo.toml"),
+        "--target-dir",
+        target,
+        "--example",
+        "installed_fixture",
+    ],
+    { cwd: root, stdio: "pipe" },
+);
+const config = {
+    directory,
+    nodeBinary: process.execPath,
+    backendArtifact: join(root, "backend/dist-desktop/server.mjs"),
+    maintenanceArtifact: join(
+        root,
+        "indexer/dist-desktop/nats-job-stream-maintenance.mjs",
+    ),
+    natsBinary: resolve(natsBinary),
+    chainId: 1,
+    streamPrefix: fixture.environment.NATS_STREAM_PREFIX,
+    environment: {
+        ...fixture.environment,
+        USERLAND_UI_DIST_DIR: join(root, "frontend/dist-userland"),
+        NODE_OPTIONS: `--require ${JSON.stringify(join(root, ".pnp.cjs"))} --experimental-loader ${JSON.stringify(join(root, ".pnp.loader.mjs"))}`,
+    },
+};
+const configPath = join(run, "config.json");
+writeFileSync(configPath, JSON.stringify(config));
+const diagnostics = [];
+const child = spawn(
+    join(target, "debug/examples/installed_fixture"),
+    [configPath],
+    { cwd: root, stdio: ["pipe", "pipe", "pipe"] },
+);
+child.stderr.on("data", (data) => diagnostics.push(data.toString()));
+// Stdout is a private protocol, never a diagnostic stream: ticket URLs stay in memory.
+const pending = [];
+const queued = [];
+let exited = false;
+createInterface({ input: child.stdout }).on("line", (line) => {
+    let message;
+    try {
+        message = JSON.parse(line);
+    } catch {
+        pending
+            .shift()
+            ?.reject(new Error("Malformed private fixture response"));
+        return;
+    }
+    const waiter = pending.shift();
+    if (waiter) {
+        clearTimeout(waiter.timer);
+        waiter.resolve(message);
+    } else queued.push(message);
+});
+child.on("exit", () => {
+    exited = true;
+    for (const waiter of pending.splice(0)) {
+        clearTimeout(waiter.timer);
+        waiter.reject(
+            new Error("Installed fixture exited; inspect redacted diagnostics"),
+        );
+    }
+});
+function next() {
+    if (queued.length) return Promise.resolve(queued.shift());
+    if (exited) return Promise.reject(new Error("Installed fixture exited"));
+    return new Promise((resolve, reject) => {
+        const waiter = {
+            resolve,
+            reject,
+            timer: setTimeout(
+                () => reject(new Error("Private fixture reply timed out")),
+                150_000,
+            ),
+        };
+        pending.push(waiter);
+    });
+}
+async function command(command, args = {}) {
+    const result = next();
+    child.stdin.write(JSON.stringify({ command, ...args }) + "\n");
+    const message = await result;
+    if (!message.ok)
+        throw new Error(message.error ?? "Native fixture command failed");
+    return message.result;
+}
+const checks = [];
+function check(name, value = true) {
+    assert.ok(value, name);
+    checks.push(name);
+    console.log(`PASS ${name}`);
+}
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const quote = (text) => "'" + text.replaceAll("'", "'\\''") + "'";
+const browserTmp = join(homedir(), ".artgod-installed-fixture-tmp");
+function browserWrapper(nss) {
+    const binary = chromium.executablePath();
+    const file = join(run, "chromium.sh");
+    const args = [
+        "--ro-bind",
+        "/",
+        "/",
+        "--tmpfs",
+        homedir(),
+        "--bind",
+        run,
+        run,
+        "--ro-bind",
+        dirname(binary),
+        dirname(binary),
+        "--bind",
+        nss,
+        join(homedir(), ".pki/nssdb"),
+        "--bind",
+        join(run, "browser-tmp"),
+        browserTmp,
+        "--dev-bind",
+        "/dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--unshare-pid",
+        "--die-with-parent",
+        "--chdir",
+        run,
+        "--",
+        binary,
+    ];
+    writeFileSync(
+        file,
+        "#!/bin/sh\nexec bwrap " + args.map(quote).join(" ") + ' "$@"\n',
+        { mode: 0o700 },
+    );
+    return file;
+}
+async function browserFetch(page, path, options = {}) {
+    return page.evaluate(
+        async ({ path, options }) => {
+            const response = await fetch(path, {
+                credentials: "same-origin",
+                cache: "no-store",
+                ...options,
+            });
+            let body;
+            try {
+                body = await response.json();
+            } catch {
+                body = null;
+            }
+            return { status: response.status, body };
+        },
+        { path, options },
+    );
+}
+async function mutate(
+    page,
+    id,
+    body = fixture.mutation.body,
+    mutation = fixture.mutation,
+) {
+    const csrf = await browserFetch(page, API_CSRF_ROUTE_PATH);
+    return browserFetch(page, mutation.path, {
+        method: mutation.method,
+        headers: {
+            "content-type": "application/json",
+            [API_CSRF_HEADER_NAME]: csrf.body?.token ?? "",
+            [fixture.mutation.operationHeader]: id,
+        },
+        body: JSON.stringify(body),
+    });
+}
+async function admit(page, status, scopes) {
+    await page.goto(`${status.origin}${contract.browser.connectPath}`, {
+        waitUntil: "networkidle",
+    });
+    const create = page.getByRole("button", { name: "create connection code" });
+    if (await create.isVisible()) await create.click();
+    const field = page.getByLabel("connection code", { exact: true });
+    await field.waitFor({ state: "visible" });
+    const challenge = await field.inputValue();
+    const admission = await command("admit", { challenge, scopes });
+    // Never capture screenshots, traces, or errors while the URL contains a ticket.
+    try {
+        await page.goto(admission.ticketUrl, { waitUntil: "networkidle" });
+    } catch {
+        throw new Error("Ticket navigation failed (URL deliberately redacted)");
+    }
+    await page.waitForFunction(() => !location.hash);
+    const session = await browserFetch(page, contract.routes.session);
+    assert.equal(
+        session.body?.authenticated,
+        true,
+        "Native ticket establishes the browser session",
+    );
+    return session.body.session.id;
+}
+let context;
+let database;
+let hostile;
+const evidence = {
+    date: new Date().toISOString(),
+    platform: process.platform,
+    architecture: process.arch,
+    hostTrustModified: false,
+    personalProfilesUsed: false,
+    ignoreHTTPSErrors: false,
+    broker: { version: brokerVersion, sha256: brokerSha256 },
+    checks,
+    boundaries: [
+        "Synthetic SQLite, paused bidding and one queued backfill; no domain worker, wallet or external RPC",
+        "Linux Chromium; packaged native/macOS and real extensions require separate QA",
+        "Receipt replay models retry after response loss by reusing the original operation ID; this gate does not interrupt a response stream",
+    ],
+};
+try {
+    const ready = await next();
+    assert.equal(ready.event, "ready");
+    let status = ready.status;
+    check(
+        "Production native authority, installed backend and authenticated broker become ready",
+    );
+    database = new Database(fixture.database, { readonly: true });
+    const receipts = () =>
+        database
+            .prepare(
+                "SELECT a.client_operation_id,c.command_id,c.job_id,c.requested_revision FROM runtime_accepted_operations a JOIN trading_job_commands c ON c.accepted_operation_id=a.operation_id ORDER BY c.command_id",
+            )
+            .all();
+    assert.deepEqual(receipts(), []);
+    const nss = join(run, "nss");
+    mkdirSync(nss);
+    mkdirSync(join(run, "browser-tmp"));
+    execFileSync("certutil", ["-N", "--empty-password", "-d", `sql:${nss}`]);
+    execFileSync("certutil", [
+        "-A",
+        "-d",
+        `sql:${nss}`,
+        "-n",
+        "Isolated installed ArtGod fixture",
+        "-t",
+        "C,,",
+        "-i",
+        status.rootCertificate,
+    ]);
+    context = await chromium.launchPersistentContext(join(run, "profile"), {
+        headless: true,
+        executablePath: browserWrapper(nss),
+        chromiumSandbox: true,
+        ignoreHTTPSErrors: false,
+        viewport: { width: 1100, height: 850 },
+        env: {
+            ...process.env,
+            TMPDIR: browserTmp,
+            XDG_CACHE_HOME: join(run, "browser-cache"),
+        },
+    });
+    evidence.browser = context.browser().version();
+    context.setDefaultTimeout(15_000);
+    const page = await context.newPage();
+    await page.goto(`${status.origin}${contract.browser.connectPath}`, {
+        waitUntil: "networkidle",
+    });
+    check(
+        "Built Userland hydrates over trusted HTTPS without certificate bypass",
+        await page.evaluate(
+            () =>
+                window.isSecureContext &&
+                document.documentElement.dataset.artgodHydrated === "1",
+        ),
+    );
+    const anonymous = await mutate(page, randomUUID());
+    assert.equal(
+        anonymous.status,
+        401,
+        `Anonymous mutation response: ${JSON.stringify(anonymous.body)}`,
+    );
+    check("Anonymous browser cannot mutate SQLite", receipts().length === 0);
+    const readOnlyId = await admit(page, status, [contract.scopes.biddingRead]);
+    check(
+        "Scope-limited session reads canonical policy",
+        (await browserFetch(page, contract.routes.biddingPolicyStatus))
+            .status === 200,
+    );
+    check(
+        "Scope-limited session cannot configure bidding",
+        (await mutate(page, randomUUID())).status === 403 &&
+            receipts().length === 0,
+    );
+    await command("revoke", { sessionId: readOnlyId });
+    const sessionId = await admit(page, status, [
+        contract.scopes.biddingRead,
+        contract.scopes.biddingConfigure,
+        contract.scopes.catalogRead,
+        contract.scopes.catalogConfigure,
+    ]);
+    const operationId = randomUUID();
+    const first = await mutate(page, operationId);
+    check(
+        "Authorized browser mutation commits desired state and durable command",
+        first.status >= 200 && first.status < 300 && receipts().length === 1,
+    );
+    const initialReceipt = receipts()[0];
+    const retry = await mutate(page, operationId);
+    check(
+        "Retry of a committed operation returns the same result without another command or revision",
+        retry.status === first.status &&
+            JSON.stringify(retry.body) === JSON.stringify(first.body) &&
+            JSON.stringify(receipts()) === JSON.stringify([initialReceipt]),
+    );
+    const changed = await mutate(page, operationId, {
+        ...fixture.mutation.body,
+        ceilingEth: "0.003",
+    });
+    check(
+        "Reusing an operation ID with different input is rejected",
+        changed.status === 409 && receipts().length === 1,
+    );
+    const canonical = await browserFetch(
+        page,
+        contract.routes.biddingPolicyStatus,
+    );
+    check(
+        "Canonical policy exposes accepted revision and paused job",
+        canonical.body?.requestedRevision === 1 &&
+            canonical.body?.jobs?.length === 1 &&
+            canonical.body?.collections?.length === 0,
+    );
+    // Exercise the public wire route with no domain worker running. The publisher
+    // must receive a real broker acknowledgment before completing this outbox row.
+    const catalogMutation = {
+        method: "POST",
+        path: "/api/ethereum/blockspace/backfill",
+    };
+    const catalogInput = {
+        collectionRef: BLOCKSPACE_CONTEXT_ANY,
+        fromBlock: 1,
+        toBlock: 1,
+    };
+    const catalogOperationId = randomUUID();
+    const catalogRows = () =>
+        database
+            .prepare(
+                "SELECT o.command_id,o.payload_json,o.state,a.result_json FROM backend_command_outbox o JOIN runtime_accepted_operations a ON a.operation_id=o.accepted_operation_id WHERE a.client_operation_id=? ORDER BY o.enqueue_sequence",
+            )
+            .all(catalogOperationId);
+    const catalogReply = await mutate(
+        page,
+        catalogOperationId,
+        catalogInput,
+        catalogMutation,
+    );
+    assert.equal(
+        catalogReply.status,
+        200,
+        `Catalog mutation response: ${JSON.stringify(catalogReply.body)}`,
+    );
+    const publishDeadline = Date.now() + 20_000;
+    while (
+        catalogRows()[0]?.state !== "completed" &&
+        Date.now() < publishDeadline
+    )
+        await delay(50);
+    const publishedRows = catalogRows();
+    check(
+        "Accepted catalog command is published through authenticated NATS before outbox completion",
+        publishedRows.length === 1 &&
+            publishedRows[0].state === "completed" &&
+            typeof JSON.parse(publishedRows[0].payload_json).jobId === "string",
+    );
+    const catalogRetry = await mutate(
+        page,
+        catalogOperationId,
+        catalogInput,
+        catalogMutation,
+    );
+    check(
+        "Catalog retry preserves the accepted result and sole durable command",
+        catalogRetry.status === catalogReply.status &&
+            JSON.stringify(catalogRetry.body) ===
+                JSON.stringify(catalogReply.body) &&
+            JSON.stringify(catalogRows()) === JSON.stringify(publishedRows),
+    );
+    await page.screenshot({ path: join(run, "connected.png"), fullPage: true });
+
+    hostile = http.createServer((_request, response) => {
+        response.setHeader("Content-Type", "text/html");
+        response.end("<!doctype html><title>Hostile fixture</title>");
+    });
+    await new Promise((resolve) => hostile.listen(0, "127.0.0.1", resolve));
+    const attack = await context.newPage();
+    await attack.goto(`http://127.0.0.1:${hostile.address().port}`);
+    const beforeHostile = await browserFetch(
+        page,
+        contract.routes.biddingPolicyStatus,
+    );
+    assert.equal(beforeHostile.status, 200);
+    await attack.evaluate(
+        async ({ origin, path, body }) => {
+            try {
+                await fetch(origin + path, {
+                    method: "PUT",
+                    credentials: "include",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify(body),
+                });
+            } catch {
+                /* Browser or gateway rejection is expected. */
+            }
+        },
+        {
+            origin: status.origin,
+            path: fixture.mutation.path,
+            body: { ...fixture.mutation.body, ceilingEth: "0.004" },
+        },
+    );
+    const afterHostile = await browserFetch(
+        page,
+        contract.routes.biddingPolicyStatus,
+    );
+    assert.equal(afterHostile.status, 200);
+    check(
+        "Hostile browser origin cannot change the accepted database state",
+        receipts().length === 1 &&
+            JSON.stringify(afterHostile.body) ===
+                JSON.stringify(beforeHostile.body),
+    );
+    const anonymousStatus = await new Promise((resolve, reject) => {
+        const request = https.get(
+            `${status.origin}${contract.routes.biddingPolicyStatus}`,
+            {
+                ca: readFileSync(status.rootCertificate),
+                lookup: (_hostname, _options, callback) =>
+                    callback(null, [{ address: "127.0.0.1", family: 4 }]),
+            },
+            (response) => {
+                response.resume();
+                resolve(response.statusCode);
+            },
+        );
+        request.setTimeout(5000, () =>
+            request.destroy(new Error("Unauthenticated client timed out")),
+        );
+        request.on("error", reject);
+    });
+    check(
+        "Local HTTPS client without credentials cannot read private policy",
+        anonymousStatus === 401,
+    );
+    await command("revoke", { sessionId });
+    check(
+        "Native revocation denies subsequent browser mutation without deleting accepted work",
+        (await mutate(page, randomUUID())).status === 401 &&
+            receipts().length === 1,
+    );
+    await admit(page, status, [
+        contract.scopes.biddingRead,
+        contract.scopes.biddingConfigure,
+    ]);
+    const priorEpoch = status.epoch;
+    status = await command("restart");
+    check(
+        "Restart changes runtime epoch while retaining synthetic database",
+        status.epoch !== priorEpoch && receipts().length === 1,
+    );
+    check(
+        "Previous epoch browser cookies cannot authorize new work",
+        (await mutate(page, randomUUID())).status === 401 &&
+            receipts().length === 1,
+    );
+    await admit(page, status, [
+        contract.scopes.biddingRead,
+        contract.scopes.biddingConfigure,
+        contract.scopes.catalogConfigure,
+    ]);
+    const afterRestart = await mutate(page, operationId);
+    check(
+        "Re-admission recovers the same committed operation across runtime restart",
+        afterRestart.status === first.status &&
+            JSON.stringify(afterRestart.body) === JSON.stringify(first.body) &&
+            receipts().length === 1,
+    );
+    const catalogRestart = await mutate(
+        page,
+        catalogOperationId,
+        catalogInput,
+        catalogMutation,
+    );
+    check(
+        "Catalog receipt and command identity survive restart and re-admission",
+        catalogRestart.status === catalogReply.status &&
+            JSON.stringify(catalogRestart.body) ===
+                JSON.stringify(catalogReply.body) &&
+            JSON.stringify(catalogRows()) === JSON.stringify(publishedRows),
+    );
+    const children = [
+        ...status.children,
+        { role: "actual-nats-broker", pid: status.brokerPid },
+    ];
+    assert.ok(
+        Number.isInteger(status.brokerPid),
+        "Native fixture reports the actual broker PID",
+    );
+    child.kill("SIGKILL");
+    const deadline = Date.now() + 12000;
+    function alive(pid) {
+        try {
+            process.kill(pid, 0);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+    while (children.some((item) => alive(item.pid)) && Date.now() < deadline)
+        await delay(50);
+    check(
+        "Hard native owner death contains managed backend and broker guard processes",
+        children.every((item) => !alive(item.pid)),
+    );
+    let gatewayClosed = false;
+    try {
+        await browserFetch(page, contract.routes.session);
+    } catch {
+        gatewayClosed = true;
+    }
+    check("Hard native owner death closes browser authority", gatewayClosed);
+    evidence.passed = true;
+} catch (error) {
+    evidence.passed = false;
+    // Do not persist Playwright errors that could include ticket-bearing navigation URLs.
+    evidence.failure = checks.length
+        ? `Gate failed after ${checks.at(-1)}`
+        : "Fixture startup failed";
+    throw error;
+} finally {
+    await context?.close();
+    hostile?.closeAllConnections();
+    if (hostile) await new Promise((resolve) => hostile.close(resolve));
+    database?.close();
+    child.stdin.end();
+    if (!exited) {
+        await delay(300);
+        if (!exited) child.kill("SIGTERM");
+    }
+    const sources = [
+        "scripts/security/verify-installed-runtime.mjs",
+        "scripts/build/native-runtime-dependencies.mjs",
+        "backend/scripts/prepare-installed-runtime-fixture.ts",
+        "src-tauri/crates/artgod-runtime-authority/examples/installed_fixture.rs",
+        "shared/security/runtime-contract.json",
+        "shared/security/runtime-bootstrap.ts",
+        "backend/src/http-app.ts",
+        "backend/src/http/common/runtime-security.ts",
+        "backend/src/application/security/authorized-application.ts",
+        "backend/src/infra/security/sqlite-accepted-operation.ts",
+        "backend/src/infra/security/sqlite-bidding-policy.ts",
+        "backend/src/infra/queue/sqlite-backend-command-outbox.ts",
+        "backend/src/infra/queue/backend-command-publisher.ts",
+        "database/migrations/057_backend_command_outbox.sql",
+        "frontend/src/routes/connect/+page.svelte",
+        "frontend/src/lib/backend-api.ts",
+        "frontend/src/lib/session/browser-operation-recovery.ts",
+        "frontend/src/lib/session/browser-session-controller.ts",
+        "frontend/src/lib/session/BrowserSessionBoundary.svelte",
+        "src-tauri/crates/artgod-runtime-authority/Cargo.toml",
+        "src-tauri/crates/artgod-runtime-authority/Cargo.lock",
+        "shared/security/nats-role-permissions.json",
+        ...readdirSync(
+            join(root, "src-tauri/crates/artgod-runtime-authority/src"),
+        )
+            .filter((file) => file.endsWith(".rs"))
+            .map(
+                (file) =>
+                    `src-tauri/crates/artgod-runtime-authority/src/${file}`,
+            ),
+    ];
+    evidence.sources = Object.fromEntries(
+        sources.map((file) => [
+            file,
+            createHash("sha256")
+                .update(readFileSync(join(root, file)))
+                .digest("hex"),
+        ]),
+    );
+    evidence.nativeFixtureBinarySha256 = createHash("sha256")
+        .update(readFileSync(join(target, "debug/examples/installed_fixture")))
+        .digest("hex");
+    const userland = join(root, "frontend/dist-userland");
+    const userlandHash = createHash("sha256");
+    for (const file of readdirSync(userland, {
+        recursive: true,
+        withFileTypes: true,
+    })
+        .filter((entry) => entry.isFile())
+        .map((entry) => relative(userland, join(entry.parentPath, entry.name)))
+        .sort()) {
+        userlandHash
+            .update(file)
+            .update("\0")
+            .update(readFileSync(join(userland, file)))
+            .update("\0");
+    }
+    evidence.userlandArtifactTreeSha256 = userlandHash.digest("hex");
+    evidence.runtimeArtifacts = Object.fromEntries(
+        ["backend/dist-desktop", "indexer/dist-desktop"].flatMap((directory) =>
+            readdirSync(join(root, directory), {
+                recursive: true,
+                withFileTypes: true,
+            })
+                .filter(
+                    (entry) => entry.isFile() && entry.name.endsWith(".mjs"),
+                )
+                .map((entry) => {
+                    const file = join(entry.parentPath, entry.name);
+                    return [
+                        relative(root, file),
+                        createHash("sha256")
+                            .update(readFileSync(file))
+                            .digest("hex"),
+                    ];
+                }),
+        ),
+    );
+    writeFileSync(
+        join(run, "evidence.json"),
+        JSON.stringify(evidence, null, 2) + "\n",
+    );
+    writeFileSync(join(run, "native-diagnostics.log"), diagnostics.join(""));
+    console.log(`Evidence: ${relative(root, join(run, "evidence.json"))}`);
+}
