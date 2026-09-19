@@ -3,6 +3,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { generateRuntimeContract } from "../security/generate-runtime-contract.mjs";
 import { NATIVE_RUNTIME_EXTERNAL_PACKAGES } from "./native-runtime-dependencies.mjs";
 import {
     RUNTIME_ARTIFACT,
@@ -14,6 +15,7 @@ import {
 } from "./runtime-build-profile.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
+await generateRuntimeContract({ check: true });
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, "../..");
 const legacyOutDir = path.join(rootDir, "dist-desktop", "runtime");
