@@ -326,6 +326,11 @@ async function* readIndexEntries(body) {
 export const fetchCrateVersions = createCratesIoMetadataReader();
 
 export function cratesIoSparseIndexUrl(crateName) {
+    return `${CRATES_IO_SPARSE_INDEX_BASE_URL}/${sparseIndexPackagePath(crateName)}`;
+}
+
+// HTTP index reads and Cargo's on-disk cache use the same crate-name layout.
+function sparseIndexPackagePath(crateName) {
     if (!/^[A-Za-z0-9_-]+$/.test(crateName)) {
         throw new Error(`Invalid crates.io package name: ${crateName}`);
     }
@@ -338,7 +343,7 @@ export function cratesIoSparseIndexUrl(crateName) {
               : name.length === 3
                 ? `3/${name[0]}`
                 : `${name.slice(0, 2)}/${name.slice(2, 4)}`;
-    return `${CRATES_IO_SPARSE_INDEX_BASE_URL}/${prefix}/${name}`;
+    return `${prefix}/${name}`;
 }
 
 function versionMetadata({ number, publishedAt, checksum, yanked, crateName }) {
@@ -358,6 +363,108 @@ function versionMetadata({ number, publishedAt, checksum, yanked, crateName }) {
         throw new Error(`Invalid version metadata for ${crateName}@${number}`);
     }
     return { number, createdAt, checksum, yanked: Boolean(yanked) };
+}
+
+/** Cached publication dates are immutable; this does not refresh advisory/yank state. */
+export async function readSparseIndexPackageMetadata(
+    sparseIndexPath,
+    packageEntry,
+) {
+    const config = JSON.parse(
+        await readFile(path.join(sparseIndexPath, "config.json"), "utf8"),
+    );
+    if (
+        config.dl !== "https://static.crates.io/crates" ||
+        config.api !== new URL(CRATES_IO_API_BASE_URL).origin
+    ) {
+        throw new Error(
+            "Sparse-index configuration must identify the official crates.io endpoints; cached publication metadata still requires a trusted local cache",
+        );
+    }
+    const source = await readFile(
+        path.join(
+            sparseIndexPath,
+            ".cache",
+            sparseIndexPackagePath(packageEntry.name),
+        ),
+    );
+    return parseSparseIndexPackageMetadata(source, packageEntry);
+}
+
+export function parseSparseIndexPackageMetadata(source, packageEntry) {
+    // Only Cargo's supported v3 cache / v2 index framing is accepted. Every
+    // version/JSON pair must be complete, even when it is not the locked version.
+    if (
+        source.length < 6 ||
+        source[0] !== 3 ||
+        source.readUInt32LE(1) !== 2 ||
+        source.at(-1) !== 0
+    )
+        throw new Error(
+            `${packageKey(packageEntry)}: unsupported sparse cache format`,
+        );
+    const parts = new TextDecoder("utf-8", { fatal: true })
+        .decode(source.subarray(5))
+        .split("\0");
+    const header = parts.shift();
+    parts.pop(); // Required final NUL, checked above.
+    if (
+        !/^(?:etag|last-modified): [\x20-\x7e]+$/.test(header ?? "") ||
+        parts.length === 0 ||
+        parts.length % 2 !== 0
+    ) {
+        throw new Error(
+            `${packageKey(packageEntry)}: malformed sparse cache framing`,
+        );
+    }
+    const versions = new Set();
+    const records = [];
+    for (let index = 0; index < parts.length; index += 2) {
+        const version = parts[index];
+        const record = JSON.parse(parts[index + 1]);
+        if (
+            !record ||
+            typeof record !== "object" ||
+            typeof record.name !== "string" ||
+            record.name.toLowerCase() !== packageEntry.name.toLowerCase() ||
+            record.vers !== version ||
+            !version ||
+            versions.has(version)
+        ) {
+            throw new Error(
+                `${packageKey(packageEntry)}: inconsistent or duplicated sparse version record`,
+            );
+        }
+        versions.add(version);
+        records.push(record);
+    }
+    const matching = records.filter(
+        (record) =>
+            record.name === packageEntry.name &&
+            record.vers === packageEntry.version,
+    );
+    if (matching.length !== 1)
+        throw new Error(
+            `${packageKey(packageEntry)}: sparse cache has no unique locked version record`,
+        );
+    const record = matching[0];
+    if (
+        !/^[a-f0-9]{64}$/.test(packageEntry.checksum ?? "") ||
+        record.cksum !== packageEntry.checksum
+    ) {
+        throw new Error(
+            `${packageKey(packageEntry)}: sparse-cache checksum does not match Cargo.lock`,
+        );
+    }
+    // Cache framing differs from the streamed index. The resulting metadata
+    // follows the same validation and checksum contract as every registry read.
+    return versionMetadata({
+        number: record.vers,
+        publishedAt: record.pubtime,
+        checksum: record.cksum,
+        yanked: record.yanked,
+        crateName: packageEntry.name,
+    });
 }
 
 export function findVersionMetadata(versions, packageEntry) {
@@ -446,6 +553,7 @@ export function parseCommonArgs(
     argv,
     {
         allowDryRun = false,
+        allowSparseIndex = false,
         defaultProject = DESKTOP_CARGO_PROJECTS.Desktop,
     } = {},
 ) {
@@ -457,6 +565,7 @@ export function parseCommonArgs(
         packageSelectors: [],
         dryRun: false,
         help: false,
+        sparseIndexPath: undefined,
     };
 
     for (let index = 0; index < argv.length; index += 1) {
@@ -472,6 +581,14 @@ export function parseCommonArgs(
                 break;
             case "--manifest-path":
                 args.manifestPath = requireNextArg(argv, index, value);
+                index += 1;
+                break;
+            case "--sparse-index":
+                if (!allowSparseIndex)
+                    throw new CliUsageError(
+                        "--sparse-index is not supported by this command",
+                    );
+                args.sparseIndexPath = requireNextArg(argv, index, value);
                 index += 1;
                 break;
             case "--min-age-days": {

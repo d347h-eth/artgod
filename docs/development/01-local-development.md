@@ -650,6 +650,20 @@ yarn cargo:age-gate
   Run standalone invocations through `yarn node` to load the locked dependencies.
   The Linux bundle
   wrapper retains its additional pinned packaging-input controls.
+- If crates.io metadata is rate-limited, `yarn cargo:age-gate --sparse-index
+  "$CARGO_SPARSE_INDEX"` checks an existing official Cargo sparse-index cache.
+  Set that variable to the registry directory containing `.cache` under your
+  Cargo home. Its configuration must name the official crates.io download and API
+  endpoints. Use the official index previously populated by Cargo; the caller
+  selects and trusts this local provenance. Checksums bind crate content, not the
+  cached publication timestamp. The offline check requires each locked crate's
+  checksum and valid immutable publication time; missing or mismatched records
+  fail closed. It uses
+  the same age policy and dated exceptions, and does not refresh advisory or yank
+  status. Select each standalone crate lockfile with `--lockfile` as well.
+- Metadata requests retry HTTP 429 at most three times with bounded waits. Run
+  `node scripts/security/cargo-age-gate-utils.test.mjs` for these transport and
+  offline policy regressions.
 - CI runs `yarn install --immutable --mode=skip-build` before this alias for
   the same fresh-checkout package-script install-state reason.
 
