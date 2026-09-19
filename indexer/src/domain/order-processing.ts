@@ -56,7 +56,7 @@ export function orderUpdateQueue(payload: OrderUpdateByIdPayload): QueueName {
     }
 }
 
-const CONSUMER_PREFIX = {
+export const ORDER_CONSUMER_PREFIX = {
     [QUEUE_NAMES.OrdersUpdateByMaker]: "orders-update-by-maker",
     [QUEUE_NAMES.OrdersUpdateByToken]: "orders-update-by-token",
     [QUEUE_NAMES.OrdersUpdateById]: "orders-update-by-id",
@@ -64,7 +64,7 @@ const CONSUMER_PREFIX = {
 } as const;
 
 export function orderConsumerName(queue: QueueName, chainId: number): string {
-    if (!(queue in CONSUMER_PREFIX))
+    if (!(queue in ORDER_CONSUMER_PREFIX))
         throw new Error("Unsupported order consumer queue");
-    return `${CONSUMER_PREFIX[queue as keyof typeof CONSUMER_PREFIX]}-${chainId}`;
+    return `${ORDER_CONSUMER_PREFIX[queue as keyof typeof ORDER_CONSUMER_PREFIX]}-${chainId}`;
 }

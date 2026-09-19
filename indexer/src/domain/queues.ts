@@ -1,10 +1,11 @@
 import { TOKEN_IMAGE_CACHE_QUEUE_NAME } from "@artgod/shared/media/token-image-cache-jobs";
 import { BOOTSTRAP_QUEUE_NAME } from "@artgod/shared/bootstrap/jobs";
 import { OPENSEA_QUEUE_NAME } from "@artgod/shared/offchain/opensea-jobs";
+import { SYNC_BACKFILL_QUEUE_NAME } from "@artgod/shared/queue/sync-backfill-jobs";
 
 export const QUEUE_NAMES = {
     RealtimeSync: "events-sync-realtime",
-    BackfillSync: "events-sync-backfill",
+    BackfillSync: SYNC_BACKFILL_QUEUE_NAME,
     CollectionBootstrap: BOOTSTRAP_QUEUE_NAME.CollectionBootstrap,
     CollectionBootstrapImageCache:
         BOOTSTRAP_QUEUE_NAME.CollectionBootstrapImageCache,

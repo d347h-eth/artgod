@@ -1,0 +1,497 @@
+import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+    connect,
+    consumerOpts,
+    createInbox,
+    JSONCodec,
+    RetentionPolicy,
+    StorageType,
+    AckPolicy,
+    type NatsConnection,
+} from "nats";
+import {
+    parseRuntimeBootstrap,
+    installRuntimeBootstrap,
+} from "@artgod/shared/security/runtime-bootstrap";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { NATS_BIDDING_SIGNAL_CONSUMER } from "@artgod/shared/queue/nats-trading-signals";
+import { NatsJetStreamQueue } from "../src/infra/queue/nats.js";
+import { natsJobConsumerName } from "../src/domain/nats-consumers.js";
+import {
+    resolveNatsConnectionOptions,
+    runtimeNatsInboxPrefix,
+} from "@artgod/shared/security/nats-runtime";
+import {
+    resolveNatsJobStreamName,
+    resolveNatsJobSubject,
+    resolveNatsJobStreamSubjectFilter,
+    NATS_JOB_STREAM_MAX_AGE_NANOS,
+} from "@artgod/shared/queue/nats-job-stream";
+import {
+    tradingJobSignalStreamName,
+    tradingBiddingJobsChangedSubject,
+} from "@artgod/shared/types";
+import { QUEUE_NAMES } from "../src/domain/queues.js";
+import { DEFAULT_DESKTOP_NATS_VERSION } from "../../scripts/build/native-runtime-dependencies.mjs";
+
+const [binary, manifestPath, prefix, chain, priorManifestPath] =
+    process.argv.slice(2);
+if (
+    !binary ||
+    !manifestPath ||
+    !prefix ||
+    !chain ||
+    !priorManifestPath ||
+    !Number.isSafeInteger(Number(chain))
+)
+    throw new Error(
+        "Supply isolated NATS binary, fresh native fixture manifest, stream prefix, chain ID, and prior-generation manifest",
+    );
+const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+    config: string;
+    roles: Record<string, string>;
+    epoch: string;
+};
+const boot = (role: string) =>
+    parseRuntimeBootstrap(
+        JSON.parse(readFileSync(manifest.roles[role], "utf8")),
+        role,
+    );
+const broker = spawn(binary, ["-c", manifest.config], {
+    stdio: ["ignore", "pipe", "pipe"],
+});
+let log = "";
+broker.stderr.on("data", (chunk) => {
+    log += String(chunk);
+});
+const connections: NatsConnection[] = [];
+const assertions: string[] = [];
+const check = (name: string) => assertions.push(name);
+async function role(name: string): Promise<NatsConnection> {
+    const b = boot(name);
+    const nc = await connect({
+        ...resolveNatsConnectionOptions(b.nats.url, b),
+        timeout: 1000,
+        reconnect: false,
+    });
+    connections.push(nc);
+    return nc;
+}
+async function denied(operation: Promise<unknown>, name: string, acl = true) {
+    await assert.rejects(operation, acl ? /permissions violation/i : undefined);
+    check(name);
+}
+const jobs = resolveNatsJobStreamName(prefix),
+    signals = tradingJobSignalStreamName(prefix),
+    signal = tradingBiddingJobsChangedSubject(prefix);
+try {
+    let supervisor: NatsConnection | undefined;
+    for (let attempt = 0; attempt < 50 && !supervisor; attempt++) {
+        if (broker.exitCode !== null)
+            throw new Error(`Isolated broker exited: ${log}`);
+        try {
+            supervisor = await role(RUNTIME_SECURITY.roles.supervisor);
+        } catch {
+            await delay(100);
+        }
+    }
+    assert(supervisor, "Authenticated broker readiness");
+    check("supervisor TLS identity reaches broker");
+    assert.equal(supervisor.info!.version, DEFAULT_DESKTOP_NATS_VERSION);
+    check(`verified pinned NATS ${DEFAULT_DESKTOP_NATS_VERSION}`);
+    const maintenance = await role(RUNTIME_SECURITY.roles.maintenance);
+    const manager = await maintenance.jetstreamManager();
+    await manager.streams.add({
+        name: jobs,
+        subjects: [resolveNatsJobStreamSubjectFilter(prefix)],
+        retention: RetentionPolicy.Workqueue,
+        storage: StorageType.File,
+        max_age: NATS_JOB_STREAM_MAX_AGE_NANOS,
+    });
+    await manager.streams.add({
+        name: signals,
+        subjects: [signal],
+        retention: RetentionPolicy.Limits,
+        storage: StorageType.File,
+    });
+    check("maintenance provisions only owned streams");
+    const backend = await role(RUNTIME_SECURITY.roles.backend),
+        sync = await role(RUNTIME_SECURITY.roles.indexerSync),
+        domain = await role(RUNTIME_SECURITY.roles.indexerDomain),
+        bidder = await role(RUNTIME_SECURITY.roles.tradingBidding);
+    await domain
+        .jetstream()
+        .publish(
+            resolveNatsJobSubject(
+                prefix,
+                QUEUE_NAMES.CollectionExtensionArtifacts,
+            ),
+            Buffer.from(JSON.stringify({ test: "metadata-followup" })),
+        );
+    check("domain outbox publisher can issue collection-extension followups");
+    const syncBoot = boot(RUNTIME_SECURITY.roles.indexerSync);
+    const syncConsumer = natsJobConsumerName(QUEUE_NAMES.BackfillSync, chain);
+    const opts = consumerOpts();
+    opts.durable(syncConsumer);
+    opts.consumerName(syncConsumer);
+    opts.bindStream(jobs);
+    opts.filterSubject(resolveNatsJobSubject(prefix, QUEUE_NAMES.BackfillSync));
+    opts.deliverTo(createInbox(runtimeNatsInboxPrefix(syncBoot)));
+    opts.manualAck();
+    opts.ackExplicit();
+    const sub = await sync
+        .jetstream()
+        .subscribe(
+            resolveNatsJobSubject(prefix, QUEUE_NAMES.BackfillSync),
+            opts,
+        );
+    const codec = JSONCodec<{ test: string }>();
+    await backend
+        .jetstream()
+        .publish(
+            resolveNatsJobSubject(prefix, QUEUE_NAMES.BackfillSync),
+            codec.encode({ test: "authorized" }),
+        );
+    const message = await Promise.race([
+        sub[Symbol.asyncIterator]().next(),
+        delay(3000).then(() => {
+            throw new Error("Authorized delivery timed out");
+        }),
+    ]);
+    assert(!message.done);
+    assert.equal(codec.decode(message.value.data).test, "authorized");
+    await message.value.ackAck();
+    check("backend publishes and correct worker consumes/acks owned queue");
+    await denied(
+        (await backend.jetstreamManager()).streams.add({
+            name: "unrelated",
+            subjects: ["unrelated.>"],
+        }),
+        "backend cannot provision streams",
+    );
+    await denied(
+        domain
+            .jetstream()
+            .publish(signal, codec.encode({ test: "forbidden" }), {
+                timeout: 500,
+            }),
+        "indexer cannot issue trading wakeups",
+    );
+    await denied(
+        bidder
+            .jetstream()
+            .publish(
+                resolveNatsJobSubject(prefix, QUEUE_NAMES.BackfillSync),
+                codec.encode({ test: "forbidden" }),
+                { timeout: 500 },
+            ),
+        "bidder cannot publish indexer jobs",
+    );
+    const backendManager = await backend.jetstreamManager();
+    await denied(
+        backendManager.consumers.add(jobs, {
+            durable_name: "stolen",
+            ack_policy: AckPolicy.Explicit,
+            filter_subject: resolveNatsJobSubject(
+                prefix,
+                QUEUE_NAMES.BackfillSync,
+            ),
+        }),
+        "backend cannot create consumers",
+    );
+    await denied(
+        domain.request(
+            `$JS.API.CONSUMER.CREATE.${jobs}.${natsJobConsumerName(QUEUE_NAMES.MetadataDomain, chain)}`,
+            codec.encode({ test: "forbidden" }),
+            { timeout: 500 },
+        ),
+        "worker cannot use unfiltered consumer API",
+    );
+    const forged = {
+        stream_name: jobs,
+        config: {
+            durable_name: natsJobConsumerName(
+                QUEUE_NAMES.MetadataDomain,
+                chain,
+            ),
+            ack_policy: AckPolicy.Explicit,
+            filter_subject: resolveNatsJobSubject(
+                prefix,
+                QUEUE_NAMES.BackfillSync,
+            ),
+        },
+    };
+    const forgedReply = await domain.request(
+        `$JS.API.CONSUMER.CREATE.${jobs}.${natsJobConsumerName(QUEUE_NAMES.MetadataDomain, chain)}.${resolveNatsJobSubject(prefix, QUEUE_NAMES.MetadataDomain)}`,
+        Buffer.from(JSON.stringify(forged)),
+        { timeout: 1000 },
+    );
+    assert(
+        JSON.parse(Buffer.from(forgedReply.data).toString()).error,
+        "Filtered API rejects differing payload filter",
+    );
+    check("filtered consumer API rejects payload filter substitution");
+    const domainConsumer = natsJobConsumerName(
+        QUEUE_NAMES.MetadataDomain,
+        chain,
+    );
+    const domainSubject = resolveNatsJobSubject(
+        prefix,
+        QUEUE_NAMES.MetadataDomain,
+    );
+    const domainManager = await domain.jetstreamManager();
+    const domainConfig = {
+        name: domainConsumer,
+        durable_name: domainConsumer,
+        ack_policy: AckPolicy.Explicit,
+        filter_subject: domainSubject,
+        deliver_subject: createInbox(
+            runtimeNatsInboxPrefix(boot(RUNTIME_SECURITY.roles.indexerDomain)),
+        ),
+    };
+    await domainManager.consumers.add(jobs, domainConfig);
+    check("domain worker creates its exact filtered consumer");
+    const broaden = await domain.request(
+        `$JS.API.CONSUMER.CREATE.${jobs}.${domainConsumer}.${domainSubject}`,
+        Buffer.from(
+            JSON.stringify({
+                stream_name: jobs,
+                action: "update",
+                config: { ...domainConfig, filter_subject: ">" },
+            }),
+        ),
+        { timeout: 1000 },
+    );
+    assert(
+        JSON.parse(Buffer.from(broaden.data).toString()).error,
+        "Filtered update rejects a wildcard payload",
+    );
+    assert.equal(
+        (await domainManager.consumers.info(jobs, domainConsumer)).config
+            .filter_subject,
+        domainSubject,
+    );
+    check(
+        "allowed consumer update cannot broaden its payload filter to wildcard",
+    );
+    const ownInbox = runtimeNatsInboxPrefix(
+        boot(RUNTIME_SECURITY.roles.backend),
+    )!;
+    await denied(
+        backend.request(
+            `${runtimeNatsInboxPrefix(syncBoot)}.probe`,
+            codec.encode({ test: "forbidden" }),
+            { timeout: 500 },
+        ),
+        "backend cannot publish to another role inbox",
+    );
+    const options = resolveNatsConnectionOptions(syncBoot.nats.url, syncBoot);
+    assert(options.tls);
+    await denied(
+        connect({
+            ...options,
+            tls: { ...options.tls, cert: undefined, key: undefined },
+            timeout: 800,
+            reconnect: false,
+        }),
+        "missing client certificate is rejected",
+        false,
+    );
+    await denied(
+        connect({
+            ...options,
+            tls: {
+                ...options.tls,
+                servername: "wrong.artgod.internal",
+                checkServerIdentity: undefined,
+            },
+            timeout: 800,
+            reconnect: false,
+        }),
+        "wrong server identity is rejected",
+        false,
+    );
+    await denied(
+        connect({
+            servers: syncBoot.nats.url.replace("tls:", "nats:"),
+            timeout: 800,
+            reconnect: false,
+            inboxPrefix: ownInbox,
+        }),
+        "plaintext client is rejected",
+        false,
+    );
+    const bidOpts = consumerOpts();
+    bidOpts.consumerName(NATS_BIDDING_SIGNAL_CONSUMER);
+    bidOpts.durable(NATS_BIDDING_SIGNAL_CONSUMER);
+    bidOpts.bindStream(signals);
+    bidOpts.filterSubject(signal);
+    bidOpts.deliverNew();
+    bidOpts.deliverTo(
+        createInbox(
+            runtimeNatsInboxPrefix(boot(RUNTIME_SECURITY.roles.tradingBidding)),
+        ),
+    );
+    bidOpts.manualAck();
+    bidOpts.ackExplicit();
+    const bidSub = await bidder.jetstream().subscribe(signal, bidOpts);
+    await backend
+        .jetstream()
+        .publish(signal, codec.encode({ test: "wake-up" }));
+    const bidMessage = await Promise.race([
+        bidSub[Symbol.asyncIterator]().next(),
+        delay(3000).then(() => {
+            throw new Error("Authorized bidding wakeup timed out");
+        }),
+    ]);
+    assert(!bidMessage.done);
+    assert.equal(codec.decode(bidMessage.value.data).test, "wake-up");
+    await bidMessage.value.ackAck();
+    check("backend publishes and bidder consumes/acks only bidding wakeups");
+    bidSub.unsubscribe();
+    const crossSubFailure = new Promise<Error>((resolve) => {
+        backend.subscribe(`${runtimeNatsInboxPrefix(syncBoot)}.stolen`, {
+            callback: (error) => {
+                if (error) resolve(error);
+            },
+        });
+    });
+    const crossError = await Promise.race([
+        crossSubFailure,
+        delay(3000).then(() => {
+            throw new Error("Missing cross-role subscription denial");
+        }),
+    ]);
+    assert.match(crossError.message, /permissions violation/i);
+    check("backend cannot subscribe to another role inbox");
+    const priorManifest = JSON.parse(
+        readFileSync(priorManifestPath, "utf8"),
+    ) as typeof manifest;
+    assert.notEqual(priorManifest.epoch, manifest.epoch);
+    const prior = JSON.parse(
+        readFileSync(
+            priorManifest.roles[RUNTIME_SECURITY.roles.indexerSync],
+            "utf8",
+        ),
+    );
+    await denied(
+        connect({
+            ...options,
+            tls: {
+                ...options.tls,
+                cert: prior.tls.client.certificatePem,
+                key: prior.tls.client.privateKeyPem,
+            },
+            timeout: 800,
+            reconnect: false,
+        }),
+        "prior-generation client certificate is rejected",
+        false,
+    );
+    sub.unsubscribe();
+    await sync.flush();
+    await sync.close();
+    process.env[RUNTIME_SECURITY.env.runtimeMode] =
+        RUNTIME_SECURITY.modes.installed;
+    installRuntimeBootstrap(syncBoot, RUNTIME_SECURITY.roles.indexerSync);
+    const productionQueue = await NatsJetStreamQueue.connect({
+        natsUrl: syncBoot.nats.url,
+        streamPrefix: prefix,
+    });
+    try {
+        let resolveDelivery!: () => void;
+        const delivered = new Promise<void>((resolve) => {
+            resolveDelivery = resolve;
+        });
+        const stop = await productionQueue.subscribe(
+            QUEUE_NAMES.BackfillSync,
+            async (message) => {
+                await message.ack();
+                resolveDelivery();
+            },
+            { consumerName: syncConsumer, maxInFlight: 2, ackWaitMs: 2000 },
+        );
+        await backend.jetstream().publish(
+            resolveNatsJobSubject(prefix, QUEUE_NAMES.BackfillSync),
+            Buffer.from(
+                JSON.stringify({
+                    jobId: "production-queue-fixture",
+                    kind: "fixture",
+                    queue: QUEUE_NAMES.BackfillSync,
+                    payload: {},
+                    attempt: 0,
+                    scheduledAt: Date.now(),
+                    chainId: Number(chain),
+                }),
+            ),
+        );
+        await Promise.race([
+            delivered,
+            delay(3000).then(() => {
+                throw new Error("Production queue delivery timed out");
+            }),
+        ]);
+        const current = await manager.consumers.info(jobs, syncConsumer);
+        assert.equal(current.config.max_ack_pending, 2);
+        assert.equal(current.config.ack_wait, 2_000_000_000);
+        check(
+            "production worker adapter updates existing filtered consumer and receives work",
+        );
+        await stop();
+    } finally {
+        await productionQueue.close();
+    }
+    const root = path.resolve(import.meta.dirname, "../..");
+    const sources = [
+        "indexer/scripts/verify-runtime-nats-security.ts",
+        "indexer/src/infra/queue/nats.ts",
+        "shared/security/nats-runtime.ts",
+        "shared/security/nats-role-permissions.json",
+        "scripts/security/generate-nats-role-permissions.ts",
+        "scripts/build/native-runtime-dependencies.mjs",
+        "src-tauri/crates/artgod-runtime-authority/src/nats.rs",
+    ];
+    const evidence = {
+        natsVersion: supervisor.info!.version,
+        epoch: manifest.epoch,
+        assertions,
+        sourceHashes: Object.fromEntries(
+            sources.map((file) => [
+                file,
+                createHash("sha256")
+                    .update(readFileSync(path.join(root, file)))
+                    .digest("hex"),
+            ]),
+        ),
+        brokerSha256: createHash("sha256")
+            .update(readFileSync(binary))
+            .digest("hex"),
+    };
+    writeFileSync(
+        path.join(path.dirname(manifestPath), "nats-security-evidence.json"),
+        JSON.stringify(evidence, null, 2) + "\n",
+    );
+    console.log(
+        JSON.stringify({
+            passed: assertions.length,
+            natsVersion: evidence.natsVersion,
+        }),
+    );
+} finally {
+    await Promise.allSettled(connections.map((nc) => nc.close()));
+    if (broker.exitCode === null) {
+        broker.kill("SIGTERM");
+        await Promise.race([once(broker, "exit"), delay(5000)]);
+        if (broker.exitCode === null) broker.kill("SIGKILL");
+    }
+    writeFileSync(
+        path.join(path.dirname(manifestPath), "nats-test-server.log"),
+        log,
+    );
+}

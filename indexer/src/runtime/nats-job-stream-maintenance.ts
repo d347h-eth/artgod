@@ -1,3 +1,5 @@
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-bootstrap";
 import { logger } from "@artgod/shared/utils";
 import {
     MaintainNatsJobStream,
@@ -31,6 +33,7 @@ const NATS_JOB_STREAM_MAINTENANCE_MESSAGE = {
 } as const;
 
 async function main(): Promise<void> {
+    await initializeRuntimeSecurity(RUNTIME_SECURITY.roles.maintenance);
     const config = loadNatsJobStreamMaintenanceConfig();
     const adapter = await NatsJobStreamMaintenanceAdapter.connect(config);
     try {
@@ -40,6 +43,7 @@ async function main(): Promise<void> {
         await maintenance.execute();
     } finally {
         await adapter.close();
+        process.stdin.pause();
     }
 }
 

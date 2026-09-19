@@ -10,6 +10,9 @@ import { checkMarketAttemptDeadline } from "../application/market-work-deadline.
 import { preparePlacement } from "../application/offchain/placement-terms.js";
 import { startOrderbookWork } from "../application/offchain/orderbook-work.js";
 import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
+import { natsJobConsumerName } from "../domain/nats-consumers.js";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-bootstrap";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -39,6 +42,9 @@ const OFFCHAIN_INGEST_WORKER_ACTION = {
 
 async function main() {
     try {
+        await initializeRuntimeSecurity(
+            RUNTIME_SECURITY.roles.indexerOffchainIngest,
+        );
         const config = loadConfig();
         setDbPath(config.dbPath);
         const runtimeApm = await initRuntimeApm({
@@ -97,7 +103,10 @@ async function main() {
             queue,
             {
                 queue: QUEUE_NAMES.OffchainOrdersRaw,
-                consumerName: `offchain-ingest-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.OffchainOrdersRaw,
+                    config.chainId,
+                ),
                 maxInFlight: 1,
                 maxAttempts: 5,
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,

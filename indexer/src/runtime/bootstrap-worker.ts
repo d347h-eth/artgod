@@ -6,6 +6,9 @@ import type { MetadataDomain } from "../application/metadata/domain.js";
 import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import { connectIndexerRpcBudget } from "./rpc-budget.js";
+import { natsJobConsumerName } from "../domain/nats-consumers.js";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-bootstrap";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -225,6 +228,9 @@ const BOOTSTRAP_METADATA_SKIP_REASON = {
 } as const;
 async function main() {
     try {
+        await initializeRuntimeSecurity(
+            RUNTIME_SECURITY.roles.indexerBootstrap,
+        );
         const config = loadConfig();
         setDbPath(config.dbPath);
         const runtimeApm = await initRuntimeApm({
@@ -532,7 +538,10 @@ async function main() {
             queue,
             {
                 queue: QUEUE_NAMES.CollectionBootstrap,
-                consumerName: `collection-bootstrap-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.CollectionBootstrap,
+                    config.chainId,
+                ),
                 maxInFlight: 1,
                 maxAttempts: 5,
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
@@ -632,7 +641,10 @@ async function main() {
             queue,
             {
                 queue: QUEUE_NAMES.CollectionBootstrapImageCache,
-                consumerName: `collection-bootstrap-image-cache-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.CollectionBootstrapImageCache,
+                    config.chainId,
+                ),
                 maxInFlight: 1,
                 maxAttempts: 5,
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,

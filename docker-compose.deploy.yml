@@ -21,6 +21,7 @@ x-artgod-service: &artgod-service
         - .env.deploy
     environment:
         ARTGOD_WORKSPACE_ROOT: /app
+        ARTGOD_RUNTIME_MODE: public
     networks:
         default:
         ethereum-rpc:
@@ -50,7 +51,7 @@ services:
             - caddy-config:/config
 
     nats:
-        image: nats:2.10
+        image: nats:2.14.7
         init: true
         restart: unless-stopped
         labels: *artgod-log-labels
@@ -100,6 +101,7 @@ services:
             ]
         environment:
             ARTGOD_WORKSPACE_ROOT: /app
+            ARTGOD_RUNTIME_MODE: public
             BACKEND_HOST: 0.0.0.0
 
     indexer-scheduler-worker:
