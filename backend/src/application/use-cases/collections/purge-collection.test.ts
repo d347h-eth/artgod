@@ -6,7 +6,7 @@ import type {
 import { PurgeCollectionUseCase } from "./purge-collection.js";
 
 describe("PurgeCollectionUseCase", () => {
-    it("cleans collection image cache after the database purge commits", async () => {
+    it("records image cleanup together with the database purge before commit", async () => {
         const calls: string[] = [];
         const chain: ChainRecord = {
             id: 1,
@@ -46,8 +46,18 @@ describe("PurgeCollectionUseCase", () => {
                 },
             },
             {
-                async deleteCollectionImageCacheDirectory(input) {
-                    calls.push(`files:${input.chainId}:${input.collectionId}`);
+                enqueueCollectionImageCacheDeletion(input) {
+                    calls.push(
+                        `cleanup:${input.chainId}:${input.collectionId}`,
+                    );
+                },
+            },
+            {
+                run(operation) {
+                    calls.push("begin");
+                    const result = operation();
+                    calls.push("commit");
+                    return result;
                 },
             },
         );
@@ -59,6 +69,6 @@ describe("PurgeCollectionUseCase", () => {
         });
 
         expect(result.totalDeletedRows).toBe(1);
-        expect(calls).toEqual(["db:1:7", "files:1:7"]);
+        expect(calls).toEqual(["begin", "db:1:7", "cleanup:1:7", "commit"]);
     });
 });

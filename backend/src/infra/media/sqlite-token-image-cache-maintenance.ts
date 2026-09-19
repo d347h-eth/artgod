@@ -2,6 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { db } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
+import {
+    BACKEND_COMMAND_ACTION,
+    enqueueBackendCommand,
+} from "../queue/sqlite-backend-command-outbox.js";
 
 export class SqliteTokenImageCacheMaintenance {
     private readonly deleteCollectionRowsStmt = db.prepare<{
@@ -14,6 +18,15 @@ export class SqliteTokenImageCacheMaintenance {
 
     constructor(private readonly rootDir: string) {}
 
+    /** Metadata changes commit now; filesystem cleanup is retried after commit. */
+    enqueueCollectionImageCacheDeletion(input: {
+        chainId: number;
+        collectionId: number;
+    }): void {
+        this.deleteCollectionRowsStmt.run(input);
+        enqueueBackendCommand(BACKEND_COMMAND_ACTION.deleteImageCache, input);
+    }
+
     async deleteCollectionImageCache(input: {
         chainId: number;
         collectionId: number;
@@ -22,10 +35,13 @@ export class SqliteTokenImageCacheMaintenance {
         await this.deleteCollectionImageCacheDirectory(input);
     }
 
-    async deleteCollectionImageCacheDirectory(input: {
-        chainId: number;
-        collectionId: number;
-    }): Promise<void> {
+    async deleteCollectionImageCacheDirectory(
+        input: {
+            chainId: number;
+            collectionId: number;
+        },
+        options?: { throwOnFailure: boolean },
+    ): Promise<void> {
         const target = resolveSafeCachePath(
             this.rootDir,
             path.join(String(input.chainId), String(input.collectionId)),
@@ -41,6 +57,7 @@ export class SqliteTokenImageCacheMaintenance {
         }
 
         await fs.rm(target, { recursive: true, force: true }).catch((error) => {
+            if (options?.throwOnFailure) throw error;
             logger.warn("Token image cache directory cleanup failed", {
                 component: "TokenImageCacheMaintenance",
                 action: "deleteCollectionImageCacheDirectory",
