@@ -394,7 +394,9 @@ fn http_client(
     let _ = rustls::crypto::ring::default_provider().install_default();
     let cert = reqwest::Certificate::from_pem(identity.ca_certificate_pem().as_bytes())
         .map_err(|_| "Invalid private service CA")?;
-    let pem = format!("{}\n{}", client.certificate_pem, client.private_key_pem);
+    let pem = zeroize::Zeroizing::new(format!(
+        "{}\n{}", client.certificate_pem, client.private_key_pem
+    ));
     let identity = reqwest::Identity::from_pem(pem.as_bytes())
         .map_err(|_| "Invalid private service client identity")?;
     let url = reqwest::Url::parse(&endpoint.url).map_err(|_| "Invalid private service endpoint")?;
