@@ -7,7 +7,10 @@ import {
 } from "@artgod/shared/types";
 import { EVM_PENDING_NONCE_POLICY } from "@artgod/shared/evm/transactions";
 import { BiddingStartPolicy } from "../../../domain/bidding-mandate.js";
-import { assertCanonicalBiddingOffer } from "../../../domain/canonical-bidding-policy.js";
+import {
+    assertCanonicalBiddingOffer,
+    canonicalBiddingWorkloadMatches,
+} from "../../../domain/canonical-bidding-policy.js";
 import {
     BIDDER_TARGET_TYPE,
     type BidderJob,
@@ -59,6 +62,7 @@ function fixture() {
                 jobId: job.id,
                 revision: job.revision,
                 acceptedOperationId: "accepted-operation",
+                competitionPreset: null,
                 status: TRADING_JOB_STATUS.Enabled,
                 collectionId: job.collectionId,
                 contractAddress: job.collectionAddress,
@@ -92,7 +96,7 @@ function fixture() {
 }
 
 describe("canonical bidding signing authority", () => {
-    it("acquires exactly the current policy and job revision after acknowledgement", async () => {
+    it("acquires the current job revision without claiming the entire policy is applied", async () => {
         const { authority, port, job } = fixture();
         const lease = await authority.acquire(
             { job, totalAmountWei: 20n, ...ORDER_IDENTITY },
@@ -104,10 +108,61 @@ describe("canonical bidding signing authority", () => {
             policyRevision: 7,
             orderDigest: "order-digest",
         });
-        expect(port.acknowledge).toHaveBeenCalledWith({
-            policyRevision: 7,
-            contentDigest: "policy-digest",
-        });
+        expect(port.acknowledge).not.toHaveBeenCalled();
+    });
+
+    it("requires enabled jobs to be applied and paused jobs removed before whole-policy acknowledgement", () => {
+        const { policy, job } = fixture();
+        let applied: BidderJob | undefined;
+        const readJob = () => applied;
+        expect(canonicalBiddingWorkloadMatches(policy, readJob)).toBe(false);
+        applied = { ...job, revision: job.revision - 1 };
+        expect(canonicalBiddingWorkloadMatches(policy, readJob)).toBe(false);
+        applied = job;
+        expect(canonicalBiddingWorkloadMatches(policy, readJob)).toBe(true);
+        policy.jobs[0].status = TRADING_JOB_STATUS.Paused;
+        expect(canonicalBiddingWorkloadMatches(policy, readJob)).toBe(false);
+        applied = undefined;
+        expect(canonicalBiddingWorkloadMatches(policy, readJob)).toBe(true);
+    });
+
+    it("binds strategy extras to the pinned preset while preserving the signed target", async () => {
+        const { authority, port, policy, job } = fixture();
+        policy.jobs[0].competitionPreset = {
+            presetId: "preset",
+            versionId: "version",
+            revision: 2,
+            targetTraits: [{ type: "Mode", value: "Terrain" }],
+            extraCompetitionTraits: [
+                { type: "Biome" },
+                { type: "Zone", value: "Gold" },
+            ],
+        };
+        policy.jobs[0].target.targetTraits = [
+            { type: "Mode", value: "Terrain" },
+        ];
+        job.target = {
+            type: BIDDER_TARGET_TYPE.Collection,
+            quantity: 2,
+            traits: [{ type: "Mode", value: "Terrain" }],
+        };
+        job.config.extraCompetitionTraits = [
+            { type: "Zone", value: "Gold" },
+            { type: "Biome" },
+        ];
+        await authority.acquire(
+            { job, totalAmountWei: 20n, ...ORDER_IDENTITY },
+            "order-one",
+        );
+        expect(port.acquire).toHaveBeenCalledOnce();
+        job.config.extraCompetitionTraits = [{ type: "Mode" }];
+        await expect(
+            authority.acquire(
+                { job, totalAmountWei: 20n, ...ORDER_IDENTITY },
+                "order-two",
+            ),
+        ).rejects.toThrow("Bidding job changed");
+        expect(port.acquire).toHaveBeenCalledOnce();
     });
 
     it("rejects stale revisions, unadmitted jobs, changed targets, identities, strategy and unit caps", async () => {

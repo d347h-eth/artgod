@@ -54,14 +54,23 @@ export function authorizeApplicationPort<T extends object>(
                 // Output reporters are trusted adapter callbacks, not command DTOs.
                 // Keep them callable while snapshotting every data argument.
                 const admittedArgs = args.map((argument) =>
-                    typeof argument === "function" ? argument : structuredClone(argument),
+                    typeof argument === "function"
+                        ? argument
+                        : structuredClone(argument),
                 );
+                const commandArgs = admittedArgs.map((argument) =>
+                    typeof argument === "function" ? undefined : argument,
+                );
+                // An omitted optional reporter and a supplied reporter bind the same DTO.
+                while (commandArgs.length && commandArgs.at(-1) === undefined)
+                    commandArgs.pop();
                 const operation = await authority.accept({
                     sessionToken: caller.sessionToken,
                     action,
                     resource: `${resource}.${String(property)}`,
                     operationId: caller.operationId ?? randomUUID(),
-                    payloadDigest: digestApplicationInput(admittedArgs),
+                    // Optional output callbacks never change command identity.
+                    payloadDigest: digestApplicationInput(commandArgs),
                 });
                 return acceptedContext.run(operation, () =>
                     execute(() => Reflect.apply(value, target, admittedArgs)),

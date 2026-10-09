@@ -17,7 +17,15 @@ export type BiddingCompetitionPresetReapplyPort = Pick<
 >;
 
 export class BiddingCompetitionPresetReapplyHttpAdapter {
-    constructor(readonly reapply: BiddingCompetitionPresetReapplyPort) {}
+    constructor(
+        readonly reapply: {
+            [K in keyof BiddingCompetitionPresetReapplyPort]: (
+                ...args: Parameters<BiddingCompetitionPresetReapplyPort[K]>
+            ) =>
+                | ReturnType<BiddingCompetitionPresetReapplyPort[K]>
+                | Promise<ReturnType<BiddingCompetitionPresetReapplyPort[K]>>;
+        },
+    ) {}
 
     readonly preview = async (
         request: FastifyRequest<CompetitionPresetReapplyRoute>,

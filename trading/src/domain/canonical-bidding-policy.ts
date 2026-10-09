@@ -12,6 +12,41 @@ import {
     type BiddingStartPolicy,
 } from "./bidding-mandate.js";
 import { BIDDER_TARGET_TYPE, type BidderJob } from "./market/strategy/job.js";
+import { normalizeExtraCompetitionTraits } from "@artgod/shared/trading/trait-competition";
+
+/** Admit work by accepted revision and identity before decoding or fetching market data. */
+export function canonicalBiddingJobIdentityMatches(
+    canonical: CanonicalBiddingJob | undefined,
+    proposed: Pick<
+        BidderJob,
+        "id" | "revision" | "collectionId" | "collectionAddress"
+    > & { collectionSlug: string | null },
+): boolean {
+    return (
+        !!canonical &&
+        canonical.status === TRADING_JOB_STATUS.Enabled &&
+        !!canonical.acceptedOperationId &&
+        canonical.jobId === proposed.id &&
+        canonical.revision === proposed.revision &&
+        canonical.collectionId === proposed.collectionId &&
+        canonical.contractAddress.toLowerCase() ===
+            proposed.collectionAddress.toLowerCase() &&
+        canonical.openseaSlug === proposed.collectionSlug
+    );
+}
+
+/** A whole-policy acknowledgement waits for each declared workload transition. */
+export function canonicalBiddingWorkloadMatches(
+    policy: CanonicalBiddingPolicy,
+    readJob: (jobId: string) => BidderJob | undefined,
+): boolean {
+    return policy.jobs.every((job) => {
+        const applied = readJob(job.jobId);
+        return job.status === TRADING_JOB_STATUS.Enabled
+            ? !!applied && canonicalBiddingJobIdentityMatches(job, applied)
+            : applied === undefined;
+    });
+}
 
 /** The accepted job, including target and strategy, owns the final offer's authority. */
 export function assertCanonicalBiddingOffer(
@@ -25,23 +60,25 @@ export function assertCanonicalBiddingOffer(
     if (
         policy.chain.chainId !== chainId ||
         !job ||
-        job.status !== TRADING_JOB_STATUS.Enabled ||
-        !job.acceptedOperationId
+        !canonicalBiddingJobIdentityMatches(job, proposed)
     ) {
         throw new BiddingMandateViolationError(
             "Offer requires an enabled job accepted from connected Userland",
         );
     }
     if (
-        job.revision !== proposed.revision ||
-        job.collectionId !== proposed.collectionId ||
-        job.contractAddress.toLowerCase() !==
-            proposed.collectionAddress.toLowerCase() ||
-        job.openseaSlug !== proposed.collectionSlug ||
         proposed.network !== "eth" ||
         job.config.floorWei !== proposed.config.floor.toString() ||
         job.config.ceilingWei !== proposed.config.ceiling.toString() ||
         job.config.deltaWei !== proposed.config.delta.toString() ||
+        !sameTraits(
+            normalizeExtraCompetitionTraits(
+                job.competitionPreset?.extraCompetitionTraits ?? [],
+            ),
+            normalizeExtraCompetitionTraits(
+                proposed.config.extraCompetitionTraits ?? [],
+            ),
+        ) ||
         !targetMatches(job, proposed)
     ) {
         throw new BiddingMandateViolationError(

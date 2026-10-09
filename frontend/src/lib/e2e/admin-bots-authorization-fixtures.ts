@@ -49,6 +49,14 @@ const WALLET: AdminWalletRecord = {
 	status: 'stored'
 };
 
+const TOKEN_SCOPE = {
+	label: 'token range',
+	items: [
+		{ label: 'start token', value: '0' },
+		{ label: 'total supply', value: '9911' }
+	]
+};
+
 const POLICY: CanonicalBiddingPolicy = {
 	chain: { chainId: 1, name: 'Ethereum' },
 	requestedRevision: 4,
@@ -64,6 +72,7 @@ const POLICY: CanonicalBiddingPolicy = {
 			slug: 'example',
 			contractAddress: '0x2222222222222222222222222222222222222222',
 			openseaSlug: 'example-opensea',
+			tokenScope: TOKEN_SCOPE,
 			maxUnitBidWei: '1250000000000000000',
 			maxQuantity: 1
 		}
@@ -88,7 +97,8 @@ const POLICY: CanonicalBiddingPolicy = {
 				floorWei: '100000000000000000',
 				ceilingWei: '1250000000000000000',
 				deltaWei: '10000000000000000'
-			}
+			},
+			competitionPreset: null
 		}
 	]
 };
@@ -112,13 +122,7 @@ const ACTIVE_MANDATE: AdminBiddingMandate = {
 			artgodSlug: 'example',
 			contractAddress: '0x2222222222222222222222222222222222222222',
 			openseaSlug: 'example-opensea',
-			tokenScope: {
-				label: 'token range',
-				items: [
-					{ label: 'start token', value: '0' },
-					{ label: 'total supply', value: '9911' }
-				]
-			},
+			tokenScope: TOKEN_SCOPE,
 			maxUnitBidWei: '1250000000000000000',
 			maxQuantity: 1
 		}

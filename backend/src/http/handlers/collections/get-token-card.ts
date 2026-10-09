@@ -18,7 +18,9 @@ export type GetTokenCardRoute = {
 export class GetTokenCardHttpAdapter {
     constructor(
         private readonly cards: {
-            getTokenCard(input: GetTokenCardInput): GetTokenCardOutput;
+            getTokenCard(
+                input: GetTokenCardInput,
+            ): GetTokenCardOutput | Promise<GetTokenCardOutput>;
         },
     ) {}
     readonly handle = async (

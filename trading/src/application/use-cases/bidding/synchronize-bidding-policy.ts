@@ -1,5 +1,6 @@
 import {
     signingLeaseResolution,
+    type CanonicalBiddingPolicy,
     type SigningLeaseChainEvidence,
 } from "@artgod/shared/security/bidding-policy";
 import type { BiddingSigningPolicyPort } from "./bidding-signing-authority.js";
@@ -20,6 +21,7 @@ export class SynchronizeBiddingPolicy {
         private readonly finality: BiddingOrderFinalityPort,
         private readonly chainId: number,
         private readonly makerAddress: string,
+        private readonly isApplied: (policy: CanonicalBiddingPolicy) => boolean,
     ) {}
 
     async execute(): Promise<void> {
@@ -50,6 +52,8 @@ export class SynchronizeBiddingPolicy {
             ? (this.nextLeaseOffset + count) % leases.length
             : 0;
         // Compare-and-set acknowledgement handles configuration changes during network reads.
+        // Admission authority alone does not prove the workload has applied it.
+        if (!this.isApplied(snapshot)) return;
         await this.policy.acknowledge({
             policyRevision: snapshot.requestedRevision,
             contentDigest: snapshot.contentDigest,

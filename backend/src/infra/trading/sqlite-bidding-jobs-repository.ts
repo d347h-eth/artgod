@@ -17,6 +17,7 @@ import { TradingValidationError } from "../../application/use-cases/trading/type
 import {
     persistAcceptedOperation,
     acceptedWriteTransaction,
+    acceptedSubtransaction,
 } from "../security/sqlite-accepted-operation.js";
 import { bindJobToAcceptedPolicy } from "../security/sqlite-bidding-policy.js";
 import { db } from "@artgod/shared/database";
@@ -587,7 +588,7 @@ export class SqliteBiddingJobsRepository
         jobs: PersistedCollectionBiddingJobRecord[];
         commands: TradingJobCommandRecord[];
     } {
-        return db.writeTransaction(() => {
+        return acceptedSubtransaction(() => {
             const preset = requireReapplyCompetitionPreset(
                 readCurrentBiddingCompetitionPreset(input, input.presetId),
                 input.expectedRevision,
