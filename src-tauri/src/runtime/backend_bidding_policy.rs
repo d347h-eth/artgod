@@ -23,6 +23,7 @@ pub struct CanonicalBiddingPolicy {
     // native forwards their complete display representation without deriving rules.
     pub jobs: Vec<Value>,
     pub legacy_job_count: u64,
+    pub invalidated_job_count: u64,
     pub unresolved_leases: Vec<Value>,
 }
 
@@ -43,6 +44,7 @@ pub struct CanonicalBiddingCollection {
     pub opensea_slug: String,
     pub max_unit_bid_wei: String,
     pub max_quantity: u32,
+    pub token_scope: BiddingCollectionTokenScopeSummary,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,10 +136,7 @@ impl CanonicalBiddingPolicy {
                 artgod_slug: collection.slug.clone(),
                 contract_address: collection.contract_address.clone(),
                 opensea_slug: collection.opensea_slug.clone(),
-                token_scope: BiddingCollectionTokenScopeSummary {
-                    label: "Enabled Userland bidding jobs".to_owned(),
-                    items: Vec::new(),
-                },
+                token_scope: collection.token_scope.clone(),
             })
             .collect();
         BiddingMandate::resolve(self.chain.chain_id, start_policy, draft, candidates)
@@ -182,9 +181,19 @@ mod tests {
                 opensea_slug: "example".to_owned(),
                 max_unit_bid_wei: "1000000000000000000".to_owned(),
                 max_quantity: BIDDING_MANDATE_MAX_OFFER_QUANTITY,
+                token_scope: BiddingCollectionTokenScopeSummary {
+                    label: "Explicit token IDs".to_owned(),
+                    items: vec![
+                        super::super::bidding_mandate::BiddingCollectionTokenScopeItem {
+                            label: "Tokens".to_owned(),
+                            value: "3, 9".to_owned(),
+                        },
+                    ],
+                },
             }],
             jobs: Vec::new(),
             legacy_job_count: 0,
+            invalidated_job_count: 0,
             unresolved_leases: Vec::new(),
         }
     }
@@ -204,6 +213,26 @@ mod tests {
         assert!(value.validate(2).is_err());
         value.collections[0].max_quantity += 1;
         assert!(value.validate(1).is_err());
+    }
+
+    #[test]
+    fn startup_review_preserves_canonical_token_scope() {
+        let value = policy();
+        let start_policy: BiddingStartPolicy = serde_json::from_value(serde_json::json!({
+            "wethAllowanceCapWei":"0", "trustOpenSeaSignedZoneTraitOffers":false,
+            "wethApproval":{"minPriorityFeePerGasWei":"1","maxFeePerGasWei":"1","maxTotalGasFeeWei":"1","pendingNoncePolicy":"fail"}
+        })).unwrap();
+        let mandate = value.startup_mandate(start_policy).unwrap();
+        assert_eq!(
+            mandate.collections[0].token_scope,
+            value.collections[0].token_scope
+        );
+        let wire = serde_json::to_value(&value).unwrap();
+        assert_eq!(wire["invalidatedJobCount"], 0);
+        assert_eq!(
+            wire["collections"][0]["tokenScope"]["items"][0]["value"],
+            "3, 9"
+        );
     }
 
     #[test]

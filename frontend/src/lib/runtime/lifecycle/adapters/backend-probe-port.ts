@@ -1,5 +1,7 @@
 import { browser } from '$app/env';
 import { RUNTIME_API_ROUTES } from '@artgod/shared/http/runtime-routes';
+import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
+import { IS_ADMIN_FRONTEND_TARGET } from '$lib/runtime/frontend-target';
 import { backendOriginDiagnostics, resolveBackendOrigin } from '$lib/runtime/backend-origin';
 import { appBuildContext } from '$lib/runtime/app-build-context';
 import { diagnosticError, diagnosticUrl } from '../../diagnostics';
@@ -89,6 +91,31 @@ export function createBackendProbePort(
 				cspListenerInstalled = true;
 			}
 			try {
+				const bridge = browser
+					? (
+							window as Window & {
+								__TAURI_INTERNALS__?: {
+									invoke<T>(command: string): Promise<T>;
+								};
+							}
+						).__TAURI_INTERNALS__
+					: undefined;
+				if (bridge || IS_ADMIN_FRONTEND_TARGET) {
+					current.probeStage = BACKEND_PROBE_STAGES.nativeReadiness;
+					current.requestPath = RUNTIME_API_ROUTES.Health;
+					current.requestMode = 'native';
+					current.requestCredentials = 'native-epoch';
+					if (!bridge) throw new Error('Desktop readiness bridge is unavailable.');
+					signal?.throwIfAborted();
+					const result = await bridge.invoke<{ ready: boolean; operationId: number }>(
+						RUNTIME_SECURITY.commands.runtimeReadiness
+					);
+					signal?.throwIfAborted();
+					current.nativeOperationId = result.operationId;
+					current.nativeReady = result.ready;
+					if (result.ready !== true) throw new Error('Local runtime is not ready.');
+					return;
+				}
 				const backendOrigin = await resolveBackendOrigin();
 				current.backendOrigin = diagnosticUrl(backendOrigin);
 				current.requestUrl = diagnosticUrl(`${backendOrigin}${RUNTIME_API_ROUTES.DefaultChain}`);

@@ -118,7 +118,8 @@
                 "$JS.ACK.{prefix}-jobs.activity-domain-{chainId}.>",
                 "$JS.API.CONSUMER.INFO.{prefix}-jobs.activity-upsert-{chainId}",
                 "$JS.API.CONSUMER.CREATE.{prefix}-jobs.activity-upsert-{chainId}.{prefix}.jobs.activity-upsert",
-                "$JS.ACK.{prefix}-jobs.activity-upsert-{chainId}.>"
+                "$JS.ACK.{prefix}-jobs.activity-upsert-{chainId}.>",
+                "$JS.API.STREAM.MSG.GET.{prefix}-jobs"
             ],
             "subscribe": [
                 "_INBOX.{epoch}.indexer-domain-worker.>"
@@ -260,6 +261,14 @@
             "subscribe": []
         },
         "supervisor": {
+            "publish": [],
+            "subscribe": []
+        },
+        "indexer-sqlite-market-data-maintenance": {
+            "publish": [],
+            "subscribe": []
+        },
+        "indexer-sqlite-compaction": {
             "publish": [],
             "subscribe": []
         },

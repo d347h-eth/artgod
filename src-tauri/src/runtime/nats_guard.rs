@@ -15,6 +15,10 @@ pub fn run_nats_guard_child() -> Option<Result<(), String>> {
         if args.next().is_some() {
             return Err("Unexpected managed NATS argument".to_owned());
         }
+        artgod_sensitive_process::read_parent_bound_child_start_marker(
+            &mut std::io::stdin().lock(),
+        )
+        .map_err(|error| format!("Managed NATS start was not admitted: {error}"))?;
         let status = artgod_sensitive_process::run_parent_bound_child(
             Command::new(binary).arg("--config").arg(config),
         )

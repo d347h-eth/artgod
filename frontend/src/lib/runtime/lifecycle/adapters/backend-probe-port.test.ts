@@ -1,11 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RUNTIME_API_ROUTES } from '@artgod/shared/http/runtime-routes';
+import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
 import { BACKEND_PROBE_CSP_EVENT_CODE, createBackendProbePort } from './backend-probe-port';
 import { BACKEND_PROBE_STAGES } from '../ports';
 import { getFrontendBuildTarget } from '$lib/runtime/frontend-target';
 import { getFrontendDeploymentMode } from '$lib/runtime/public-deployment';
 
 const origin = vi.hoisted(() => ({ resolve: vi.fn(), diagnostics: vi.fn() }));
+const target = vi.hoisted(() => ({ admin: false }));
+vi.mock('$lib/runtime/frontend-target', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/runtime/frontend-target')>()),
+	get IS_ADMIN_FRONTEND_TARGET() {
+		return target.admin;
+	}
+}));
 vi.mock('$app/env', () => ({ browser: true }));
 vi.mock('$lib/runtime/backend-origin', () => ({
 	resolveBackendOrigin: origin.resolve,
@@ -16,6 +24,7 @@ const backendOrigin = 'http://127.0.0.1:42710';
 let documentEvents: EventTarget;
 beforeEach(() => {
 	vi.clearAllMocks();
+	target.admin = false;
 	origin.resolve.mockResolvedValue(backendOrigin);
 	origin.diagnostics.mockReturnValue({ originResolutionState: 'cached' });
 	documentEvents = new EventTarget();
@@ -33,6 +42,58 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('WebView readiness probe diagnostics', () => {
+	it('fails closed if the Admin bridge is missing instead of treating Admin as public web', async () => {
+		target.admin = true;
+		const fetchFn = vi.fn<typeof fetch>();
+		await expect(createBackendProbePort(fetchFn).probeReady()).rejects.toThrow(
+			'Desktop readiness bridge is unavailable'
+		);
+		expect(fetchFn).not.toHaveBeenCalled();
+		expect(origin.resolve).not.toHaveBeenCalled();
+	});
+
+	it('checks desktop readiness through native authority without any browser HTTP or admission', async () => {
+		const invoke = vi.fn().mockResolvedValue({ ready: true, operationId: 41 });
+		Object.assign(window, { __TAURI_INTERNALS__: { invoke } });
+		const fetchFn = vi.fn<typeof fetch>();
+		const probe = createBackendProbePort(fetchFn);
+		await probe.probeReady();
+		expect(invoke).toHaveBeenCalledExactlyOnceWith(RUNTIME_SECURITY.commands.runtimeReadiness);
+		expect(fetchFn).not.toHaveBeenCalled();
+		expect(origin.resolve).not.toHaveBeenCalled();
+		expect(probe.diagnostics?.()).toMatchObject({
+			probeStage: BACKEND_PROBE_STAGES.nativeReadiness,
+			nativeOperationId: 41,
+			nativeReady: true
+		});
+	});
+
+	it('never falls back to browser HTTP when native readiness fails', async () => {
+		const invoke = vi
+			.fn()
+			.mockRejectedValue(new Error('Local runtime changed during its readiness check'));
+		Object.assign(window, { __TAURI_INTERNALS__: { invoke } });
+		const fetchFn = vi.fn<typeof fetch>();
+		const probe = createBackendProbePort(fetchFn);
+		await expect(probe.probeReady()).rejects.toThrow('Local runtime changed');
+		expect(fetchFn).not.toHaveBeenCalled();
+		expect(origin.resolve).not.toHaveBeenCalled();
+	});
+
+	it('rejects unhealthy native responses and responses arriving after cancellation', async () => {
+		const invoke = vi.fn().mockResolvedValueOnce({ ready: false, operationId: 41 });
+		Object.assign(window, { __TAURI_INTERNALS__: { invoke } });
+		const probe = createBackendProbePort(vi.fn<typeof fetch>());
+		await expect(probe.probeReady()).rejects.toThrow('Local runtime is not ready');
+		const abort = new AbortController();
+		invoke.mockImplementationOnce(async () => {
+			abort.abort();
+			return { ready: true, operationId: 41 };
+		});
+		await expect(probe.probeReady(abort.signal)).rejects.toThrow();
+		expect(probe.diagnostics?.().aborted).toBe(true);
+	});
+
 	it('distinguishes endpoint resolution failure from a fetch that was never sent', async () => {
 		origin.resolve.mockRejectedValue(
 			new Error('Desktop runtime unavailable', { cause: 'config not initialized' })

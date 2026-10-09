@@ -1,4 +1,4 @@
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
 import type { AdminSessionPort } from './ports';
 

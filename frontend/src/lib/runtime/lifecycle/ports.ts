@@ -90,6 +90,7 @@ export interface RuntimePort {
 
 export const BACKEND_PROBE_STAGES = {
 	originResolution: 'origin-resolution',
+	nativeReadiness: 'native-readiness',
 	fetch: 'fetch',
 	response: 'response'
 } as const;

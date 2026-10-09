@@ -40,6 +40,13 @@ import {
 import { QUEUE_NAMES } from "../src/domain/queues.js";
 import { DEFAULT_DESKTOP_NATS_VERSION } from "../../scripts/build/native-runtime-dependencies.mjs";
 
+// A separate process keeps the production bootstrap immutable while the main
+// gate exercises the sync role's worker adapter in its own process.
+if (process.argv[2] === "--domain-recovery-probe") {
+    await verifyDomainPublicationRecovery(process.argv.slice(3));
+    process.exit(0);
+}
+
 const [binary, manifestPath, prefix, chain, priorManifestPath] =
     process.argv.slice(2);
 if (
@@ -257,6 +264,112 @@ try {
     };
     await domainManager.consumers.add(jobs, domainConfig);
     check("domain worker creates its exact filtered consumer");
+    for (const queue of [
+        QUEUE_NAMES.OrdersUpdateByToken,
+        QUEUE_NAMES.OrderLifecycle,
+    ]) {
+        const opts = consumerOpts();
+        opts.durable(natsJobConsumerName(queue, chain));
+        opts.consumerName(natsJobConsumerName(queue, chain));
+        opts.bindStream(jobs);
+        opts.filterSubject(resolveNatsJobSubject(prefix, queue));
+        opts.deliverTo(
+            createInbox(
+                runtimeNatsInboxPrefix(
+                    boot(RUNTIME_SECURITY.roles.indexerDomain),
+                ),
+            ),
+        );
+        opts.manualAck();
+        opts.ackExplicit();
+        const updates = await domain
+            .jetstream()
+            .subscribe(resolveNatsJobSubject(prefix, queue), opts);
+        await sync
+            .jetstream()
+            .publish(
+                resolveNatsJobSubject(prefix, queue),
+                codec.encode({ test: queue }),
+            );
+        const delivery = await Promise.race([
+            updates[Symbol.asyncIterator]().next(),
+            delay(3000).then(() => {
+                throw new Error("New order queue delivery timed out");
+            }),
+        ]);
+        assert(!delivery.done);
+        assert.equal(codec.decode(delivery.value.data).test, queue);
+        await delivery.value.ackAck();
+        updates.unsubscribe();
+        check(`sync publishes and domain consumes/acks ${queue}`);
+    }
+    for (const name of [
+        RUNTIME_SECURITY.roles.sqliteMaintenance,
+        RUNTIME_SECURITY.roles.sqliteCompaction,
+        RUNTIME_SECURITY.roles.supervisor,
+        RUNTIME_SECURITY.roles.tradingSniping,
+    ]) {
+        const sqlite = await role(name);
+        await denied(
+            sqlite.request("$JS.API.INFO", Buffer.alloc(0), { timeout: 500 }),
+            `${name} has no broker API rights`,
+        );
+        const subscriptionFailure = new Promise<Error>((resolve) => {
+            sqlite.subscribe(createInbox(runtimeNatsInboxPrefix(boot(name))), {
+                callback: (error) => {
+                    if (error) resolve(error);
+                },
+            });
+        });
+        const error = await Promise.race([
+            subscriptionFailure,
+            delay(3000).then(() => {
+                throw new Error("Missing zero-rights role subscription denial");
+            }),
+        ]);
+        assert.match(error.message, /permissions violation/i);
+        check(`${name} has no broker subscription rights`);
+    }
+    const probe = spawn(
+        process.execPath,
+        [
+            ...process.execArgv,
+            import.meta.filename,
+            "--domain-recovery-probe",
+            manifestPath,
+            prefix,
+            chain,
+        ],
+        {
+            stdio: ["ignore", "pipe", "pipe"],
+        },
+    );
+    let probeDiagnostics = "";
+    probe.stderr.on("data", (chunk) => {
+        probeDiagnostics += chunk;
+    });
+    const probeDeadline = setTimeout(() => probe.kill("SIGKILL"), 10_000);
+    try {
+        const [code] = await once(probe, "close");
+        assert.equal(
+            code,
+            0,
+            `Production domain recovery probe failed: ${probeDiagnostics}`,
+        );
+        check(
+            "production domain adapter detects pending and removed maker-refresh publications",
+        );
+    } finally {
+        clearTimeout(probeDeadline);
+    }
+    await denied(
+        domainManager.streams.purge(jobs),
+        "domain recovery cannot purge job stream",
+    );
+    await denied(
+        domainManager.streams.getMessage(signals, { seq: 1 }),
+        "domain recovery cannot read bidding signal stream",
+    );
     const broaden = await domain.request(
         `$JS.API.CONSUMER.CREATE.${jobs}.${domainConsumer}.${domainSubject}`,
         Buffer.from(
@@ -494,4 +607,103 @@ try {
         path.join(path.dirname(manifestPath), "nats-test-server.log"),
         log,
     );
+}
+
+async function verifyDomainPublicationRecovery(args: string[]): Promise<void> {
+    const [manifestPath, prefix, chain] = args;
+    if (!manifestPath || !prefix || !chain)
+        throw new Error(
+            "Domain recovery probe requires manifest, prefix and chain",
+        );
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+        roles: Record<string, string>;
+    };
+    const bootstrap = (role: string) =>
+        parseRuntimeBootstrap(
+            JSON.parse(readFileSync(manifest.roles[role], "utf8")),
+            role,
+        );
+    const domain = bootstrap(RUNTIME_SECURITY.roles.indexerDomain);
+    process.env[RUNTIME_SECURITY.env.runtimeMode] =
+        RUNTIME_SECURITY.modes.installed;
+    installRuntimeBootstrap(domain, RUNTIME_SECURITY.roles.indexerDomain);
+    const queue = await NatsJetStreamQueue.connect({
+        natsUrl: domain.nats.url,
+        streamPrefix: prefix,
+    });
+    const syncBootstrap = bootstrap(RUNTIME_SECURITY.roles.indexerSync);
+    const maintenanceBootstrap = bootstrap(RUNTIME_SECURITY.roles.maintenance);
+    const publisher = await connect(
+        resolveNatsConnectionOptions(syncBootstrap.nats.url, syncBootstrap),
+    );
+    const maintenance = await connect(
+        resolveNatsConnectionOptions(
+            maintenanceBootstrap.nats.url,
+            maintenanceBootstrap,
+        ),
+    );
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    let markDelivered!: () => void;
+    const delivered = new Promise<void>((resolve) => {
+        markDelivered = resolve;
+    });
+    let markAcknowledged!: () => void;
+    const acknowledged = new Promise<void>((resolve) => {
+        markAcknowledged = resolve;
+    });
+    let stop: (() => Promise<void>) | undefined;
+    try {
+        const name = natsJobConsumerName(
+            QUEUE_NAMES.OrdersUpdateByMaker,
+            chain,
+        );
+        stop = await queue.subscribe(
+            QUEUE_NAMES.OrdersUpdateByMaker,
+            async (message) => {
+                markDelivered();
+                await hold;
+                await message.ack();
+                markAcknowledged();
+            },
+            { consumerName: name, maxInFlight: 1, ackWaitMs: 30_000 },
+        );
+        const info = await (
+            await maintenance.jetstreamManager()
+        ).streams.info(resolveNatsJobStreamName(prefix));
+        const publication = await publisher.jetstream().publish(
+            resolveNatsJobSubject(prefix, QUEUE_NAMES.OrdersUpdateByMaker),
+            Buffer.from(
+                JSON.stringify({
+                    jobId: "domain-recovery-fixture",
+                    kind: "fixture",
+                    queue: QUEUE_NAMES.OrdersUpdateByMaker,
+                    payload: {},
+                    attempt: 0,
+                    scheduledAt: Date.now(),
+                    chainId: Number(chain),
+                }),
+            ),
+        );
+        await delivered;
+        const receipt = {
+            streamId: `${info.config.name}:${info.created}`,
+            sequence: publication.seq,
+        };
+        assert.equal(await queue.isPublicationPending(receipt, name), true);
+        await (
+            await maintenance.jetstreamManager()
+        ).streams.deleteMessage(info.config.name, publication.seq);
+        assert.equal(await queue.isPublicationPending(receipt, name), false);
+        release();
+        await acknowledged;
+    } finally {
+        release();
+        await stop?.();
+        await queue.close();
+        await publisher.close();
+        await maintenance.close();
+    }
 }

@@ -112,6 +112,12 @@ role(
         Q.ActivityUpsert,
     ],
 );
+// Maker-refresh recovery must distinguish an unacknowledged publication from
+// a removed one by its sequence. MSG.GET is bounded to this job stream; domain
+// receives no stream mutation rights or access to the bidding signal stream.
+roles[RUNTIME_SECURITY.roles.indexerDomain].publish.push(
+    `$JS.API.STREAM.MSG.GET.${jobs}`,
+);
 role(
     RUNTIME_SECURITY.roles.indexerOffchainIngest,
     [
@@ -174,6 +180,11 @@ roles[biddingRole] = {
 };
 roles[RUNTIME_SECURITY.roles.tradingSniping] = { publish: [], subscribe: [] };
 roles[RUNTIME_SECURITY.roles.supervisor] = { publish: [], subscribe: [] };
+roles[RUNTIME_SECURITY.roles.sqliteMaintenance] = {
+    publish: [],
+    subscribe: [],
+};
+roles[RUNTIME_SECURITY.roles.sqliteCompaction] = { publish: [], subscribe: [] };
 const maintenance = RUNTIME_SECURITY.roles.maintenance;
 roles[maintenance] = {
     publish: [

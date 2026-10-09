@@ -13,6 +13,8 @@ mod http_client;
 mod http_fetch_resilience;
 mod http_routes;
 mod log_files;
+mod maintenance_guard;
+pub use maintenance_guard::run_sqlite_guard_child;
 mod nats_guard;
 mod nats_store;
 pub use nats_guard::run_nats_guard_child;
@@ -52,7 +54,7 @@ pub use nats_store::run_preparation_child;
 pub use rpc_auto_sourcing::{
     RpcEndpointBenchmarkInput, RpcEndpointBenchmarkResult, benchmark_rpc_endpoints,
 };
-pub use supervisor::{RuntimeEndpoints, RuntimeManager, RuntimeStatus};
+pub use supervisor::{BackendReadiness, RuntimeEndpoints, RuntimeManager, RuntimeStatus};
 
 mod userland;
 pub use userland::UserlandStatus;

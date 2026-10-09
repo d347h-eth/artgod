@@ -14,10 +14,10 @@ pub(crate) const NATS_JOB_STREAM_MAINTENANCE_ARTIFACT: &str =
     "indexer/dist-desktop/nats-job-stream-maintenance.mjs";
 /// Short-lived SQLite prerequisite; never a normal worker or wallet-bearing process.
 pub(crate) const SQLITE_MARKET_DATA_MAINTENANCE_PROCESS_NAME: &str =
-    "indexer-sqlite-market-data-maintenance";
+    runtime_roles::SQLITE_MAINTENANCE;
 pub(crate) const SQLITE_MARKET_DATA_MAINTENANCE_ARTIFACT: &str =
     "indexer/dist-desktop/sqlite-market-data-maintenance.mjs";
-pub(crate) const SQLITE_COMPACTION_PROCESS_NAME: &str = "indexer-sqlite-compaction";
+pub(crate) const SQLITE_COMPACTION_PROCESS_NAME: &str = runtime_roles::SQLITE_COMPACTION;
 /// Supervisor-owned log process name for desktop runtime lifecycle messages.
 pub(crate) const SUPERVISOR_PROCESS_NAME: &str = "desktop-supervisor";
 

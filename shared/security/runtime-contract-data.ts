@@ -1,4 +1,4 @@
-// Generated from runtime-contract.json. Run yarn security:generate; do not edit.
+// Generated from runtime-contract.json and ../http/runtime-routes.json. Run yarn security:generate; do not edit.
 // prettier-ignore
 export const runtimeContract = {
     "version": 1,
@@ -8,6 +8,7 @@ export const runtimeContract = {
         "returnParameter": "next"
     },
     "commands": {
+        "runtimeReadiness": "runtime_probe_backend",
         "status": "userland_get_status",
         "admit": "userland_admit_session",
         "revoke": "userland_revoke_session",
@@ -34,13 +35,13 @@ export const runtimeContract = {
         "activity": "/auth/activity",
         "authorityAccept": "/v1/authority/accept",
         "authorityValidate": "/v1/authority/validate",
-        "healthRuntime": "/health/runtime",
         "biddingPolicy": "/v1/internal/bidding-policy",
         "biddingLeaseAcquire": "/v1/internal/bidding-policy/leases/acquire",
         "biddingLeaseComplete": "/v1/internal/bidding-policy/leases/complete",
         "biddingPolicyAcknowledge": "/v1/internal/bidding-policy/acknowledge",
         "biddingLeaseReconcile": "/v1/internal/bidding-policy/leases/reconcile",
-        "biddingPolicyStatus": "/api/bidding/policy"
+        "biddingPolicyStatus": "/api/bidding/policy",
+        "healthRuntime": "/health/runtime"
     },
     "headers": {
         "session": "x-artgod-session",
@@ -120,6 +121,8 @@ export const runtimeContract = {
         "authority": "authority",
         "nats": "nats",
         "maintenance": "indexer-nats-job-stream-maintenance",
+        "sqliteMaintenance": "indexer-sqlite-market-data-maintenance",
+        "sqliteCompaction": "indexer-sqlite-compaction",
         "indexerScheduler": "indexer-scheduler-worker",
         "indexerSync": "indexer-sync-worker",
         "indexerReorg": "indexer-reorg-worker",
