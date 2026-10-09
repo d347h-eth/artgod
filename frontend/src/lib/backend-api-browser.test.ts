@@ -156,7 +156,7 @@ describe('backend api browser mode', () => {
 	it.each([401, 403, 404, 409])(
 		'retains an uncertain command across a %s retry and browser reload',
 		async (status) => {
-			vi.doMock('$app/environment', () => ({
+			vi.doMock('$app/env', () => ({
 				browser: true,
 				building: false,
 				dev: true,
@@ -198,7 +198,7 @@ describe('backend api browser mode', () => {
 	);
 
 	it('recovers a successful command whose JSON response was truncated', async () => {
-		vi.doMock('$app/environment', () => ({
+		vi.doMock('$app/env', () => ({
 			browser: true,
 			building: false,
 			dev: true,
@@ -223,7 +223,7 @@ describe('backend api browser mode', () => {
 	});
 
 	it('keeps the same input snapshot when a draft changes during a CSRF retry', async () => {
-		vi.doMock('$app/environment', () => ({
+		vi.doMock('$app/env', () => ({
 			browser: true,
 			building: false,
 			dev: true,

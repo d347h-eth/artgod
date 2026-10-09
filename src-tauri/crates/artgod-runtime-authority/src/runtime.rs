@@ -395,7 +395,8 @@ fn http_client(
     let cert = reqwest::Certificate::from_pem(identity.ca_certificate_pem().as_bytes())
         .map_err(|_| "Invalid private service CA")?;
     let pem = zeroize::Zeroizing::new(format!(
-        "{}\n{}", client.certificate_pem, client.private_key_pem
+        "{}\n{}",
+        client.certificate_pem, client.private_key_pem
     ));
     let identity = reqwest::Identity::from_pem(pem.as_bytes())
         .map_err(|_| "Invalid private service client identity")?;

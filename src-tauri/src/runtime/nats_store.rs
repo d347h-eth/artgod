@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 pub(crate) const PREPARE_STORE_ARG: &str = "--prepare-nats-job-store";
+pub(crate) const PREPARE_STORE_GUARD_ARG: &str = "--guard-nats-job-store-preparation";
 pub(crate) const PREPARE_STORE_PROCESS_NAME: &str = "nats-store-preparation";
 const META_FILE: &str = "meta.inf";
 const SUM_FILE: &str = "meta.sum";
@@ -70,7 +71,28 @@ fn acquire_lock(path: &Path) -> Result<File, String> {
 /// paths/identity only; this process never loads a wallet or starts services.
 pub fn run_preparation_child() -> Option<Result<(), String>> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new(PREPARE_STORE_ARG)) {
+    let mode = args.next()?;
+    if mode == std::ffi::OsStr::new(PREPARE_STORE_GUARD_ARG) {
+        return Some((|| {
+            let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+            artgod_sensitive_process::read_parent_bound_child_start_marker(
+                &mut std::io::stdin().lock(),
+            )
+            .map_err(|error| format!("Managed NATS store start was not admitted: {error}"))?;
+            let status = artgod_sensitive_process::run_parent_bound_child(
+                std::process::Command::new(executable)
+                    .arg(PREPARE_STORE_ARG)
+                    .args(args),
+            )
+            .map_err(|error| format!("Managed NATS store preparation failed: {error}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("Managed NATS store preparation exited: {status}"))
+            }
+        })());
+    }
+    if mode != std::ffi::OsStr::new(PREPARE_STORE_ARG) {
         return None;
     }
     Some((|| {
