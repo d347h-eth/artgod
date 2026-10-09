@@ -57,11 +57,35 @@ function fixture() {
         evidence,
         port,
         finality,
-        useCase: new SynchronizeBiddingPolicy(port, finality, 1, makerAddress),
+        useCase: new SynchronizeBiddingPolicy(
+            port,
+            finality,
+            1,
+            makerAddress,
+            () => true,
+        ),
     };
 }
 
 describe("bidding policy synchronization", () => {
+    it("still reconciles interrupted submissions without acknowledging an unapplied workload", async () => {
+        const { port, finality, evidence, snapshot } = fixture();
+        evidence.isCancelled = true;
+        let applied = false;
+        const useCase = new SynchronizeBiddingPolicy(
+            port,
+            finality,
+            1,
+            snapshot.unresolvedLeases[0].makerAddress,
+            () => applied,
+        );
+        await useCase.execute();
+        expect(port.reconcile).toHaveBeenCalledOnce();
+        expect(port.acknowledge).not.toHaveBeenCalled();
+        applied = true;
+        await useCase.execute();
+        expect(port.acknowledge).toHaveBeenCalledOnce();
+    });
     it("does not clear old-epoch uncertainty while an order could still fill", async () => {
         const { useCase, port, finality } = fixture();
         await useCase.execute();

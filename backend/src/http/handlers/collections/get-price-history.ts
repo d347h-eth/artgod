@@ -12,7 +12,15 @@ export type GetPriceHistoryRoute = {
     Params: { chain_ref: string; collection_ref: string };
 };
 export class GetPriceHistoryHttpAdapter {
-    constructor(private readonly prices: GetPriceHistoryPort) {}
+    constructor(
+        private readonly prices: {
+            getPriceHistory(
+                ...args: Parameters<GetPriceHistoryPort["getPriceHistory"]>
+            ):
+                | ReturnType<GetPriceHistoryPort["getPriceHistory"]>
+                | Promise<ReturnType<GetPriceHistoryPort["getPriceHistory"]>>;
+        },
+    ) {}
     readonly handle = async (request: FastifyRequest<GetPriceHistoryRoute>) => {
         const query = getSearchParams(request);
         return this.prices.getPriceHistory({

@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import type {
     AcknowledgeBiddingPolicyInput,
     AcquireSigningLeaseInput,
-    CanonicalBiddingPolicy,
     CompleteSigningLeaseInput,
     SigningLease,
     ReconcileSigningLeaseInput,
@@ -11,10 +10,10 @@ import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { assertCanonicalBiddingOffer } from "../../../domain/canonical-bidding-policy.js";
 import type { BiddingStartPolicy } from "../../../domain/bidding-mandate.js";
 import type { BidderJob } from "../../../domain/market/strategy/job.js";
+import type { BiddingJobPolicyReadPort } from "./bidding-job-source.js";
 
 /** Current configuration and durable admission share the backend transaction owner. */
-export interface BiddingSigningPolicyPort {
-    read(): Promise<CanonicalBiddingPolicy>;
+export interface BiddingSigningPolicyPort extends BiddingJobPolicyReadPort {
     acquire(input: AcquireSigningLeaseInput): Promise<SigningLease>;
     complete(input: CompleteSigningLeaseInput): Promise<void>;
     acknowledge(input: AcknowledgeBiddingPolicyInput): Promise<void>;
@@ -71,10 +70,8 @@ export class AuthorizeBiddingSignature implements BiddingSigningAuthority {
             input.job,
             input.totalAmountWei,
         );
-        await this.port.acknowledge({
-            policyRevision: policy.requestedRevision,
-            contentDigest: policy.contentDigest,
-        });
+        // Validating one offer does not prove every job in this policy is applied.
+        // Whole-policy acknowledgement belongs to runtime synchronization.
         const request: AcquireSigningLeaseInput = {
             leaseId: randomUUID(),
             jobId: input.job.id,

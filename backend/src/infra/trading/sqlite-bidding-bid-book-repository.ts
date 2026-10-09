@@ -1020,6 +1020,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
             );
         return {
             status:
+                lifecycleStatus === TRADING_BOT_LIFECYCLE_STATUS.Active &&
                 policy.effectiveRevision === policy.requestedRevision
                     ? TRADING_BIDDING_AUTHORIZATION_STATUS.Included
                     : TRADING_BIDDING_AUTHORIZATION_STATUS.UpdateRequired,

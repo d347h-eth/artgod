@@ -27,7 +27,15 @@ export type BiddingCompetitionPresetsPort = Pick<
 >;
 
 export class BiddingCompetitionPresetsHttpAdapter {
-    constructor(readonly presets: BiddingCompetitionPresetsPort) {}
+    constructor(
+        readonly presets: {
+            [K in keyof BiddingCompetitionPresetsPort]: (
+                ...args: Parameters<BiddingCompetitionPresetsPort[K]>
+            ) =>
+                | ReturnType<BiddingCompetitionPresetsPort[K]>
+                | Promise<ReturnType<BiddingCompetitionPresetsPort[K]>>;
+        },
+    ) {}
     readonly list = async (request: FastifyRequest<CompetitionPresetsRoute>) =>
         this.presets.listCompetitionPresets(this.scope(request));
     readonly upsert = async (
@@ -35,7 +43,7 @@ export class BiddingCompetitionPresetsHttpAdapter {
     ) => {
         const body = request.body ?? {};
         try {
-            return this.presets.upsertCompetitionPreset({
+            return await this.presets.upsertCompetitionPreset({
                 ...this.scope(request),
                 presetId: parseOptionalString(body.presetId, "presetId"),
                 expectedRevision:

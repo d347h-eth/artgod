@@ -26,6 +26,10 @@ import { SqliteBiddingPriceTiersRepository } from "../trading/sqlite-bidding-pri
 import { SqliteBiddingJobsRepository } from "../trading/sqlite-bidding-jobs-repository.js";
 import { acceptedWriteTransaction } from "./sqlite-accepted-operation.js";
 import { SqliteBiddingPolicy } from "./sqlite-bidding-policy.js";
+import { COLLECTION_TOKEN_SCOPE_KIND } from "@artgod/shared/collections/token-scope";
+import { SqliteBiddingCompetitionPresetsRepository } from "../trading/sqlite-bidding-competition-presets-repository.js";
+import { BiddingCompetitionPresetsUseCase } from "../../application/use-cases/trading/bidding-competition-presets.js";
+import { BiddingCompetitionPresetReapplyUseCase } from "../../application/use-cases/trading/bidding-competition-preset-reapply.js";
 
 const authority: ApplicationAuthorityPort = {
     accept: async ({ sessionToken, ...input }) => ({
@@ -133,6 +137,190 @@ function tierInput(
 }
 
 describe("canonical accepted policy and signing fence", () => {
+    it("retains the collection owner's token scope in native canonical review", async () => {
+        await call(() =>
+            protect(new SqliteBiddingJobsRepository()).upsertTokenJob(
+                jobInput(),
+            ),
+        );
+        const policy = new SqliteBiddingPolicy();
+        expect(policy.snapshot(1, "epoch").collections[0].tokenScope).toEqual({
+            label: "all contract tokens",
+            items: [{ label: "scope", value: "all contract tokens" }],
+        });
+        db.prepare(
+            "UPDATE collections SET token_scope_kind=?,scope_start_token_id='100',scope_total_supply=25 WHERE collection_id=?",
+        ).run(COLLECTION_TOKEN_SCOPE_KIND.TokenRange, collection.collectionId);
+        expect(policy.snapshot(1, "epoch").collections[0].tokenScope).toEqual({
+            label: "token range",
+            items: [
+                { label: "scope", value: "token range" },
+                { label: "start token", value: "100" },
+                { label: "total supply", value: "25" },
+            ],
+        });
+    });
+    it("atomically replays preset inventory and reapply while binding only pinned immutable versions to policy", async () => {
+        const chains = { resolveChainRef: () => chain };
+        const collections = { resolveCollectionRef: () => collection };
+        const targets = {
+            listMarketplaceBiddingSupportedTraits: ({
+                traits,
+            }: {
+                traits: { key: string; value: string }[];
+            }) => traits,
+        };
+        const repository = new SqliteBiddingCompetitionPresetsRepository();
+        const inventory = protect(
+            new BiddingCompetitionPresetsUseCase(
+                1,
+                chains,
+                collections,
+                targets,
+                {
+                    listCollectionTraitCatalog: ({ keys }) =>
+                        keys.map((key) => ({
+                            key,
+                            values: [{ value: "Gold" }],
+                        })),
+                },
+                repository,
+            ),
+            true,
+        );
+        const definition = {
+            chainRef: chain.slug,
+            collectionRef: collection.slug,
+            targetTraits: [{ type: "Mode", value: "Terrain" }],
+            extraCompetitionTraits: [{ type: "Biome" }],
+        };
+        const initial = await call(
+            () => inventory.upsertCompetitionPreset(definition),
+            "preset-create",
+        );
+        const first = initial.presets[0];
+        expect(
+            await call(
+                () => inventory.upsertCompetitionPreset(definition),
+                "preset-create",
+            ),
+        ).toEqual(initial);
+        expect(
+            repository.listPresets({
+                chainId: 1,
+                collectionId: collection.collectionId,
+            }),
+        ).toHaveLength(1);
+        const jobs = new SqliteBiddingJobsRepository();
+        const saved = await call(() =>
+            protect(jobs).upsertCollectionJob({
+                chainId: 1,
+                collectionId: collection.collectionId,
+                status: TRADING_JOB_STATUS.Enabled,
+                quantity: 1,
+                targetTraits: definition.targetTraits,
+                floorWei: "1",
+                ceilingWei: "200",
+                deltaWei: "1",
+                competitionPresetVersionId: first.versionId,
+            }),
+        );
+        const policy = new SqliteBiddingPolicy();
+        const before = policy.snapshot(1, "epoch");
+        expect(before.jobs[0].competitionPreset).toMatchObject({
+            versionId: first.versionId,
+            extraCompetitionTraits: [{ type: "Biome" }],
+        });
+        const edited = await call(() =>
+            inventory.upsertCompetitionPreset({
+                ...definition,
+                presetId: first.presetId,
+                expectedRevision: first.revision,
+                extraCompetitionTraits: [{ type: "Zone", value: "Gold" }],
+            }),
+        );
+        expect(policy.snapshot(1, "epoch").contentDigest).toBe(
+            before.contentDigest,
+        );
+        expect(policy.snapshot(1, "epoch").requestedRevision).toBe(
+            before.requestedRevision,
+        );
+        const signals = { publishBiddingJobCommandsChanged: vi.fn() };
+        const reapply = protect(
+            new BiddingCompetitionPresetReapplyUseCase(
+                1,
+                chains,
+                collections,
+                repository,
+                jobs,
+                targets,
+                signals,
+            ),
+            true,
+        );
+        const reapplyInput = {
+            chainRef: chain.slug,
+            collectionRef: collection.slug,
+            presetId: first.presetId,
+            expectedRevision: edited.presets[0].revision,
+            jobs: [
+                {
+                    jobId: saved.job.jobId,
+                    expectedRevision: saved.job.revision,
+                    versionId: first.versionId,
+                },
+            ],
+        };
+        const reapplied = await call(
+            () => reapply.applyCompetitionPresetReapply(reapplyInput),
+            "preset-reapply",
+        );
+        expect(
+            await call(
+                () => reapply.applyCompetitionPresetReapply(reapplyInput),
+                "preset-reapply",
+            ),
+        ).toEqual(reapplied);
+        expect(signals.publishBiddingJobCommandsChanged).toHaveBeenCalledOnce();
+        const after = policy.snapshot(1, "epoch");
+        expect(after.requestedRevision).toBeGreaterThan(
+            before.requestedRevision,
+        );
+        expect(after.contentDigest).not.toBe(before.contentDigest);
+        expect(after.jobs[0].revision).toBe(before.jobs[0].revision + 1);
+        expect(after.jobs[0].competitionPreset).toMatchObject({
+            versionId: edited.presets[0].versionId,
+            extraCompetitionTraits: [{ type: "Zone", value: "Gold" }],
+        });
+        const archiveInput = {
+            chainRef: chain.slug,
+            collectionRef: collection.slug,
+            presetId: first.presetId,
+            expectedRevision: edited.presets[0].revision,
+        };
+        const archived = await call(
+            () => inventory.archiveCompetitionPreset(archiveInput),
+            "preset-archive",
+        );
+        expect(archived.presets).toEqual([]);
+        expect(
+            await call(
+                () => inventory.archiveCompetitionPreset(archiveInput),
+                "preset-archive",
+            ),
+        ).toEqual(archived);
+        expect(policy.snapshot(1, "epoch").contentDigest).toBe(
+            after.contentDigest,
+        );
+        expect(() =>
+            repository.savePreset({
+                chainId: 1,
+                collectionId: collection.collectionId,
+                targetTraits: definition.targetTraits,
+                extraCompetitionTraits: definition.extraCompetitionTraits,
+            }),
+        ).toThrow();
+    });
     it("excludes legacy jobs until an accepted revision authorizes their exact identity", async () => {
         const raw = new SqliteBiddingJobsRepository();
         vi.stubEnv(
