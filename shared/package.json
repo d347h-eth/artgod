@@ -30,7 +30,7 @@
         "./security/browser-session": "./security/browser-session.ts",
         "./security/runtime-bootstrap": "./security/runtime-bootstrap.ts",
         "./security/runtime-build-policy": {
-            "artgod-desktop-runtime": "./security/runtime-build-policy.desktop.ts",
+            "artgod-installed-runtime": "./security/runtime-build-policy.desktop.ts",
             "default": "./security/runtime-build-policy.ts"
         },
         "./security/application-authority": "./security/application-authority.ts",

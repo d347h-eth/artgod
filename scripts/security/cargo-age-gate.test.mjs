@@ -92,21 +92,22 @@ test("default age admission covers all roots and deduplicates shared dependencie
         result.projectCount,
         Object.keys(DESKTOP_CARGO_PROJECTS).length,
     );
-    assert.equal(result.packageCount, 4);
+    assert.equal(
+        result.packageCount,
+        Object.keys(DESKTOP_CARGO_PROJECTS).length + 1,
+    );
     assert.equal(requested.filter((name) => name === "common").length, 1);
     assert.deepEqual(result.violations, []);
     assert.deepEqual(
         progress.map(({ completed, total }) => [completed, total]),
-        [
-            [1, 4],
-            [2, 4],
-            [3, 4],
-            [4, 4],
-        ],
+        Array.from({ length: result.packageCount }, (_, index) => [
+            index + 1,
+            result.packageCount,
+        ]),
     );
     assert.equal(
         new Set(progress.map(({ packageEntry }) => packageEntry.name)).size,
-        4,
+        result.packageCount,
     );
     assert.ok(
         progress.every(
@@ -226,15 +227,13 @@ test("metadata errors report the failed package and drain already-started checks
     );
     assert.deepEqual(requested, [
         "common",
-        "desktop",
-        "secretprompt",
-        "sensitiveprocess",
+        ...Object.keys(DESKTOP_CARGO_PROJECTS).map((name) => name.toLowerCase()),
     ]);
-    assert.equal(progress.length, 4);
+    assert.equal(progress.length, requested.length);
     const failed = progress.find(
         ({ result }) => result.type === CARGO_AGE_GATE_RESULT_TYPE.Error,
     );
-    assert.equal(failed.total, 4);
+    assert.equal(failed.total, requested.length);
     assert.equal(failed.packageEntry.name, "desktop");
     assert.match(formatCargoAgeGateProgress(failed), /registry unavailable/);
 });
@@ -256,7 +255,12 @@ test("an empty package selection emits no progress or invalid percentage", async
 });
 
 test("a fresh prompt-only or standalone-only dependency fails default admission", async () => {
-    for (const freshName of ["secretprompt", "sensitiveprocess"]) {
+    for (const freshName of [
+        "secretprompt",
+        "sensitiveprocess",
+        "runtimeauthority",
+        "runtimeidentity",
+    ]) {
         const result = await checkCargoDependencyAge({
             ...(await fixture()),
             now,
@@ -656,7 +660,10 @@ test("registry checksums cannot be bypassed by age or fresh-version exceptions",
             },
         ],
     });
-    assert.equal(result.violations.length, 4);
+    assert.equal(
+        result.violations.length,
+        Object.keys(DESKTOP_CARGO_PROJECTS).length + 1,
+    );
     assert.ok(
         result.violations.every((message) => message.includes("checksum")),
     );
@@ -673,15 +680,40 @@ test("conflicting checksums across maintained lockfiles fail before network acce
         promptLock,
         (await readFile(promptLock, "utf8")).replace(checksum, "b".repeat(64)),
     );
-    await assert.rejects(
-        checkCargoDependencyAge({
-            ...f,
-            now,
-            fetchVersions: async () =>
-                assert.fail(
-                    "conflicting locks must fail before fetching metadata",
-                ),
+    for (const args of [
+        parseCommonArgs([], { defaultProject: null }),
+        parseCommonArgs(["--sparse-index", "missing-cache"], {
+            defaultProject: null,
+            allowSparseIndex: true,
         }),
-        /Conflicting Cargo.lock checksums for common@1.0.0/,
-    );
+    ]) {
+        await assert.rejects(
+            checkCargoDependencyAge({
+                ...f,
+                args,
+                now,
+                fetchVersions: async () =>
+                    assert.fail(
+                        "conflicting locks must fail before fetching metadata",
+                    ),
+            }),
+            (error) => {
+                assert.match(
+                    error.message,
+                    /Conflicting Cargo.lock checksums for common@1.0.0/,
+                );
+                assert.ok(
+                    error.message.includes(
+                        DESKTOP_CARGO_PROJECTS.Desktop.lockfilePath,
+                    ),
+                );
+                assert.ok(
+                    error.message.includes(
+                        DESKTOP_CARGO_PROJECTS.SecretPrompt.lockfilePath,
+                    ),
+                );
+                return true;
+            },
+        );
+    }
 });

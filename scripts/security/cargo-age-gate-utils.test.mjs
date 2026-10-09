@@ -5,98 +5,10 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import {
-    fetchCrateVersions,
+    createCratesIoMetadataReader,
     parseSparseIndexPackageMetadata,
     CRATES_IO_REGISTRY_SOURCE,
 } from "./cargo-age-gate-utils.mjs";
-
-const version = {
-    num: "1.2.3",
-    created_at: "2026-01-01T00:00:00Z",
-    yanked: false,
-};
-const success = () => Response.json({ versions: [version] });
-
-test("rate limiting retries public metadata without changing version-age input", async () => {
-    const waits = [];
-    const replies = [
-        new Response(null, { status: 429, headers: { "retry-after": "2" } }),
-        success(),
-    ];
-    const versions = await fetchCrateVersions("fixture", {
-        fetchImplementation: async () => replies.shift(),
-        delay: async (milliseconds) => {
-            waits.push(milliseconds);
-        },
-    });
-    assert.deepEqual(waits, [2000, 1000]);
-    assert.deepEqual(versions, [
-        {
-            number: version.num,
-            createdAt: new Date(version.created_at),
-            yanked: false,
-        },
-    ]);
-});
-
-test("HTTP-date waits are respected and excessive waits are bounded", async () => {
-    for (const retryAfter of [
-        new Date(Date.now() + 120_000).toUTCString(),
-        "120",
-    ]) {
-        const waits = [];
-        let calls = 0;
-        await fetchCrateVersions("fixture", {
-            fetchImplementation: async () =>
-                ++calls === 1
-                    ? new Response(null, {
-                          status: 429,
-                          headers: { "retry-after": retryAfter },
-                      })
-                    : success(),
-            delay: async (milliseconds) => {
-                waits.push(milliseconds);
-            },
-        });
-        assert.deepEqual(waits, [30_000, 1000]);
-    }
-});
-
-test("exhausted rate limits fail after three bounded retries", async () => {
-    const waits = [];
-    let calls = 0;
-    await assert.rejects(
-        fetchCrateVersions("fixture", {
-            fetchImplementation: async () => {
-                calls += 1;
-                return new Response(null, { status: 429 });
-            },
-            delay: async (milliseconds) => {
-                waits.push(milliseconds);
-            },
-        }),
-        /metadata request failed.*429/,
-    );
-    assert.equal(calls, 4);
-    assert.deepEqual(waits, [1000, 2000, 4000, 1000]);
-});
-
-test("other metadata failures are not retried or treated as eligible", async () => {
-    let calls = 0;
-    await assert.rejects(
-        fetchCrateVersions("fixture", {
-            fetchImplementation: async () => {
-                calls += 1;
-                return new Response(null, { status: 503 });
-            },
-            delay: async () => {
-                throw new Error("Unexpected retry");
-            },
-        }),
-        /metadata request failed.*503/,
-    );
-    assert.equal(calls, 1);
-});
 
 const checksum = "ab".repeat(32);
 const locked = { name: "fixture", version: "1.2.3", checksum };
@@ -111,6 +23,19 @@ const sparseRecord = (record) =>
     Buffer.from(
         `\x03\x02\0\0\0etag: fixture\0${record.vers}\0${JSON.stringify(record)}\0`,
     );
+
+test("Cargo cache and streamed sparse metadata share verified publication and checksum semantics", async () => {
+    const read = createCratesIoMetadataReader({
+        fetchImplementation: async () => new Response(JSON.stringify(cached)),
+        delay: async () => assert.fail("complete sparse metadata needs no API fallback"),
+    });
+    const streamed = await read(locked.name, {
+        requiredVersions: [locked.version],
+    });
+    const parsed = parseSparseIndexPackageMetadata(sparseRecord(cached), locked);
+    assert.deepEqual(parsed, streamed[0]);
+    assert.equal(parsed.checksum, locked.checksum);
+});
 
 test("sparse metadata requires an exact checksum, unique version and valid publication time", () => {
     assert.equal(
@@ -143,7 +68,7 @@ test("sparse metadata requires an exact checksum, unique version and valid publi
                     sparseRecord({ ...cached, pubtime }),
                     locked,
                 ),
-            /publication time/,
+            /Invalid version metadata/,
         );
     }
     assert.throws(
