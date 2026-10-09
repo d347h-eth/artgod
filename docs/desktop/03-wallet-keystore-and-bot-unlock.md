@@ -966,21 +966,24 @@ Unlock rules:
 - one composition-owned prompt coordinator serializes import, export, remove,
   and unlock prompts; an overlapping request fails closed
 - bidding policy review is always native and precedes passphrase submission
-- Admin supplies only proposed collection ids and WETH price caps; Rust supplies the displayed and injected ArtGod id, contract, token-scope summary, OpenSea slug, and fixed one-NFT offer quantity
+- Admin displays the backend-owned accepted Userland job policy. Rust reads the
+  same canonical revision through the private authenticated backend and derives
+  the displayed collection identity, token-scope summary, OpenSea slug, price
+  ceiling and fixed one-NFT offer quantity. Admin supplies no duplicate caps or
+  collection checklist.
 - Rust parses the global bidding policy from the same frozen config used for the
   child process, validates its exact base-unit values, and builds the native
   display from the immutable mandate itself
-- Admin batch-loads the maximum enabled-or-paused job ceiling per collection.
-  That current-job set defines checklist membership and supplies the editable
-  price prefill; archived-only collections and collections without jobs are
-  omitted.
-- Admin orders prefills from highest to lowest without moving rows during edits;
-  the native review orders the final canonical caps from highest to lowest.
+- Enabled or paused accepted jobs define the reviewed collection set and maximum
+  ceiling per collection; archived-only collections and collections without jobs
+  are omitted. The native review orders canonical ceilings from highest to lowest.
 - The catalog admits only live collections with a persisted OpenSea slug and
   non-null `opensea_ready_at` that also have an enabled or paused bidding job. A
   transient reconciliation state does not revoke readiness established by the
   successful initial snapshot.
-- Rust reads the canonical collection catalog through the shared `COMMON_HTTP_FETCH_*` per-attempt timeout and bounded retry policy
+- Rust reads canonical policy through an epoch-authenticated native client with
+  bounded request deadlines. The legacy development catalog adapter retains the
+  shared `COMMON_HTTP_FETCH_*` timeout and retry policy.
 - a per-bot monotonic lifecycle generation is reserved before dependency waiting,
   prompt, decrypt, or spawn work begins
 - Stop remains available during authorization review and startup; it cancels the
