@@ -612,9 +612,10 @@ yarn cargo:age-gate
   steers each locked crates.io package toward the newest non-yanked,
   Cargo-caret-compatible version that is at least the configured age.
 - `yarn cargo:age-gate` is read-only and checks every independent Cargo root in
-  `scripts/build/cargo-projects.mjs`: the desktop, native secret prompt and
-  standalone sensitive-process tests. Their lockfiles are tracked; a missing
-  lockfile fails admission. Shared crate versions are checked once.
+  `scripts/build/cargo-projects.mjs`: desktop, native secret prompt, sensitive
+  process, runtime authority and runtime identity. Their lockfiles are tracked;
+  a missing lockfile fails admission. Shared crate versions are checked once,
+  after conflicting locked checksums have been rejected.
 - The age gate prints one line per checked package version with the completed
   count, selected total, percentage, and admission result. Fresh-version
   exceptions and violations include their details on that same line; the final
@@ -660,10 +661,11 @@ yarn cargo:age-gate
   checksum and valid immutable publication time; missing or mismatched records
   fail closed. It uses
   the same age policy and dated exceptions, and does not refresh advisory or yank
-  status. Select each standalone crate lockfile with `--lockfile` as well.
-- Metadata requests retry HTTP 429 at most three times with bounded waits. Run
-  `node scripts/security/cargo-age-gate-utils.test.mjs` for these transport and
-  offline policy regressions.
+  status. The default checks all five maintained roots. Use `--lockfile` only
+  when intentionally limiting a diagnostic to one root.
+- Run `node --test scripts/security/cargo-age-gate.test.mjs
+  scripts/security/cargo-age-gate-utils.test.mjs` for registry transport, progress
+  and offline-cache policy regressions.
 - CI runs `yarn install --immutable --mode=skip-build` before this alias for
   the same fresh-checkout package-script install-state reason.
 
@@ -1213,6 +1215,12 @@ export SQLITE_TMPDIR="$TMPDIR"
 
 # Staged resources must already have been prepared through the normal build.
 yarn test:sqlite:recovery-runtime
+
+# Compiled installed artifact with existing project-local dependencies, without
+# claiming staged or packaged coverage. Native bootstrap remains mandatory.
+yarn test:sqlite:recovery-runtime \
+  --artifact indexer/dist-desktop/sqlite-market-data-maintenance.mjs \
+  --node "$ARTGOD_TEST_NODE_BINARY"
 
 # Explicit disposable COPY only; originals and any WAL must first be copied
 # together while quiescent. No command here chooses a real app-data path.

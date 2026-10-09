@@ -6,8 +6,8 @@ application database, wallet, host trust store, or indexer network worker is use
 Prepare two distinct runtime generations with unused loopback ports:
 
 ```sh
-cargo run --offline --manifest-path src-tauri/crates/artgod-runtime-authority/Cargo.toml --example nats_fixture -- "$PWD/tmp/nats-security-prior" 45563 artgod-test 1
-cargo run --offline --manifest-path src-tauri/crates/artgod-runtime-authority/Cargo.toml --example nats_fixture -- "$PWD/tmp/nats-security-current" 45564 artgod-test 1
+cargo run --locked --offline --manifest-path src-tauri/crates/artgod-runtime-authority/Cargo.toml --example nats_fixture -- "$PWD/tmp/nats-security-prior" 45563 artgod-test 1
+cargo run --locked --offline --manifest-path src-tauri/crates/artgod-runtime-authority/Cargo.toml --example nats_fixture -- "$PWD/tmp/nats-security-current" 45564 artgod-test 1
 yarn workspace @artgod/indexer test:nats:security "$PWD/tmp/nats-production-2.14.7/nats-server-v2.14.7-linux-amd64/nats-server" "$PWD/tmp/nats-security-current/manifest.json" artgod-test 1 "$PWD/tmp/nats-security-prior/manifest.json"
 ```
 
@@ -21,6 +21,8 @@ into documentation evidence.
 The assertions cover authenticated role positives, ordinary-role stream-management
 denial, queue and inbox isolation, consumer-filter substitution through an allowed
 API subject, wildcard broadening of an existing consumer, actual worker consumer
-updates, and missing-client, wrong-server, plaintext, and previous-generation TLS
+updates, token/lifecycle queue delivery, pending/removed maker-publication recovery,
+explicit publish/subscribe denial for zero-rights roles, and missing-client,
+wrong-server, plaintext, and previous-generation TLS
 negatives. The production broker ACL is generated with `yarn security:generate` and
 checked with `yarn check:runtime-security`.

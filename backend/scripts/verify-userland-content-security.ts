@@ -11,7 +11,9 @@ import { registerUserlandStaticRoutes } from "../src/http/common/userland-static
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const frontendRequire = createRequire(path.join(root, "frontend/package.json"));
-const { chromium } = frontendRequire("playwright") as typeof import("playwright");
+const { chromium } = frontendRequire(
+    "playwright",
+) as typeof import("playwright");
 const outputRoot = path.join(root, "tmp/userland-content-security");
 await fs.mkdir(outputRoot, { recursive: true });
 const run = await fs.mkdtemp(path.join(outputRoot, "run-"));
@@ -26,14 +28,14 @@ addEventListener('securitypolicyviolation', e => window.violations.push(e.violat
 addEventListener('message', e => {
     if (e.data?.fixtureArtworkResult) window.results.push({origin:e.origin, data:e.data});
 });
-window.renderArtwork = source => {
+window.renderArtwork = (source, allowScripts = true) => {
     document.querySelector('iframe')?.remove();
     const frame = document.createElement('iframe');
     frame.title = 'Isolated token artwork';
     frame.sandbox = 'allow-scripts';
     frame.referrerPolicy = 'no-referrer';
     frame.src = ${JSON.stringify(TOKEN_MEDIA_FRAME.path)};
-    frame.addEventListener('load', () => frame.contentWindow.postMessage({type:${JSON.stringify(TOKEN_MEDIA_FRAME.messageType)}, source}, '*'), {once:true});
+    frame.addEventListener('load', () => frame.contentWindow.postMessage({type:${JSON.stringify(TOKEN_MEDIA_FRAME.messageType)}, source, allowScripts}, '*'), {once:true});
     document.body.append(frame);
 };
 const attackButton = document.createElement('button');
@@ -53,7 +55,10 @@ window.testProvider = async () => {
 };
 document.documentElement.dataset.booted = 'true';
 `;
-await fs.writeFile(path.join(dist, "index.html"), `<!doctype html><html><head><title>ArtGod content security verification</title></head><body><h1>Isolated artwork verification</h1><p>Application scripts run under the production policy. Artwork has no application authority.</p><script>${fixtureScript}</script></body></html>`);
+await fs.writeFile(
+    path.join(dist, "index.html"),
+    `<!doctype html><html><head><title>ArtGod content security verification</title></head><body><h1>Isolated artwork verification</h1><p>Application scripts run under the production policy. Artwork has no application authority.</p><script>${fixtureScript}</script></body></html>`,
+);
 const app = Fastify({ logger: false });
 registerUserlandStaticRoutes(app, dist);
 const productionDist = path.join(root, "frontend/dist-userland");
@@ -62,35 +67,72 @@ const productionApp = Fastify({ logger: false });
 registerUserlandStaticRoutes(productionApp, productionDist);
 await app.listen({ host: "127.0.0.1", port: 0 });
 await productionApp.listen({ host: "127.0.0.1", port: 0 });
-const origin = `http://127.0.0.1:${(app.server.address() as {port:number}).port}`;
-const productionOrigin = `http://127.0.0.1:${(productionApp.server.address() as {port:number}).port}`;
-const context = await chromium.launchPersistentContext(path.join(run, "profile"), {
-    headless: true, chromiumSandbox: true,
-    viewport: { width: 1100, height: 800 },
-    env: { ...process.env, TMPDIR: path.join(run, "browser-tmp"), XDG_CACHE_HOME: path.join(run, "cache") },
-});
+const origin = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+const productionOrigin = `http://127.0.0.1:${(productionApp.server.address() as { port: number }).port}`;
+const context = await chromium.launchPersistentContext(
+    path.join(run, "profile"),
+    {
+        headless: true,
+        chromiumSandbox: true,
+        viewport: { width: 1100, height: 800 },
+        env: {
+            ...process.env,
+            TMPDIR: path.join(run, "browser-tmp"),
+            XDG_CACHE_HOME: path.join(run, "cache"),
+        },
+    },
+);
 context.setDefaultTimeout(15_000);
 const diagnostics: string[] = [];
-context.on("page", page => {
-    page.on("console", message => diagnostics.push(message.text()));
-    page.on("pageerror", error => diagnostics.push(error.message));
+context.on("page", (page) => {
+    page.on("console", (message) => diagnostics.push(message.text()));
+    page.on("pageerror", (error) => diagnostics.push(error.message));
 });
 const checks: string[] = [];
-function check(name: string, value: unknown) { assert.ok(value, name); checks.push(name); }
+function check(name: string, value: unknown) {
+    assert.ok(value, name);
+    checks.push(name);
+}
 try {
     const page = await context.newPage();
     const response = await page.goto(origin);
-    check("Application response carries restrictive production CSP", (response?.headers()["content-security-policy"] ?? "").includes("script-src-attr 'none'"));
-    check("Trusted bootstrap hash runs without unsafe-inline", await page.getAttribute("html", "data-booted") === "true");
+    check(
+        "Application response carries restrictive production CSP",
+        (response?.headers()["content-security-policy"] ?? "").includes(
+            "script-src-attr 'none'",
+        ),
+    );
+    check(
+        "Trusted bootstrap hash runs without unsafe-inline",
+        (await page.getAttribute("html", "data-booted")) === "true",
+    );
     // Use a DOM event: DevTools Runtime.evaluate intentionally bypasses eval CSP.
     await page.locator("#test-unapproved-scripts").click();
-    check("Unapproved inline scripts, handlers and eval are blocked", await page.evaluate(() => !["injectedExecuted", "handlerExecuted", "evalExecuted"].some(key => (window as any)[key])));
-    const externalBlocked = await page.evaluate(async () => { try { await fetch("https://example.invalid/exfiltrate"); return false; } catch { return true; } });
+    check(
+        "Unapproved inline scripts, handlers and eval are blocked",
+        await page.evaluate(
+            () =>
+                !["injectedExecuted", "handlerExecuted", "evalExecuted"].some(
+                    (key) => (window as any)[key],
+                ),
+        ),
+    );
+    const externalBlocked = await page.evaluate(async () => {
+        try {
+            await fetch("https://example.invalid/exfiltrate");
+            return false;
+        } catch {
+            return true;
+        }
+    });
     check("Application external connections are blocked", externalBlocked);
 
     // Deliberately synthetic provider: validates JS event/API compatibility, not extension injection.
     const provider = await page.evaluate(() => (window as any).testProvider());
-    check("Synthetic EIP-6963 discovery preserves EIP-1193 user rejection", provider === 4001);
+    check(
+        "Synthetic EIP-6963 discovery preserves EIP-1193 user rejection",
+        provider === 4001,
+    );
 
     const attack = `<!doctype html><html><body><h2>Artwork animation is running</h2><script>
 const outcome = {fixtureArtworkResult:true, executed:true};
@@ -102,35 +144,130 @@ try { outcome.serviceWorker = !navigator.serviceWorker; } catch { outcome.servic
 document.body.style.background='rgb(10,20,30)'; document.body.style.color='white';
 top.postMessage(outcome,'*');
 </script></body></html>`;
-    await context.route("https://artwork.invalid/fixture", route => route.fulfill({contentType:"text/html", body:attack}));
+    await context.route("https://artwork.invalid/fixture", (route) =>
+        route.fulfill({ contentType: "text/html", body: attack }),
+    );
     for (const [label, source] of [
         ["srcdoc", { kind: "srcdoc", value: attack }],
-        ["data", {kind: "src", value: `data:text/html;base64,${Buffer.from(attack).toString("base64")}`}],
-        ["HTTPS", {kind: "src", value: "https://artwork.invalid/fixture"}],
+        [
+            "data",
+            {
+                kind: "src",
+                value: `data:text/html;base64,${Buffer.from(attack).toString("base64")}`,
+            },
+        ],
+        ["HTTPS", { kind: "src", value: "https://artwork.invalid/fixture" }],
     ] as const) {
-        await page.evaluate(source => { (window as any).results = []; (window as any).renderArtwork(source); }, source);
+        await page.evaluate((source) => {
+            (window as any).results = [];
+            (window as any).renderArtwork(source);
+        }, source);
         await page.waitForFunction(() => (window as any).results.length > 0);
-        const result = await page.evaluate(() => (window as any).results.at(-1));
-        check(`${label} artwork executes with opaque message origin`, result.origin === "null" && result.data.executed === true);
-        for (const key of ["parentDom", "cookie", "storage", "topNavigation", "popup", "serviceWorker"]) check(`${label} artwork cannot use ${key}`, result.data[key] === true);
-        check(`${label} artwork cannot navigate its parent`, page.url() === `${origin}/`);
+        const result = await page.evaluate(() =>
+            (window as any).results.at(-1),
+        );
+        check(
+            `${label} artwork executes with opaque message origin`,
+            result.origin === "null" && result.data.executed === true,
+        );
+        for (const key of [
+            "parentDom",
+            "cookie",
+            "storage",
+            "topNavigation",
+            "popup",
+            "serviceWorker",
+        ])
+            check(
+                `${label} artwork cannot use ${key}`,
+                result.data[key] === true,
+            );
+        check(
+            `${label} artwork cannot navigate its parent`,
+            page.url() === `${origin}/`,
+        );
     }
-    await page.screenshot({ path: path.join(run, "isolated-artwork.png"), fullPage: true });
-    const rejectedRendererResponse = page.waitForResponse(response => response.url().endsWith(TOKEN_MEDIA_FRAME.path));
-    await page.evaluate(() => (window as any).renderArtwork({kind:"src", value:"javascript:top.fixtureEscaped=true"}));
+    await page.screenshot({
+        path: path.join(run, "isolated-artwork.png"),
+        fullPage: true,
+    });
+    await page.evaluate(() => {
+        (window as any).results = [];
+        (window as any).renderArtwork(
+            {
+                kind: "srcdoc",
+                value: "<h2 id='inert-preview'>Metadata preview</h2><script>top.postMessage({fixtureArtworkResult:true,executed:true},'*')</script>",
+            },
+            false,
+        );
+    });
+    const relay = page.frameLocator("iframe");
+    await relay
+        .frameLocator("iframe")
+        .locator("#inert-preview")
+        .waitFor({ state: "visible" });
+    check(
+        "Inert metadata preview renders through the isolated relay",
+        await relay
+            .frameLocator("iframe")
+            .locator("#inert-preview")
+            .isVisible(),
+    );
+    check(
+        "Inert preview child has no script permission",
+        (await relay.locator("iframe").getAttribute("sandbox")) === "",
+    );
+    check(
+        "Inert preview script cannot execute",
+        await page.evaluate(() => (window as any).results.length === 0),
+    );
+    await page.screenshot({
+        path: path.join(run, "inert-metadata.png"),
+        fullPage: true,
+    });
+    const rejectedRendererResponse = page.waitForResponse((response) =>
+        response.url().endsWith(TOKEN_MEDIA_FRAME.path),
+    );
+    await page.evaluate(() =>
+        (window as any).renderArtwork({
+            kind: "src",
+            value: "javascript:top.fixtureEscaped=true",
+        }),
+    );
     await rejectedRendererResponse;
     await page.frames()[1]!.waitForLoadState("load");
-    check("Renderer rejects executable navigation schemes", page.frames().length === 2 && await page.evaluate(() => !(window as any).fixtureEscaped));
+    check(
+        "Renderer rejects executable navigation schemes",
+        page.frames().length === 2 &&
+            (await page.evaluate(() => !(window as any).fixtureEscaped)),
+    );
     const standalone = await context.newPage();
     await standalone.goto(`${origin}${TOKEN_MEDIA_FRAME.path}`);
-    check("Response sandbox blocks storage even without an iframe sandbox attribute", await standalone.evaluate(() => { try { return Boolean(document.cookie), false; } catch { return true; } }));
+    check(
+        "Response sandbox blocks storage even without an iframe sandbox attribute",
+        await standalone.evaluate(() => {
+            try {
+                return (Boolean(document.cookie), false);
+            } catch {
+                return true;
+            }
+        }),
+    );
     const application = await context.newPage();
     const errors: string[] = [];
     application.on("pageerror", (error: Error) => errors.push(error.message));
     await application.goto(`${productionOrigin}/connect`);
-    await application.waitForFunction(() => document.documentElement.dataset.artgodHydrated === "1");
-    check("Actual production Userland build hydrates under static response CSP", errors.length === 0);
-    await application.screenshot({ path: path.join(run, "production-connect.png"), fullPage: true });
+    await application.waitForFunction(
+        () => document.documentElement.dataset.artgodHydrated === "1",
+    );
+    check(
+        "Actual production Userland build hydrates under static response CSP",
+        errors.length === 0,
+    );
+    await application.screenshot({
+        path: path.join(run, "production-connect.png"),
+        fullPage: true,
+    });
     const sourceFiles = [
         "backend/scripts/verify-userland-content-security.ts",
         "backend/src/http/common/userland-static.ts",
@@ -139,12 +276,39 @@ top.postMessage(outcome,'*');
         "frontend/src/lib/components/TokenMediaFrame.svelte",
         "frontend/src/lib/token-media.ts",
     ];
-    const sources = Object.fromEntries(await Promise.all(sourceFiles.map(async file => [file, createHash("sha256").update(await fs.readFile(path.join(root, file))).digest("hex")])));
-    const evidence = { browser: context.browser()?.version(), assertions: checks.length, checks, sources, boundaries: ["Synthetic provider only; no real extension or wallet", "Static response and opaque media isolation; native gateway authorization verified separately", "HTTP loopback browser harness; production certificate trust verified separately" ] };
-    await fs.writeFile(path.join(run, "evidence.json"), JSON.stringify(evidence, null, 2) + "\n");
-    console.log(JSON.stringify({ run: path.relative(root, run), ...evidence }, null, 2));
+    const sources = Object.fromEntries(
+        await Promise.all(
+            sourceFiles.map(async (file) => [
+                file,
+                createHash("sha256")
+                    .update(await fs.readFile(path.join(root, file)))
+                    .digest("hex"),
+            ]),
+        ),
+    );
+    const evidence = {
+        browser: context.browser()?.version(),
+        assertions: checks.length,
+        checks,
+        sources,
+        boundaries: [
+            "Synthetic provider only; no real extension or wallet",
+            "Static response and opaque media isolation; native gateway authorization verified separately",
+            "HTTP loopback browser harness; production certificate trust verified separately",
+        ],
+    };
+    await fs.writeFile(
+        path.join(run, "evidence.json"),
+        JSON.stringify(evidence, null, 2) + "\n",
+    );
+    console.log(
+        JSON.stringify({ run: path.relative(root, run), ...evidence }, null, 2),
+    );
 } finally {
-    await fs.writeFile(path.join(run, "browser-diagnostics.json"), JSON.stringify(diagnostics, null, 2) + "\n");
+    await fs.writeFile(
+        path.join(run, "browser-diagnostics.json"),
+        JSON.stringify(diagnostics, null, 2) + "\n",
+    );
     await context.close();
     await app.close();
     await productionApp.close();
