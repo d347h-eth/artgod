@@ -5,10 +5,15 @@ use std::sync::OnceLock;
 pub fn contract() -> &'static Value {
     static CONTRACT: OnceLock<Value> = OnceLock::new();
     CONTRACT.get_or_init(|| {
-        serde_json::from_str(include_str!(
+        let mut contract: Value = serde_json::from_str(include_str!(
             "../../../../shared/security/runtime-contract.json"
         ))
-        .expect("shared runtime security contract must be valid JSON")
+        .expect("shared runtime security contract must be valid JSON");
+        let routes: Value =
+            serde_json::from_str(include_str!("../../../../shared/http/runtime-routes.json"))
+                .expect("shared runtime routes must be valid JSON");
+        contract["routes"]["healthRuntime"] = routes["Health"].clone();
+        contract
     })
 }
 pub(crate) fn text(path: &str) -> &'static str {

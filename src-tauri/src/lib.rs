@@ -6,6 +6,7 @@ mod wallet;
 
 pub use runtime::run_nats_guard_child;
 pub use runtime::run_preparation_child as run_nats_store_preparation_child;
+pub use runtime::run_sqlite_guard_child;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, OpenOptions};
@@ -106,6 +107,16 @@ fn runtime_shutdown(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn runtime_status(state: State<'_, DesktopState>) -> Result<RuntimeStatus, String> {
     state.runtime.status()
+}
+
+#[tauri::command]
+async fn runtime_probe_backend(
+    state: State<'_, DesktopState>,
+) -> Result<runtime::BackendReadiness, String> {
+    let runtime = state.runtime.clone();
+    tauri::async_runtime::spawn_blocking(move || runtime.probe_backend_readiness())
+        .await
+        .map_err(|_| "Native readiness task stopped".to_owned())?
 }
 
 #[tauri::command]
@@ -624,6 +635,7 @@ pub fn run() {
             runtime_shutdown,
             runtime_restart,
             runtime_status,
+            runtime_probe_backend,
             runtime_get_endpoints,
             runtime_log_lifecycle,
             runtime_get_config_path,

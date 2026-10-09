@@ -50,11 +50,22 @@ pub fn nats_configuration(
             }
         }
         users.push(json!({"user":runtime.principal(role)?,"permissions":{
-            "publish":{"allow":scope["publish"]},"subscribe":{"allow":scope["subscribe"]}}}));
+            "publish":subject_permissions(&scope["publish"]),
+            "subscribe":subject_permissions(&scope["subscribe"])}}));
     }
     let url = runtime.endpoints().nats.url;
     let listen = url.strip_prefix("tls://").ok_or("NATS requires TLS")?;
     Ok(json!({"listen":listen,"jetstream":{"store_dir":store},
         "tls":{"cert_file":certificate,"key_file":key,"ca_file":ca,"verify_and_map":true,"handshake_first":true,"timeout":2},
         "authorization":{"users":users}}))
+}
+
+fn subject_permissions(subjects: &Value) -> Value {
+    // NATS interprets an empty allow list as unrestricted. A role with no
+    // declared rights needs an explicit deny covering every subject.
+    if subjects.as_array().is_some_and(Vec::is_empty) {
+        json!({"deny":[">"]})
+    } else {
+        json!({"allow":subjects})
+    }
 }

@@ -1,8 +1,64 @@
 //! A small native guard for programs (notably NATS) which do not watch stdin.
 //! Run only in a dedicated process, before starting other threads. Its parent
 //! retains a private stdin writer; EOF or shutdown stops and reaps the child.
-use std::io;
-use std::process::{Command, ExitStatus, Stdio};
+use std::io::{self, Write};
+use std::process::{ChildStdin, Command, ExitStatus, Stdio};
+
+/// Relays an already bounded frame before keeping the child's writer open.
+/// The owner may supply a zeroizing buffer; this crate never copies its bytes.
+/// Handoff stays concurrent with parent EOF monitoring, including a child that
+/// never reads stdin or blocks its event loop in synchronous storage work.
+struct InputHandoff {
+    writer: Option<std::thread::JoinHandle<io::Result<ChildStdin>>>,
+    started: std::time::Instant,
+    _liveness: Option<ChildStdin>,
+}
+
+impl InputHandoff {
+    fn start(input: impl AsRef<[u8]> + Send + 'static, mut stdin: ChildStdin) -> Self {
+        Self {
+            writer: Some(std::thread::spawn(move || {
+                stdin.write_all(input.as_ref())?;
+                stdin.flush()?;
+                Ok(stdin)
+            })),
+            started: std::time::Instant::now(),
+            _liveness: None,
+        }
+    }
+    fn poll(&mut self) -> io::Result<()> {
+        if self
+            .writer
+            .as_ref()
+            .is_some_and(|writer| writer.is_finished())
+        {
+            self._liveness = Some(
+                self.writer
+                    .take()
+                    .unwrap()
+                    .join()
+                    .map_err(|_| io::Error::other("Child input writer stopped"))??,
+            );
+        } else if self.writer.is_some()
+            && self.started.elapsed() >= std::time::Duration::from_secs(10)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Child input intake timed out",
+            ));
+        }
+        Ok(())
+    }
+}
+impl Drop for InputHandoff {
+    fn drop(&mut self) {
+        // Every return below has already observed exit or killed/reaped the
+        // child. Its closed reader releases even a pipe-capacity-blocked writer.
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+    }
+}
 
 #[cfg(unix)]
 pub fn run(command: &mut Command) -> io::Result<ExitStatus> {
@@ -14,6 +70,23 @@ pub fn run(command: &mut Command) -> io::Result<ExitStatus> {
 pub fn run_with_observer(
     command: &mut Command,
     on_spawn: impl FnOnce(u32) -> io::Result<()>,
+) -> io::Result<ExitStatus> {
+    run_inner::<Vec<u8>>(command, on_spawn, None)
+}
+
+#[cfg(unix)]
+pub fn run_with_input(
+    command: &mut Command,
+    input: impl AsRef<[u8]> + Send + 'static,
+) -> io::Result<ExitStatus> {
+    run_inner(command, |_| Ok(()), Some(input))
+}
+
+#[cfg(unix)]
+fn run_inner<T: AsRef<[u8]> + Send + 'static>(
+    command: &mut Command,
+    on_spawn: impl FnOnce(u32) -> io::Result<()>,
+    initial_input: Option<T>,
 ) -> io::Result<ExitStatus> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
@@ -34,7 +107,11 @@ pub fn run_with_observer(
         return Err(io::Error::last_os_error());
     }
     command
-        .stdin(Stdio::null())
+        .stdin(if initial_input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
     let prepared = super::prepare_process_containment(command)?;
@@ -52,6 +129,10 @@ pub fn run_with_observer(
         let _ = child.wait();
         return Err(error);
     }
+    let mut handoff = initial_input.map(|input| {
+        InputHandoff::start(input, child.stdin.take().expect("configured child input"))
+    });
+    let mut handoff_error = None;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
@@ -63,6 +144,12 @@ pub fn run_with_observer(
             }
         }
         if STOP.load(Ordering::SeqCst) {
+            break;
+        }
+        if let Some(handoff) = handoff.as_mut()
+            && let Err(error) = handoff.poll()
+        {
+            handoff_error = Some(error);
             break;
         }
         let mut descriptor = libc::pollfd {
@@ -85,11 +172,13 @@ pub fn run_with_observer(
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
+            Ok(Some(status)) => return handoff_error.map_or(Ok(status), Err),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
             Ok(None) => {
                 child.kill()?;
-                return child.wait();
+                return child
+                    .wait()
+                    .and_then(|status| handoff_error.map_or(Ok(status), Err));
             }
             Err(error) => {
                 let _ = child.kill();
@@ -124,6 +213,37 @@ pub fn run_with_observer(
     child.wait()
 }
 
+#[cfg(not(unix))]
+pub fn run_with_input(
+    command: &mut Command,
+    input: impl AsRef<[u8]> + Send + 'static,
+) -> io::Result<ExitStatus> {
+    // The supervising Windows job contains this guard and every descendant.
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    let mut handoff = InputHandoff::start(input, child.stdin.take().unwrap());
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
+        if let Err(error) = handoff.poll() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -152,8 +272,13 @@ mod tests {
     fn fixture() {
         let directory = PathBuf::from(std::env::var_os(DIRECTORY).unwrap());
         match std::env::var(MODE).unwrap().as_str() {
-            "parent" => {
-                let mut child = fixture_command("guard", &directory)
+            mode @ ("parent" | "parent-input" | "parent-unread") => {
+                let guard = match mode {
+                    "parent-input" => "guard-input",
+                    "parent-unread" => "guard-unread",
+                    _ => "guard",
+                };
+                let mut child = fixture_command(guard, &directory)
                     .stdin(Stdio::piped())
                     .spawn()
                     .unwrap();
@@ -165,7 +290,27 @@ mod tests {
             "guard" => {
                 run(&mut fixture_command("activity", &directory)).unwrap();
             }
-            "activity" => {
+            "guard-input" => {
+                run_with_input(
+                    &mut fixture_command("activity-input", &directory),
+                    b"native-input",
+                )
+                .unwrap();
+            }
+            "guard-unread" => {
+                run_with_input(
+                    &mut fixture_command("activity", &directory),
+                    vec![0u8; 1024 * 1024],
+                )
+                .unwrap();
+            }
+            mode @ ("activity" | "activity-input") => {
+                if mode == "activity-input" {
+                    use std::io::Read;
+                    let mut input = [0u8; 12];
+                    std::io::stdin().read_exact(&mut input).unwrap();
+                    assert_eq!(&input, b"native-input");
+                }
                 fs::write(directory.join("child.pid"), std::process::id().to_string()).unwrap();
                 let mut count = 0u64;
                 loop {
@@ -186,6 +331,17 @@ mod tests {
     }
     #[test]
     fn hard_parent_death_stops_and_reaps_a_program_without_stdin_liveness() {
+        assert_parent_death("parent");
+    }
+    #[test]
+    fn initial_frame_is_forwarded_without_losing_parent_death_containment() {
+        assert_parent_death("parent-input");
+    }
+    #[test]
+    fn parent_death_interrupts_an_unread_initial_frame() {
+        assert_parent_death("parent-unread");
+    }
+    fn assert_parent_death(mode: &str) {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tmp/parent-bound-child");
         fs::create_dir_all(&base).unwrap();
         let directory = tempfile::Builder::new()
@@ -193,7 +349,7 @@ mod tests {
             .tempdir_in(base)
             .unwrap()
             .keep();
-        let mut parent = Cleanup(fixture_command("parent", &directory).spawn().unwrap());
+        let mut parent = Cleanup(fixture_command(mode, &directory).spawn().unwrap());
         let deadline = Instant::now() + Duration::from_secs(10);
         while !directory.join("heartbeat").exists() {
             assert!(Instant::now() < deadline, "child did not start");

@@ -8,9 +8,24 @@ import { SqliteMarketDataMaintenance } from "../infra/storage/sqlite-market-data
 import { loadSqliteMarketDataMaintenanceConfig } from "../config/sqlite-market-data-maintenance.js";
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import {
+    initializeRuntimeSecurity,
+    runtimeSecurityRequired,
+} from "@artgod/shared/security/runtime-bootstrap";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 
 async function main(): Promise<void> {
     const config = loadSqliteMarketDataMaintenanceConfig();
+    // Native startup owns a framed identity and an EOF lifetime fence. The
+    // explicit standalone recovery CLI has no parent channel or service access.
+    const installed = runtimeSecurityRequired();
+    if (installed) {
+        await initializeRuntimeSecurity(
+            config.compactOnly
+                ? RUNTIME_SECURITY.roles.sqliteCompaction
+                : RUNTIME_SECURITY.roles.sqliteMaintenance,
+        );
+    }
     // Recovery scratch space is app/database-owned, never an implicit OS temp directory.
     const scratch = join(dirname(resolve(config.databasePath)), "tmp");
     mkdirSync(scratch, { recursive: true });
@@ -63,6 +78,7 @@ async function main(): Promise<void> {
         conn.close();
         process.removeListener("SIGTERM", stop);
         process.removeListener("SIGINT", stop);
+        if (installed) process.stdin.pause();
     }
 }
 
@@ -73,4 +89,5 @@ main().catch((error) => {
         error: String(error),
     });
     process.exitCode = 1;
+    process.stdin.pause();
 });
