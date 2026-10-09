@@ -147,21 +147,77 @@ uses production native authority, compiled backend, SQLite migrations and real
 NATS. Admission replies stay in a private pipe; never copy tickets, profiles or
 keys into tracked evidence. See the [native driver contract](../../../src-tauri/crates/artgod-runtime-authority/examples/installed_fixture.md).
 
+### October 9 rebase verification
+
+The 19 discovery and implementation commits were rebased onto local `main`
+`d2f7ca68`. Compatibility fixes retain main's versioning, streaming bootstrap,
+durable queue recovery, locked Cargo roots, build launchers, dependency admission
+and release workflows. Accepted-operation, canonical bidding and native authority
+controls remain in force.
+
+Installed authentication now has its own export condition. Both the pruned desktop
+build and the full local observability build select it and check their actual
+dependency metafiles; exporter selection cannot choose development authentication.
+The health route remains owned by the shared HTTP contract. Generated browser
+bindings and the native contract compose that owner without requiring a browser
+test runner to load JSON modules.
+
+Admin probes readiness through native IPC and private epoch-authenticated HTTPS.
+Workers start only after that semantic health check passes. NATS and store-preparation
+children receive their start marker after process containment is attached. SQLite
+maintenance receives native bootstrap before opening a database. Broker roles cover
+main's token/lifecycle consumers and maker-publication recovery; roles with no broker
+rights have explicit publish and subscribe denial. Independent reviewers checked
+the changed backend, native and build boundaries; their startup, containment and
+cross-lockfile checksum findings were corrected.
+
+The October 9 checks use disposable local state and existing tooling:
+
+| Gate                          | Result and boundary                                                                                                                                                                                                                                                                                                                   |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Build and CI contracts        | 220 desktop release tests and 16 local desktop tests pass. Userland, Admin, pruned desktop runtime and full local observability runtime builds pass. These compile project artifacts; they do not stage a complete desktop resource tree.                                                                                             |
+| Application compatibility     | Focused backend tests: 180 pass. Focused trading tests: 52 pass. Backend, trading, shared and indexer TypeScript checks pass. Frontend API, media and native-readiness tests: 23 pass; Svelte reports zero errors and 86 existing warnings.                                                                                           |
+| Native lifetime and authority | 142 desktop library tests pass, with eight ignored fixtures; seven sensitive-process tests pass, with five ignored fixtures. Eight authority tests and seven native HTTP retry/deadline tests pass. Executed coverage includes the unread bootstrap pipe, start-marker rejection and hard-parent-death containment.                   |
+| Broker roles                  | 34 assertions pass against the verified existing NATS 2.14.7 executable, including real token/lifecycle delivery, pending/removed maker-publication recovery and zero-rights role denial.                                                                                                                                             |
+| Installed runtime             | 21 assertions pass with the rebuilt backend, native HTTPS authority, SQLite and real NATS: admission, replay, outbox publication, revocation, restart, workspace rendering and hard-parent-death containment. Bidding remains paused and no domain worker runs.                                                                       |
+| Content and rendered journeys | 35 Chromium content assertions pass, including inert metadata previews through the isolated relay. Four browser-session and 16 canonical Admin bidding scenarios pass; screenshots of normal, failure and recovery states were inspected at representative desktop and narrow widths.                                                 |
+| SQLite recovery               | The maintained harness passes interruption, persisted-cursor resume, idempotence, integrity and preserved-setting checks, plus compaction skip and missing-bootstrap rejection. It uses the compiled installed artifact with existing project-local dependencies, rather than staged or packaged resources.                           |
+| Dependency admission          | The default Cargo gate checks all five maintained roots: 835 unique registry versions pass against checksum-matched cached official publication metadata. Conflicting checksums across roots fail before metadata lookup. This does not refresh advisory or yank status; the exact Rustls exception above remains the only exception. |
+| Static contracts              | Generated security bindings and broker permissions, runtime registry, version and documentation checks pass.                                                                                                                                                                                                                          |
+
+The [runtime input manifest](../../../config/desktop-runtime-inputs.json) pins all
+six official NATS 2.14.7 assets with verified release metadata, sizes and checksums.
+The existing Linux archive and executable were rehashed. Its publication time is
+September 15, 2026 at 15:10:36 UTC, so main's unchanged 30-day admission rule rejects
+resource staging until **October 15, 2026 at 15:10:36 UTC**. The wall-clock rejection
+was verified. No age exception or clock override was introduced. Complete resource
+staging, native no-bundle builds and packaged builds remain blocked by this input.
+
+These results establish local rebase compatibility, not merge readiness. Exact-commit
+remote CI is unrun. Active bidding through signing, submission and recovery; actual
+worker effects and crash/redelivery; upgrades from existing SQLite/JetStream state;
+and packaged Admin trust enrollment and browser pairing on Linux and both macOS
+architectures remain composed merge gates. The September browser-identity and
+text-transport results below were not rerun during this rebase. Broader release and
+platform qualification remain as described at the end of this record.
+
+### September 19 historical verification
+
 The September 19 local verification includes:
 
-| Gate | Result and boundary |
-| --- | --- |
-| [Installed runtime](evidence/linux-installed-runtime.json) | 21 assertions: production native HTTPS, compiled backend, fresh migrated SQLite, actual broker publication, scope denial, response replay, workspace rendering without unavailable purge, revocation, epoch restart and hard-parent-death containment. Bidding stays paused; no domain worker or wallet runs. |
-| [Broker roles](evidence/linux-runtime-nats.json) | 21 assertions against NATS 2.14.7: anonymous/stale-generation and cross-role denial, malicious consumer-filter/update denial, actual queue delivery and role-owned follow-up publication. |
-| [Browser identity](evidence/linux-production-identity.json) | 32 Chromium/Firefox assertions against the final locked certificate graph, with isolated constrained and unconstrained issuer controls. |
-| [Content isolation](evidence/linux-content-security.json) | 32 Chromium assertions for application CSP, hostile artwork and synthetic wallet-provider compatibility. |
-| [Text transport](evidence/linux-text-chat.json) | 16 assertions against actual native mTLS authority and two peer TLS streams; six use-case unit tests also pass. |
-| Application suites | Backend: 417 tests / 65 files. Frontend: 457 tests / 83 files, followed by 15 passing API/recovery tests covering the six added review regressions. Trading: 353 tests / 48 files. Shared contracts: 206 tests / 35 files. |
-| Offline indexer | 396 tests / 68 files. The Docker/live-chain smoke test was excluded; no shared chain or storage fixture was used. |
-| Rendered journeys | Four browser-session and 16 canonical Admin bidding scenarios pass. Screenshots were inspected at desktop and narrow widths. |
-| Build and static checks | Userland/Admin builds, desktop backend/indexer/trading artifacts, TypeScript checks, native all-target checks, new native-crate Clippy checks, runtime registry, generated contracts/ACLs, config, version and documentation checks pass. Svelte reports zero errors and 86 existing warnings. |
-| Native and release inputs | 96 runtime tests pass (five platform/manual fixtures intentionally ignored), eight authority tests, 11 identity tests and 63 release-input tests pass. |
-| Cargo dependency age | All 701 main, 228 authority and 111 identity locked registry versions pass using checksum-matched cached publication metadata. Live crates.io requests were rate-limited; this verifies age, not current advisory or yank status. The exact Rustls exception above is the only fresh-version exception used by the final graph. |
+| Gate                                                        | Result and boundary                                                                                                                                                                                                                                                                                                             |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Installed runtime](evidence/linux-installed-runtime.json)  | 21 assertions: production native HTTPS, compiled backend, fresh migrated SQLite, actual broker publication, scope denial, response replay, workspace rendering without unavailable purge, revocation, epoch restart and hard-parent-death containment. Bidding stays paused; no domain worker or wallet runs.                   |
+| [Broker roles](evidence/linux-runtime-nats.json)            | 21 assertions against NATS 2.14.7: anonymous/stale-generation and cross-role denial, malicious consumer-filter/update denial, actual queue delivery and role-owned follow-up publication.                                                                                                                                       |
+| [Browser identity](evidence/linux-production-identity.json) | 32 Chromium/Firefox assertions against the final locked certificate graph, with isolated constrained and unconstrained issuer controls.                                                                                                                                                                                         |
+| [Content isolation](evidence/linux-content-security.json)   | 32 Chromium assertions for application CSP, hostile artwork and synthetic wallet-provider compatibility.                                                                                                                                                                                                                        |
+| [Text transport](evidence/linux-text-chat.json)             | 16 assertions against actual native mTLS authority and two peer TLS streams; six use-case unit tests also pass.                                                                                                                                                                                                                 |
+| Application suites                                          | Backend: 417 tests / 65 files. Frontend: 457 tests / 83 files, followed by 15 passing API/recovery tests covering the six added review regressions. Trading: 353 tests / 48 files. Shared contracts: 206 tests / 35 files.                                                                                                      |
+| Offline indexer                                             | 396 tests / 68 files. The Docker/live-chain smoke test was excluded; no shared chain or storage fixture was used.                                                                                                                                                                                                               |
+| Rendered journeys                                           | Four browser-session and 16 canonical Admin bidding scenarios pass. Screenshots were inspected at desktop and narrow widths.                                                                                                                                                                                                    |
+| Build and static checks                                     | Userland/Admin builds, desktop backend/indexer/trading artifacts, TypeScript checks, native all-target checks, new native-crate Clippy checks, runtime registry, generated contracts/ACLs, config, version and documentation checks pass. Svelte reports zero errors and 86 existing warnings.                                  |
+| Native and release inputs                                   | 96 runtime tests pass (five platform/manual fixtures intentionally ignored), eight authority tests, 11 identity tests and 63 release-input tests pass.                                                                                                                                                                          |
+| Cargo dependency age                                        | All 701 main, 228 authority and 111 identity locked registry versions pass using checksum-matched cached publication metadata. Live crates.io requests were rate-limited; this verifies age, not current advisory or yank status. The exact Rustls exception above is the only fresh-version exception used by the final graph. |
 
 The [independent review record](04-adversarial-review.md#production-review-2026-09-19)
 records author/reviewer separation and the corrected findings. Raw local logs and
