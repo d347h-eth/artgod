@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { RUNTIME_BUILD_PROFILE_MARKER_FILE_NAME } from "./runtime-build-profile.mjs";
+import {
+    RUNTIME_BUILD_PROFILE_MARKER_FILE_NAME,
+    validateInstalledRuntimeSecurityMetafile,
+} from "./runtime-build-profile.mjs";
 
 export const projectRoot = fileURLToPath(new URL("../../", import.meta.url));
 const nativeContract = readFileSync(
@@ -62,6 +65,7 @@ export function assertLocalProfile(marker, description) {
 }
 
 export function validateLocalRuntimeMetafile(artifact, metafile) {
+    validateInstalledRuntimeSecurityMetafile(artifact, metafile);
     if (artifact === "trading") return;
     const inputs = Object.keys(metafile.inputs).map((input) =>
         input.replaceAll("\\", "/"),

@@ -107,6 +107,80 @@ test("both runtime owners enforce 30 full days before cache access", () => {
     assert.throws(() => validate(value), /at least 30 days/);
 });
 
+test("reviewed NATS input enforces its real age boundary without the security exception", () => {
+    const value = structuredClone(manifest);
+    value.freshVersionExceptions = value.freshVersionExceptions.filter(
+        (exception) => exception.name !== DESKTOP_RUNTIME_INPUT.Nats,
+    );
+    const latestPublication = Math.max(
+        ...manifest.nats.archives.map((input) =>
+            new Date(input.publishedAt).getTime(),
+        ),
+    );
+    const boundary = new Date(
+        latestPublication + manifest.minimumAgeDays * 24 * 60 * 60 * 1000,
+    );
+    assert.throws(
+        () =>
+            validateDesktopRuntimeInputs(
+                value,
+                packageManifest.engines.node,
+                new Date(boundary.getTime() - 1),
+            ),
+        /30-day age gate/,
+    );
+    assert.doesNotThrow(() =>
+        validateDesktopRuntimeInputs(
+            value,
+            packageManifest.engines.node,
+            boundary,
+        ),
+    );
+});
+
+test("reviewed runtime security exceptions admit exact current pins before their raw age boundaries", () => {
+    assert.doesNotThrow(() =>
+        validateDesktopRuntimeInputs(
+            manifest,
+            packageManifest.engines.node,
+            new Date("2026-11-07T00:00:00Z"),
+        ),
+    );
+    for (const runtime of Object.values(DESKTOP_RUNTIME_INPUT)) {
+        const publication = Math.max(
+            ...manifest[runtime].archives.map((input) =>
+                new Date(input.publishedAt).getTime(),
+            ),
+        );
+        const beforeBoundary = new Date(
+            publication + manifest.minimumAgeDays * 24 * 60 * 60 * 1000 - 1,
+        );
+        assert.doesNotThrow(() =>
+            validateDesktopRuntimeInputs(
+                manifest,
+                packageManifest.engines.node,
+                beforeBoundary,
+            ),
+        );
+        const wrongVersion = structuredClone(manifest);
+        wrongVersion.freshVersionExceptions =
+            wrongVersion.freshVersionExceptions.map((exception) =>
+                exception.name === runtime
+                    ? { ...exception, version: "0.0.0" }
+                    : exception,
+            );
+        assert.throws(
+            () =>
+                validateDesktopRuntimeInputs(
+                    wrongVersion,
+                    packageManifest.engines.node,
+                    beforeBoundary,
+                ),
+            /30-day age gate/,
+        );
+    }
+});
+
 test("NATS overrides require the reviewed version and target contexts agree", () => {
     const inputs = validate(manifest);
     const options = { environment: {}, platform: "linux", arch: "x64" };

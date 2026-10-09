@@ -26,6 +26,8 @@ import {
 } from "./local-desktop-dependencies.mjs";
 import { assertDesktopRuntimeBuildProfileMarkers } from "./desktop-runtime-dependency-staging.mjs";
 import {
+    DEFAULT_RUNTIME_SECURITY_POLICY_INPUT,
+    DESKTOP_RUNTIME_SECURITY_POLICY_INPUT,
     RUNTIME_BUILD_PROFILE,
     runtimeBuildProfileMarkerSource,
 } from "./runtime-build-profile.mjs";
@@ -336,9 +338,13 @@ test("local graph validation rejects missing instrumentation and desktop no-ops"
             {},
         ]),
     );
+    inputs[DESKTOP_RUNTIME_SECURITY_POLICY_INPUT] = {};
     validateLocalRuntimeMetafile("backend", { inputs });
     assert.throws(
-        () => validateLocalRuntimeMetafile("backend", { inputs: {} }),
+        () =>
+            validateLocalRuntimeMetafile("backend", {
+                inputs: { [DESKTOP_RUNTIME_SECURITY_POLICY_INPUT]: {} },
+            }),
         /missing/,
     );
     assert.throws(
@@ -351,6 +357,38 @@ test("local graph validation rejects missing instrumentation and desktop no-ops"
             }),
         /no-op/,
     );
+});
+
+test("every local installed artifact requires immutable admission while preserving exporters", () => {
+    const exporters = Object.fromEntries(
+        ["apm.ts", "metrics/prometheus.ts", "metrics/server.ts"].map((name) => [
+            `shared/observability/${name}`,
+            {},
+        ]),
+    );
+    for (const artifact of ["backend", "indexer", "trading"]) {
+        const inputs = {
+            ...exporters,
+            [DESKTOP_RUNTIME_SECURITY_POLICY_INPUT]: {},
+        };
+        assert.doesNotThrow(() =>
+            validateLocalRuntimeMetafile(artifact, { inputs }),
+        );
+        assert.throws(
+            () => validateLocalRuntimeMetafile(artifact, { inputs: exporters }),
+            /immutable desktop security policy/,
+        );
+        assert.throws(
+            () =>
+                validateLocalRuntimeMetafile(artifact, {
+                    inputs: {
+                        ...inputs,
+                        [DEFAULT_RUNTIME_SECURITY_POLICY_INPUT]: {},
+                    },
+                }),
+            /immutable desktop security policy/,
+        );
+    }
 });
 
 test("separate local builder retains all current production runtime entrypoints", async () => {

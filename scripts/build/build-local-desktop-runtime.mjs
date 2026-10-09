@@ -3,6 +3,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { generateRuntimeContract } from "../security/generate-runtime-contract.mjs";
 import { localRuntimeBuildOptions } from "./local-desktop-runtime-options.mjs";
 import { RUNTIME_ARTIFACT } from "./runtime-build-profile.mjs";
 import {
@@ -13,6 +14,7 @@ import {
 } from "./local-desktop-contract.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
+await generateRuntimeContract({ check: true });
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, "../..");
 const { artifacts } = localDesktopPaths(rootDir);

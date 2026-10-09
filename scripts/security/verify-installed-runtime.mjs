@@ -642,7 +642,7 @@ try {
         "backend/src/infra/security/sqlite-bidding-policy.ts",
         "backend/src/infra/queue/sqlite-backend-command-outbox.ts",
         "backend/src/infra/queue/backend-command-publisher.ts",
-        "database/migrations/057_backend_command_outbox.sql",
+        "database/migrations/070_backend_command_outbox.sql",
         "frontend/src/routes/connect/+page.svelte",
         "frontend/src/lib/backend-api.ts",
         "frontend/src/lib/session/browser-operation-recovery.ts",
