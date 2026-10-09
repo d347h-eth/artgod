@@ -14,6 +14,8 @@ export const RUNTIME_BUILD_PROFILE_MARKER_FILE_NAME =
     ".artgod-runtime-build-profile.json";
 export const RUNTIME_BUILD_PROFILE_MARKER_VERSION = 1;
 export const DESKTOP_RUNTIME_EXPORT_CONDITION = "artgod-desktop-runtime";
+// Security is fixed for every installed build, independently of exporter pruning.
+export const INSTALLED_RUNTIME_EXPORT_CONDITION = "artgod-installed-runtime";
 const ESBUILD_MODULE_EXPORT_CONDITION = "module";
 export const DESKTOP_RUNTIME_SECURITY_POLICY_INPUT =
     "/shared/security/runtime-build-policy.desktop.ts";
@@ -138,7 +140,11 @@ export function resolveRuntimeBuildProfile(args) {
 export function runtimeBuildConditions(profile) {
     const resolvedProfile = requireRuntimeBuildProfile(profile);
     return resolvedProfile === RUNTIME_BUILD_PROFILE.DESKTOP
-        ? [DESKTOP_RUNTIME_EXPORT_CONDITION, ESBUILD_MODULE_EXPORT_CONDITION]
+        ? [
+              INSTALLED_RUNTIME_EXPORT_CONDITION,
+              DESKTOP_RUNTIME_EXPORT_CONDITION,
+              ESBUILD_MODULE_EXPORT_CONDITION,
+          ]
         : undefined;
 }
 
@@ -224,6 +230,10 @@ export function validateRuntimeBuildMetafile(profile, artifact, metafile) {
         );
     }
 
+    validateInstalledRuntimeSecurityMetafile(artifact, metafile);
+}
+
+export function validateInstalledRuntimeSecurityMetafile(artifact, metafile) {
     const inputPaths = Object.keys(metafile.inputs ?? {}).map(
         normalizeMetafileInputPath,
     );

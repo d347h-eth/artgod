@@ -54,6 +54,7 @@ export async function checkCargoDependencyAge({
         ? [args]
         : Object.values(DESKTOP_CARGO_PROJECTS);
     const packagesByKey = new Map();
+    const lockfilesByKey = new Map();
     // Read every required root before network access; missing lockfiles fail admission.
     for (const project of projects) {
         const lockfilePath = resolveProjectPath(rootDir, project.lockfilePath);
@@ -63,9 +64,12 @@ export async function checkCargoDependencyAge({
             const key = packageKey(entry);
             const existing = packagesByKey.get(key);
             if (existing && existing.checksum !== entry.checksum) {
-                throw new Error(`Conflicting Cargo.lock checksums for ${key}`);
+                throw new Error(
+                    `Conflicting Cargo.lock checksums for ${key}: ${lockfilesByKey.get(key)} and ${project.lockfilePath}.`,
+                );
             }
             packagesByKey.set(key, entry);
+            lockfilesByKey.set(key, project.lockfilePath);
         }
     }
     const packages = filterPackagesBySelectors(

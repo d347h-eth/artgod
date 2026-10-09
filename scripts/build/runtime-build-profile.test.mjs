@@ -10,6 +10,7 @@ import {
     DESKTOP_RUNTIME_EXCLUDED_OBSERVABILITY_IMPLEMENTATIONS,
     DESKTOP_RUNTIME_EXCLUDED_OBSERVABILITY_PACKAGES,
     DESKTOP_RUNTIME_EXPORT_CONDITION,
+    INSTALLED_RUNTIME_EXPORT_CONDITION,
     DESKTOP_RUNTIME_SECURITY_POLICY_INPUT,
     DEFAULT_RUNTIME_SECURITY_POLICY_INPUT,
     DESKTOP_TRADING_METRICS_ALLOWED_OBSERVABILITY_PACKAGES,
@@ -20,8 +21,10 @@ import {
     resolveRuntimeBuildProfile,
     runtimeBuildConditions,
     runtimeBuildProfileMarkerSource,
+    validateInstalledRuntimeSecurityMetafile,
     validateRuntimeBuildMetafile,
 } from "./runtime-build-profile.mjs";
+import { localRuntimeBuildOptions } from "./local-desktop-runtime-options.mjs";
 
 test("defaults runtime artifacts to the full local and deploy graph", () => {
     assert.equal(resolveRuntimeBuildProfile([]), RUNTIME_BUILD_PROFILE.FULL);
@@ -37,6 +40,7 @@ test("selects the conditional desktop runtime graph explicitly", () => {
         RUNTIME_BUILD_PROFILE.DESKTOP,
     );
     assert.deepEqual(runtimeBuildConditions(RUNTIME_BUILD_PROFILE.DESKTOP), [
+        INSTALLED_RUNTIME_EXPORT_CONDITION,
         DESKTOP_RUNTIME_EXPORT_CONDITION,
         "module",
     ]);
@@ -119,7 +123,16 @@ test("real bundled policy resolution prevents environment downgrade in installed
             ),
         ),
     );
-    for (const profile of Object.values(RUNTIME_BUILD_PROFILE)) {
+    for (const { conditions, installed } of [
+        ...Object.values(RUNTIME_BUILD_PROFILE).map((profile) => ({
+            conditions: runtimeBuildConditions(profile),
+            installed: profile === RUNTIME_BUILD_PROFILE.DESKTOP,
+        })),
+        {
+            conditions: localRuntimeBuildOptions(root).conditions,
+            installed: true,
+        },
+    ]) {
         const result = await build({
             absWorkingDir: root,
             stdin: {
@@ -134,7 +147,7 @@ test("real bundled policy resolution prevents environment downgrade in installed
             format: "cjs",
             write: false,
             metafile: true,
-            conditions: runtimeBuildConditions(profile),
+            conditions,
             logLevel: "silent",
         });
         const module = { exports: {} };
@@ -152,14 +165,13 @@ test("real bundled policy resolution prevents environment downgrade in installed
                 module.exports.runtimeSecurityRequired({
                     [contract.env.runtimeMode]: mode,
                 }),
-                profile === RUNTIME_BUILD_PROFILE.DESKTOP,
+                installed,
             );
         }
         for (const artifact of Object.values(RUNTIME_ARTIFACT)) {
-            if (profile === RUNTIME_BUILD_PROFILE.DESKTOP) {
+            if (installed) {
                 assert.doesNotThrow(() =>
-                    validateRuntimeBuildMetafile(
-                        profile,
+                    validateInstalledRuntimeSecurityMetafile(
                         artifact,
                         result.metafile,
                     ),
