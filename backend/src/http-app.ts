@@ -329,7 +329,11 @@ export function createApiApp(
             ),
         );
     const inspectBootstrapSampleAdapter = new InspectBootstrapSampleHttpAdapter(
-        secure(inspectBootstrapSampleUseCase, RUNTIME_SECURITY.scopes.catalogRead, "inspectBootstrapSampleUseCase"),
+        secure(
+            inspectBootstrapSampleUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "inspectBootstrapSampleUseCase",
+        ),
     );
     const estimateBootstrapImageCacheAdapter =
         new EstimateBootstrapImageCacheHttpAdapter(
@@ -552,13 +556,25 @@ export function createApiApp(
         ),
     );
     const getTokenCardAdapter = new GetTokenCardHttpAdapter(
-        secure(getTokenCardUseCase, RUNTIME_SECURITY.scopes.catalogRead, "getTokenCardUseCase"),
+        secure(
+            getTokenCardUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getTokenCardUseCase",
+        ),
     );
     const getPriceHistoryAdapter = new GetPriceHistoryHttpAdapter(
-        secure(getPriceHistoryUseCase, RUNTIME_SECURITY.scopes.catalogRead, "getPriceHistoryUseCase"),
+        secure(
+            getPriceHistoryUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getPriceHistoryUseCase",
+        ),
     );
     const getPriceChartContextAdapter = new GetPriceChartContextHttpAdapter(
-        secure(getPriceChartContextUseCase, RUNTIME_SECURITY.scopes.catalogRead, "getPriceChartContextUseCase"),
+        secure(
+            getPriceChartContextUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getPriceChartContextUseCase",
+        ),
     );
     const getTokenPreviewAdapter = new GetTokenPreviewHttpAdapter(
         secure(
@@ -812,12 +828,45 @@ export function createApiApp(
             observability,
         },
         competitionPresetsPort
-            ? new BiddingCompetitionPresetsHttpAdapter(competitionPresetsPort)
+            ? new BiddingCompetitionPresetsHttpAdapter({
+                  listCompetitionPresets: (input) =>
+                      secure(
+                          competitionPresetsPort,
+                          RUNTIME_SECURITY.scopes.biddingRead,
+                          "competitionPresets",
+                      ).listCompetitionPresets(input),
+                  upsertCompetitionPreset: (input) =>
+                      secure(
+                          competitionPresetsPort,
+                          RUNTIME_SECURITY.scopes.biddingConfigure,
+                          "competitionPresets",
+                          true,
+                      ).upsertCompetitionPreset(input),
+                  archiveCompetitionPreset: (input) =>
+                      secure(
+                          competitionPresetsPort,
+                          RUNTIME_SECURITY.scopes.biddingConfigure,
+                          "competitionPresets",
+                          true,
+                      ).archiveCompetitionPreset(input),
+              })
             : null,
         competitionPresetReapplyPort
-            ? new BiddingCompetitionPresetReapplyHttpAdapter(
-                  competitionPresetReapplyPort,
-              )
+            ? new BiddingCompetitionPresetReapplyHttpAdapter({
+                  previewCompetitionPresetReapply: (input) =>
+                      secure(
+                          competitionPresetReapplyPort,
+                          RUNTIME_SECURITY.scopes.biddingRead,
+                          "competitionPresetReapply",
+                      ).previewCompetitionPresetReapply(input),
+                  applyCompetitionPresetReapply: (input) =>
+                      secure(
+                          competitionPresetReapplyPort,
+                          RUNTIME_SECURITY.scopes.biddingConfigure,
+                          "competitionPresetReapply",
+                          true,
+                      ).applyCompetitionPresetReapply(input),
+              })
             : null,
         collectionViews
             ? new CollectionViewsHttpAdapter(collectionViews, !isPublic)

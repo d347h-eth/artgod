@@ -2,8 +2,10 @@ import type {
     TradingJobStatus,
     TradingJobTargetKind,
     TradingTraitCriterion,
+    TradingCompetitionPresetVersion,
 } from "../types/trading.js";
 import { RUNTIME_SECURITY } from "./runtime-contract.js";
+import type { CollectionTokenScopeSummary } from "../types/browse.js";
 
 export type CanonicalBiddingJob = {
     jobId: string;
@@ -13,6 +15,8 @@ export type CanonicalBiddingJob = {
     collectionId: number;
     contractAddress: string;
     openseaSlug: string;
+    /** The immutable version selected by this accepted job; inventory edits do not retarget it. */
+    competitionPreset: TradingCompetitionPresetVersion | null;
     target: {
         targetKind: TradingJobTargetKind;
         tokenId: string | null;
@@ -29,6 +33,7 @@ export type CanonicalBiddingCollection = {
     slug: string;
     contractAddress: string;
     openseaSlug: string;
+    tokenScope: CollectionTokenScopeSummary;
     maxUnitBidWei: string;
     maxQuantity: number;
 };

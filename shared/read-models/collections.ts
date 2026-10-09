@@ -3324,8 +3324,14 @@ function mapCollectionRow(row: CollectionRow): CollectionListItem {
     };
 }
 
-function mapCollectionTokenScope(
-    row: CollectionRow,
+export function mapCollectionTokenScope(
+    row: Pick<
+        CollectionRow,
+        | "token_scope_kind"
+        | "scope_start_token_id"
+        | "scope_total_supply"
+        | "scope_token_count"
+    >,
 ): CollectionTokenScopeSummary {
     if (row.token_scope_kind === "token_range") {
         return {

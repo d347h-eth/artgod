@@ -11,6 +11,53 @@ import {
 } from "./authorized-application.js";
 
 describe("application authority boundary", () => {
+    it("keeps optional output reporters callable but outside the accepted command digest", async () => {
+        const digests: string[] = [];
+        const reports: number[] = [];
+        const authority: ApplicationAuthorityPort = {
+            accept: async ({ sessionToken, ...input }) => {
+                digests.push(input.payloadDigest);
+                return {
+                    ...input,
+                    principalId: sessionToken,
+                    sessionHandle: sessionToken,
+                    epoch: "epoch",
+                    acceptedAt: new Date().toISOString(),
+                };
+            },
+        };
+        const port = authorizeApplicationPort(
+            {
+                execute: (
+                    input: { value: number },
+                    report?: (value: number) => void,
+                ) => {
+                    report?.(input.value);
+                    return input.value;
+                },
+            },
+            RUNTIME_SECURITY.scopes.catalogConfigure,
+            authority,
+            "streamed-command",
+        );
+        expect(
+            await withApplicationCaller("operator", () =>
+                port.execute({ value: 1 }),
+            ),
+        ).toBe(1);
+        expect(
+            await withApplicationCaller("operator", () =>
+                port.execute({ value: 1 }, (value) => reports.push(value)),
+            ),
+        ).toBe(1);
+        expect(
+            await withApplicationCaller("operator", () =>
+                port.execute({ value: 1 }, (value) => reports.push(value + 1)),
+            ),
+        ).toBe(1);
+        expect(new Set(digests).size).toBe(1);
+        expect(reports).toEqual([1, 2]);
+    });
     it("executes the same input snapshot whose digest was admitted", async () => {
         let admit!: () => void;
         const barrier = new Promise<void>((resolve) => {

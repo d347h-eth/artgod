@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { db } from "@artgod/shared/database";
+import { acceptedSubtransaction } from "../security/sqlite-accepted-operation.js";
 import {
     CURRENT_BIDDING_COMPETITION_PRESET_SELECT,
     mapCurrentBiddingCompetitionPresetRow,
@@ -41,7 +42,7 @@ export class SqliteBiddingCompetitionPresetsRepository implements BiddingCompeti
     savePreset(
         input: CompetitionPresetScope & CompetitionPresetDefinition,
     ): TradingCompetitionPreset {
-        return db.writeTransaction(() => {
+        return acceptedSubtransaction(() => {
             const presetId = input.presetId ?? randomUUID();
             let revision = 1;
             let targetTraits = input.targetTraits;
@@ -100,7 +101,7 @@ export class SqliteBiddingCompetitionPresetsRepository implements BiddingCompeti
             expectedRevision: number;
         },
     ): void {
-        db.writeTransaction(() => {
+        acceptedSubtransaction(() => {
             this.requirePreset(input, input.presetId, input.expectedRevision);
             db.prepare<[string]>(
                 "UPDATE trading_bidding_competition_presets SET archived_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE preset_id = ?",

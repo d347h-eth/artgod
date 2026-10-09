@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
 import { db } from "@artgod/shared/database";
+import { mapCollectionTokenScope } from "@artgod/shared/read-models/collections";
+import {
+    BIDDING_COMPETITION_PRESET_SQL,
+    mapBiddingCompetitionPresetRow,
+    type BiddingCompetitionPresetRow,
+} from "@artgod/shared/database/bidding-competition-presets";
 import {
     TRADING_BOT_KIND,
     TRADING_JOB_STATUS,
@@ -24,7 +30,7 @@ import {
 import type { CanonicalBiddingPolicyPort } from "../../application/use-cases/trading/canonical-bidding-policy.js";
 
 const outcome = RUNTIME_SECURITY.signingLeaseOutcomes;
-type JobRow = {
+type JobRow = BiddingCompetitionPresetRow & {
     job_id: string;
     revision: number;
     status: TradingJobStatus;
@@ -32,6 +38,10 @@ type JobRow = {
     address: string;
     slug: string;
     opensea_slug: string | null;
+    token_scope_kind: string;
+    scope_start_token_id: string | null;
+    scope_total_supply: number | null;
+    scope_token_count: number | null;
     target_kind: TradingJobTargetKind;
     token_id: string | null;
     quantity: number | null;
@@ -59,6 +69,22 @@ type LeaseRow = {
     order_hash: string;
     expires_at: number;
 };
+
+const CANONICAL_JOBS_SELECT =
+    "SELECT " +
+    BIDDING_COMPETITION_PRESET_SQL.fields +
+    "j.job_id,j.revision,j.status,j.collection_id,j.target_kind,j.token_id," +
+    "c.address,c.slug,c.opensea_slug,c.token_scope_kind,c.scope_start_token_id,c.scope_total_supply,scope_counts.scope_token_count," +
+    "s.quantity,s.target_traits_json,s.competitor_traits_json,s.floor_wei,s.ceiling_wei,s.delta_wei," +
+    "a.accepted_operation_id,a.contract_address AS accepted_contract_address,a.opensea_slug AS accepted_opensea_slug " +
+    "FROM trading_jobs j JOIN trading_bidding_job_specs s ON s.job_id=j.job_id " +
+    BIDDING_COMPETITION_PRESET_SQL.joins +
+    "JOIN collections c ON c.collection_id=j.collection_id " +
+    "LEFT JOIN (SELECT chain_id,collection_id,COUNT(*) AS scope_token_count " +
+    "FROM collection_scope_tokens GROUP BY chain_id,collection_id) scope_counts " +
+    "ON scope_counts.chain_id=c.chain_id AND scope_counts.collection_id=c.collection_id " +
+    "LEFT JOIN bidding_job_authorizations a ON a.job_id=j.job_id AND a.job_revision=j.revision " +
+    "WHERE j.chain_id=? AND j.bot_kind=? ORDER BY j.job_id";
 
 /** Called inside the same transaction as each accepted desired revision and outbox row. */
 export function bindJobToAcceptedPolicy(
@@ -347,9 +373,7 @@ export class SqliteBiddingPolicy implements CanonicalBiddingPolicyPort {
         let legacyJobCount = 0;
         let invalidatedJobCount = 0;
         const rows = db
-            .prepare<
-                [number, string]
-            >("SELECT j.job_id,j.revision,j.status,j.collection_id,j.target_kind,j.token_id," + "c.address,c.slug,c.opensea_slug,s.quantity,s.target_traits_json,s.competitor_traits_json,s.floor_wei,s.ceiling_wei,s.delta_wei,a.accepted_operation_id,a.contract_address AS accepted_contract_address,a.opensea_slug AS accepted_opensea_slug " + "FROM trading_jobs j JOIN trading_bidding_job_specs s ON s.job_id=j.job_id JOIN collections c ON c.collection_id=j.collection_id " + "LEFT JOIN bidding_job_authorizations a ON a.job_id=j.job_id AND a.job_revision=j.revision " + "WHERE j.chain_id=? AND j.bot_kind=? ORDER BY j.job_id")
+            .prepare<[number, string]>(CANONICAL_JOBS_SELECT)
             .iterate(
                 chainId,
                 TRADING_BOT_KIND.Bidding,
@@ -379,6 +403,11 @@ export class SqliteBiddingPolicy implements CanonicalBiddingPolicyPort {
                 collectionId: row.collection_id,
                 contractAddress: row.address.toLowerCase(),
                 openseaSlug: row.opensea_slug,
+                competitionPreset: mapBiddingCompetitionPresetRow(
+                    row,
+                    { chainId, collectionId: row.collection_id },
+                    parseTraits(row.target_traits_json),
+                ),
                 target: {
                     targetKind: row.target_kind,
                     tokenId: row.token_id,
@@ -412,6 +441,7 @@ export class SqliteBiddingPolicy implements CanonicalBiddingPolicyPort {
                     slug: row.slug,
                     contractAddress: job.contractAddress,
                     openseaSlug: job.openseaSlug,
+                    tokenScope: mapCollectionTokenScope(row),
                     maxUnitBidWei: job.config.ceilingWei,
                     maxQuantity: job.target.quantity,
                 });

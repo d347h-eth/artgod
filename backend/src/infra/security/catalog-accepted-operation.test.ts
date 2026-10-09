@@ -5,7 +5,10 @@ import { db, setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import type { ApplicationAuthorityPort } from "@artgod/shared/security/application-authority";
-import { BOOTSTRAP_METADATA_MODE } from "@artgod/shared/bootstrap/pipeline";
+import {
+    BOOTSTRAP_METADATA_MODE,
+    BOOTSTRAP_ENUMERATION_MODE,
+} from "@artgod/shared/bootstrap/pipeline";
 import { COLLECTION_STANDARD, type ChainRecord } from "@artgod/shared/types";
 import {
     authorizeApplicationPort,
@@ -52,7 +55,7 @@ const input = {
     imageSourceField: "image",
     standard: COLLECTION_STANDARD.Erc721,
     metadataMode: BOOTSTRAP_METADATA_MODE.BestEffort,
-    supportsEnumerable: true,
+    scope: { mode: BOOTSTRAP_ENUMERATION_MODE.Enumerable },
 };
 function authorized<T extends object>(
     port: T,
@@ -128,7 +131,9 @@ function bootstrap() {
 describe("accepted catalog transactions and durable queue ownership", () => {
     it("replays a bootstrap result after changed state and new session/epoch without repeating effects", async () => {
         const { useCase } = bootstrap();
-        const first = await invoke(() => useCase.createRun(input));
+        const report = vi.fn();
+        const first = await invoke(() => useCase.createRun(input, report));
+        expect(report).toHaveBeenCalled();
         db.prepare<[number]>(
             "UPDATE collections SET status='live' WHERE collection_id=?",
         ).run(first.collectionId);
