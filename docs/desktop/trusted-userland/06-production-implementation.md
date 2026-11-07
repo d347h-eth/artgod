@@ -175,15 +175,18 @@ or response. Its one-response, expiring broker grant is derived from the existin
 allocation wait policy. Independent review found no material preservation or
 reply-isolation defect in these changes.
 
-| Gate                     | Result and boundary                                                                                                                                                                                                                                                                                                                                                                                            |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Build and CI contracts   | 285 desktop release unit checks and 16 local desktop checks pass. Userland, Admin, pruned desktop runtime and full local observability runtime artifacts build successfully. Remote CI and signed packaging were not run.                                                                                                                                                                                      |
-| Application behavior     | 175 backend tests cover accepted transactions, bootstrap/API behavior and public blockspace demand caching. 99 trading tests cover canonical job/signature policy, command reconciliation, refresh and wallet boundaries. Frontend session, API, media and readiness checks pass 37 tests.                                                                                                                     |
-| Native security          | 191 tests pass, with 13 existing ignored fixtures, across desktop library, wallet reader, dependency security, mock WebView isolation, identity, authority and process containment. The final authority suite passes after the broker response-permission renderer change. Protected wallet-key/keystore implementations, public TLS policy and upstream security tests were independently verified unchanged. |
-| Broker source boundaries | 23 shared and 19 indexer tests pass for protocol-scoped inboxes, installed endpoint/TLS selection, reply validation, owner restrictions and work allocation. The maintained real-broker gate now covers gap delivery and authenticated allocation; those new assertions have not yet executed against NATS 2.14.9.                                                                                             |
-| Browser and content      | Four browser-session and 16 canonical Admin bidding scenarios pass. Desktop and narrow screenshots were inspected, including active, failure and recovery states. All 35 Chromium content assertions pass against the rebuilt Userland. No host trust store or personal browser profile was used.                                                                                                              |
-| Dependency admission     | The actual five-root Cargo age check passes 804 distinct registry versions, including 11 existing exact exceptions, against checksum-matched official sparse-cache metadata. Advisory/yank state was not refreshed. The crypto guard passes 70 enabled dependency graphs. The rebuilt project-local SQLite binding loads SQLite 3.53.2.                                                                        |
-| Static checks            | Backend, trading, shared and indexer application TypeScript checks pass after rebuilding shared declarations. Svelte reports zero errors and 87 warnings. Generated contract, documentation and final Git checks are recorded with the local verification artifacts.                                                                                                                                           |
+| Gate                   | Result and boundary                                                                                                                                                                                                                                                                                                                                                                                                |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Build and CI contracts | 288 desktop release unit checks and 16 local desktop checks pass. Userland, Admin, pruned desktop runtime and full local observability runtime artifacts build successfully. Remote CI and signed packaging were not run.                                                                                                                                                                                          |
+| Application behavior   | 175 backend tests cover accepted transactions, bootstrap/API behavior and public blockspace demand caching. 99 trading tests cover canonical job/signature policy, command reconciliation, refresh and wallet boundaries. Frontend session, API, media and readiness checks pass 37 tests.                                                                                                                         |
+| Native security        | 191 tests pass, with 13 existing ignored fixtures, across desktop library, wallet reader, dependency security, mock WebView isolation, identity, authority and process containment. The final authority suite passes after the broker response-permission renderer change. Protected wallet-key/keystore implementations, public TLS policy and upstream security tests were independently verified unchanged.     |
+| Broker boundaries      | 41 assertions pass against the verified NATS 2.14.9 binary, including isolated main/gap delivery, all six RPC participant roles, restart fencing, forged-reply rejection before allocation and one-response broker grants. The 23 shared and 19 indexer unit tests also pass. See the [dated broker evidence](evidence/linux-runtime-nats-2026-11-07.json).                                                        |
+| Installed runtime      | All 21 assertions pass with production native HTTPS authority, compiled backend, SQLite migrations 074–076, NATS 2.14.9 and Chromium. Admission, replay, outbox publication, revocation, restart/re-admission and hard-parent-death containment pass. Bidding remains paused; no domain worker, wallet or external RPC runs. See the [dated installed evidence](evidence/linux-installed-runtime-2026-11-07.json). |
+| Staged runtime         | Resource staging and both maintained resource checks pass with Node 24.22.1 and NATS 2.14.9. The bundled Node loads SQLite 3.53.2 through better-sqlite3 12.11.1 in all three runtime trees. Staged SQLite crash recovery passes interrupted-batch resume, idempotence, integrity, preserved settings, compaction skip and missing-bootstrap rejection.                                                            |
+| Native build           | The canonical Linux x64 release-mode no-bundle build passes. The maintained checker explicitly compares its release-adjacent runtime with the staged tree, including bytes, entry types and executable modes. Final staged dependency and NATS loopback checks also pass. No GUI launch, signed bundle or installer is covered.                                                                                    |
+| Browser and content    | Four browser-session and 16 canonical Admin bidding scenarios pass. Desktop and narrow screenshots were inspected, including active, failure and recovery states. All 35 Chromium content assertions pass against the rebuilt Userland. No host trust store or personal browser profile was used.                                                                                                                  |
+| Dependency admission   | The actual five-root Cargo age check passes 804 distinct registry versions, including 11 existing exact exceptions, against checksum-matched official sparse-cache metadata. Advisory/yank state was not refreshed. The crypto guard passes 70 enabled dependency graphs. The rebuilt project-local SQLite binding loads SQLite 3.53.2.                                                                            |
+| Static checks          | Backend, trading, shared and indexer application TypeScript checks pass after rebuilding shared declarations. Svelte reports zero errors and 87 warnings. Generated contract, documentation and final Git checks are recorded with the local verification artifacts.                                                                                                                                               |
 
 The old NATS 2.14.7 age boundary has elapsed, and its actual November 7 policy
 check passes. Current main already selects Node 24.22.1 and NATS 2.14.9 for newer
@@ -191,12 +194,29 @@ security fixes. Their unchanged exact exceptions, expiring November 30, admit
 those inputs on November 7; no new exception or clock override was introduced.
 The existing feature container image pins follow the same current NATS release.
 
-Archive staging was not executed: automatic approval review rejected new Node/NATS
-binary acquisition under the supplied host policy, and explicit download approval
-is pending. Consequently the current-version real-broker gate, installed-runtime
-gate, complete resource staging and native no-bundle/package checks remain unrun.
-The project-local SQLite check does not establish staged or packaged coverage.
-Historical broker and installed-runtime results below do not close this gap.
+After explicit user approval, the maintained staging owner downloaded main's
+pinned official Linux x64 Node and NATS archives. Provenance, sizes, archive
+checksums and executable hashes pass; no admission exception or host tooling was
+added. Current-version broker, installed-runtime and staged-resource coverage now
+comes from these verified inputs. The installed browser gate uses an isolated
+trust namespace; it does not modify host trust or personal browser profiles.
+The [dated runtime evidence](evidence/linux-runtime-resources-2026-11-07.json)
+records the pinned inputs, staged recovery and release no-bundle checks separately
+from the earlier installed gate's artifact hashes.
+
+Independent review found that the listener preflight retained a Rust selector
+from before native TLS configuration was introduced. Cargo accepts a selector
+that matches zero tests. The helper now selects the current owning test and
+requires its exact passing result and a one-test, zero-failure, zero-ignored
+summary. Negative regressions cover absent, ignored, different and incomplete
+results. The earlier zero-match preflight result is superseded.
+
+The corrected maintained preflight passes all 10 NATS socket/parser checks, both
+genuinely executed exact Rust tests and the backend source loopback smoke. A real
+misspelled selector returns zero Cargo tests and is rejected by the repaired
+helper. Its CI contract suite passes 34 tests, including three new regressions;
+the release-unit aggregate above includes those additions. Independent review
+confirmed the helper and its evidence.
 
 Exact-commit remote CI, active bidding through submission/recovery, actual domain
 worker effects and crash/redelivery, existing SQLite/JetStream upgrades and packaged
