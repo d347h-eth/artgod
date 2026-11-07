@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { runRedactedCommand } from "./secret-output-redaction.mjs";
 
 const rootDir = path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
@@ -10,60 +10,65 @@ const rootDir = path.resolve(
 const tauriManifestPath = path.join(rootDir, "src-tauri", "Cargo.toml");
 
 // Exact native tests that own the installed desktop listener contract.
-const DESKTOP_LISTENER_BOUNDARY_TESTS = Object.freeze([
+export const DESKTOP_LISTENER_BOUNDARY_TESTS = Object.freeze([
     "runtime::config::tests::desktop_listener_configuration_requires_numeric_ipv4_loopback",
-    "runtime::supervisor::tests::nats_launch_binds_numeric_ipv4_loopback_and_uses_configured_store_root",
+    "runtime::supervisor::tests::nats_launch_uses_native_generated_tls_configuration",
 ]);
 
 // Avoid requiring already-built external sidecars for source-only listener tests.
 const testTauriConfig = JSON.stringify({ bundle: { externalBin: [] } });
 
-for (const testName of DESKTOP_LISTENER_BOUNDARY_TESTS) {
-    await runExactCargoTest(testName);
+export async function runExactCargoTest(
+    testName,
+    { runCommand = runRedactedCommand } = {},
+) {
+    const result = await runCommand(
+        "cargo",
+        [
+            "test",
+            "--manifest-path",
+            tauriManifestPath,
+            "--locked",
+            testName,
+            "--lib",
+            "--",
+            "--exact",
+            "--format",
+            "pretty",
+            "--color",
+            "never",
+        ],
+        {
+            cwd: rootDir,
+            env: {
+                ...process.env,
+                TAURI_CONFIG: testTauriConfig,
+            },
+            stream: true,
+        },
+    );
+    const lines = result.stdout.split(/\r?\n/);
+    // Cargo also exits zero when an exact selector matches no tests, or only an
+    // ignored test. Require the selected test's pass and its one-test summary.
+    if (
+        !lines.includes(`test ${testName} ... ok`) ||
+        !lines.some((line) =>
+            line.startsWith("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+        )
+    ) {
+        throw new Error(
+            `Desktop listener boundary test ${testName} did not execute and pass exactly once.`,
+        );
+    }
+    return result;
 }
 
-console.log("Verified native desktop listener boundaries.");
-
-async function runExactCargoTest(testName) {
-    await new Promise((resolve, reject) => {
-        const child = spawn(
-            "cargo",
-            [
-                "test",
-                "--manifest-path",
-                tauriManifestPath,
-                "--locked",
-                testName,
-                "--lib",
-                "--",
-                "--exact",
-            ],
-            {
-                cwd: rootDir,
-                env: {
-                    ...process.env,
-                    TAURI_CONFIG: testTauriConfig,
-                },
-                stdio: "inherit",
-            },
-        );
-        child.once("error", (error) => {
-            reject(
-                new Error(
-                    `Unable to start desktop listener boundary test ${testName}: ${String(error)}`,
-                ),
-            );
-        });
-        child.once("exit", (code, signal) => {
-            if (code === 0) {
-                resolve();
-                return;
-            }
-            reject(
-                new Error(
-                    `Desktop listener boundary test ${testName} failed with code ${String(code)} and signal ${String(signal)}.`,
-                ),
-            );
-        });
-    });
+if (
+    process.argv[1] &&
+    import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+) {
+    for (const testName of DESKTOP_LISTENER_BOUNDARY_TESTS) {
+        await runExactCargoTest(testName);
+    }
+    console.log("Verified native desktop listener boundaries.");
 }
