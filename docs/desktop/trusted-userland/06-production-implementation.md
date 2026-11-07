@@ -53,8 +53,9 @@ in argv or environment variables. Trading carries bootstrap in its existing secr
 envelope. Parent EOF closes child lifetime. NATS has a native parent guard to cover
 platforms without Linux PDEATHSIG. Broker permissions are generated from owning
 queue and consumer definitions, including exact management, delivery, reply and
-acknowledgment subjects. Provisioning belongs to the maintenance role. NATS is
-pinned to 2.14.7. Anonymous operator CLIs are excluded from installed composition.
+acknowledgment subjects. Provisioning belongs to the maintenance role. The reviewed
+[runtime input manifest](../../../config/desktop-runtime-inputs.json) owns the
+bundled NATS version. Anonymous operator CLIs are excluded from installed composition.
 
 Private backend ports enforce their permitted service roles. Browser operations
 enter the common application authority through the gateway, which preserves CSRF
@@ -119,13 +120,15 @@ Future chain and bot work retains its existing backlog scope.
 
 ## Local gates and remaining evidence
 
-The Cargo age gate retains a temporary, exact-version exception for Rustls
-0.23.45 until October 15, 2026. It fixes
+The September implementation used a temporary, exact-version exception for Rustls
+0.23.45 through October 15, 2026. That release fixes
 [GHSA-2mjx-qc3c-rqvc](https://github.com/rustls/rustls/security/advisories/GHSA-2mjx-qc3c-rqvc):
 earlier 0.23 versions could accept TLS 1.3 handshake messages at the wrong
 encryption level. The maintainer states that handshake authentication remains
-intact. Retaining the fixed release avoids reintroducing this protocol defect;
-the exception does not relax the 30-day policy for other dependencies.
+intact. The November rebase retains main's newer Rustls 0.23.46, reviewed public
+roots and exact current security exceptions in
+[the Cargo policy](../../../config/cargo-age-gate.json); the expired September
+exception is removed. Historical tables below describe the policy at their dates.
 
 Run from the workspace root. Fixtures use fresh state under worktree `tmp/` and
 preserve artifacts. Browser namespaces enroll isolated stores, never host trust
@@ -142,12 +145,65 @@ yarn node src-tauri/crates/artgod-runtime-identity/tests/browser-trust.mjs
 yarn test:security:installed-runtime "$ARTGOD_TEST_NATS_BINARY"
 ```
 
-`ARTGOD_TEST_NATS_BINARY` names the verified 2.14.7 test artifact. The installed gate
+`ARTGOD_TEST_NATS_BINARY` names the verified manifest-pinned test artifact. The installed gate
 uses production native authority, compiled backend, SQLite migrations and real
 NATS. Admission replies stay in a private pipe; never copy tickets, profiles or
 keys into tracked evidence. See the [native driver contract](../../../src-tauri/crates/artgod-runtime-authority/examples/installed_fixture.md).
 
-### October 9 rebase verification
+### November 7 rebase verification
+
+All 23 existing feature commits were replayed onto local `main` `24cff044`,
+preserving its current build/CI owners and security fixes. The rebase retains
+main's protected wallet-key ownership, bounded keystore reader, Tauri channel
+isolation, reviewed public TLS roots, dependency checks, signing-output redaction
+and sparse-index Cargo admission with progress reporting. Private epoch clients
+continue to use their own CA and exact runtime identity.
+
+Main's migrations now reach 073. The feature migrations therefore follow as
+074 (accepted operations), 075 (canonical bidding policy) and 076 (command outbox).
+The rollback regression injects failure after main's atomic requested-to-queued
+transition, proving that the receipt, desired state, event and outbox still roll
+back together.
+
+Main's normal/gap work separation and RPC allocation remain in their owning
+implementations. Generated broker permissions consume the shared work-class
+subjects and durable consumer names. The retired block-check queue is removed.
+RPC allocation reuses native TLS and the existing inbox owner with a separate
+protocol scope. Only its scheduler can serve requests; replies must target a
+concrete current-epoch participant inbox for that protocol before any allocation
+or response. Its one-response, expiring broker grant is derived from the existing
+allocation wait policy. Independent review found no material preservation or
+reply-isolation defect in these changes.
+
+| Gate                     | Result and boundary                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Build and CI contracts   | 285 desktop release unit checks and 16 local desktop checks pass. Userland, Admin, pruned desktop runtime and full local observability runtime artifacts build successfully. Remote CI and signed packaging were not run.                                                                                                                                                                                      |
+| Application behavior     | 175 backend tests cover accepted transactions, bootstrap/API behavior and public blockspace demand caching. 99 trading tests cover canonical job/signature policy, command reconciliation, refresh and wallet boundaries. Frontend session, API, media and readiness checks pass 37 tests.                                                                                                                     |
+| Native security          | 191 tests pass, with 13 existing ignored fixtures, across desktop library, wallet reader, dependency security, mock WebView isolation, identity, authority and process containment. The final authority suite passes after the broker response-permission renderer change. Protected wallet-key/keystore implementations, public TLS policy and upstream security tests were independently verified unchanged. |
+| Broker source boundaries | 23 shared and 19 indexer tests pass for protocol-scoped inboxes, installed endpoint/TLS selection, reply validation, owner restrictions and work allocation. The maintained real-broker gate now covers gap delivery and authenticated allocation; those new assertions have not yet executed against NATS 2.14.9.                                                                                             |
+| Browser and content      | Four browser-session and 16 canonical Admin bidding scenarios pass. Desktop and narrow screenshots were inspected, including active, failure and recovery states. All 35 Chromium content assertions pass against the rebuilt Userland. No host trust store or personal browser profile was used.                                                                                                              |
+| Dependency admission     | The actual five-root Cargo age check passes 804 distinct registry versions, including 11 existing exact exceptions, against checksum-matched official sparse-cache metadata. Advisory/yank state was not refreshed. The crypto guard passes 70 enabled dependency graphs. The rebuilt project-local SQLite binding loads SQLite 3.53.2.                                                                        |
+| Static checks            | Backend, trading, shared and indexer application TypeScript checks pass after rebuilding shared declarations. Svelte reports zero errors and 87 warnings. Generated contract, documentation and final Git checks are recorded with the local verification artifacts.                                                                                                                                           |
+
+The old NATS 2.14.7 age boundary has elapsed, and its actual November 7 policy
+check passes. Current main already selects Node 24.22.1 and NATS 2.14.9 for newer
+security fixes. Their unchanged exact exceptions, expiring November 30, admit
+those inputs on November 7; no new exception or clock override was introduced.
+The existing feature container image pins follow the same current NATS release.
+
+Archive staging was not executed: automatic approval review rejected new Node/NATS
+binary acquisition under the supplied host policy, and explicit download approval
+is pending. Consequently the current-version real-broker gate, installed-runtime
+gate, complete resource staging and native no-bundle/package checks remain unrun.
+The project-local SQLite check does not establish staged or packaged coverage.
+Historical broker and installed-runtime results below do not close this gap.
+
+Exact-commit remote CI, active bidding through submission/recovery, actual domain
+worker effects and crash/redelivery, existing SQLite/JetStream upgrades and packaged
+trust/browser journeys retain their earlier qualification requirements. The rebase
+does not authorize live wallets, shared state, trust installation, delivery or release.
+
+### October 9 historical rebase verification
 
 The 19 discovery and implementation commits were rebased onto local `main`
 `d2f7ca68`. Compatibility fixes retain main's versioning, streaming bootstrap,
