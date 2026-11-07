@@ -49,9 +49,20 @@ pub fn nats_configuration(
                 *subject = Value::String(expanded);
             }
         }
-        users.push(json!({"user":runtime.principal(role)?,"permissions":{
+        let mut permissions = json!({
             "publish":subject_permissions(&scope["publish"]),
-            "subscribe":subject_permissions(&scope["subscribe"])}}));
+            "subscribe":subject_permissions(&scope["subscribe"])});
+        if let Some(responses) = scope.get("allow_responses") {
+            let expires = responses["expires"]
+                .as_str()
+                .and_then(|duration| duration.strip_suffix("ms"))
+                .and_then(|value| value.parse::<u64>().ok());
+            if responses["max"].as_u64() != Some(1) || !expires.is_some_and(|value| value > 0) {
+                return Err("Invalid bounded NATS response permission".to_owned());
+            }
+            permissions["allow_responses"] = responses.clone();
+        }
+        users.push(json!({"user":runtime.principal(role)?,"permissions":permissions}));
     }
     let url = runtime.endpoints().nats.url;
     let listen = url.strip_prefix("tls://").ok_or("NATS requires TLS")?;

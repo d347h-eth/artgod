@@ -51,7 +51,7 @@ services:
             - caddy-config:/config
 
     nats:
-        image: nats:2.14.7
+        image: nats:2.14.9
         init: true
         restart: unless-stopped
         labels: *artgod-log-labels
