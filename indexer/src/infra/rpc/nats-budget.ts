@@ -1,4 +1,15 @@
 import { randomUUID } from "node:crypto";
+import {
+    getRuntimeBootstrap,
+    type RuntimeBootstrap,
+} from "@artgod/shared/security/runtime-bootstrap";
+import { resolveNatsConnectionOptions } from "@artgod/shared/security/nats-runtime";
+import {
+    NATS_RPC_BUDGET,
+    natsRpcBudgetSubject,
+    isNatsRpcBudgetReplySubject,
+    type NatsRpcBudgetAction,
+} from "@artgod/shared/queue/nats-rpc-budget";
 import type { Metrics } from "@artgod/shared/observability/metrics";
 import {
     RpcBudgetMetrics,
@@ -34,13 +45,7 @@ import {
     decodeSyncWorkClass,
 } from "@artgod/shared/types/sync-work-class";
 
-const SUBJECT_TOKEN = "rpc-budget";
-const ACTION = {
-    Acquire: "acquire",
-    Release: "release",
-    Cancel: "cancel",
-    Probe: "probe",
-} as const;
+const ACTION = NATS_RPC_BUDGET.actions;
 const WAIT_REASON = {
     Capacity: "capacity",
     Restarting: "restarting",
@@ -120,6 +125,7 @@ export class NatsRpcBudget implements RpcRequestBudget {
     private constructor(
         private readonly nc: NatsConnection,
         private readonly config: Config,
+        private readonly bootstrap: RuntimeBootstrap | undefined,
     ) {
         for (const endpoint of config.endpoints)
             this.fallback.set(
@@ -150,15 +156,34 @@ export class NatsRpcBudget implements RpcRequestBudget {
     }
 
     static async connect(config: Config): Promise<NatsRpcBudget> {
+        const bootstrap = getRuntimeBootstrap();
+        if (
+            bootstrap &&
+            !NATS_RPC_BUDGET.participantRoles.some(
+                (role) => role === bootstrap.role,
+            )
+        )
+            throw new Error(
+                "Runtime role cannot participate in RPC allocation",
+            );
         return new NatsRpcBudget(
-            await connect({ servers: config.natsUrl }),
+            await connect(
+                resolveNatsConnectionOptions(
+                    config.natsUrl,
+                    bootstrap,
+                    NATS_RPC_BUDGET.scope,
+                ),
+            ),
             config,
+            bootstrap,
         );
     }
 
     /** Only the normal composition's sole HEAD scheduler starts the budget owner. */
     async serve(): Promise<void> {
         if (this.scheduler) throw new Error("RPC budget owner already started");
+        if (this.bootstrap && this.bootstrap.role !== NATS_RPC_BUDGET.ownerRole)
+            throw new Error("Only the scheduler owns RPC allocation");
         const leaseMs =
             this.config.requestTimeoutMs + RPC_BUDGET_POLICY.LeaseGraceMs;
         this.scheduler = new RpcBudgetScheduler(
@@ -191,11 +216,13 @@ export class NatsRpcBudget implements RpcRequestBudget {
             // therefore indicate transport/owner delay, not configured throttling.
             this.nc.subscribe(this.subject(ACTION.Probe), {
                 callback: (_error, msg) => {
+                    if (!this.admitsReply(msg.reply)) return;
                     msg.respond(PROBE_PAYLOAD);
                 },
             }),
             this.nc.subscribe(this.subject(ACTION.Acquire), {
                 callback: (_error, msg) => {
+                    if (!this.admitsReply(msg.reply)) return;
                     try {
                         const input = decodeAcquire(msg.data);
                         if (!this.fallback.has(input.endpointKey)) {
@@ -259,6 +286,9 @@ export class NatsRpcBudget implements RpcRequestBudget {
             this.subscriptions.push(
                 this.nc.subscribe(this.subject(action), {
                     callback: (_error, msg) => {
+                        // Release/cancel are one-way. An injected reply cannot
+                        // turn an invalid request into a scheduler mutation.
+                        if (this.bootstrap && msg.reply) return;
                         try {
                             const { id } = decodeRecord(msg.data);
                             if (typeof id === "string")
@@ -411,7 +441,18 @@ export class NatsRpcBudget implements RpcRequestBudget {
         await this.nc.drain();
     }
 
-    private subject(action: (typeof ACTION)[keyof typeof ACTION]): string {
-        return `${this.config.streamPrefix}.${SUBJECT_TOKEN}.${this.config.chainId}.${action}`;
+    private subject(action: NatsRpcBudgetAction): string {
+        return natsRpcBudgetSubject(
+            this.config.streamPrefix,
+            this.config.chainId,
+            action,
+        );
+    }
+
+    private admitsReply(subject: string | undefined): boolean {
+        return (
+            !this.bootstrap ||
+            isNatsRpcBudgetReplySubject(subject, this.bootstrap.epoch)
+        );
     }
 }

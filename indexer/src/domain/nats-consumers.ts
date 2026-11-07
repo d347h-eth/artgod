@@ -1,12 +1,16 @@
 import { QUEUE_NAMES, type QueueName } from "./queues.js";
 import { ORDER_CONSUMER_PREFIX } from "./order-processing.js";
+import { gapConsumerName } from "@artgod/shared/queue/nats-job-stream";
+import {
+    SYNC_WORK_CLASS,
+    type SyncWorkClass,
+} from "@artgod/shared/types/sync-work-class";
 
 /** Durable identity is shared by worker creation and the native broker ACL. */
 const CONSUMER_NAMES: Partial<Record<QueueName, string>> = {
     ...ORDER_CONSUMER_PREFIX,
     [QUEUE_NAMES.RealtimeSync]: "sync-realtime",
     [QUEUE_NAMES.BackfillSync]: "sync-backfill",
-    [QUEUE_NAMES.BlockCheck]: "reorg-check",
     [QUEUE_NAMES.CollectionBootstrap]: "collection-bootstrap",
     [QUEUE_NAMES.CollectionBootstrapImageCache]:
         "collection-bootstrap-image-cache",
@@ -29,9 +33,13 @@ const CONSUMER_NAMES: Partial<Record<QueueName, string>> = {
 export function natsJobConsumerName(
     queue: QueueName,
     chainId: number | string,
+    workClass: SyncWorkClass = SYNC_WORK_CLASS.Main,
 ): string {
     const name = CONSUMER_NAMES[queue];
     if (!name)
         throw new Error(`No durable consumer is registered for queue ${queue}`);
-    return `${name}-${chainId}`;
+    const main = `${name}-${chainId}`;
+    return workClass === SYNC_WORK_CLASS.GapRepair
+        ? gapConsumerName(main)
+        : main;
 }
