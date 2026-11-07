@@ -47,11 +47,12 @@ handling, see:
 
 ## Native HTTP Certificate Trust
 
-Native HTTP consumers share `runtime/http_client.rs` for TLS. RPC probes,
-Chainlist downloads, the backend collection catalog and native readiness
-diagnostics use the same explicit Rustls provider and reviewed Mozilla roots.
-Their existing timeout, retry, proxy and redirect policies remain at each
-consumer. Diagnostics still accept only numeric IPv4 loopback HTTP targets.
+Public native HTTP consumers share `runtime/http_client.rs` for TLS. RPC probes,
+Chainlist downloads and development catalog requests use the same explicit Rustls
+provider and reviewed Mozilla roots. Their existing timeout, retry, proxy and
+redirect policies remain at each consumer. Installed backend clients and native
+readiness instead authenticate the private runtime epoch with its dedicated CA,
+service identity and readiness nonce.
 
 The locked `rustls-webpki` 0.103.16 verifier blocks compromised eMudhra
 intermediate public keys, including cross-signs. `webpki-roots` 1.0.11 removes
@@ -1200,16 +1201,19 @@ Matching `connect-src` security-policy events are saved as `api.request.csp`,
 including delayed events after a failed fetch. A generic fetch rejection alone
 does not establish a CORS or CSP cause.
 
+Admin readiness invokes the native `runtime_probe_backend` command and does not
+require an admitted Userland browser session. Native checks private HTTPS with
+the expected service certificate, runtime epoch and readiness nonce, and rejects
+a result from an operation that changed during the request. Userland/source web
+probes retain their ordinary HTTP and CSP diagnostics.
+
 The first retry and final failure request a separate native comparison, recorded
-as `api.request.native-check` and linked by session/event ID. It sends two
-concurrent GETs to the supervisor's numeric IPv4 loopback backend: runtime health
-and default chain. Both use the reported frontend Origin, bypass proxies, refuse
-redirects and retries, and have a two-second timeout. Results include status,
-CORS allow-origin/credentials, content type, timing and the health `ok` flag.
-The comparison is skipped if the runtime operation changed or is no longer
-running, and snapshots before/after the comparison expose a concurrent Stop.
-These checks never control readiness or start/recover services. Route data in
-`shared/http/runtime-routes.json` is shared by backend, frontend and Rust.
+as `api.request.native-check` and linked by session/event ID. It uses the same
+bounded authenticated health client and records the result and timing. The
+comparison is skipped if the runtime operation changed or is no longer running,
+and snapshots before/after expose a concurrent Stop. Diagnostic comparison does
+not start or recover services. Route data in `shared/http/runtime-routes.json`
+is shared by backend, frontend and Rust.
 
 Diagnostic writes do not gate readiness, Stop or shutdown. Boot records are
 buffered until the bridge loads; pending/in-flight writes are bounded, and the
