@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -13,15 +13,19 @@ import {
     RetentionPolicy,
     StorageType,
     AckPolicy,
+    type Msg,
     type NatsConnection,
 } from "nats";
 import {
     parseRuntimeBootstrap,
     installRuntimeBootstrap,
+    initializeRuntimeSecurity,
 } from "@artgod/shared/security/runtime-bootstrap";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { NATS_BIDDING_SIGNAL_CONSUMER } from "@artgod/shared/queue/nats-trading-signals";
 import { NatsJetStreamQueue } from "../src/infra/queue/nats.js";
+import { NatsRpcBudget } from "../src/infra/rpc/nats-budget.js";
+import { runWorker } from "../src/application/worker-runner.js";
 import { natsJobConsumerName } from "../src/domain/nats-consumers.js";
 import {
     resolveNatsConnectionOptions,
@@ -39,11 +43,38 @@ import {
 } from "@artgod/shared/types";
 import { QUEUE_NAMES } from "../src/domain/queues.js";
 import { DEFAULT_DESKTOP_NATS_VERSION } from "../../scripts/build/native-runtime-dependencies.mjs";
+import {
+    NATS_RPC_BUDGET,
+    natsRpcBudgetSubject,
+} from "@artgod/shared/queue/nats-rpc-budget";
+import {
+    SYNC_WORK_CLASS,
+    decodeSyncWorkClass,
+} from "@artgod/shared/types/sync-work-class";
+import {
+    GAP_FILL_MODE,
+    rpcEndpointBudgetKey,
+} from "@artgod/shared/evm/rpc-budget";
+import { RPC_RATE_LIMIT_MODE } from "@artgod/shared/evm/rpc-resilience";
+
+const PROBE_ARGUMENT = {
+    DomainRecovery: "--domain-recovery-probe",
+    RpcBudget: "--rpc-budget-probe",
+    RpcBudgetClient: "--rpc-budget-client",
+} as const;
 
 // A separate process keeps the production bootstrap immutable while the main
 // gate exercises the sync role's worker adapter in its own process.
-if (process.argv[2] === "--domain-recovery-probe") {
+if (process.argv[2] === PROBE_ARGUMENT.DomainRecovery) {
     await verifyDomainPublicationRecovery(process.argv.slice(3));
+    process.exit(0);
+}
+if (process.argv[2] === PROBE_ARGUMENT.RpcBudget) {
+    await verifyRpcBudgetTransport(process.argv.slice(3));
+    process.exit(0);
+}
+if (process.argv[2] === PROBE_ARGUMENT.RpcBudgetClient) {
+    await verifyRpcBudgetClient(process.argv.slice(3));
     process.exit(0);
 }
 
@@ -91,7 +122,8 @@ async function role(name: string): Promise<NatsConnection> {
     return nc;
 }
 async function denied(operation: Promise<unknown>, name: string, acl = true) {
-    await assert.rejects(operation, acl ? /permissions violation/i : undefined);
+    if (acl) await assert.rejects(operation, /permissions violation/i);
+    else await assert.rejects(operation);
     check(name);
 }
 const jobs = resolveNatsJobStreamName(prefix),
@@ -330,38 +362,34 @@ try {
         assert.match(error.message, /permissions violation/i);
         check(`${name} has no broker subscription rights`);
     }
-    const probe = spawn(
-        process.execPath,
-        [
-            ...process.execArgv,
-            import.meta.filename,
-            "--domain-recovery-probe",
-            manifestPath,
-            prefix,
-            chain,
-        ],
-        {
-            stdio: ["ignore", "pipe", "pipe"],
-        },
+    await runRoleProbe(PROBE_ARGUMENT.DomainRecovery, [
+        manifestPath,
+        prefix,
+        chain,
+    ]);
+    check(
+        "production domain adapter detects pending and removed maker-refresh publications",
     );
-    let probeDiagnostics = "";
-    probe.stderr.on("data", (chunk) => {
-        probeDiagnostics += chunk;
-    });
-    const probeDeadline = setTimeout(() => probe.kill("SIGKILL"), 10_000);
-    try {
-        const [code] = await once(probe, "close");
-        assert.equal(
-            code,
-            0,
-            `Production domain recovery probe failed: ${probeDiagnostics}`,
-        );
-        check(
-            "production domain adapter detects pending and removed maker-refresh publications",
-        );
-    } finally {
-        clearTimeout(probeDeadline);
-    }
+    check(
+        "production worker receives and acknowledges isolated main and gap queue deliveries",
+    );
+    await runRoleProbe(
+        PROBE_ARGUMENT.RpcBudget,
+        [manifestPath, prefix, chain],
+        45_000,
+    );
+    check(
+        "all six runtime roles acquire RPC permits through authenticated protocol-scoped connections",
+    );
+    check("RPC allocation admits gap work after its normal restart fence");
+    check(
+        "RPC coordinator rejects injected reply destinations before changing allocation state",
+    );
+    check("RPC request replies cannot publish jobs or broker API commands");
+    check("broker permits only one RPC response per received request");
+    check(
+        "nonparticipants cannot request allocation and clients cannot impersonate its owner",
+    );
     await denied(
         domainManager.streams.purge(jobs),
         "domain recovery cannot purge job stream",
@@ -416,17 +444,18 @@ try {
         "missing client certificate is rejected",
         false,
     );
+    const wrongServerOptions = {
+        ...options,
+        tls: {
+            ...options.tls,
+            servername: "wrong.artgod.internal",
+            checkServerIdentity: undefined,
+        },
+        timeout: 800,
+        reconnect: false,
+    };
     await denied(
-        connect({
-            ...options,
-            tls: {
-                ...options.tls,
-                servername: "wrong.artgod.internal",
-                checkServerIdentity: undefined,
-            },
-            timeout: 800,
-            reconnect: false,
-        }),
+        connect(wrongServerOptions),
         "wrong server identity is rejected",
         false,
     );
@@ -565,6 +594,9 @@ try {
         "indexer/scripts/verify-runtime-nats-security.ts",
         "indexer/src/infra/queue/nats.ts",
         "shared/security/nats-runtime.ts",
+        "shared/queue/nats-rpc-budget.ts",
+        "indexer/src/infra/rpc/nats-budget.ts",
+        "indexer/src/domain/nats-consumers.ts",
         "shared/security/nats-role-permissions.json",
         "scripts/security/generate-nats-role-permissions.ts",
         "scripts/build/native-runtime-dependencies.mjs",
@@ -623,10 +655,9 @@ async function verifyDomainPublicationRecovery(args: string[]): Promise<void> {
             JSON.parse(readFileSync(manifest.roles[role], "utf8")),
             role,
         );
-    const domain = bootstrap(RUNTIME_SECURITY.roles.indexerDomain);
-    process.env[RUNTIME_SECURITY.env.runtimeMode] =
-        RUNTIME_SECURITY.modes.installed;
-    installRuntimeBootstrap(domain, RUNTIME_SECURITY.roles.indexerDomain);
+    const domain = await initializeProbeRuntime(
+        RUNTIME_SECURITY.roles.indexerDomain,
+    );
     const queue = await NatsJetStreamQueue.connect({
         natsUrl: domain.nats.url,
         streamPrefix: prefix,
@@ -699,11 +730,433 @@ async function verifyDomainPublicationRecovery(args: string[]): Promise<void> {
         assert.equal(await queue.isPublicationPending(receipt, name), false);
         release();
         await acknowledged;
+        await stop();
+        stop = undefined;
+
+        // The maintained worker owner creates distinct main and gap consumers.
+        const deliveredClasses = new Set<string>();
+        let markBoth!: () => void;
+        const bothClasses = new Promise<void>((resolve) => {
+            markBoth = resolve;
+        });
+        const gapQueue = QUEUE_NAMES.ActivityDomain;
+        stop = await runWorker(
+            queue,
+            {
+                queue: gapQueue,
+                consumerName: natsJobConsumerName(gapQueue, chain),
+                acceptGapWork: true,
+                maxInFlight: 1,
+                ackWaitMs: 30_000,
+            },
+            async (job) => {
+                deliveredClasses.add(job.workClass ?? SYNC_WORK_CLASS.Main);
+                if (deliveredClasses.size === 2) markBoth();
+            },
+        );
+        for (const workClass of [
+            SYNC_WORK_CLASS.Main,
+            SYNC_WORK_CLASS.GapRepair,
+        ]) {
+            await publisher.jetstream().publish(
+                resolveNatsJobSubject(prefix, gapQueue, workClass),
+                Buffer.from(
+                    JSON.stringify({
+                        jobId: `domain-work-class-${workClass}`,
+                        kind: "fixture",
+                        queue: gapQueue,
+                        workClass,
+                        payload: {},
+                        attempt: 0,
+                        scheduledAt: Date.now(),
+                        chainId: Number(chain),
+                    }),
+                ),
+            );
+        }
+        await Promise.race([
+            bothClasses,
+            delay(3000).then(() => {
+                throw new Error("Production gap queue delivery timed out");
+            }),
+        ]);
+        await stop();
+        stop = undefined;
+        for (const workClass of [
+            SYNC_WORK_CLASS.Main,
+            SYNC_WORK_CLASS.GapRepair,
+        ]) {
+            const consumer = await (
+                await maintenance.jetstreamManager()
+            ).consumers.info(
+                info.config.name,
+                natsJobConsumerName(gapQueue, chain, workClass),
+            );
+            assert.equal(
+                consumer.config.filter_subject,
+                resolveNatsJobSubject(prefix, gapQueue, workClass),
+            );
+            assert.equal(consumer.num_ack_pending, 0);
+        }
     } finally {
         release();
         await stop?.();
         await queue.close();
         await publisher.close();
         await maintenance.close();
+    }
+}
+
+/** Every production bootstrap is immutable, so each runtime role gets a child process. */
+async function runRoleProbe(
+    mode: (typeof PROBE_ARGUMENT)[keyof typeof PROBE_ARGUMENT],
+    args: string[],
+    timeoutMs = 15_000,
+): Promise<void> {
+    const role =
+        mode === PROBE_ARGUMENT.DomainRecovery
+            ? RUNTIME_SECURITY.roles.indexerDomain
+            : mode === PROBE_ARGUMENT.RpcBudget
+              ? NATS_RPC_BUDGET.ownerRole
+              : args[3];
+    if (!args[0] || !role)
+        throw new Error("Role probe requires a native bootstrap identity");
+    const body = Buffer.from(JSON.stringify(readProbeBootstrap(args[0], role)));
+    assert(
+        body.length > 0 &&
+            body.length <= RUNTIME_SECURITY.bootstrap.maxFrameBytes,
+    );
+    // This harness sends the production bootstrap wire frame through a private
+    // pipe, kept open as the production EOF lifetime fence for nested probes.
+    const frame = Buffer.alloc(body.length + 4);
+    frame.writeUInt32BE(body.length);
+    body.copy(frame, 4);
+    body.fill(0);
+    const child = spawn(
+        process.execPath,
+        [...process.execArgv, import.meta.filename, mode, ...args],
+        {
+            stdio: ["pipe", "pipe", "pipe"],
+            env: {
+                ...process.env,
+                [RUNTIME_SECURITY.env.runtimeMode]:
+                    RUNTIME_SECURITY.modes.installed,
+            },
+        },
+    );
+    let diagnostics = "";
+    child.stderr.on("data", (chunk) => {
+        diagnostics += chunk;
+    });
+    const input = child.stdin;
+    input.on("error", () => {
+        child.kill("SIGKILL");
+    });
+    input.write(frame, () => frame.fill(0));
+    const deadline = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    try {
+        const [code] = await once(child, "close");
+        assert.equal(code, 0, `${mode} failed: ${diagnostics}`);
+    } finally {
+        clearTimeout(deadline);
+        input.destroy();
+    }
+}
+
+async function initializeProbeRuntime(role: string) {
+    const bootstrap = await initializeRuntimeSecurity(role);
+    assert(bootstrap, "Role probes require native installed bootstrap");
+    return bootstrap;
+}
+
+function rpcBudgetFixtureConfig(prefix: string, chain: string) {
+    const endpoint = "http://rpc-budget.fixture.invalid";
+    return {
+        natsUrl:
+            "nats://environment-must-not-select-installed-endpoint.invalid:1",
+        streamPrefix: prefix,
+        chainId: Number(chain),
+        endpoints: [{ url: endpoint }],
+        endpointLimit: { mode: RPC_RATE_LIMIT_MODE.Unlimited },
+        gap: { mode: GAP_FILL_MODE.Unlimited },
+        requestTimeoutMs: 100,
+    } as const;
+}
+
+function readProbeBootstrap(manifestPath: string, role: string) {
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+        roles: Record<string, string>;
+    };
+    return parseRuntimeBootstrap(
+        JSON.parse(readFileSync(manifest.roles[role], "utf8")),
+        role,
+    );
+}
+
+async function verifyRpcBudgetClient(args: string[]): Promise<void> {
+    const [
+        manifestPath,
+        prefix,
+        chain,
+        role,
+        workClass = SYNC_WORK_CLASS.Main,
+    ] = args;
+    if (!manifestPath || !prefix || !chain || !role)
+        throw new Error(
+            "RPC allocation client probe requires manifest, prefix, chain and role",
+        );
+    await initializeProbeRuntime(role);
+    const config = rpcBudgetFixtureConfig(prefix, chain);
+    const budget = await NatsRpcBudget.connect(config);
+    try {
+        let executed = 0;
+        await budget.run(
+            {
+                endpointKey: rpcEndpointBudgetKey(config.endpoints[0].url),
+                workClass: decodeSyncWorkClass(workClass),
+            },
+            async () => {
+                executed++;
+            },
+        );
+        assert.equal(executed, 1);
+        if (role !== NATS_RPC_BUDGET.ownerRole)
+            await assert.rejects(budget.serve(), /Only the scheduler/);
+    } finally {
+        await budget.close();
+    }
+}
+
+async function verifyRpcBudgetTransport(args: string[]): Promise<void> {
+    const [manifestPath, prefix, chain] = args;
+    if (!manifestPath || !prefix || !chain)
+        throw new Error(
+            "RPC allocation probe requires manifest, prefix and chain",
+        );
+    const bootstrap = await initializeProbeRuntime(NATS_RPC_BUDGET.ownerRole);
+    const config = rpcBudgetFixtureConfig(prefix, chain);
+    const owner = await NatsRpcBudget.connect(config);
+    const peers: NatsConnection[] = [];
+    try {
+        await owner.serve();
+        await owner.run(
+            {
+                endpointKey: rpcEndpointBudgetKey(config.endpoints[0].url),
+                workClass: SYNC_WORK_CLASS.Main,
+            },
+            async () => {},
+        );
+        const syncBootstrap = readProbeBootstrap(
+            manifestPath,
+            RUNTIME_SECURITY.roles.indexerSync,
+        );
+        const client = await connect(
+            resolveNatsConnectionOptions(
+                syncBootstrap.nats.url,
+                syncBootstrap,
+                NATS_RPC_BUDGET.scope,
+            ),
+        );
+        peers.push(client);
+        const maintenanceBootstrap = readProbeBootstrap(
+            manifestPath,
+            RUNTIME_SECURITY.roles.maintenance,
+        );
+        const maintenance = await connect(
+            resolveNatsConnectionOptions(
+                maintenanceBootstrap.nats.url,
+                maintenanceBootstrap,
+            ),
+        );
+        peers.push(maintenance);
+        const manager = await maintenance.jetstreamManager();
+        const stream = resolveNatsJobStreamName(prefix);
+        const countBefore = (await manager.streams.info(stream)).state.messages;
+        const codec = JSONCodec<{ id?: string; permitId?: string }>();
+        const acquire = natsRpcBudgetSubject(
+            prefix,
+            chain,
+            NATS_RPC_BUDGET.actions.Acquire,
+        );
+        const probe = natsRpcBudgetSubject(
+            prefix,
+            chain,
+            NATS_RPC_BUDGET.actions.Probe,
+        );
+        const endpointKey = rpcEndpointBudgetKey(config.endpoints[0].url);
+        const invalidReplies = [
+            resolveNatsJobSubject(prefix, QUEUE_NAMES.OrdersDomain),
+            "$JS.API.INFO",
+            createInbox(runtimeNatsInboxPrefix(syncBootstrap)),
+            createInbox(
+                runtimeNatsInboxPrefix(
+                    {
+                        epoch: `old-${bootstrap.epoch}`,
+                        role: syncBootstrap.role,
+                    },
+                    NATS_RPC_BUDGET.scope,
+                ),
+            ),
+            createInbox(
+                runtimeNatsInboxPrefix(
+                    {
+                        epoch: bootstrap.epoch,
+                        role: RUNTIME_SECURITY.roles.backend,
+                    },
+                    NATS_RPC_BUDGET.scope,
+                ),
+            ),
+            runtimeNatsInboxPrefix(syncBootstrap, NATS_RPC_BUDGET.scope)!,
+        ];
+        for (const reply of invalidReplies) {
+            const id = randomUUID();
+            const input = { id, endpointKey, workClass: SYNC_WORK_CLASS.Main };
+            client.publish(acquire, JSONCodec().encode(input), { reply });
+            client.publish(probe, Buffer.alloc(0), { reply });
+            // Reusing the same id proves the invalid request did not reserve a permit.
+            const valid = await client.request(
+                acquire,
+                JSONCodec().encode(input),
+                { timeout: 1500 },
+            );
+            assert.equal(codec.decode(valid.data).permitId, id);
+            client.publish(
+                natsRpcBudgetSubject(
+                    prefix,
+                    chain,
+                    NATS_RPC_BUDGET.actions.Release,
+                ),
+                codec.encode({ id }),
+            );
+        }
+        await client.flush();
+        assert.equal(
+            (await manager.streams.info(stream)).state.messages,
+            countBefore,
+        );
+        const responder = await connect(
+            resolveNatsConnectionOptions(
+                bootstrap.nats.url,
+                bootstrap,
+                NATS_RPC_BUDGET.scope,
+            ),
+        );
+        peers.push(responder);
+        const cancelSubject = natsRpcBudgetSubject(
+            prefix,
+            chain,
+            NATS_RPC_BUDGET.actions.Cancel,
+        );
+        let responseMessage!: (message: Msg) => void;
+        const requestMessage = new Promise<Msg>((resolve) => {
+            responseMessage = resolve;
+        });
+        const responseSubscription = responder.subscribe(cancelSubject, {
+            max: 1,
+            callback: (error, message) => {
+                if (!error) responseMessage(message);
+            },
+        });
+        const replySubject = createInbox(
+            runtimeNatsInboxPrefix(syncBootstrap, NATS_RPC_BUDGET.scope),
+        );
+        let markFirstResponse!: () => void;
+        const firstResponse = new Promise<void>((resolve) => {
+            markFirstResponse = resolve;
+        });
+        const replySubscription = client.subscribe(replySubject, {
+            max: 1,
+            callback: (error) => {
+                if (!error) markFirstResponse();
+            },
+        });
+        try {
+            await responder.flush();
+            await client.flush();
+            client.publish(cancelSubject, codec.encode({ id: randomUUID() }), {
+                reply: replySubject,
+            });
+            // Production ignores reply-bearing one-way commands. This second
+            // owner connection isolates the broker's generated response limit.
+            const request = await Promise.race([
+                requestMessage,
+                delay(1500).then(() => {
+                    throw new Error(
+                        "Bounded response probe did not receive its request",
+                    );
+                }),
+            ]);
+            assert.equal(request.respond(Buffer.alloc(0)), true);
+            await Promise.race([
+                firstResponse,
+                delay(1500).then(() => {
+                    throw new Error("First bounded response was not delivered");
+                }),
+            ]);
+            await responder.flush();
+            await assert.rejects(
+                responder.request(replySubject, Buffer.alloc(0), {
+                    timeout: 1000,
+                }),
+                /permissions violation/i,
+            );
+        } finally {
+            responseSubscription.unsubscribe();
+            replySubscription.unsubscribe();
+            await responder.close();
+        }
+        const forbiddenOwner = new Promise<Error>((resolve) => {
+            client.subscribe(probe, {
+                callback: (error) => {
+                    if (error) resolve(error);
+                },
+            });
+        });
+        const ownerError = await Promise.race([
+            forbiddenOwner,
+            delay(1500).then(() => {
+                throw new Error(
+                    "RPC client owner impersonation was not denied",
+                );
+            }),
+        ]);
+        assert.match(ownerError.message, /permissions violation/i);
+        for (const role of [
+            RUNTIME_SECURITY.roles.backend,
+            RUNTIME_SECURITY.roles.indexerOffchainIngest,
+            RUNTIME_SECURITY.roles.tradingBidding,
+        ]) {
+            const otherBootstrap = readProbeBootstrap(manifestPath, role);
+            const other = await connect(
+                resolveNatsConnectionOptions(
+                    otherBootstrap.nats.url,
+                    otherBootstrap,
+                ),
+            );
+            peers.push(other);
+            await assert.rejects(
+                other.request(probe, Buffer.alloc(0), { timeout: 1000 }),
+                /permissions violation/i,
+            );
+        }
+        for (const role of NATS_RPC_BUDGET.participantRoles) {
+            if (role !== NATS_RPC_BUDGET.ownerRole)
+                await runRoleProbe(PROBE_ARGUMENT.RpcBudgetClient, [
+                    manifestPath,
+                    prefix,
+                    chain,
+                    role,
+                ]);
+        }
+        await runRoleProbe(PROBE_ARGUMENT.RpcBudgetClient, [
+            manifestPath,
+            prefix,
+            chain,
+            RUNTIME_SECURITY.roles.indexerSync,
+            SYNC_WORK_CLASS.GapRepair,
+        ]);
+    } finally {
+        await Promise.allSettled(peers.map((peer) => peer.close()));
+        await owner.close();
     }
 }

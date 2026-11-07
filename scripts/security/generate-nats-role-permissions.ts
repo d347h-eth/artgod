@@ -8,8 +8,15 @@ import {
 import {
     resolveNatsJobStreamName,
     resolveNatsJobSubject,
+    resolveNatsJobQueueSubjects,
     resolveNatsJobStreamMaintenanceProbeSubject,
 } from "../../shared/queue/nats-job-stream.js";
+import { SYNC_WORK_CLASS } from "../../shared/types/sync-work-class.js";
+import {
+    NATS_RPC_BUDGET,
+    natsRpcBudgetSubject,
+} from "../../shared/queue/nats-rpc-budget.js";
+import { runtimeNatsInboxPrefix } from "../../shared/security/nats-runtime.js";
 import {
     tradingJobSignalStreamName,
     tradingBiddingJobsChangedSubject,
@@ -21,29 +28,47 @@ const prefix = "{prefix}";
 const jobs = resolveNatsJobStreamName(prefix);
 const signals = tradingJobSignalStreamName(prefix);
 const signal = tradingBiddingJobsChangedSubject(prefix);
-type Permissions = { publish: string[]; subscribe: string[] };
+type Permissions = {
+    publish: string[];
+    subscribe: string[];
+    allow_responses?: { max: number; expires: string };
+};
 const roles: Record<string, Permissions> = {};
 function role(
     name: string,
     publish: string[],
     consumers: QueueName[] = [],
+    options: { publishGap?: boolean; consumeGap?: boolean } = {},
 ): void {
     const pub = [
         "$JS.API.INFO",
         `$JS.API.STREAM.INFO.${jobs}`,
-        ...publish.map((queue) => resolveNatsJobSubject(prefix, queue)),
+        ...publish.flatMap((queue) =>
+            // Legacy queued backfills and dead-letter forwarding stay main work.
+            options.publishGap &&
+            queue !== Q.BackfillSync &&
+            queue !== Q.DeadLetter
+                ? resolveNatsJobQueueSubjects(prefix, queue)
+                : [resolveNatsJobSubject(prefix, queue)],
+        ),
     ];
     for (const queue of consumers) {
-        const id = natsJobConsumerName(queue, "{chainId}");
-        pub.push(
-            `$JS.API.CONSUMER.INFO.${jobs}.${id}`,
-            `$JS.API.CONSUMER.CREATE.${jobs}.${id}.${resolveNatsJobSubject(prefix, queue)}`,
-            `$JS.ACK.${jobs}.${id}.>`,
-        );
+        for (const workClass of options.consumeGap
+            ? [SYNC_WORK_CLASS.Main, SYNC_WORK_CLASS.GapRepair]
+            : [SYNC_WORK_CLASS.Main]) {
+            const id = natsJobConsumerName(queue, "{chainId}", workClass);
+            pub.push(
+                `$JS.API.CONSUMER.INFO.${jobs}.${id}`,
+                `$JS.API.CONSUMER.CREATE.${jobs}.${id}.${resolveNatsJobSubject(prefix, queue, workClass)}`,
+                `$JS.ACK.${jobs}.${id}.>`,
+            );
+        }
     }
     roles[name] = {
         publish: [...new Set(pub)],
-        subscribe: [`_INBOX.{epoch}.${name}.>`],
+        subscribe: [
+            `${runtimeNatsInboxPrefix({ epoch: "{epoch}", role: name })}.>`,
+        ],
     };
 }
 role(RUNTIME_SECURITY.roles.backend, [
@@ -58,11 +83,7 @@ roles[RUNTIME_SECURITY.roles.backend].publish.push(
     `$JS.API.STREAM.INFO.${signals}`,
     signal,
 );
-role(RUNTIME_SECURITY.roles.indexerScheduler, [
-    Q.RealtimeSync,
-    Q.BackfillSync,
-    Q.BlockCheck,
-]);
+role(RUNTIME_SECURITY.roles.indexerScheduler, [Q.RealtimeSync, Q.BackfillSync]);
 role(
     RUNTIME_SECURITY.roles.indexerSync,
     [
@@ -79,12 +100,10 @@ role(
         Q.DeadLetter,
     ],
     [Q.RealtimeSync, Q.BackfillSync],
+    { publishGap: true },
 );
-role(
-    RUNTIME_SECURITY.roles.indexerReorg,
-    [Q.BackfillSync, Q.DeadLetter],
-    [Q.BlockCheck],
-);
+// Canonical checks and rollback no longer consume or publish broker jobs.
+roles[RUNTIME_SECURITY.roles.indexerReorg] = { publish: [], subscribe: [] };
 role(
     RUNTIME_SECURITY.roles.indexerDomain,
     [
@@ -111,6 +130,7 @@ role(
         Q.ActivityDomain,
         Q.ActivityUpsert,
     ],
+    { publishGap: true, consumeGap: true },
 );
 // Maker-refresh recovery must distinguish an unacknowledged publication from
 // a removed one by its sequence. MSG.GET is bounded to this job stream; domain
@@ -164,6 +184,7 @@ role(
     RUNTIME_SECURITY.roles.indexerCollectionExtension,
     [Q.CollectionExtensionArtifacts, Q.DeadLetter],
     [Q.CollectionExtensionArtifacts],
+    { publishGap: true, consumeGap: true },
 );
 role(RUNTIME_SECURITY.roles.indexerDeadLetter, [], [Q.DeadLetter]);
 const biddingRole = RUNTIME_SECURITY.roles.tradingBidding;
@@ -203,6 +224,19 @@ roles[maintenance] = {
     ],
     subscribe: [`_INBOX.{epoch}.${maintenance}.>`],
 };
+const budgetSubjects = Object.values(NATS_RPC_BUDGET.actions).map((action) =>
+    natsRpcBudgetSubject(prefix, "{chainId}", action),
+);
+for (const participant of NATS_RPC_BUDGET.participantRoles) {
+    roles[participant].publish.push(...budgetSubjects);
+    const inbox = `${runtimeNatsInboxPrefix({ epoch: "{epoch}", role: participant }, NATS_RPC_BUDGET.scope)}.>`;
+    // Reorg has no queue connection. Its scoped allocation inbox is its only read right.
+    if (!roles[participant].subscribe.length)
+        roles[participant].subscribe.push(inbox);
+}
+roles[NATS_RPC_BUDGET.ownerRole].subscribe.push(...budgetSubjects);
+roles[NATS_RPC_BUDGET.ownerRole].allow_responses =
+    NATS_RPC_BUDGET.responsePermission;
 const content =
     JSON.stringify(
         {
