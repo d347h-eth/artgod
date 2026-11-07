@@ -27,12 +27,16 @@ const sparseRecord = (record) =>
 test("Cargo cache and streamed sparse metadata share verified publication and checksum semantics", async () => {
     const read = createCratesIoMetadataReader({
         fetchImplementation: async () => new Response(JSON.stringify(cached)),
-        delay: async () => assert.fail("complete sparse metadata needs no API fallback"),
+        delay: async () =>
+            assert.fail("complete sparse metadata needs no API fallback"),
     });
     const streamed = await read(locked.name, {
         requiredVersions: [locked.version],
     });
-    const parsed = parseSparseIndexPackageMetadata(sparseRecord(cached), locked);
+    const parsed = parseSparseIndexPackageMetadata(
+        sparseRecord(cached),
+        locked,
+    );
     assert.deepEqual(parsed, streamed[0]);
     assert.equal(parsed.checksum, locked.checksum);
 });

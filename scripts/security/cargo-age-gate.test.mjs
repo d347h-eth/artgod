@@ -227,7 +227,9 @@ test("metadata errors report the failed package and drain already-started checks
     );
     assert.deepEqual(requested, [
         "common",
-        ...Object.keys(DESKTOP_CARGO_PROJECTS).map((name) => name.toLowerCase()),
+        ...Object.keys(DESKTOP_CARGO_PROJECTS).map((name) =>
+            name.toLowerCase(),
+        ),
     ]);
     assert.equal(progress.length, requested.length);
     const failed = progress.find(
