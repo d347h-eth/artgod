@@ -166,9 +166,13 @@ describe("accepted catalog transactions and durable queue ownership", () => {
         ];
         const before = tables.map(count);
         const { repository, useCase } = bootstrap();
-        vi.spyOn(repository, "updateRunStatus").mockImplementation(() => {
-            throw new Error("late persistence failure");
-        });
+        const queueRequestedRun = repository.queueRequestedRun.bind(repository);
+        vi.spyOn(repository, "queueRequestedRun").mockImplementation(
+            (requestedRun) => {
+                queueRequestedRun(requestedRun);
+                throw new Error("late persistence failure");
+            },
+        );
         await expect(invoke(() => useCase.createRun(input))).rejects.toThrow(
             "late persistence failure",
         );

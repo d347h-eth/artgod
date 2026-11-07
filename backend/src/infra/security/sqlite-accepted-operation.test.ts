@@ -49,7 +49,7 @@ describe("accepted command transaction", () => {
         db.exec(
             readFileSync(
                 new URL(
-                    "../../../../database/migrations/068_runtime_accepted_operations.sql",
+                    "../../../../database/migrations/074_runtime_accepted_operations.sql",
                     import.meta.url,
                 ),
                 "utf8",
