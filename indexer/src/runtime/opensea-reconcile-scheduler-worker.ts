@@ -1,6 +1,7 @@
 import { observeBestEffort } from "../application/processing-observability.js";
 import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
 import { embeddedPassiveMarkets } from "@artgod/shared/extensions/built-ins";
+import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -97,6 +98,10 @@ async function main() {
         };
         const timer = setInterval(tick, ORDERBOOK_POLICY.idleMs);
         tick();
+        logger.info(RUNTIME_READY_MESSAGE.OpenSeaReconcileSchedulerWorker, {
+            component: "OpenSeaReconcileSchedulerWorker",
+            action: "main",
+        });
         const shutdown = async () => {
             logger.info("OpenSea reconcile scheduler worker shutting down", {
                 component: "OpenSeaReconcileSchedulerWorker",
