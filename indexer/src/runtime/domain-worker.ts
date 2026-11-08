@@ -8,6 +8,7 @@ import {
 } from "../domain/orderbook.js";
 import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
 import { warnStreamOutboxFailure } from "../infra/observability/opensea-stream-publications.js";
+import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
 import { OrderMutationProgress } from "../infra/domain/orders-reporting.js";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import {
@@ -785,7 +786,7 @@ async function main() {
             },
         );
 
-        logger.info("Domain worker ready", {
+        logger.info(RUNTIME_READY_MESSAGE.DomainWorker, {
             component: "IndexerDomainWorker",
             action: "main",
         });

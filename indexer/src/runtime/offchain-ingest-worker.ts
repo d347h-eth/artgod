@@ -9,6 +9,7 @@ import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
 import { checkMarketAttemptDeadline } from "../application/market-work-deadline.js";
 import { preparePlacement } from "../application/offchain/placement-terms.js";
 import { startOrderbookWork } from "../application/offchain/orderbook-work.js";
+import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -152,7 +153,7 @@ async function main() {
             },
         );
 
-        logger.info("Offchain ingest worker ready", {
+        logger.info(RUNTIME_READY_MESSAGE.OffchainIngestWorker, {
             component: OFFCHAIN_INGEST_WORKER_COMPONENT,
             action: OFFCHAIN_INGEST_WORKER_ACTION.Main,
             persistRawObservations: config.offchain.persistRawObservations,
