@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { natsJobConsumerName } from "../../indexer/src/domain/nats-consumers.js";
+import { QUEUE_OUTBOX_PUBLICATION_QUEUES } from "../../indexer/src/domain/queue-outbox.js";
 import { NATS_BIDDING_SIGNAL_CONSUMER } from "../../shared/queue/nats-trading-signals.js";
 import {
     QUEUE_NAMES as Q,
@@ -106,16 +107,7 @@ role(
 roles[RUNTIME_SECURITY.roles.indexerReorg] = { publish: [], subscribe: [] };
 role(
     RUNTIME_SECURITY.roles.indexerDomain,
-    [
-        Q.OrdersUpdateById,
-        Q.OrdersUpdateByToken,
-        Q.OrderLifecycle,
-        Q.MetadataRefresh,
-        Q.MetadataStats,
-        Q.TokenImageCache,
-        Q.CollectionExtensionArtifacts,
-        Q.DeadLetter,
-    ],
+    [...QUEUE_OUTBOX_PUBLICATION_QUEUES, Q.TokenImageCache, Q.DeadLetter],
     [
         Q.OrdersDomain,
         Q.OrdersUpdateByMaker,
