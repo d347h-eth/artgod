@@ -56,6 +56,7 @@ import {
     rpcEndpointBudgetKey,
 } from "@artgod/shared/evm/rpc-budget";
 import { RPC_RATE_LIMIT_MODE } from "@artgod/shared/evm/rpc-resilience";
+import { verifyDomainOutboxPublication } from "./helpers/runtime-outbox-probe.js";
 
 const PROBE_ARGUMENT = {
     DomainRecovery: "--domain-recovery-probe",
@@ -222,6 +223,26 @@ try {
             }),
         "indexer cannot issue trading wakeups",
     );
+    for (const queue of [
+        QUEUE_NAMES.RealtimeSync,
+        QUEUE_NAMES.OffchainOrdersRaw,
+    ]) {
+        for (const workClass of [
+            SYNC_WORK_CLASS.Main,
+            SYNC_WORK_CLASS.GapRepair,
+        ]) {
+            await denied(
+                domain
+                    .jetstream()
+                    .publish(
+                        resolveNatsJobSubject(prefix, queue, workClass),
+                        codec.encode({ test: "forbidden" }),
+                        { timeout: 500 },
+                    ),
+                `domain outbox publisher cannot publish unrelated ${queue} ${workClass} jobs`,
+            );
+        }
+    }
     await denied(
         bidder
             .jetstream()
@@ -362,16 +383,28 @@ try {
         assert.match(error.message, /permissions violation/i);
         check(`${name} has no broker subscription rights`);
     }
-    await runRoleProbe(PROBE_ARGUMENT.DomainRecovery, [
-        manifestPath,
-        prefix,
-        chain,
-    ]);
+    await runRoleProbe(
+        PROBE_ARGUMENT.DomainRecovery,
+        [manifestPath, prefix, chain],
+        30_000,
+    );
     check(
         "production domain adapter detects pending and removed maker-refresh publications",
     );
     check(
         "production worker receives and acknowledges isolated main and gap queue deliveries",
+    );
+    check(
+        "production SQLite sync commits drain as the domain role to main and gap range consumers",
+    );
+    check(
+        "production SQLite main/gap maker hints and main collection/global continuations drain as the domain role",
+    );
+    check(
+        "accepted publication acknowledgement loss retries after database and connection reopen without duplicate delivery",
+    );
+    check(
+        "production activity projections and empty-order maker completion persist before consumer acknowledgement",
     );
     await runRoleProbe(
         PROBE_ARGUMENT.RpcBudget,
@@ -592,6 +625,18 @@ try {
     const root = path.resolve(import.meta.dirname, "../..");
     const sources = [
         "indexer/scripts/verify-runtime-nats-security.ts",
+        "indexer/scripts/helpers/runtime-outbox-probe.ts",
+        "indexer/src/domain/queue-outbox.ts",
+        "indexer/src/infra/queue/sqlite-queue-outbox.ts",
+        "indexer/src/application/queue-outbox/drainer.ts",
+        "indexer/src/application/sync-range-processing.ts",
+        "indexer/src/infra/storage/sqlite-sync-range-commit.ts",
+        "indexer/src/domain/maker-revalidation.ts",
+        "indexer/src/infra/orders/sqlite-maker-revalidations.ts",
+        "indexer/src/application/orders/revalidate-maker.ts",
+        "indexer/src/infra/domain/activities.ts",
+        "indexer/tests/helpers/chain-fixture.ts",
+        "indexer/tests/helpers/ownership-fixture.ts",
         "indexer/src/infra/queue/nats.ts",
         "shared/security/nats-runtime.ts",
         "shared/queue/nats-rpc-budget.ts",
@@ -798,6 +843,13 @@ async function verifyDomainPublicationRecovery(args: string[]): Promise<void> {
             );
             assert.equal(consumer.num_ack_pending, 0);
         }
+        await verifyDomainOutboxPublication({
+            fixtureDirectory: path.dirname(manifestPath),
+            natsUrl: domain.nats.url,
+            prefix,
+            chain,
+            manager: await maintenance.jetstreamManager(),
+        });
     } finally {
         release();
         await stop?.();
