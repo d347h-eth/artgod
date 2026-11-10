@@ -35,5 +35,19 @@ scheduler serves it, with one expiring broker response grant per request. Before
 changing allocation state or replying, the scheduler rejects queue subjects, broker
 API subjects, old epochs, nonparticipating roles, unscoped inboxes and malformed
 reply destinations. Source/public behavior is tested separately by unit tests.
-These checks execute synthetic work only; no blockchain RPC request or domain
-worker side effect runs.
+The domain-role probe also uses a fresh migrated SQLite store, actual sync-range
+commits and the production outbox drainer. It consumes six range projection jobs,
+four raw collection/global maker hints across main/gap work, and four durable
+maker continuations. Continuations are intentionally promoted to main work by
+the owning maker contract. All eight queue/work-class consumers have persisted
+receipt counts and acknowledgement checks. The probe executes two real activity
+projections and four empty-order maker completions. It also verifies a retained
+publication after injected acceptance-reply loss, database/connection reopen and
+broker deduplication. `domain-outbox-evidence.json` records those assertions.
+
+Orders/metadata and raw-maker delivery use receipt handlers; this is not complete
+domain projection, populated-order/RPC, abrupt-process-crash, gap/reorg cursor or
+deduplication-window-expiry qualification. No blockchain RPC or live application
+state is used. Exact API/filter permissions also do not constrain every field
+inside consumer-management payloads: foreign delivery targets remain the separate
+SL-007 provisioning-authority design issue. This gate does not claim it is closed.

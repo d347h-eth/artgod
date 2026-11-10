@@ -12,7 +12,28 @@ The backend has local and public compositions with deliberately different route 
 Changing the frontend navigation alone cannot turn one mode into the other. The
 backend route registry and scope guards enforce the server-side boundary.
 
-## Standard Local Mode
+Transport authentication is a separate choice. Installed artifacts require native
+bootstrap and private mutual TLS. Full/source artifacts explicitly select
+development or public runtime mode. A public flag cannot downgrade an installed
+artifact's immutable authentication policy.
+
+## Installed Desktop Transport
+
+The ordinary browser reaches native's installation-specific HTTPS gateway.
+Native owns trust, pairing, scoped sessions, expiry and revocation. The gateway
+strips supplied authority headers and forwards the real session over private
+mutual TLS; backend application ports request native permission/operation
+acceptance before domain execution. Host/Origin/CSRF remain additional controls.
+Installed composition derives its canonical origin and secure cookie settings
+from native bootstrap.
+
+Private backend routes allow only their permitted service roles. Supervisor
+readiness requires the current certificate identity, epoch and nonce. The private
+backend port comes from bootstrap; the configured public desktop port belongs
+to native HTTPS. The [request diagram](../diagrams/04-desktop-userland-request-path.md)
+and [runtime trust contract](../desktop/07-local-runtime-trust.md) describe that path.
+
+## Standard API and Non-Installed Local Transport
 
 Standard mode registers the full local read surface, the CSRF issuer, and Admin
 mutation routes.
@@ -70,9 +91,10 @@ See the [hosted topology](../diagrams/08-hosted-read-only-topology.md) and
 
 ## Listener and Network Boundary
 
-Desktop and ordinary local development bind the backend to the configured local
-host and port. The desktop supervisor provisions the expected loopback
-listeners; the [port catalog](../ports/01-port-catalog.md) is canonical.
+Installed desktop exposes native HTTPS on loopback and keeps backend/authority
+services private and mutually authenticated. NATS uses native-provisioned TLS
+roles. Source development uses its explicitly selected listener configuration.
+The [port catalog](../ports/01-port-catalog.md) is canonical.
 
 In the hosted Docker composition:
 
@@ -81,6 +103,10 @@ In the hosted Docker composition:
 - the public edge proxy is the browser-facing ingress;
 - SQLite, NATS, indexer workers, and observability services are not public API
   endpoints.
+
+The hosted composition builds SSR web and the full runtime with explicit public
+mode. Visitors do not use native installation trust or browser pairing. Its
+private Compose network does not inherit desktop epoch PKI.
 
 Host/origin/CSRF checks are defense in depth, not a reason to expose standard
 mode directly to an untrusted network.
@@ -99,6 +125,11 @@ regular files. It currently follows symlinks during metadata and file reads, so
 the cache root must not contain untrusted symlinks. The cache is derived media,
 not a writable upload API.
 
+Cached responses carry a passive CSP sandbox and `nosniff`. Original SVG bytes
+remain renderable as images and cannot gain application-origin scripting when
+opened directly. Script-enabled artwork uses the separate opaque renderer. This
+passive image policy is not a blanket egress policy.
+
 ## Observability and Sensitive Data
 
 HTTP metrics and spans use registered route templates rather than raw URLs.
@@ -109,16 +140,18 @@ marketplace credentials must never be logged or added as telemetry attributes.
 
 ## What This Boundary Does Not Prove
 
-Host/origin checks and double-submit CSRF stop common cross-site mutation paths.
-They do not authenticate a local browser tab as a child of the Tauri-supervised
-runtime: another local process may still be able to reach loopback and act as an
-allowed browser origin. Standard mode therefore keeps wallet decryption and
-private-key handling in Rust/native boundaries and passes bot secrets through a
-one-shot parent channel, not through HTTP.
+Host/origin/CSRF checks in non-installed local transport do not provide native
+session admission. Installed transport adds that authority but retains its
+credential-theft and same-origin-script limits. HttpOnly does not stop session
+riding. Wallet keys remain in Rust/native custody and one-shot secret handoff,
+not browser HTTP responses.
 
-The staged authenticated-runtime design is documented in
-[Local Runtime Trust](../desktop/07-local-runtime-trust.md) and tracked as
-`BKL-052` in the [unified backlog](../planning/01-unified-backlog.md).
+Acceptance, database commit, publication and external settlement are distinct.
+Revocation blocks later admissions and does not retract earlier accepted work.
+Policy-size, uncertain browser recovery, untrusted resource fetches and consumer
+payload authority retain the review limitations in
+[Local Runtime Trust](../desktop/07-local-runtime-trust.md#current-limits-and-future-direction).
+`BKL-052` remains partial in the [backlog](../planning/01-unified-backlog.md).
 
 ## Verification
 
