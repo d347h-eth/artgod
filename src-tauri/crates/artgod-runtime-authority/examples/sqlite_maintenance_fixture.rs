@@ -73,7 +73,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     frame.extend_from_slice(&payload);
     let mut command = Command::new(node);
     command
-        .arg(artifact)
+        .args(artgod_sensitive_process::protected_node_arguments(artifact))
         .args(flags)
         .env_clear()
         .current_dir(&parent);

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -7,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use artgod_sensitive_process::{ChildProcessContainment, prepare_process_containment};
+use artgod_sensitive_process::{
+    ChildProcessContainment, prepare_process_containment, protected_node_arguments,
+};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use zeroize::Zeroizing;
@@ -80,8 +83,6 @@ const RUNTIME_LIFECYCLE_LOCK_ERROR: &str = "Failed to lock runtime lifecycle sta
 const BOT_START_SIGNAL_TIMEOUT: Duration = Duration::from_secs(30);
 // A recipient that does not consume the secret frame must not block Stop or core shutdown.
 const BOT_SECRET_HANDOFF_TIMEOUT: Duration = Duration::from_secs(10);
-/// Prevents a signal from opening Node's inspector inside a key-bearing process.
-const KEY_BEARING_NODE_DISABLE_SIGUSR1_ARG: &str = "--disable-sigusr1";
 // Once bootstrapping started, long warmup is allowed as long as the bot keeps reporting progress.
 const BOT_BOOTSTRAP_STALL_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -1811,10 +1812,10 @@ fn spawn_trading_bot_process(
 }
 
 fn build_trading_bot_process_args(config: &BotRuntimeLaunchConfig) -> Vec<String> {
-    vec![
-        KEY_BEARING_NODE_DISABLE_SIGUSR1_ARG.to_owned(),
-        config.artifact_path.to_string_lossy().into_owned(),
-    ]
+    protected_node_arguments(&config.artifact_path)
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// Replaces ambient parent variables with the frozen ArtGod bot environment.
@@ -2713,28 +2714,49 @@ fn spawn_node_process_with_args(
         ));
     }
 
-    let mut args = vec![artifact_path.to_string_lossy().into_owned()];
-    args.extend(extra_args.iter().map(|arg| (*arg).to_owned()));
-    let command = if is_sqlite_recovery_process(process_name) {
-        args.insert(0, config.node_bin.to_string_lossy().into_owned());
-        args.insert(0, super::maintenance_guard::SQLITE_GUARD_ARG.to_owned());
-        std::env::current_exe()
-            .map_err(|error| format!("Cannot locate SQLite lifetime guard: {error}"))?
-            .to_string_lossy()
-            .into_owned()
-    } else {
-        config.node_bin.to_string_lossy().into_owned()
-    };
     spawn_process(
         app,
         config,
-        ProcessSpec {
-            name: process_name.to_owned(),
-            command,
-            args,
-            cleanup: None,
-        },
+        build_node_process_spec(config, process_name, &artifact_path, extra_args)?,
     )
+}
+
+fn build_node_process_spec(
+    config: &DesktopRuntimeConfig,
+    process_name: &str,
+    artifact_path: &Path,
+    extra_args: &[&str],
+) -> Result<ProcessSpec, String> {
+    let (command, mut args) = if is_sqlite_recovery_process(process_name) {
+        // The native guard owns its argv, and applies the same protected Node
+        // policy when it starts the inner child after bootstrap admission.
+        (
+            std::env::current_exe()
+                .map_err(|error| format!("Cannot locate SQLite lifetime guard: {error}"))?
+                .to_string_lossy()
+                .into_owned(),
+            vec![
+                super::maintenance_guard::SQLITE_GUARD_ARG.to_owned(),
+                config.node_bin.to_string_lossy().into_owned(),
+                artifact_path.to_string_lossy().into_owned(),
+            ],
+        )
+    } else {
+        (
+            config.node_bin.to_string_lossy().into_owned(),
+            protected_node_arguments(artifact_path)
+                .into_iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect(),
+        )
+    };
+    args.extend(extra_args.iter().map(|arg| (*arg).to_owned()));
+    Ok(ProcessSpec {
+        name: process_name.to_owned(),
+        command,
+        args,
+        cleanup: None,
+    })
 }
 
 fn is_sqlite_recovery_process(name: &str) -> bool {
@@ -3460,6 +3482,8 @@ mod tests {
     #[cfg(unix)]
     use tempfile::tempdir;
 
+    use artgod_sensitive_process::NODE_DISABLE_SIGNAL_INSPECTOR_ARG;
+
     use super::*;
 
     #[test]
@@ -3773,24 +3797,79 @@ mod tests {
     }
 
     #[test]
-    fn trading_bot_node_args_disable_signal_started_inspection_exactly_once() {
-        let config = build_test_bot_launch_config();
-        let args = build_trading_bot_process_args(&config);
-        let artifact_arg = config.artifact_path.to_string_lossy().into_owned();
+    fn every_core_node_role_disables_signal_started_inspection_before_its_artifact() {
+        let config = build_test_runtime_config();
+        let services = [
+            (BACKEND_PROCESS_NAME, BACKEND_ARTIFACT),
+            (
+                NATS_JOB_STREAM_MAINTENANCE_PROCESS_NAME,
+                NATS_JOB_STREAM_MAINTENANCE_ARTIFACT,
+            ),
+        ];
+        for (name, artifact) in services.into_iter().chain(INDEXER_WORKERS.iter().copied()) {
+            let artifact = config.runtime_dir.join(artifact);
+            let spec = build_node_process_spec(&config, name, &artifact, &[]).unwrap();
+            assert_eq!(spec.name, name);
+            assert_eq!(spec.command, config.node_bin.to_string_lossy());
+            assert_eq!(
+                spec.args,
+                [
+                    NODE_DISABLE_SIGNAL_INSPECTOR_ARG.to_owned(),
+                    artifact.to_string_lossy().into_owned(),
+                ],
+                "unprotected Node launch for {name}"
+            );
+        }
+    }
 
-        assert_eq!(
-            args,
-            vec![
-                KEY_BEARING_NODE_DISABLE_SIGUSR1_ARG.to_owned(),
-                artifact_arg,
-            ]
-        );
-        assert_eq!(
-            args.iter()
-                .filter(|arg| arg.as_str() == KEY_BEARING_NODE_DISABLE_SIGUSR1_ARG)
-                .count(),
-            1
-        );
+    #[test]
+    fn sqlite_roles_keep_the_native_guard_protocol_before_protected_inner_node_start() {
+        let config = build_test_runtime_config();
+        for (name, flags) in [
+            (SQLITE_MARKET_DATA_MAINTENANCE_PROCESS_NAME, &[][..]),
+            (SQLITE_COMPACTION_PROCESS_NAME, &[SQLITE_COMPACTION_ARG][..]),
+        ] {
+            let artifact = config
+                .runtime_dir
+                .join(SQLITE_MARKET_DATA_MAINTENANCE_ARTIFACT);
+            let spec = build_node_process_spec(&config, name, &artifact, flags).unwrap();
+            assert_eq!(
+                spec.command,
+                std::env::current_exe().unwrap().to_string_lossy()
+            );
+            let mut expected = vec![
+                super::super::maintenance_guard::SQLITE_GUARD_ARG.to_owned(),
+                config.node_bin.to_string_lossy().into_owned(),
+                artifact.to_string_lossy().into_owned(),
+            ];
+            expected.extend(flags.iter().map(|arg| (*arg).to_owned()));
+            assert_eq!(
+                spec.args, expected,
+                "invalid native guard launch for {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn trading_bot_node_args_disable_signal_started_inspection_exactly_once() {
+        for spec in BOT_RUNTIME_SPECS {
+            let mut config = build_test_bot_launch_config();
+            config.spec = *spec;
+            config.artifact_path = config.runtime_dir.join(spec.artifact_relative_path);
+            let args = build_trading_bot_process_args(&config);
+            let artifact_arg = config.artifact_path.to_string_lossy().into_owned();
+
+            assert_eq!(
+                args,
+                vec![NODE_DISABLE_SIGNAL_INSPECTOR_ARG.to_owned(), artifact_arg,]
+            );
+            assert_eq!(
+                args.iter()
+                    .filter(|arg| arg.as_str() == NODE_DISABLE_SIGNAL_INSPECTOR_ARG)
+                    .count(),
+                1
+            );
+        }
     }
 
     #[cfg(unix)]

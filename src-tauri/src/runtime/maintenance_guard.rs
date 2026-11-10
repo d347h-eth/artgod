@@ -41,11 +41,7 @@ pub fn run_sqlite_guard_child() -> Option<Result<(), String>> {
             .read_exact(&mut frame[4..])
             .map_err(|_| "Incomplete native bootstrap frame")?;
         drop(input);
-        let mut command = Command::new(node);
-        command.arg(artifact);
-        if let Some(compact) = compact {
-            command.arg(compact);
-        }
+        let mut command = build_sqlite_maintenance_command(&node, &artifact, compact.as_deref());
         let status =
             artgod_sensitive_process::run_parent_bound_child_with_input(&mut command, frame)
                 .map_err(|error| format!("Managed SQLite maintenance failed: {error}"))?;
@@ -55,4 +51,41 @@ pub fn run_sqlite_guard_child() -> Option<Result<(), String>> {
             Err(format!("Managed SQLite maintenance exited: {status}"))
         }
     })())
+}
+
+fn build_sqlite_maintenance_command(
+    node: &OsStr,
+    artifact: &OsStr,
+    compact: Option<&OsStr>,
+) -> Command {
+    let mut command = Command::new(node);
+    command.args(artgod_sensitive_process::protected_node_arguments(artifact));
+    if let Some(compact) = compact {
+        command.arg(compact);
+    }
+    command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use artgod_sensitive_process::NODE_DISABLE_SIGNAL_INSPECTOR_ARG;
+
+    #[test]
+    fn maintenance_and_compaction_protect_the_inner_node_before_artifact_arguments() {
+        let node = OsStr::new("node");
+        let artifact = OsStr::new("sqlite-market-data-maintenance.mjs");
+        for compact in [
+            None,
+            Some(OsStr::new(super::super::supervisor::SQLITE_COMPACTION_ARG)),
+        ] {
+            let command = build_sqlite_maintenance_command(node, artifact, compact);
+            assert_eq!(command.get_program(), node);
+            let mut expected = vec![OsStr::new(NODE_DISABLE_SIGNAL_INSPECTOR_ARG), artifact];
+            if let Some(compact) = compact {
+                expected.push(compact);
+            }
+            assert_eq!(command.get_args().collect::<Vec<_>>(), expected);
+        }
+    }
 }
