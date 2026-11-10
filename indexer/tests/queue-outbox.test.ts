@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { db, setDbPath } from "@artgod/shared/database";
@@ -11,7 +12,12 @@ import {
     type MetadataStatsRecomputePayload,
 } from "../src/domain/domain-jobs.js";
 import type { JobEnvelope } from "../src/domain/jobs.js";
-import { QUEUE_OUTBOX_STATUS } from "../src/domain/queue-outbox.js";
+import {
+    QUEUE_OUTBOX_PUBLICATION_QUEUES,
+    QUEUE_OUTBOX_STATUS,
+} from "../src/domain/queue-outbox.js";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { resolveNatsJobQueueSubjects } from "@artgod/shared/queue/nats-job-stream";
 import { QUEUE_NAMES, type QueueName } from "../src/domain/queues.js";
 import { SqliteQueueOutbox } from "../src/infra/queue/sqlite-queue-outbox.js";
 import type {
@@ -33,6 +39,41 @@ describe("queue outbox drainer", () => {
     beforeEach(async () => {
         setDbPath(await createTempDbPath());
         await createMigrationRunner().runMigrations();
+    });
+
+    it("persists only destinations with concrete domain publisher rights for both work classes", () => {
+        const outbox = new SqliteQueueOutbox();
+        const permissions = JSON.parse(
+            readFileSync(
+                new URL(
+                    "../../shared/security/nats-role-permissions.json",
+                    import.meta.url,
+                ),
+                "utf8",
+            ),
+        ) as { roles: Record<string, { publish: string[] }> };
+        for (const queue of QUEUE_OUTBOX_PUBLICATION_QUEUES)
+            outbox.enqueueJob({ ...buildStatsJob(), queue, jobId: queue });
+
+        const rows = outbox.listDue(Date.now(), 100);
+        expect(rows).toHaveLength(QUEUE_OUTBOX_PUBLICATION_QUEUES.length);
+        for (const row of rows)
+            for (const subject of resolveNatsJobQueueSubjects(
+                "{prefix}",
+                row.queueName,
+            ))
+                expect(
+                    permissions.roles[RUNTIME_SECURITY.roles.indexerDomain]
+                        .publish,
+                ).toContain(subject);
+
+        expect(() =>
+            outbox.enqueueJob({
+                ...buildStatsJob(),
+                queue: QUEUE_NAMES.RealtimeSync,
+            }),
+        ).toThrow("not an outbox publication destination");
+        expect(outbox.listDue(Date.now(), 100)).toHaveLength(rows.length);
     });
 
     it("publishes due rows and marks them sent", async () => {
