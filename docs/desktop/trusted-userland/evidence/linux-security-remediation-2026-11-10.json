@@ -1,0 +1,535 @@
+{
+    "recordedAt": "2026-11-10T03:40:42.090000+00:00",
+    "platform": "linux",
+    "architecture": "x64",
+    "branch": "feature/strict-lockdown-security-discovery",
+    "review": {
+        "session": "01a1c324-6e5b-7892-b986-b974c77a61f5",
+        "reviewedHead": "48851d9677b115555fd15003fc8d4b4096db55aa",
+        "mainBase": "24cff044058135ec177e8f6c25e200cbaa7cff54",
+        "reportSha256": "6a8aa8dd599e3f503a4ce4eeed47bdcf0cb489147bc798b29b41b95d0e5e9b12"
+    },
+    "runtimeBuildHead": "f7b66d78bf83e1d4c140cc5b0779a2a5c9163fa9",
+    "fixtureVerificationHead": "5f95199dd55dfe28ad6e39fe7c1cdcf814dbd31f",
+    "sourceCorrespondence": "Runtime inputs and production sources match the f7b66d78 build. Later 5f95199d changes only fixture preparation, runner and fixture documentation. Final documentation is separate.",
+    "disposition": {
+        "sourceFixed": ["SL-001", "SL-002", "SL-006", "SL-008"],
+        "alsoFixed": [
+            "public /connect target restriction",
+            "current security documentation",
+            "installed fixture child temp ownership"
+        ],
+        "deferred": ["SL-003", "SL-004", "SL-005", "SL-007"],
+        "mergeReady": false,
+        "releaseQualified": false,
+        "unconfirmed": "Scheduler self-issued response grants remain an unexecuted suspicion."
+    },
+    "content": {
+        "assertions": 42,
+        "browser": "148.0.7778.96",
+        "source": "tmp/userland-content-security/run-igPJmo/evidence.json",
+        "realWriter": true,
+        "unsafeResponsePositiveControl": true,
+        "opaqueCookieDenial": true
+    },
+    "installed": {
+        "assertions": 26,
+        "source": "tmp/installed-runtime-security/run-mvopd2/evidence.json",
+        "browser": "148.0.7778.96",
+        "hostTrustModified": false,
+        "personalProfilesUsed": false,
+        "ignoreHTTPSErrors": false,
+        "nativeFixtureBinarySha256": "df3be794b530dc7f85d149e7f0a59b4ce207fcacc3ce31a1a4a2385a96148435",
+        "userlandArtifactTreeSha256": "62b0afd2c8b442f4437a486f9620a58345429a05100c70f0008b79d59b39a7de",
+        "runtimeArtifacts": {
+            "backend/dist-desktop/server.mjs": "51049b9c21dd30236236c1b9269ec1f82bff4c37bac4cb53388cfddc8c99f8fc",
+            "backend/dist-desktop/chunks/_esm-USLCD7I7.mjs": "0ef1450ad28a8fd5979483dee8707212095d934b93bb194944cb6c23c927a292",
+            "backend/dist-desktop/chunks/ccip-CF4TX45S.mjs": "4aec4f9b4e017eb92c4cd92a104a11cdeb4d842398c16925e13638ebc463d90b",
+            "backend/dist-desktop/chunks/chunk-2S27OXJ6.mjs": "bebcb9d5fa3d035cf81fd714455eb819a5435674fac90a6326e264f2c01baae0",
+            "backend/dist-desktop/chunks/chunk-CCPGJGFN.mjs": "c2ee1bf58a6a334d25125814fc2ece98253c28506139c0a28b1d758537893926",
+            "backend/dist-desktop/chunks/chunk-VLPDFPGJ.mjs": "8cd917ff82f54711616f7c13f84c62dbe563ffad68852390e16bb4802eb0c902",
+            "backend/dist-desktop/chunks/chunk-YDR6YYS2.mjs": "571b5bac2bdbb2ad18eee6659aac66bf9b43e81a1f494ace2e175862417c376b",
+            "backend/dist-desktop/chunks/secp256k1-VCQOTN6H.mjs": "4d95fe59a49bdef8ef4a0780bbcf2deb634912bb76436e826db116ab743f6bbf",
+            "indexer/dist-desktop/bootstrap-worker.mjs": "a57d99eefc34093fb152ab86654436a56550726a4d22a93cb2eed24b047d73b4",
+            "indexer/dist-desktop/collection-extension-worker.mjs": "a831638d59634f08ec92f2b413d79a9c48e8f12f4a8bc255f9648f10bd9f0435",
+            "indexer/dist-desktop/dead-letter-worker.mjs": "ca860535077690763788994608815b2628a36829e05b518981bb1e024da45e24",
+            "indexer/dist-desktop/domain-worker.mjs": "7adf283f0cfefb028f801edc49f54a31fa1699e6e343517577acf298f1e227a9",
+            "indexer/dist-desktop/nats-job-stream-maintenance.mjs": "2854a0260846b4ec966f482196488f8509d1efc082704635652bdacf50ebb307",
+            "indexer/dist-desktop/offchain-ingest-worker.mjs": "4257d5fb2683c280b038cbb3653cc299a9a15f96a657cd42b2b2618957d9a6d2",
+            "indexer/dist-desktop/opensea-bootstrap-worker.mjs": "1bd0550ed84b573bf1ecd364566e84e979713080c002ddb874a7734da4342fb6",
+            "indexer/dist-desktop/opensea-reconcile-scheduler-worker.mjs": "9435ef7c4ba04f1a7cd591075f09787300928338d86d59ababb5ecc3977e5da8",
+            "indexer/dist-desktop/opensea-reconcile-worker.mjs": "2f377f17ca43afe369e2f5f23b19ad3840a88f782d180b2891a766db7da18558",
+            "indexer/dist-desktop/opensea-stream-worker.mjs": "75914d13eeeeec960bd1f103ef2bea5c74dd251a60a317d64293b813836a7d60",
+            "indexer/dist-desktop/reorg-worker.mjs": "ad3b12ee4effe7cc658de7db32e8ea4d64b5521a73673ca80b2a0317f1cd3f93",
+            "indexer/dist-desktop/scheduler-worker.mjs": "a42c4e7020d09ae3343b0c65d7d8f159b96cc16da629d8c33e9f272384caa50d",
+            "indexer/dist-desktop/sqlite-market-data-maintenance.mjs": "b68f5458c069684802938cebbea3b7fe7bc78062756b7f04b23fe0cabec21fde",
+            "indexer/dist-desktop/sync-worker.mjs": "51c8bf8f0c89c11183a525c173a789d22dcff766d9fdf226947e7c018c6266f1",
+            "indexer/dist-desktop/chunks/_esm-WTEEUNQW.mjs": "933d512eb374bf76001f815ba29c1339a6bf40b3aa7d5a1df448bdffabd0bd7f",
+            "indexer/dist-desktop/chunks/ccip-OQ3KHZF3.mjs": "defdf9753a33083fb087c770842cf0a567d84391ebf658e3b1019ca2f0fdc467",
+            "indexer/dist-desktop/chunks/chunk-25GHN4Q6.mjs": "3e8dd01374ddc6463820bd6d634a568e27a53e7b38a34d238e0985fef583d908",
+            "indexer/dist-desktop/chunks/chunk-2IK6EYSD.mjs": "0f5aecb4101e7a453e8db3a2e2cc5bb164ef532da8a5d10e7652ef7fab289b77",
+            "indexer/dist-desktop/chunks/chunk-2S27OXJ6.mjs": "bebcb9d5fa3d035cf81fd714455eb819a5435674fac90a6326e264f2c01baae0",
+            "indexer/dist-desktop/chunks/chunk-2YGRY4LA.mjs": "983b507c26b7987fe808f8bb7ce159c2ffacfe30d2b365a00c3d14d8bfa15e59",
+            "indexer/dist-desktop/chunks/chunk-3BQZA5UK.mjs": "169dc7e33974c6fa4852b40cce51635ff8793249e3ddbb9d0b4a2f119bd8f372",
+            "indexer/dist-desktop/chunks/chunk-3ILC2V37.mjs": "6e99e8a74ab2ecd85bda5ed4d35648823a115664893799449552ffeca9289bca",
+            "indexer/dist-desktop/chunks/chunk-4HFM4BCE.mjs": "11f9d359e0e2ce70bd6e6530e6875d12b333a572ebaa5051ef6fdb052f177845",
+            "indexer/dist-desktop/chunks/chunk-4PH6LMRV.mjs": "a91565ca0e8b9bf8a1800d5b59078aa708c34dafe68c0d595b70506c29069898",
+            "indexer/dist-desktop/chunks/chunk-5GC6UALH.mjs": "85a2e05c645b71946ec20d42e0a4d38e3337f4aff18d9675a1283003305511df",
+            "indexer/dist-desktop/chunks/chunk-5QTCISWC.mjs": "4aa11a956d4e49e935a034a8de84e91a15c97a3fa790a41e349244ac09b9c25c",
+            "indexer/dist-desktop/chunks/chunk-62GMJABP.mjs": "19aa2d8cd5fa13ec56fe5bccc5e3770222cf44d9d9982c8fcd1c4cd686c3780f",
+            "indexer/dist-desktop/chunks/chunk-6DZ56PCJ.mjs": "3d2dc84f9b5cf65bd20f75560f10f372e5695c9959edb878a5c7553573709282",
+            "indexer/dist-desktop/chunks/chunk-6ER4WTMJ.mjs": "ffa978327ce2b4701324577b037aeb1f186e8e36d512742e462858b9f5b083ca",
+            "indexer/dist-desktop/chunks/chunk-6MU362XQ.mjs": "c4925541918b68d8560744f89fcd1c4d1702d8b6d6f4a4c78594de46a37addd9",
+            "indexer/dist-desktop/chunks/chunk-6TCPH762.mjs": "613292e37269e48f8709307b613d295820e1a1b7df1d301edd52dd6aa8b4fbca",
+            "indexer/dist-desktop/chunks/chunk-AVZHSWPO.mjs": "af5325d8c49c3e54ec188a3d1c36643290c8685283071ab5d3f90899be563a91",
+            "indexer/dist-desktop/chunks/chunk-AYI22STM.mjs": "9dd4522ca2b8eb9b75b91cc5698e0328145fbfa4d8da6da929ac49caae22ff85",
+            "indexer/dist-desktop/chunks/chunk-C6HD62LO.mjs": "5d923d93fe93b03c4e01473d27872b5ac7b674470f1d70fc75adfd95223370d4",
+            "indexer/dist-desktop/chunks/chunk-CWEZIZFW.mjs": "aafea2870eacf103998e8a001a3639779ba4423333b5e85b1b43e5f7dfa0c434",
+            "indexer/dist-desktop/chunks/chunk-CYRYGCQE.mjs": "f7b878f8cff2b3b1b2be00ad6b7ae576f7d53d4501a1e11347c7222745cd6701",
+            "indexer/dist-desktop/chunks/chunk-DME76LOM.mjs": "cb8798fd9993bb1084bd6f7a288bf7ff9841f92d617350c7376527f04927b039",
+            "indexer/dist-desktop/chunks/chunk-GJ4FRGR5.mjs": "ea94fb9bc35193a5ce3be90a3fb2e3ff680d11fea85ba868a0d3ff5bff917ea0",
+            "indexer/dist-desktop/chunks/chunk-INQ36WD2.mjs": "771746df78ebd51a4540bc6632c37d2b25c442d504774fd1ad926c8ae04763a6",
+            "indexer/dist-desktop/chunks/chunk-JZ4NIYGU.mjs": "b2c51182a082f2c2c9d9287c7a8eaf48749f27bdc68807df845bcb902a946810",
+            "indexer/dist-desktop/chunks/chunk-K3H4JIEW.mjs": "758d283c7cfaf875f63a443bddee3aeecfa00cd03581197a2a5971f56b91d834",
+            "indexer/dist-desktop/chunks/chunk-KE3WZJPY.mjs": "4c6e7ee5c415d4270ba05ed27a8d30f1c627400236569b28e9c84f49fff8a167",
+            "indexer/dist-desktop/chunks/chunk-KYDAM5E2.mjs": "a8bf70002117addd7294716d96b1639f870fe1c5709f7d46d9263529d86534bf",
+            "indexer/dist-desktop/chunks/chunk-LVKT43K6.mjs": "12a9805480ac03a603dc8a391b3e7c866f036edcab32ea82167149b313ac419c",
+            "indexer/dist-desktop/chunks/chunk-M73H5COL.mjs": "3ecd3d5cade424c33eaa31e488214b98fc8eee2044cd881a9133a1e30d90ef91",
+            "indexer/dist-desktop/chunks/chunk-MUNW7QZR.mjs": "44f12b298e220ffc89e40f83e94f58b00a383e9bb9266fa46d662e40cb3385e1",
+            "indexer/dist-desktop/chunks/chunk-NJKCFACR.mjs": "f8facde6d19bac3f447c281a661e0051741f8d8bfaa72a87ebcc7300308f7e9a",
+            "indexer/dist-desktop/chunks/chunk-NUHHHBWM.mjs": "80a82949ae8e0c948b895de40f8ddfb3d0a5a360be5fb23e782577ea8180ca69",
+            "indexer/dist-desktop/chunks/chunk-OVDWQMHZ.mjs": "7b53dee1cb4dcb3647e6cd10f6a3e7bbc6e3d7af46ea48a0280a7e867b10b6e9",
+            "indexer/dist-desktop/chunks/chunk-P5U67RLA.mjs": "1928fb1c080eb696897938feff63292bd1644765270a9e783d1874825ffe7f7b",
+            "indexer/dist-desktop/chunks/chunk-PHCOLNXH.mjs": "263595763fb1d57a5d27de33166f73cbebfa7bb1cebce602be07c50b77c29fda",
+            "indexer/dist-desktop/chunks/chunk-PQFRG4XX.mjs": "71f56d23366b382a10cd656da709c43833ef591a80c50e7b5a9f85f3abc59308",
+            "indexer/dist-desktop/chunks/chunk-PTPDPK5B.mjs": "e519964a6dcd13eb6409d4f31374405901e9697d1c1e2f74b39e61f54f947245",
+            "indexer/dist-desktop/chunks/chunk-QULJ4EKI.mjs": "895932e32556c3544c53f27d97c247cc279bea26c5eabc33f541df09b1f99f46",
+            "indexer/dist-desktop/chunks/chunk-S6FUYNAT.mjs": "6ec3377a414e79dc59bf4f982c82865b29bb315393db496a3d0213b093ae7542",
+            "indexer/dist-desktop/chunks/chunk-SB43L7VX.mjs": "6aa19124b37dff8e3e13ee9a7b566428f58a679b74b0dd32a17e0cbda70730d2",
+            "indexer/dist-desktop/chunks/chunk-SRJWU52G.mjs": "f287c594bb83b8bcd8bf6bb73793a23901760f4b73bf9d50159de28da2157967",
+            "indexer/dist-desktop/chunks/chunk-T2TQ5H67.mjs": "99d533d023bfbf5b8ac09884988634c17ae0ec8a5c9c7ac123d0e427cefc0645",
+            "indexer/dist-desktop/chunks/chunk-US2QI36N.mjs": "47b4c0ccfc8f38bde57c89e456831763282cb3ef54130133bd8b49be7e1c1140",
+            "indexer/dist-desktop/chunks/chunk-V4E37KHD.mjs": "354abf4d95f5951f8deb05ac3118338d9a9dc519ea3aedcbfb2e34298238faa1",
+            "indexer/dist-desktop/chunks/chunk-XBIJR62X.mjs": "f5cffa5e9a1a6629d82ada8b0935ace0887c8c602448e1a32e6a79b4009779ed",
+            "indexer/dist-desktop/chunks/chunk-XKGV7QXM.mjs": "342010c23dd40f166acd92789962bb894e87ef4dc27694fc0d363938afc11028",
+            "indexer/dist-desktop/chunks/chunk-XLYYK7MS.mjs": "5ae91749997995a50d0b67508f82eb7bb37c403e22ce7e67316aec9e3ef010e0",
+            "indexer/dist-desktop/chunks/chunk-YB3MHIPR.mjs": "c86d55c63a006b3636aa32ef227e59ba98000c4d36223e5f0e4b68aea4916e17",
+            "indexer/dist-desktop/chunks/chunk-YDR6YYS2.mjs": "571b5bac2bdbb2ad18eee6659aac66bf9b43e81a1f494ace2e175862417c376b",
+            "indexer/dist-desktop/chunks/chunk-YJPI7BDC.mjs": "f2cf1ab2596b8fcf8f710791b2264a9f9b007c0259a0439c9b7780cf7ba16b87",
+            "indexer/dist-desktop/chunks/chunk-YJTYPFKD.mjs": "e9b5b372623f9f1a460e83194f0b85e4703897054b8e884718680596817c0e30",
+            "indexer/dist-desktop/chunks/chunk-Z2O64LDW.mjs": "b4fe0e7b8ebfc6d711ff96c5d33e322ea08e0213b185224dfcf543911070dce9",
+            "indexer/dist-desktop/chunks/chunk-Z7P6X425.mjs": "e282e446e9a6b672d37d41569a3bb355da12bb596f5f71325d4f885c6188d864",
+            "indexer/dist-desktop/chunks/chunk-ZLEOHPMF.mjs": "13793bc2fac1aba60a66d918f9226477d8e5b70736501c17f5082c6fda6cd44e",
+            "indexer/dist-desktop/chunks/chunk-ZX55XL2O.mjs": "931b9ee5795e58950d2bfdd79f39e9b1ea9181cb1309ff3c47a7452ea30171bb",
+            "indexer/dist-desktop/chunks/chunk-ZYHUWNSP.mjs": "161dd46a36816aeee4257bdc089dfb863062f42f63f14c55af5d9ccf6e3866dd",
+            "indexer/dist-desktop/chunks/secp256k1-SEIQNQRE.mjs": "c3a3b3078aac31b2a67cf677180558111776c8978dd54c645135682456b5ad49"
+        },
+        "childTempPathsChecked": ["initial backend", "restarted backend"],
+        "limits": [
+            "Synthetic SQLite, paused bidding and one queued backfill; no domain worker, wallet or external RPC",
+            "Linux Chromium; packaged native/macOS and real extensions require separate QA",
+            "Receipt replay models retry after response loss by reusing the original operation ID; this gate does not interrupt a response stream"
+        ]
+    },
+    "nodeLaunch": {
+        "finding": "SL-002",
+        "nodeVersion": "24.22.1",
+        "supervisorTests": {
+            "passed": 13,
+            "ignored": 3
+        },
+        "maintenanceGuardTests": {
+            "passed": 1
+        },
+        "sensitiveProcessTests": {
+            "passed": 8,
+            "ignored": 5
+        },
+        "syntheticNodeRoles": {
+            "passed": 18,
+            "ignored": 0
+        },
+        "nativeExampleTestTargetsCompiled": 4
+    },
+    "outboxBroker": {
+        "assertions": 49,
+        "source": "tmp/sl-006-2026-11-10/current-v2/nats-security-evidence.json",
+        "effects": {
+            "seededRequiredRangeJobs": 6,
+            "seededRequiredMakerHints": 4,
+            "seededMakerContinuations": 4,
+            "makerContinuationWorkClass": "main",
+            "persistedConsumedJobs": 14,
+            "activityProjections": 2,
+            "completedMakerRuns": 4,
+            "lostAcceptanceRetainedForRetry": true,
+            "reopenedDatabaseAndConnection": true,
+            "brokerDeduplicatedRetry": true,
+            "consumers": [
+                {
+                    "queue": "activity-domain",
+                    "workClass": "main",
+                    "consumed": 1,
+                    "acknowledged": 8
+                },
+                {
+                    "queue": "activity-domain",
+                    "workClass": "gap_repair",
+                    "consumed": 1,
+                    "acknowledged": 13
+                },
+                {
+                    "queue": "orders-domain",
+                    "workClass": "main",
+                    "consumed": 1,
+                    "acknowledged": 9
+                },
+                {
+                    "queue": "orders-domain",
+                    "workClass": "gap_repair",
+                    "consumed": 1,
+                    "acknowledged": 14
+                },
+                {
+                    "queue": "metadata-domain",
+                    "workClass": "main",
+                    "consumed": 1,
+                    "acknowledged": 10
+                },
+                {
+                    "queue": "metadata-domain",
+                    "workClass": "gap_repair",
+                    "consumed": 1,
+                    "acknowledged": 15
+                },
+                {
+                    "queue": "order-updates-by-maker",
+                    "workClass": "main",
+                    "consumed": 6,
+                    "acknowledged": 21
+                },
+                {
+                    "queue": "order-updates-by-maker",
+                    "workClass": "gap_repair",
+                    "consumed": 2,
+                    "acknowledged": 17
+                }
+            ],
+            "limits": [
+                "OrdersDomain and MetadataDomain use receipt handlers; their full projections are not exercised.",
+                "Raw main/gap maker hints use receipt handlers; full hint admission/promotion orchestration is not exercised.",
+                "Maker runs contain no orders and make no blockchain RPC requests.",
+                "Database/connection reopening is not abrupt process-crash qualification.",
+                "Acknowledgement loss is injected after broker acceptance within its deduplication window.",
+                "Unmanaged sync completion does not qualify gap/reorg cursor ownership."
+            ]
+        },
+        "cleanupSource": "tmp/sl-006-2026-11-10/cleanup.json",
+        "focusedUnits": {
+            "passed": 43,
+            "evidence": "Specialist tool outputs; no separate unit log retained.",
+            "initialInvocation": "TMPDIR=\"$PWD/tmp/sl-006-2026-11-10/temp\" yarn workspace @artgod/indexer test --configLoader native tests/queue-outbox.test.ts tests/sync-follow-ups.test.ts tests/metadata-refresh-followups.test.ts tests/maker-revalidation-checkpoint.test.ts",
+            "initialResult": "Outbox3 and metadata3 pass; sync/maker require absent ARTGOD_DB_PATH.",
+            "correctedInvocation": "ARTGOD_DB_PATH=\"$PWD/tmp/sl-006-2026-11-10/unit-base.sqlite\" TMPDIR=\"$PWD/tmp/sl-006-2026-11-10/temp\" yarn workspace @artgod/indexer test --configLoader native tests/sync-follow-ups.test.ts tests/maker-revalidation-checkpoint.test.ts",
+            "correctedResult": "37 pass: sync8 and maker29."
+        }
+    },
+    "build": {
+        "build": {
+            "command": "yarn build:desktop:no-bundle",
+            "profile": "release",
+            "cargoLocked": true,
+            "cargoOffline": true,
+            "cargoJobs": 2,
+            "deploymentMode": "standard",
+            "passed": true,
+            "log": "tmp/strict-lockdown-remediation-2026-11-10/build/desktop-no-bundle.log",
+            "executionContext": "host",
+            "initialSandboxLog": "tmp/strict-lockdown-remediation-2026-11-10/build/desktop-no-bundle-sandbox.log",
+            "initialSandboxFailure": "Bundled NATS ephemeral IPv4 loopback socket: operation not permitted"
+        },
+        "executable": {
+            "path": "src-tauri/target/release/artgod-desktop",
+            "sha256": "e209ebff85d72bb0708f2ce66eee1f964866b95f9feacd23a6e569bc7f6060b6",
+            "sizeBytes": 23299312,
+            "executableMode": 73
+        },
+        "checks": {
+            "releaseAdjacency": {
+                "command": "yarn check:desktop-no-bundle-runtime src-tauri/target/release/resources/runtime",
+                "passed": true,
+                "log": "tmp/strict-lockdown-remediation-2026-11-10/build/release-adjacent-runtime.log"
+            },
+            "stagedResources": {
+                "command": "yarn check:desktop-runtime-resources",
+                "passed": true,
+                "log": "tmp/strict-lockdown-remediation-2026-11-10/build/staged-runtime-resources.log"
+            },
+            "adjacentNativeImports": {
+                "passed": true,
+                "sqliteAndSharpMemoryOnly": true
+            },
+            "walletRecipientIntegrity": {
+                "passed": true,
+                "snapshotPath": "src-tauri/target/release/.artgod-wallet-recipient-integrity.json",
+                "snapshotSha256": "3938711a998454044006042bf890e8dc4065eb3c1be261d3828e93489e103904",
+                "protectedRoots": ["node", "trading"],
+                "protectedFileCount": 38,
+                "checkedRoots": [
+                    "src-tauri/resources/runtime",
+                    "src-tauri/target/release/resources/runtime"
+                ]
+            }
+        },
+        "runtimes": {
+            "node": {
+                "version": "24.22.1",
+                "reported": "v24.22.1",
+                "archivePath": ".cache/desktop-node-runtime/downloads/v24.22.1/node-v24.22.1-linux-x64.tar.xz",
+                "archiveSha256": "6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6",
+                "archiveSizeBytes": 32026916,
+                "executablePath": "src-tauri/target/release/resources/runtime/node/node",
+                "executableSha256": "e32e2d16081cf644f88392934288086e7662529d0d43277c34f7aad2207cfafb"
+            },
+            "nats": {
+                "version": "2.14.9",
+                "reported": "nats-server: v2.14.9",
+                "archivePath": ".cache/desktop-nats-runtime/downloads/v2.14.9/nats-server-v2.14.9-linux-amd64.tar.gz",
+                "archiveSha256": "74f20433c5b39d7cc6db54155ec1e669671c728f625e54cf307298924b2b4259",
+                "archiveSizeBytes": 6919214,
+                "executablePath": "src-tauri/target/release/resources/runtime/nats/nats-server",
+                "executableSha256": "dae31747f812c4ff3149479ce25d7034770bf2f3a8d88c3939d938d844249306"
+            }
+        },
+        "nativeDependencies": {
+            "backend": {
+                "issuer": "src-tauri/target/release/resources/runtime/backend/dist-desktop/server.mjs",
+                "betterSqlite3": "12.11.1",
+                "sqlite": "3.53.2",
+                "sqliteMemorySmokePassed": true,
+                "sharpMemorySmokePassed": true
+            },
+            "indexer": {
+                "issuer": "src-tauri/target/release/resources/runtime/indexer/dist-desktop/bootstrap-worker.mjs",
+                "betterSqlite3": "12.11.1",
+                "sqlite": "3.53.2",
+                "sqliteMemorySmokePassed": true,
+                "sharpMemorySmokePassed": true
+            },
+            "trading": {
+                "issuer": "src-tauri/target/release/resources/runtime/trading/dist-desktop/bidding-bot-runtime.mjs",
+                "betterSqlite3": "12.11.1",
+                "sqlite": "3.53.2",
+                "sqliteMemorySmokePassed": true,
+                "sharpMemorySmokePassed": null
+            }
+        },
+        "frontends": {
+            "admin": {
+                "directory": "frontend/dist",
+                "buildCommit": "f7b66d78bf83e1d4c140cc5b0779a2a5c9163fa9",
+                "metadataMembers": [
+                    "frontend/dist/_app/immutable/chunks/DLFLH3Gb.js"
+                ],
+                "sha256": "cb9709e2b7a09ad834a578a4c8e577ee305cc7f9e660b29aa2efc4b934af2405",
+                "hashProtocol": "SHA256(sorted relative file path,NUL,file bytes,NUL)"
+            },
+            "userland": {
+                "directory": "frontend/dist-userland",
+                "buildCommit": "f7b66d78bf83e1d4c140cc5b0779a2a5c9163fa9",
+                "metadataMembers": [
+                    "frontend/dist-userland/_app/immutable/chunks/DLFLH3Gb.js"
+                ],
+                "sha256": "62b0afd2c8b442f4437a486f9620a58345429a05100c70f0008b79d59b39a7de",
+                "hashProtocol": "SHA256(sorted relative file path,NUL,file bytes,NUL)"
+            }
+        },
+        "resourceClosure": {
+            "entryCount": 704,
+            "fileCount": 623,
+            "sha256": "6bff71b4036e4d39d0b0387dbe37fa73bc13db61bca209acc00fa49e9687130a",
+            "hashProtocol": "SHA256(JSON of collectRuntimeEntries ordered relative-path/type/executableMode/file-SHA256 tuples)"
+        },
+        "qualification": {
+            "applicationLaunched": false,
+            "guiLaunched": false,
+            "signedPackageBuilt": false,
+            "hostedDockerImageBuilt": false,
+            "remoteCiRun": false,
+            "newPayloadDownloads": false,
+            "liveDataTouched": false
+        }
+    },
+    "otherChecks": {
+        "desktopReleaseContractTests": 289,
+        "listenerSocketParserTests": 10,
+        "listenerExactRustTests": 2,
+        "backendLoopbackSmokePassed": true,
+        "cacheResponseUnitTests": 6,
+        "publicConnectLoaderTests": 7,
+        "publicSsrBuildPassed": true,
+        "publicBuildMode": "public_single_collection",
+        "publicSyntheticScope": ["ethereum", "e2e-bidding"],
+        "backendTypeScriptPassed": true,
+        "generatedSecurityCheckPassed": true,
+        "runtimeRegistryCheckPassed": true,
+        "versionCheckPassed": true,
+        "documentationMarkdownFiles": 85,
+        "documentationUnitTests": 15,
+        "focusedFormattingPassed": true
+    },
+    "independentReview": {
+        "svgAndFixture": "Native reviewer found no material defect in source or final26 proof; actual cookie opacity asserted separately in HTTP42.",
+        "outboxAndDocs": "Build reviewer independently examined current-v2 outbox proof; backend reviewer checked current security documentation and exact proof limits."
+    },
+    "sourceHashes": {
+        "Dockerfile.deploy": "5c639f5b744677a032ae84e1a13e81ae6b6ec58c9add456a9c9aaabd49a4c5ba",
+        "backend/scripts/prepare-installed-runtime-fixture.ts": "6cdf3a3241e6a8843d788279a7dbc4580cb1df2e7114580aea54ce07a9c308fd",
+        "backend/scripts/verify-userland-content-security.ts": "5363967004eccb0bd7f6c47afb6eb2862859e9b81289c456d049f46bcea49a04",
+        "backend/src/application/security/authorized-application.ts": "4437f01b935cd8dda4f96c7cd44fb6538beb92e198bf232293bc39a9b9f6557b",
+        "backend/src/http-app.ts": "5b803e53b9df357bf197136db156e7fdcb56a70ad8d680ce09243fea15462387",
+        "backend/src/http/common/runtime-security.ts": "89cb76837053492a64bdbc1e87fd977eebe784909a2699f24ac0e40df55af811",
+        "backend/src/http/common/token-image-cache-static.ts": "e674a958c8ab25fea7a47880cf337510427786d97997c465b75d77a49718efa4",
+        "backend/src/http/common/userland-content-security.ts": "a813c63412a136782f75738a98c435008f24dba08b20d8bb7b692b16b6bc3e89",
+        "backend/src/http/common/userland-static.ts": "5ff9b61fe020f16d0ff483cd934d5de9730f4c20a2312a810e4554c451f88a12",
+        "backend/src/infra/queue/backend-command-publisher.ts": "75d76fbd44e7578a201436a423836ca57602bba41fc5a170446ce54e5d93d871",
+        "backend/src/infra/queue/sqlite-backend-command-outbox.ts": "6a2eb0d9aba436754a8280c410398aef76249abda8283b46c4f6291a7b9e0d76",
+        "backend/src/infra/security/sqlite-accepted-operation.ts": "da27db0ffcbaa77c2a1880273de395a0ac760d71cabedc80aa478827e0ef61ae",
+        "backend/src/infra/security/sqlite-bidding-policy.ts": "331bb316c432ee5a82e4c1b298b264c7f00f35ffa332a4d181587666fad3532d",
+        "config/cargo-age-gate.json": "cd84a58cc7547a091e43ee34cb49cecd5368114c2b27492a41f274fd703ac172",
+        "config/desktop-runtime-inputs.json": "31ce06bb40eaecac187899300306ff4803a3461b78aeeb330c21d283b5877889",
+        "database/migrations/076_backend_command_outbox.sql": "aa769ffb7232304bc698879b85c216029aeb7c6e0c71f15e25b00569630bf080",
+        "frontend/src/lib/backend-api.ts": "074a6ba1071cb265ae9aafddf192b8ec908ee59d0a9638f933c07a74e51328e5",
+        "frontend/src/lib/components/CollectionsPageView.svelte": "b262c458bc396bf822ddef62d73aa03918e134b4cd8e770c262bddc2171de2c0",
+        "frontend/src/lib/components/TokenMediaFrame.svelte": "3126652f068878077ae015ebf8a7b96c9f0515d62c8fee6c94a3d77692f92172",
+        "frontend/src/lib/runtime/frontend-target.ts": "3273fcd803e2fe1f18dc07e71a1ba7598daf9b35857379a2368f473617cd6998",
+        "frontend/src/lib/session/BrowserSessionBoundary.svelte": "3019d7dee6a4618d24d9352626e1ff9d0bdc25bc8db2ced16c44c96b52f011da",
+        "frontend/src/lib/session/browser-operation-recovery.ts": "ddb284c03b88e36ddaeb1bbffbe8c9d1da0d485ec5bb6f9dd47759bed4bdf87e",
+        "frontend/src/lib/session/browser-session-controller.ts": "f0cfc1dfc75de046b26d8286b5e3b9627c72f096225ec8ef3904c358105ed365",
+        "frontend/src/lib/token-media.ts": "53a1bd75dd1eac574cac788a6163a8e215d80ab485c0e7f2d6627812ae34a3cb",
+        "frontend/src/routes/+layout.svelte": "7b311db036b726da337e444bb4b0b44678426d78ccca33928b536a7e797bd968",
+        "frontend/src/routes/connect/+page.svelte": "e6a7f7268e7d891d08cfe2e7f8c2656a0feffa7f2a843e05d3fb1cbc9059c591",
+        "frontend/src/routes/connect/+page.ts": "e480a5e03564cc861eaffaf9f18b178d8c048976aecdc092b7507ae0f4c6deeb",
+        "frontend/vite.config.ts": "7defb2dcbc27288c79dd51535f0535aa4baf087dc06f91841e9b7058149e03dc",
+        "indexer/scripts/helpers/runtime-outbox-probe.ts": "a9441bf29d3c7126ee75be5ba7fc7473e01f2d0bb6aeecc6446da590bdc65aa2",
+        "indexer/scripts/verify-runtime-nats-security.ts": "d4bb7b2799e670b171e78e76be457dc5dc43b1daea1e481708685c2fbd95f3da",
+        "indexer/src/application/orders/revalidate-maker.ts": "72206e163142457e3cf2ad4f2a51868b163450da2b54e732171824c5da4b223a",
+        "indexer/src/application/queue-outbox/drainer.ts": "39e94a99cbcd62f51ca742cc681a72a6153f2f0002f7f14facc4a81f913687f3",
+        "indexer/src/application/sync-range-processing.ts": "c198140e55b76667c705e34e81a2f924dd16950856a035a16c3ac837968f0e0b",
+        "indexer/src/domain/maker-revalidation.ts": "7c9bc0f370e49c9b5c25d431bcdd5566602d1cec519532e25a31051fc0a50c93",
+        "indexer/src/domain/nats-consumers.ts": "af7ef998fbb78798aeec3fc280483a4de00a23646480e551f2185ae799aebcf4",
+        "indexer/src/domain/queue-outbox.ts": "b7a0e046684dbfedebfc5b48399f300ffd795645b032ca07bf2e3da75a0ea0b3",
+        "indexer/src/infra/domain/activities.ts": "547011c6a1ac47d7132c8f834e3b329d456e383c0ff27cd2124124754a488d10",
+        "indexer/src/infra/media/sharp-token-image-cache.ts": "b0dc0a892892e875ac6239d9744dca71f5e1d7065df3b12fa4c015285d05566f",
+        "indexer/src/infra/orders/sqlite-maker-revalidations.ts": "16b64c5fb43b4ad59af4ac3c7eddbd26dfd1f4d04e3493e2cc1384fef63367d8",
+        "indexer/src/infra/queue/nats.ts": "c80e6f6c18b333c3d96d297ce4ea0af5ac35dfb6aa1eb36a58b2a56d253522bb",
+        "indexer/src/infra/queue/sqlite-queue-outbox.ts": "03abada02fcef3f00b42ce822a704d7d4091efb00f9b6cd7b7d1345f8db8042b",
+        "indexer/src/infra/rpc/nats-budget.ts": "36fb02f95f802f79b499346076678c89792ca18eedc356f222043de6416994d7",
+        "indexer/src/infra/storage/sqlite-sync-range-commit.ts": "5f43ecff8cabcd3c64916a04590bf379b4127ce033d0b0104526d798795edcd1",
+        "indexer/tests/helpers/chain-fixture.ts": "f39548bebb12a63a79c0afc54de0ba728bd7c368b71671f21be01124dc8ab2f3",
+        "indexer/tests/helpers/ownership-fixture.ts": "92c7e23716aa68ecff65c5e53dce35982ec6d5c8d6cb464b0405eadeb683e9ee",
+        "package.json": "0e611071e0a87dbdf119ab7084334be0aae7bb5e2bf186bab3b8c6e72ea02581",
+        "rust-toolchain.toml": "02dee3b2b81f2c5e7064c6bb118cf19e859100fcc33c220e5ec52ce4b0586b12",
+        "scripts/build/build-runtime-artifacts.mjs": "918881f055ef025a4c9c1c9154ae5ad2ab64900afd99b8f949fa210beee83595",
+        "scripts/build/build-tauri.mjs": "27a2c0968fdfaa4cac467627c941ed9c53778dc2c2accafe5b6c508e7d71389d",
+        "scripts/build/desktop-runtime-dependency-staging.mjs": "64c7899b6b5184be5be5710862eb895a64b71879190a8da2aba9d42aa3b3d62e",
+        "scripts/build/desktop-runtime-inputs.mjs": "c525f72620f5f96311b7d552a85c6c9684c4bf0a1704e0abf64406f95984b7aa",
+        "scripts/build/frontend-build-metadata.mjs": "c47a37faa1044f67ff401fd7122b686d7cb565cce506d69b2b1f383b2567d642",
+        "scripts/build/native-runtime-dependencies.mjs": "0044d715e0a75a66deefe9940971a949996e34381ae87fc424a64c104cb38498",
+        "scripts/build/node-sensitive-process.test.mjs": "d4c98fb3ba7fb1146860f4049f941f36fa4bbdc76e733485660dd75da045cc9a",
+        "scripts/build/pinned-build-inputs.mjs": "0adb4da20639308e165c8eacafd5239cdc9fb92ccefc01432a91b7b52df8e54f",
+        "scripts/build/runtime-build-profile.mjs": "9eab76787eb9f14e2775a827b5349a9444a7a0537969a91c5b38f33510571e3e",
+        "scripts/build/sqlite-runtime-security.mjs": "8395e8e0d8c8915ab33a7aecf57eedf7182ff70b6cef8ab002f681d80a2208af",
+        "scripts/build/verify-staged-desktop-nats-loopback.mjs": "f4dec3aa593813b3227a14f295c94bf64525722c19f839ab3078fe07f96c0fff",
+        "scripts/build/verify-staged-desktop-runtime-dependencies.mjs": "ca5d4c8a712510038cd3c56c1e26f9a518ed0abe451f468660bc96ce3908da7f",
+        "scripts/build/verify-tauri-no-bundle-runtime.mjs": "e761cb69605ecc216be5143470ef9ded2a884ac716c6158107afa645f06aba9e",
+        "scripts/build/wallet-recipient-integrity-snapshot.mjs": "05fffe849cf7be7dcb18680eb3fe985243166104cd054e1f32ff740fab3e8aaf",
+        "scripts/security/generate-nats-role-permissions.ts": "a7723dcba0983c49aaef2fc6f77e8c4a614fd7db8a9acd1757ea89ffe3ee769b",
+        "scripts/security/verify-installed-runtime.mjs": "a0acefde5f6a8e353116c6ee8638043f98f1de0fc990d06ea655c656e47200e1",
+        "shared/http/runtime-routes.json": "dada41227bb21260b471fcd140a039b3ad184461b62660208799ad969da8cb60",
+        "shared/media/token-image-cache-source.ts": "eb01ac9e34d4b29cf9a6941c259f8c7688402d7a770941318b0a4a94c3fe6056",
+        "shared/media/token-media-frame.ts": "66263f9b07a4c3be428d8cc44c8d1f7674e9265442015939179954a1fe85e9e0",
+        "shared/queue/nats-rpc-budget.ts": "353d495c4ce34340be21d7e5cce97b94965d989f68326fc9aaeb38a6b62565c3",
+        "shared/security/nats-role-permissions.json": "aa347dc787dfc702beadafacc13fcdbf17eaa5f8cedcce5a2359a75b9d8fbb5b",
+        "shared/security/nats-runtime.ts": "48baa66bc86ee3abf8d0c2c63402722634516a38a3c04a4ed995490775782a57",
+        "shared/security/runtime-bootstrap.ts": "8c898452987285194cec0b3a2fc1d197cd548603c2b09f44e5dc14b27d22c2b0",
+        "shared/security/runtime-build-policy.desktop.ts": "321156051a6383d5364b08a299891d4599c880f52ead6eaf23570f9f188aa239",
+        "shared/security/runtime-contract-data.ts": "98222bfc628be4667bc0d2923123a61570bf59719c947be8053c116328cf029c",
+        "shared/security/runtime-contract.json": "5d27c5c93db6a48dafbb9c44f9be203bff18f6c0ff85fbac1d5286145d7cc6fc",
+        "src-tauri/Cargo.lock": "06718496f53310f20affc88c9ebc6dcd611dae6f077bac8cd2821a6699b2d7ab",
+        "src-tauri/Cargo.toml": "855c0e1af6243419f30c860d2a2d9e0acf063e2456aafb4834a63472b0664c1e",
+        "src-tauri/build.rs": "4ffdc4184aef4b30a7a1f355e9604880fe4dd48e8056620b30fa164650782821",
+        "src-tauri/build/runtime_integrity.rs": "8d82b164d97d6e1ec69de87efcc8989beafdc94fadfbce180bfb66fb31dce889",
+        "src-tauri/crates/artgod-runtime-authority/Cargo.lock": "d01e5b5b544a40741d4ce80dd00295abd3712bc88928180eebdbc6dd6047dd2a",
+        "src-tauri/crates/artgod-runtime-authority/Cargo.toml": "1207104fb4e98ef65efc0eaddaefc22a77f7a4594eb1cd22d01019d4cfaf9b6d",
+        "src-tauri/crates/artgod-runtime-authority/examples/installed_fixture.rs": "52d07e26263903bfc0e5e9e48302a3a933c78c519760a4ec3c43b5e202c4d62e",
+        "src-tauri/crates/artgod-runtime-authority/examples/sqlite_maintenance_fixture.rs": "a33a25dbcfafd29277566e8bc7c1b65b641c9d6d1ee71002d1e8d21233a96c6b",
+        "src-tauri/crates/artgod-runtime-authority/src/bootstrap.rs": "34c32c626207b4c5f4587f294e287326948e978e6f8396c1bc960557925119dc",
+        "src-tauri/crates/artgod-runtime-authority/src/contract.rs": "6c182bd79e28deb3bdc6752fc46bb3f7a0afe67dadbac0c95e3bda224c28b2f5",
+        "src-tauri/crates/artgod-runtime-authority/src/gateway.rs": "ca0dffbb9f3a3f5a8fbc9b3c24a5f98d1f6396265c7518e1f6eae31bcf0eada0",
+        "src-tauri/crates/artgod-runtime-authority/src/lib.rs": "fbb08b16e86f8714800a7529efcefdf0055ca4ac3e356d6bbab76c97017c7d38",
+        "src-tauri/crates/artgod-runtime-authority/src/nats.rs": "fa9dea0fe89910fc29a910783d36f99eaaed1ab36271b9ddae9a93b746dcb2bd",
+        "src-tauri/crates/artgod-runtime-authority/src/runtime.rs": "205593b629593ba41007afa4b4ab3c64503bc06bac311b5610829e4f9927ad81",
+        "src-tauri/crates/artgod-runtime-authority/src/server.rs": "f62e66e363816eea68b6151f70c7a5ce254096f994ab5ef7dbded4c2f184e51f",
+        "src-tauri/crates/artgod-runtime-authority/src/session.rs": "b42156027a31043ffc1205ab2986c24faa06f61458ecb5e70e776d661886fde3",
+        "src-tauri/crates/artgod-runtime-identity/Cargo.lock": "bd60d244ca86e14a936834ab0c38409750e0c4dfde7ef63812d0f0b88521b588",
+        "src-tauri/crates/artgod-runtime-identity/Cargo.toml": "abb9f2aa67da9b6e63421e31df94c6235be66ca5c942b0b841b4c86c8ce9b3bc",
+        "src-tauri/crates/artgod-sensitive-process/Cargo.lock": "7a69df1d39930f15113386fd4155a38e9b9fa493c05838353c651f5bb34a3202",
+        "src-tauri/crates/artgod-sensitive-process/Cargo.toml": "2cc26751205cc9b1bd17c80d7e6378851fcf39b19ecafa2592b7abf9e51d5234",
+        "src-tauri/crates/artgod-sensitive-process/src/lib.rs": "8abff36170ff58e81ba10f7cd0f35407f34329ff1aa302aa5345a0a0b555b147",
+        "src-tauri/crates/artgod-sensitive-process/src/node.rs": "91b5bef4612eb41585f6788529815fe065a9046cbf88e53b1b45ec71248c11c5",
+        "src-tauri/sidecars/artgod-secret-prompt/Cargo.lock": "93f5b46395b4bb89b459021138fd5736e5067f1857c7205d322a823c92df1524",
+        "src-tauri/sidecars/artgod-secret-prompt/Cargo.toml": "a91bd7aee091f6eda4de4a92f42c758ab796d013e85241493964210678bea92e",
+        "src-tauri/src/runtime/backend_bidding_policy.rs": "f271934ed5351ee0dfead9cc1a8e70bcb83f708a1448bbb3589e33339d92ac74",
+        "src-tauri/src/runtime/http_client.rs": "e6dd61596d7040546e1480a658e60902aca67ee795876023406ce1ce36416e72",
+        "src-tauri/src/runtime/maintenance_guard.rs": "5e37e8cac72f5fb0be9fdb6617506afece6ea8664ac1358c577ea6b81698901f",
+        "src-tauri/src/runtime/runtime_integrity.rs": "36f3ecb553416b768712c7ec02b22c7ec7c140b206a948bae5e0301699c44163",
+        "src-tauri/src/runtime/supervisor.rs": "f13515ddcfd4b7d7ca943b50aac52f464bd850c6a043def455e46b16114a98f3",
+        "src-tauri/src/wallet/tauri/bot_commands.rs": "99086f991f1631d7c840284354ea2ebb17ed8e7c8758c2e8c0c65d9f5466b39e",
+        "src-tauri/tauri.conf.json": "846b3f30496a7259545be668e9ce16849e06f178feda0a1401c29f152c1f5c4e",
+        "yarn.lock": "adac29e7ea7716d1d6b50d0501d4408cd3668c89c42737295bba81a7da912111"
+    },
+    "rawEvidenceSha256": {
+        "tmp/userland-content-security/run-igPJmo/evidence.json": "f58a589f880fc35b15126add06b656b5e46ef0c4aedbd3ae4f14335077012b0c",
+        "tmp/installed-runtime-security/run-mvopd2/evidence.json": "8729163355ca11e6926107b884455b90e560596d84c11e8fa928a6cdad650a1a",
+        "tmp/sl-006-2026-11-10/current-v2/nats-security-evidence.json": "a9f689aadd909484db1624295b1695353b7bc5f6b4a541275974b5aee76a2d02",
+        "tmp/sl-006-2026-11-10/current-v2/domain-outbox-evidence.json": "b03a426f96e1d8d0316100d43d4442d517a5695f1d966e44ebb97f725e7f2a9a",
+        "tmp/sl-002-node-policy-20261110/verification.json": "4941ad57107784646e05f47672b47e622a8071fe96118e34da3e069017cb6cbc",
+        "tmp/strict-lockdown-remediation-2026-11-10/build/desktop-no-bundle-evidence.json": "8af00724cc27fe28ce6384719d0af54b6e83aa8abf2b4172f53bb905df50f800",
+        "tmp/sl-006-2026-11-10/cleanup.json": "971bcd8b4e2af3a3bd8826a1f6e09f063c2bce3446f9ca43102ead7a82aa6aa4"
+    },
+    "logSha256": {
+        "tmp/strict-lockdown-remediation-2026-11-10/svg-unit.log": "70a17fe55e61d845d28151f00322211c1aa0dc1f7576f67292ed11936a237e18",
+        "tmp/strict-lockdown-remediation-2026-11-10/content-browser-final.log": "ae384c970e943c2fe4a4c33148c0c9172e93301f0817cd489c7727036af6e7c1",
+        "tmp/strict-lockdown-remediation-2026-11-10/installed-runtime-final.log": "ab7e44ff7d452a65c8a56ef762436a6e10800ccffca7f619fc16829439263112",
+        "tmp/strict-lockdown-remediation-2026-11-10/desktop-release-final.log": "0dda839d64217109f0439a56335d1302e5d2918556f76f01d05e9b633429024a",
+        "tmp/strict-lockdown-remediation-2026-11-10/listener-boundaries-final.log": "85bf9ed99238f9d62982c861c09e9df4da386711f7b355444e579e3cdbf6fa87",
+        "tmp/strict-lockdown-remediation-2026-11-10/runtime-security-final.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tmp/strict-lockdown-remediation-2026-11-10/runtime-registry-final.log": "81704f7de383fef9eebf7fefbf146e3ecb096934bb812ea5558bf14ccda0640a",
+        "tmp/strict-lockdown-remediation-2026-11-10/version-final.log": "502a762f6b4fff84d0c50abebe1571ca61ed8727fd33614b4cb20ad0a4c56615",
+        "tmp/strict-lockdown-remediation-2026-11-10/backend-types-final.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tmp/strict-lockdown-remediation-2026-11-10/public-web-build-final.log": "932fe6ac142082efb96f2c3f0660e6cc5d4dc55df5fb8e7e86f994f49b168875",
+        "tmp/strict-lockdown-remediation-2026-11-10/build/desktop-no-bundle.log": "22693df172d9e5d33f8657f943c5c83672de2a66135de0d598b007d7a7e09668",
+        "tmp/strict-lockdown-remediation-2026-11-10/build/release-adjacent-runtime.log": "dc2528384744bf825d137a96b08e89b27231d355e96de5558a148350b6aa506c",
+        "tmp/strict-lockdown-remediation-2026-11-10/build/staged-runtime-resources.log": "923e94ff9b404b9e7334eb9949cb4c444cc2f850d472ffe31aed84b09f5273b7",
+        "tmp/strict-lockdown-remediation-2026-11-10/docs-tests-final.log": "ed959b0088e810a6b79630aba1676c7503c1dcb2ec744105a0d3f703a3c7a93b",
+        "tmp/strict-lockdown-remediation-2026-11-10/docs-check-final.log": "f73fe8ae2d34d52135d2b1372722f8b1bc07381a4cc58741b38ff3cb742ece6b",
+        "tmp/strict-lockdown-remediation-2026-11-10/docs-format-final.log": "7b0ec5a3c520390e5fe6da754e817eec8ac618218568546dfdfa6ef553be6551"
+    },
+    "environmentCorrections": [
+        "Initial release suite nested Yarn EPERM preserved separately; identical suite passes in host context.",
+        "Initial canonical build NATS socket EPERM preserved separately; identical offline build passes in host context.",
+        "Initial installed24 run predates explicit fixture child temp ownership and is superseded by installed26.",
+        "Initial sandbox documentation unit process failed without a detailed diagnostic; unchanged host-context suite passes15. No source/assertion change or host-control relaxation."
+    ],
+    "remainingQualification": [
+        "Four deferred design findings and their regressions",
+        "Exact final commit remote CI",
+        "Populated domain effects and abrupt worker death/redelivery including beyond broker deduplication window",
+        "Composed synthetic signer/submission/unknown-outcome campaign",
+        "Existing SQLite/JetStream upgrade interruption and rollback compatibility",
+        "Signed packaged Linux and both macOS architectures with supported trust/browser journeys",
+        "Rebuilt hosted Docker image native imports, public routes and benign compressed metadata",
+        "Real wallet provider, direct buy/list and namespace chat have no shipped authority contract from this work"
+    ]
+}

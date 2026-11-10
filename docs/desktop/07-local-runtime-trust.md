@@ -1,172 +1,161 @@
 # Local Runtime Trust
 
-ArtGod runs its backend, workers, database, broker, and desktop UI on the user's
-machine. This document owns the current trust boundary and the proposed design
-for reducing authority inside that composition. The
-[unified backlog](../planning/01-unified-backlog.md) owns priority and status;
-authenticated composition and the browser mutation boundary remain `BKL-052`.
+ArtGod's installed desktop keeps its backend, workers, broker, database and native
+services on the user's machine. Native owns installation identity, browser
+admission, service identity, runtime lifecycle and wallet custody. Userland
+configures collections and bidding; backend use cases own domain validation and
+durable state.
 
-Source review: 2026-09-14, rebased onto verified current `main` at `96286094`.
-The controls described in Current Boundary remain unchanged in production. A
-separate [trusted writable Userland discovery](trusted-userland/README.md) contains
-the proposed replacement and isolated browser experiment; it is not a packaged
-security cutover.
+The [implementation record](trusted-userland/06-production-implementation.md)
+describes current source and dated evidence. Earlier
+[discovery and experiments](trusted-userland/README.md) preserve design history;
+their pre-implementation inventories are not the current transport contract.
+[BKL-052](../planning/01-unified-backlog.md) remains partial. This document does
+not establish merge or release readiness.
 
 ## Current Boundary
 
-The installed desktop has two persistent inbound TCP listeners: backend HTTP
-with Userland assets, and NATS JetStream. Both bind numeric IPv4 loopback. The
-[port catalog](../ports/01-port-catalog.md) and settings manifest own their
-addresses and defaults. Installed desktop does not enable NATS monitoring or
-the backend/indexer metrics listeners. Development Vite and hosted deployment
-are separate compositions.
+The browser connects to the native HTTPS gateway at a stable, installation-specific
+hostname. Its listener binds numeric IPv4 loopback. Native provisions separate
+private HTTPS listeners for backend/authority traffic and a role-authenticated
+NATS TLS listener. The [port catalog](../ports/01-port-catalog.md) and settings
+manifest own configured ports; private endpoints come from native bootstrap.
 
-Standard backend mode serves reads, the CSRF issuer, and local control routes.
-Mutating API requests require an allowed Host, an allowed Origin, and a CSRF
-header matching the cookie. A raw loopback client can obtain its own cookie and
-token, set both headers, and submit requests without controlling the browser
-origin. These checks protect normal cross-site browser requests; they do not
-authenticate an ArtGod process. GET requests do not receive the same Host check.
-See [backend security](../backend/02-http-security-and-deployment-modes.md).
+There are two distinct identity lifetimes:
 
-Public single-collection mode omits the CSRF issuer and control routes, and
-constrains collection-scoped API reads to the configured collection.
-Health/config, chain-level reads, and cached-media delivery have separate scopes.
-The
-[Userland request diagram](../diagrams/04-desktop-userland-request-path.md)
-describes the current standard-mode path accurately.
+- The browser identity persists in application data. Explicit native trust controls
+  enroll its constrained issuer; normal leaf renewal preserves hostname and trust.
+  Repair/removal/replacement identify the exact issuer and retain cleanup evidence.
+- A new private CA and service identities belong to each runtime epoch. Gateway,
+  backend, supervisor, workers and broker authenticate permitted peers. Restart
+  invalidates old service credentials and interactive admission. This CA is never
+  enrolled in browsers or OS trust stores.
+
+The [identity contract](../../src-tauri/crates/artgod-runtime-identity/README.md)
+owns constraints, storage, renewal and supported trust adapters.
+
+### Startup and browser operations
+
+1. Native launches the current epoch in dependency order. Node children receive
+   bounded bootstrap over inherited channels; NATS uses native-owned guarded
+   configuration. Credentials do not enter browser JavaScript, argv or child
+   environment values.
+2. Supervisor checks backend TLS identity, epoch, nonce and semantic health before
+   starting normal workers. An open port alone is insufficient.
+3. Native approval binds a short-lived, single-use ticket to a browser pairing
+   proof and selected permissions. The native command opens the return URL without
+   exposing its ticket to Admin JavaScript. Userland removes the fragment before
+   redemption.
+4. The gateway owns Secure, HttpOnly, host-only, SameSite Strict session cookies.
+   It preserves CSRF/operation identity, strips supplied authority headers and
+   forwards the actual caller over private mutual TLS.
+5. Backend application ports request native scope/operation acceptance and enforce
+   domain rules. Accepted writes, final receipts and queued commands share their
+   owning transaction. Publication and downstream effects have separate
+   acknowledgement and recovery contracts.
+
+The [request diagram](../diagrams/04-desktop-userland-request-path.md) shows this
+flow. The [backend guide](../backend/02-http-security-and-deployment-modes.md)
+distinguishes transport authentication from API deployment scope.
 
 ### Evidence and authority inventory
 
-| Boundary                   | Current behavior                                                                                                                                                                                                                    | Owning evidence                                                                                                                                                          |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Browser to backend         | Reads and guarded indexing, collection, customization, ingestion, and bidding mutations share HTTP.                                                                                                                                 | [Route registry](../../backend/src/http-routes.ts), [request checks](../../backend/src/http/common/security.ts), [browser client](../../frontend/src/lib/backend-api.ts) |
-| NATS                       | Rust starts a loopback server with JetStream and storage arguments, without authorization or TLS. Clients share a URL without distinct role credentials.                                                                            | [Supervisor](../../src-tauri/src/runtime/supervisor.rs), [queue adapter](../../indexer/src/infra/queue/nats.ts)                                                          |
-| Readiness                  | TCP probes and unauthenticated runtime-health JSON establish responsiveness, not the identity of the current child.                                                                                                                 | [Supervisor](../../src-tauri/src/runtime/supervisor.rs)                                                                                                                  |
-| Core child environment     | Core spawns inherit ambient variables and overlay the broad desktop configuration map. Bot spawns clear ambient variables but still receive that broad configured map.                                                              | [Runtime config](../../src-tauri/src/runtime/config.rs), [supervisor](../../src-tauri/src/runtime/supervisor.rs)                                                         |
-| Native prompt              | Rust owns prompt launch, bounded requests, secret handling, and owner liveness. Its launcher still inherits environment; native shell-plugin sidecar resolution is actively used.                                                   | [Wallet security](03-wallet-keystore-and-bot-unlock.md), [runtime pipeline](01-tauri-build-and-runtime.md)                                                               |
-| Admin WebView              | One configured window receives core-default permissions and no shell permission. Application commands are globally registered; there is no application-command permission manifest. Runtime logs and status also use global events. | [Capabilities](../../src-tauri/capabilities/default.json), [app registration](../../src-tauri/src/lib.rs), [supervisor](../../src-tauri/src/runtime/supervisor.rs)       |
-| Release integrity          | Runtime hashes protect the key-bearing Node/trading closure. macOS also signs the app and nested artifacts and verifies the finalized Universal 2 package. Other runtimes lack that same inner hash admission check.                | [Build/runtime contract](01-tauri-build-and-runtime.md), [wallet recipient boundary](03-wallet-keystore-and-bot-unlock.md)                                               |
-| Native authorization reads | Rust loads canonical bidding collection data over backend HTTP before and after native review. Those reads are security inputs even though they do not mutate state.                                                                | [Bot commands](../../src-tauri/src/wallet/tauri/bot_commands.rs)                                                                                                         |
+| Boundary                | Current owner and behavior                                                                                                                                                                                                                     |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Browser ingress         | Native authority/gateway owns HTTPS, pairing, admission, expiry, revocation and bounded streaming connections. Backend operations enforce admitted permissions.                                                                                |
+| Private HTTP            | Exact epoch and permitted client/server identities protect backend, native authority, readiness and signing-policy reads.                                                                                                                      |
+| NATS/RPC                | Generated permissions consume queue/consumer contracts. The domain worker's actual global outbox destinations determine its concrete publication rights, including main/gap work. Consumer payload isolation has the limitation below.         |
+| Process launch/lifetime | Native containment and parent channels fence managed children. Shared protected Node arguments disable signal-started inspection for backend, workers, maintenance and bots. Packaged child environments remove ambient Node loader variables. |
+| Admin/native            | Local Tauri capabilities govern trust, admission, runtime and wallet actions. Browser Userland has no generic native bridge.                                                                                                                   |
+| Signing                 | Rust retains keystores, unlock and recipient integrity. The signer checks canonical job/revision/policy and the final typed order before acquiring a durable lease.                                                                            |
+| Images/artwork          | Cached originals carry a passive response sandbox and no-sniff header, including direct SVG navigation. Script-enabled artwork uses a separate opaque renderer. Passive resource loading is not a blanket egress sandbox.                      |
+| Build policy            | Installed artifacts select immutable native authentication. Full/public artifacts have a separate policy and explicit mode. Child environment changes cannot downgrade installed authentication.                                               |
 
-A stale or hostile listener can answer a port/health probe. Release signatures
-authenticate distributed artifacts, not the process currently serving a port.
-A role or build identifier returned by an unauthenticated endpoint adds no
-identity proof.
+Implementation owners include the [shared contract](../../shared/security/runtime-contract.json),
+[supervisor](../../src-tauri/src/runtime/supervisor.rs),
+[application authority](../../backend/src/application/security/authorized-application.ts)
+and [broker renderer](../../scripts/security/generate-nats-role-permissions.ts).
+Release signatures authenticate distributed artifacts; service identities
+separately authenticate live endpoints.
 
-### Wallet and bidding guarantees
+## Wallet and Durable-Work Semantics
 
-Wallet passphrases and private keys do not cross HTTP. Rust owns encrypted
-keystores, native review, and one-shot secret delivery into the integrity-checked
-trading recipient. The signer enforces the reviewed collection and per-offer
-limits. Existing bot-start generation fencing and prompt containment must remain
-intact throughout this work.
+Userland saves canonical bidding jobs/policy through backend use cases. Admin does
+not maintain a duplicate job manifest. Native startup still owns wallet unlock,
+approved recipients and native startup limits. The
+[wallet threat model](03-wallet-keystore-and-bot-unlock.md) and
+[bidding runtime](../trading/01-bidding-runtime-and-jobs.md) own those limits.
 
-Userland and loopback requests remain untrusted job proposals. Current
-authorization does not bound the aggregate number of jobs, outstanding offers,
-or cumulative spending. Pausing or archiving may enqueue cancellation, which is
-intentionally available for previously tracked orders outside the placement
-mandate. An accepted API mutation does not prove marketplace cancellation
-completed. The [wallet threat model](03-wallet-keystore-and-bot-unlock.md) and
-[bidding runtime](../trading/01-bidding-runtime-and-jobs.md) own these guarantees
-and accepted alpha risks.
+Native acceptance serializes with revocation. A command accepted first may finish
+its database transaction afterward. Revocation rejects later admissions; it does
+not retract accepted work, signatures/orders or establish settlement. Interactive
+expiry is distinct from stopping durable automation. Requested/effective policy
+revisions preserve unresolved signing/submission obligations.
 
-Direct writes to SQLite/app-data, access to process memory, arbitrary execution
-in privileged Rust/Admin, and replacement of both trusted executable and runtime
-are outside the current public-alpha security boundary. A restricted NATS
-credential cannot restrict a runtime's direct SQLite or filesystem authority.
+Direct app-data/SQLite and process-memory access are separate capabilities from an
+unauthorized loopback client. File permissions do not isolate arbitrary same-user
+processes. Broker credentials do not restrict a trusted child's direct database
+or filesystem authority. A stolen valid session is a bearer; arbitrary script in
+the authenticated origin can use its scopes. HttpOnly does not prevent session
+riding.
 
-### Adjacent findings
+## Other Compositions
 
-- Installed allowed origins still include Vite development origins. Remove
-  them from release configuration only after giving Tauri development an
-  explicit owned configuration path.
-- Untrusted media-source reads have byte limits, but no complete private-address
-  policy. The shared request timeout ends at response headers; body consumption
-  also needs a deadline and cancellation. Cover redirects, DNS changes,
-  oversized/stalled bodies, decoding, and concurrency. Reuse
-  [media source handling](../../shared/media/token-image-cache-source.ts) and
-  [HTTP resilience](../../shared/network/http-fetch-resilience.ts).
-- The [hosted runbook](../deploy/01-web-hosted-read-only.md) already requires
-  disabling public ingress during standard-mode bootstrap and rebuilding both
-  frontend and backend before reopening it. The remaining gap is enforced
-  isolation, not missing instructions. A permanent private operator adapter
-  would avoid switching the public composition.
-- Enabled local/deploy metrics need a network-specific exposure review. A
-  wildcard listener in a container attached to several networks remains
-  reachable on every interface; adding an observability network alone does not
-  isolate it from public-edge peers.
-- The installed Admin CSP allows loopback connections on arbitrary ports.
-  Moving private reads and controls to native transport creates an opportunity
-  to remove this network authority.
+Public hosted web uses the SSR web frontend and full runtime with explicit public
+mode. Its edge proxy owns ordinary public HTTPS. Public single-collection scope
+omits operator/CSRF routes and private bidding context; visitors do not enroll an
+installation issuer or pair with native. Private Compose networking does not
+inherit native epoch PKI merely by using the same packages.
 
-Private-address rejection applies to untrusted media/metadata fetches. It must
-preserve explicitly configured operator-owned local RPC nodes and private
-gateways through their own typed policies. A blanket ban across all outbound
-networking would break supported local operation.
+The [hosted runbook](../deploy/01-web-hosted-read-only.md) still requires closing
+public ingress during standard-mode bootstrap and rebuilding both mode-specific
+artifacts before reopening it. A permanent private operator adapter is separate
+work. Enabled metrics also need actual per-network listener checks; attaching an
+observability network alone does not isolate a wildcard container listener.
+
+Source development is selected separately. Neither its debugging surface nor
+public routing can disable installed authentication. Collection count, URL layout
+and public authorization must remain distinct in the separate multi-collection
+follow-up.
 
 ## Current Limits and Future Direction
 
-The recommended replacement is **trusted, HTTPS-protected, writable Userland in
-ordinary browsers**, with native-controlled session admission shared across
-backend subsystems. Authenticated Userland configuration is authoritative,
-subject to backend permissions and domain/signer validation. Native Admin must
-not become a duplicate per-bot configuration manifest.
+The November 10 review identified source defects and evidence gaps. Narrow
+remediation covers passive cached SVG responses, protected Node arguments, the
+actual outbox publisher's rights and the hosted Node pin. The
+[implementation record](trusted-userland/06-production-implementation.md) records
+verification separately from historical gates.
 
-The previous read-only-browser and separate native-controls recommendation is
-superseded. Its independently useful composition findings remain valid: loopback
-alone is not identity, anonymous NATS bypasses an HTTP boundary, plaintext
-readiness is impersonable, and direct database authority is a separate capability.
-The [new discovery index](trusted-userland/README.md) owns the recommendation,
-[session protocol](trusted-userland/01-session-protocol.md),
-[TLS/platform choices](trusted-userland/02-tls-and-platforms.md),
-[source inventory and migration](trusted-userland/03-authority-and-migration.md),
-[independent review](trusted-userland/04-adversarial-review.md), and
-[experiment evidence](trusted-userland/05-experiment.md).
+Broader decisions remain unresolved:
 
-### Retained composition requirements
+- **SL-003:** canonical policy history can exceed the mandatory reader limit.
+  Bounded summary/job/lease retrieval is needed; increasing a fixed cap alone
+  does not provide a durable bound.
+- **SL-004:** definite browser failures can exhaust retained recovery slots.
+  Outcome classification must preserve earlier uncertain/accepted work; HTTP
+  status alone cannot safely discard its operation identity.
+- **SL-005:** hostile HTTP(S) resource URLs/redirects can reach local/private
+  destinations, and bodies/metadata decoding lack complete lifetime/size bounds.
+  Policy must distinguish untrusted resources from configured local RPC/private
+  gateways, rather than banning private addresses across all networking.
+- **SL-007:** allowed consumer APIs can accept a foreign delivery destination in
+  their payload. Client validation cannot constrain a stolen role credential;
+  enforceable provisioning authority remains needed.
 
-These useful unimplemented requirements survive the changed browser product
-boundary; none is established by a browser TLS proof alone:
+Installed purge remains hidden/rejected until producer/effect quiescence is
+proven. BKL-064/065 remain partial. Credential theft, same-origin script and
+trusted-core compromise retain the stated threat-model limits; no full-machine
+compromise prevention is claimed.
 
-- **Runtime identity and private transport:** native owns installation and fresh
-  generation identity; authenticate readiness and internal peers using inherited
-  channels, owner-restricted local IPC with demonstrated peer admission, or pinned
-  loopback mTLS. Do not trust a socket filename, returned boot ID or open port.
-  Verify stale endpoints, reconnect, child death and cleanup on each platform.
-- **NATS least privilege:** authenticate each role and restrict publish, subscribe,
-  reply/delivery, consumer/filter mutation, acknowledgement and management subjects.
-  Test real JetStream reconnect, redelivery and inbox behavior; no anonymous or
-  fallback broad role. Broker credentials do not restrict direct SQLite access.
-- **Process and package closure:** clear ambient launch environments, inject typed
-  role-minimal settings, preserve secret-recipient integrity and owner-loss fencing,
-  and verify executable/resource closure without hash/signing cycles. macOS gates
-  must run the same finalized Universal 2 app on both architectures. Windows needs
-  explicit DACL, pipe and containment evidence.
-- **Native capability isolation:** restrict command/window callers, events, remote
-  navigation, frames, popups and storage/message channels. Admin retains powerful
-  wallet/runtime authority; browser admission does not expose a generic native
-  request tunnel. Packaged WebView isolation requires a maintained native harness.
-- **Command lifecycle:** own operation IDs, immutable input/policy revision, atomic
-  admission/write and result receipts at use-case boundaries; test response loss,
-  retry, restart, changed payload, revocation, cancellation and uncertain effects.
-  Keep session lifetime distinct from explicitly durable automation.
-- **Content and egress:** protect authenticated Userland from script injection and
-  peer/media content. Bound untrusted fetch redirects, DNS/private addresses,
-  bytes, bodies, decoding and concurrency; preserve typed operator-local RPC and
-  gateway configuration. Do not replace that distinction with a global IP ban.
-- **Alternate compositions:** classify every route by data, effects and cost,
-  including GET/HEAD/OPTIONS, health, static media and error paths. Public hosted
-  mode remains separately scoped and must never expose operator admission;
-  optional metrics/observability networks need actual listener exposure checks.
-- **Evidence:** preserve existing wallet guarantees until replacement tests pass.
-  Scope local structured logs to generation/role/result, without keys, tickets,
-  session credentials, full environments or private command bodies. Distinguish
-  instrumented browser/native tests from exact-release packaging checks.
+Local checks do not establish live bidding, full worker crash/redelivery,
+existing SQLite/JetStream upgrades, exact-commit CI or packaged trust/Admin/browser
+journeys. macOS adapters need qualification on both architectures. Windows/Safari
+and real wallet extensions retain their support/evidence limits. Text-chat
+fixtures are an adapter proof, not a shipped namespace-chat product.
 
-[BKL-052](../planning/01-unified-backlog.md) remains Open. Its staged work now
-starts with TLS trust, the native session ceremony, shared ingress/service
-identity and canonical Userland policy migration. BKL-064/BKL-065 retain ownership
-of work shutdown and purge/recovery rather than being silently absorbed into an
-authentication task. Documentation verification remains `yarn check:docs` and
-`yarn test:docs`; production/runtime gates belong to their implementing slice.
+## Verification
+
+Use maintained commands in the implementation/build records. Distinguish source,
+real browser/broker fixtures, installed/staged resources, native packages and CI.
+Record pinned inputs, exact sources, ignored/skipped cases and unexecuted gates.
+Documentation checks remain `yarn check:docs` and `yarn test:docs`.

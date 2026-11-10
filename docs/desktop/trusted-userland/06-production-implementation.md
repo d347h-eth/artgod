@@ -53,7 +53,10 @@ in argv or environment variables. Trading carries bootstrap in its existing secr
 envelope. Parent EOF closes child lifetime. NATS has a native parent guard to cover
 platforms without Linux PDEATHSIG. Broker permissions are generated from owning
 queue and consumer definitions, including exact management, delivery, reply and
-acknowledgment subjects. Provisioning belongs to the maintenance role. The reviewed
+acknowledgment subjects. Stream provisioning belongs to the maintenance role;
+workers currently retain filtered-consumer management rights. Those API grants
+do not enforce the delivery destination inside a management payload; SL-007 below
+remains open. The reviewed
 [runtime input manifest](../../../config/desktop-runtime-inputs.json) owns the
 bundled NATS version. Anonymous operator CLIs are excluded from installed composition.
 
@@ -108,6 +111,10 @@ operational limitation; BKL-065 remains open.
 
 Application CSP permits hashed trusted bootstrap scripts and blocks arbitrary
 inline scripts, handlers, eval, external connections, forms, workers and objects.
+Cached originals have their own passive response sandbox and no-sniff header;
+direct SVG navigation cannot acquire application-origin scripting authority.
+Original bytes and benign image rendering are preserved. This response policy
+does not impose a blanket passive-resource egress restriction.
 Artwork uses a separate network document with a response-level opaque sandbox and
 another sandboxed child. It accepts one bounded message from the exact parent.
 Artwork cannot read application cookies, storage or DOM, open popups, navigate the
@@ -149,6 +156,73 @@ yarn test:security:installed-runtime "$ARTGOD_TEST_NATS_BINARY"
 uses production native authority, compiled backend, SQLite migrations and real
 NATS. Admission replies stay in a private pipe; never copy tickets, profiles or
 keys into tracked evidence. See the [native driver contract](../../../src-tauri/crates/artgod-runtime-authority/examples/installed_fixture.md).
+
+### November 10 independent-review remediation
+
+The independent whole-branch review assessed `48851d96` against main `24cff044`.
+Its four high-priority source findings have narrow repairs in five unsigned
+commits through `f7b66d78`; documentation follows separately. The original review
+is preserved. The [dated remediation evidence](evidence/linux-security-remediation-2026-11-10.json)
+records source, input and artifact hashes independently of November 7 evidence.
+
+| Finding                           | Source correction and bounded verification                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SL-001: active cached SVG         | The cache response owner applies a passive CSP sandbox and `nosniff` to cached originals. Six HTTP/content unit tests pass. The real-writer Chromium gate passes 42 assertions, including an unsafe-response positive control. The rebuilt installed HTTPS gate passes 26 assertions: an admitted profile receives unchanged SVG bytes, cannot execute its script or commit its valid command, still displays it as an image, and subsequently performs a valid authorized mutation.                                                                          |
+| SL-002: signal-started inspection | The shared native Node argument owner puts `--disable-sigusr1` before every native-owned Node artifact, including general services, trading and the inner SQLite guard. Supervisor tests pass 13 with three existing ignored fixtures, the guard test passes, and sensitive-process tests pass eight with five existing ignored fixtures. Eighteen pinned-Node synthetic role cases preserve liveness without opening inspection. Four native fixture/example targets compile offline.                                                                        |
+| SL-006: outbox publication rights | A single supported outbox-destination contract feeds insertion validation and the domain role's generated concrete main/gap publish rights. The verified NATS 2.14.9 gate passes 49 assertions; 43 focused outbox, metadata, sync and maker tests pass. The real SQLite/drainer probe consumes 14 persisted jobs through eight consumers, executes two activity projections and four empty-order maker completions, and proves acknowledgement-loss retry after database/connection reopen without duplicate broker delivery inside the deduplication window. |
+| SL-008: hosted Node pin           | Both hosted Docker stages use the manifest/package-owned Node 24.22.1. The existing runtime-input suite now checks both stages against that owner. The recipe repair does not qualify a rebuilt/deployed hosted image: no Docker image was pulled, built or launched.                                                                                                                                                                                                                                                                                         |
+
+Public `/connect` now rejects targets other than installed Userland; all seven
+target-loader cases pass. A fresh SSR public single-collection build passes
+separately from native composition. Current runtime-trust, backend-security and browser-request documents
+now describe implemented HTTPS/admission rather than the historical plaintext
+design.
+
+The fresh canonical Linux x64 no-bundle release build passes at `f7b66d78` with
+Admin/Userland metadata at that SHA. Explicit release-adjacent comparison, staged
+and adjacent native imports, wallet-recipient integrity and NATS loopback checks
+pass. All three runtime trees load SQLite 3.53.2; backend/indexer Sharp imports
+pass. The code uses the already verified Node 24.22.1 and NATS 2.14.9 inputs; no
+new download or admission exception was introduced. The release contract suite
+passes 289 tests. The maintained listener gate executes both exact Rust tests,
+passes ten socket/parser tests and the backend loopback smoke. Backend TypeScript,
+generated security, runtime registry and version checks pass.
+
+A separate fixture-only commit after `f7b66d78` gives native-launched fixture
+children explicit worktree-owned `TMPDIR`/`SQLITE_TMPDIR`. The final installed run
+checks those actual backend-child values after launch and restart. Production
+artifacts are unchanged from the recorded build; earlier installed runs lack
+these two assertions.
+
+These runs use synthetic state and private browser stores. Initial sandbox
+process/socket restrictions are retained separately from successful unchanged
+host-context runs. They establish no host-trust installation, GUI launch, signed
+package, hosted image, live wallet/order or exact-commit remote CI result.
+
+Four medium findings remain open by explicit remediation scope:
+
+- **SL-003:** policy snapshots can exceed the mandatory reader cap. A bounded
+  summary plus revision-pinned job/lease retrieval requires coordinated
+  backend/native/trading contracts and recovery for existing oversized state.
+- **SL-004:** definite rejected drafts can exhaust browser recovery slots.
+  Outcome resolution must distinguish proven nonacceptance from an earlier
+  uncertain attempt; deleting identities based only on a later HTTP status is
+  unsafe. The authoritative outcome and recovery interaction remain a decision.
+- **SL-005:** inherited untrusted-resource destination, redirect/DNS and body/JSON
+  bounds need a shared policy that preserves explicitly trusted local RPC and
+  private gateway configuration.
+- **SL-007:** exact consumer API/filter subjects do not enforce the JSON delivery
+  destination. Authority-owned provisioning or another broker-enforced design is
+  needed; a worker-helper check cannot constrain stolen role credentials.
+
+Source fixes do not withdraw the review's merge hold. Those four decisions and
+their regressions remain required, followed by exact-commit CI and the outstanding
+synthetic worker/bidding, existing-data upgrade and packaged platform campaigns.
+The outbox probe's orders/metadata/raw-maker handlers are delivery receipts, its
+maker fixture has no populated orders/RPC, and reopen is not abrupt process death.
+It does not establish full domain crash/redelivery, gap/reorg cursor behavior or
+retry beyond the deduplication window. Scheduler self-issued response permission
+remains an unconfirmed review suspicion, not a fifth established medium finding.
 
 ### November 7 rebase verification
 
