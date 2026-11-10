@@ -32,6 +32,9 @@ if (existsSync(database))
     );
 const emptyEnv = path.join(directory, "empty.env");
 writeFileSync(emptyEnv, "", { mode: 0o600 });
+// Native fixture children use env_clear: parent temp settings are not inherited.
+const childTemporaryDirectory = path.join(directory, "child-tmp");
+mkdirSync(childTemporaryDirectory, { mode: 0o700 });
 setDbPath(database);
 await createMigrationRunner().runMigrations();
 const collection = "security-fixture";
@@ -94,6 +97,8 @@ const manifest = {
         ARTGOD_ENV_FILE: emptyEnv,
         ARTGOD_DB_PATH: database,
         COMMON_MEDIA_CACHE_DIR: imageCacheDir,
+        TMPDIR: childTemporaryDirectory,
+        SQLITE_TMPDIR: childTemporaryDirectory,
         [RUNTIME_SECURITY.env.runtimeMode]: RUNTIME_SECURITY.modes.installed,
         RPC_URL_LIST: JSON.stringify([
             { url: "http://127.0.0.1:9", weight: 1 },

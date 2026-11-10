@@ -10,7 +10,10 @@ cargo build --offline --manifest-path src-tauri/crates/artgod-runtime-authority/
 Pass one JSON configuration file with `directory`, absolute `nodeBinary`,
 `backendArtifact`, `maintenanceArtifact`, `natsBinary`, `environment` (the complete
 explicit fixture environment), `chainId`, and `streamPrefix`. Supply fresh synthetic
-database/media paths. The driver forces installed security mode, issues production
+database/media paths and explicit `TMPDIR`/`SQLITE_TMPDIR` inside that fixture;
+the driver clears child environments. The maintained Linux runner checks those
+two variables on its own backend child after launch and restart without logging
+other process-environment values. The driver forces installed security mode, issues production
 epoch identities, provisions streams through the installed maintenance artifact,
 and requires authenticated NATS and backend readiness. Child logs stay in private
 epoch directories. Tests retain their temporary artifacts for diagnosis.
