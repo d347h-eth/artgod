@@ -1039,9 +1039,14 @@ The wallet-bound Node command clears the parent process environment before it
 applies that frozen, Rust-resolved ArtGod map. Ambient launcher values such as
 Node startup options or dynamic-loader controls therefore cannot execute code
 in the key-bearing process before the stdin envelope is consumed.
-The fixed Node arguments place `--disable-sigusr1` exactly once before the
-trading artifact, so `SIGUSR1` cannot open a debugging session in the
-key-bearing process.
+All native-owned Node children use the shared protected argument policy in
+`artgod-sensitive-process`: `--disable-sigusr1` appears once before the artifact.
+This covers backend, workers, NATS maintenance and trading. The native SQLite
+lifetime guard preserves its outer protocol and applies the policy to its inner
+maintenance/compaction Node child. Signal-started inspection cannot open a second
+unauthenticated control path into those credential-bearing services. The maintained
+synthetic Node gate checks the pinned binary's argument placement, continued child
+liveness and absent inspector after signalling only its own fixture children.
 
 `src-tauri/crates/artgod-sensitive-process` owns sensitive-process startup and
 child containment. At Tauri-core and native-prompt startup, Unix lowers both
