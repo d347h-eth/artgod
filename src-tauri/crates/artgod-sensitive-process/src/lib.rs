@@ -3,6 +3,9 @@ use std::{
     process::{Child, Command},
 };
 
+mod node;
+pub use node::{NODE_DISABLE_SIGNAL_INSPECTOR_ARG, protected_node_arguments};
+
 mod parent_bound_child;
 pub use parent_bound_child::run as run_parent_bound_child;
 pub use parent_bound_child::run_with_input as run_parent_bound_child_with_input;

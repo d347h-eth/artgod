@@ -193,7 +193,7 @@ impl Fixture {
     }
     fn node(&self, config: &Config, role: &str, artifact: &Path) -> Result<ManagedChild, String> {
         let mut command = Command::new(&config.node_binary);
-        command.arg(artifact);
+        command.args(artgod_sensitive_process::protected_node_arguments(artifact));
         let bootstrap = self.runtime.bootstrap(role)?;
         let payload = Zeroizing::new(
             serde_json::to_vec(&bootstrap).map_err(|_| "Bootstrap serialization failed")?,
