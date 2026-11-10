@@ -1,11 +1,30 @@
 import { createHash } from "node:crypto";
-import { TOKEN_MEDIA_FRAME, isAllowedTokenMediaUrl } from "@artgod/shared/media/token-media-frame";
+import {
+    TOKEN_MEDIA_FRAME,
+    isAllowedTokenMediaUrl,
+} from "@artgod/shared/media/token-media-frame";
+
+/** Original cached images stay passive even when opened as top-level documents. */
+export const TOKEN_IMAGE_CACHE_CONTENT_SECURITY_POLICY = [
+    "sandbox",
+    "script-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+].join("; ");
 
 /** Hash the trusted build's bootstrap scripts; arbitrary inline scripts stay blocked. */
 export function userlandContentSecurityPolicy(html: string): string {
-    const hashes = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)]
-        .filter(([, attributes, body]) => !/\bsrc\s*=/i.test(attributes!) && body!.trim())
-        .map(([, , body]) => `'sha256-${createHash("sha256").update(body!).digest("base64")}'`);
+    const hashes = [
+        ...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi),
+    ]
+        .filter(
+            ([, attributes, body]) =>
+                !/\bsrc\s*=/i.test(attributes!) && body!.trim(),
+        )
+        .map(
+            ([, , body]) =>
+                `'sha256-${createHash("sha256").update(body!).digest("base64")}'`,
+        );
     return [
         "default-src 'none'",
         `script-src 'self' ${[...new Set(hashes)].join(" ")}`.trim(),

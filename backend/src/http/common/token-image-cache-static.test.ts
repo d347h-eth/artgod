@@ -4,6 +4,8 @@ import path from "node:path";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import { registerTokenImageCacheStaticRoutes } from "./token-image-cache-static.js";
+import { buildTokenImageCachePublicPath } from "@artgod/shared/media/token-image-cache";
+import { TOKEN_IMAGE_CACHE_CONTENT_SECURITY_POLICY } from "./userland-content-security.js";
 
 const tempDirs: string[] = [];
 
@@ -41,6 +43,10 @@ describe("registerTokenImageCacheStaticRoutes", () => {
         expect(image.statusCode).toBe(200);
         expect(image.headers["content-type"]).toContain("image/webp");
         expect(image.body).toBe("cached");
+        expect(image.headers["content-security-policy"]).toBe(
+            TOKEN_IMAGE_CACHE_CONTENT_SECURITY_POLICY,
+        );
+        expect(image.headers["x-content-type-options"]).toBe("nosniff");
 
         const traversal = await app.inject({
             method: "GET",
@@ -49,5 +55,34 @@ describe("registerTokenImageCacheStaticRoutes", () => {
         expect(traversal.statusCode).toBe(404);
 
         await app.close();
+    });
+
+    it("keeps original SVG bytes while denying active document authority", async () => {
+        const cacheDir = await fs.mkdtemp(
+            path.join(os.tmpdir(), "artgod-token-image-static-"),
+        );
+        tempDirs.push(cacheDir);
+        const svg =
+            '<svg xmlns="http://www.w3.org/2000/svg"><script>globalThis.cachedSvgExecuted = true</script><rect width="16" height="16"/></svg>';
+        await fs.writeFile(path.join(cacheDir, "original.svg"), svg);
+        const app = Fastify({ logger: false });
+        registerTokenImageCacheStaticRoutes(app, cacheDir);
+        try {
+            const response = await app.inject({
+                url: buildTokenImageCachePublicPath("original.svg"),
+                headers: { "sec-fetch-dest": "document" },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(response.headers["content-type"]).toContain("image/svg+xml");
+            expect(response.body).toBe(svg);
+            const policy = response.headers["content-security-policy"];
+            expect(policy).toBe(TOKEN_IMAGE_CACHE_CONTENT_SECURITY_POLICY);
+            // These assertions deliberately verify the browser wire contract.
+            expect(policy).toMatch(/(?:^|;)\s*sandbox\s*(?:;|$)/);
+            expect(policy).toContain("script-src 'none'");
+            expect(response.headers["x-content-type-options"]).toBe("nosniff");
+        } finally {
+            await app.close();
+        }
     });
 });
