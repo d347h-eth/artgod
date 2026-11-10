@@ -288,6 +288,31 @@ const evidence = {
         "Receipt replay models retry after response loss by reusing the original operation ID; this gate does not interrupt a response stream",
     ],
 };
+function checkBackendTempEnvironment(status, phase) {
+    const backend = status.children.find((item) => item.role === "backend");
+    assert.ok(
+        Number.isInteger(backend?.pid),
+        "Fixture reports its backend PID",
+    );
+    // Linux-only gate, restricted to our own driver's reported child. Never
+    // print or persist the rest of its environment, including failure paths.
+    const entries = readFileSync(`/proc/${backend.pid}/environ`, "utf8").split(
+        "\0",
+    );
+    for (const key of ["TMPDIR", "SQLITE_TMPDIR"]) {
+        const expected = fixture.environment[key];
+        assert.ok(
+            typeof expected === "string" &&
+                expected.startsWith(directory + "/"),
+            `${key} must belong to this disposable fixture`,
+        );
+        const actual = entries
+            .find((entry) => entry.startsWith(`${key}=`))
+            ?.slice(key.length + 1);
+        assert.equal(actual, expected, `${phase} backend must receive ${key}`);
+    }
+    check(`${phase} backend temp paths belong to its worktree fixture`);
+}
 try {
     const ready = await next();
     assert.equal(ready.event, "ready");
@@ -295,6 +320,7 @@ try {
     check(
         "Production native authority, installed backend and authenticated broker become ready",
     );
+    checkBackendTempEnvironment(status, "Initial");
     database = new Database(fixture.database, { readonly: true });
     const receipts = () =>
         database
@@ -594,6 +620,7 @@ try {
         "Restart changes runtime epoch while retaining synthetic database",
         status.epoch !== priorEpoch && receipts().length === 1,
     );
+    checkBackendTempEnvironment(status, "Restarted");
     check(
         "Previous epoch browser cookies cannot authorize new work",
         (await mutate(page, randomUUID())).status === 401 &&
