@@ -22,5 +22,7 @@
 - [Qualification closure](09-simulation-qualification-closure.md) defines the
   five authorized follow-ups and evidence required for the simulation branch's
   merge review.
+- [Baseline follow-up](10-simulation-baseline-follow-up.md) records the verified
+  hosted baseline, current work and coverage awaiting the next decision.
 
 Remaining work is tracked in the [unified backlog](../planning/01-unified-backlog.md).
