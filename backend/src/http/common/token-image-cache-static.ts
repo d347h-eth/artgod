@@ -6,6 +6,7 @@ import {
     TOKEN_IMAGE_CACHE_PUBLIC_PATH_PREFIX,
     tokenImageCachePathScope,
 } from "@artgod/shared/media/token-image-cache-paths";
+import { TOKEN_IMAGE_CACHE_CONTENT_SECURITY_POLICY } from "./userland-content-security.js";
 
 const CONTENT_TYPE_BY_EXT = new Map<string, string>([
     [".gif", "image/gif"],
@@ -111,5 +112,14 @@ function sendFile(filePath: string, reply: FastifyReply) {
     const contentType =
         CONTENT_TYPE_BY_EXT.get(ext) || "application/octet-stream";
     const payload = readFileSync(filePath);
-    return reply.type(contentType).send(payload);
+    // An original SVG is active content when navigated to directly. Its URL is
+    // on the application origin, so image-embedding rules alone are insufficient.
+    return reply
+        .header(
+            "Content-Security-Policy",
+            TOKEN_IMAGE_CACHE_CONTENT_SECURITY_POLICY,
+        )
+        .header("X-Content-Type-Options", "nosniff")
+        .type(contentType)
+        .send(payload);
 }

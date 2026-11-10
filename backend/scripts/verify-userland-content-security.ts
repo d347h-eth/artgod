@@ -8,6 +8,8 @@ import { createHash } from "node:crypto";
 import Fastify from "fastify";
 import { TOKEN_MEDIA_FRAME } from "@artgod/shared/media/token-media-frame";
 import { registerUserlandStaticRoutes } from "../src/http/common/userland-static.js";
+import { registerTokenImageCacheStaticRoutes } from "../src/http/common/token-image-cache-static.js";
+import { SharpTokenImageCache } from "../../indexer/src/infra/media/sharp-token-image-cache.js";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const frontendRequire = createRequire(path.join(root, "frontend/package.json"));
@@ -20,6 +22,24 @@ const run = await fs.mkdtemp(path.join(outputRoot, "run-"));
 const dist = path.join(run, "dist");
 await fs.mkdir(dist);
 await fs.mkdir(path.join(run, "browser-tmp"));
+const cachedSvgEffectPath = "/api/fixture/cached-svg-effect";
+const unprotectedSvgControlPath = "/fixture/cached-svg-control.svg";
+const cachedSvgMarker = "data-cached-svg-executed";
+const cachedSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="green"/><script><![CDATA[document.documentElement.setAttribute(${JSON.stringify(cachedSvgMarker)}, 'true'); fetch(${JSON.stringify(cachedSvgEffectPath)}, {method:'POST', credentials:'include'});]]></script></svg>`;
+const imageCacheDir = path.join(run, "image-cache");
+// Use the real keep-original writer: rasterization would hide the unsafe document.
+const imageCache = new SharpTokenImageCache({
+    rootDir: imageCacheDir,
+    ipfsGatewayOrigin: "https://example.invalid",
+    maxSourceBytes: 16 * 1024,
+});
+const cachedImage = await imageCache.cacheTokenImage({
+    chainId: 1,
+    collectionId: 999,
+    tokenId: "1",
+    sourceImageUrl: `data:image/svg+xml;base64,${Buffer.from(cachedSvg).toString("base64")}`,
+    requestedMaxDimension: null,
+});
 
 const fixtureScript = `
 window.results = [];
@@ -60,6 +80,22 @@ await fs.writeFile(
     `<!doctype html><html><head><title>ArtGod content security verification</title></head><body><h1>Isolated artwork verification</h1><p>Application scripts run under the production policy. Artwork has no application authority.</p><script>${fixtureScript}</script></body></html>`,
 );
 const app = Fastify({ logger: false });
+let acceptedFixtureEffects = 0;
+app.post(cachedSvgEffectPath, async () => ({
+    accepted: ++acceptedFixtureEffects,
+}));
+// Deliberately unsafe, fixture-only control proves the payload/browser can act
+// when the response sandbox is absent. Production responses use the real owner.
+app.get(unprotectedSvgControlPath, async (_request, reply) =>
+    reply
+        .type("image/svg+xml")
+        .send(
+            await fs.readFile(
+                path.join(imageCacheDir, cachedImage.relativePath),
+            ),
+        ),
+);
+registerTokenImageCacheStaticRoutes(app, imageCacheDir);
 registerUserlandStaticRoutes(app, dist);
 const productionDist = path.join(root, "frontend/dist-userland");
 const productionApp = Fastify({ logger: false });
@@ -106,6 +142,76 @@ try {
         "Trusted bootstrap hash runs without unsafe-inline",
         (await page.getAttribute("html", "data-booted")) === "true",
     );
+    const controlDocument = await context.newPage();
+    await controlDocument.goto(`${origin}${unprotectedSvgControlPath}`);
+    await controlDocument.waitForLoadState("networkidle");
+    check(
+        "Unsandboxed original-SVG control executes and reaches the fixture effect",
+        (await controlDocument.locator("svg").getAttribute(cachedSvgMarker)) ===
+            "true" && acceptedFixtureEffects === 1,
+    );
+    await controlDocument.close();
+    check(
+        "Trusted application can perform the cached-SVG effect positive control",
+        await page.evaluate(
+            async (url: string) => (await fetch(url, { method: "POST" })).ok,
+            cachedSvgEffectPath,
+        ),
+    );
+    const effectsBeforeSvg = acceptedFixtureEffects;
+    await page.evaluate((source: string) => {
+        const image = document.createElement("img");
+        image.id = "cached-original-svg";
+        image.src = source;
+        document.body.append(image);
+    }, cachedImage.publicPath);
+    await page.waitForFunction(() => {
+        const image = document.querySelector<HTMLImageElement>(
+            "#cached-original-svg",
+        );
+        return image?.complete && image.naturalWidth > 0;
+    });
+    check(
+        "Real original SVG cache entry remains renderable as an image",
+        await page
+            .locator("#cached-original-svg")
+            .evaluate(
+                (image: HTMLImageElement) =>
+                    image.naturalWidth === 32 && image.naturalHeight === 32,
+            ),
+    );
+    await page
+        .locator("#cached-original-svg")
+        .screenshot({ path: path.join(run, "cached-original-svg.png") });
+    const cachedDocument = await context.newPage();
+    const cachedResponse = await cachedDocument.goto(
+        `${origin}${cachedImage.publicPath}`,
+    );
+    await cachedDocument.waitForLoadState("networkidle");
+    check(
+        "Direct cached SVG navigation retains original bytes",
+        (await cachedResponse?.text()) === cachedSvg,
+    );
+    check(
+        "Direct cached SVG document cannot execute its supplied script",
+        (await cachedDocument.locator("svg").getAttribute(cachedSvgMarker)) ===
+            null,
+    );
+    check(
+        "Direct cached SVG cannot issue an application-effect request",
+        acceptedFixtureEffects === effectsBeforeSvg,
+    );
+    check(
+        "Direct cached SVG has an opaque origin without iframe sandbox attributes",
+        await cachedDocument.evaluate(() => {
+            try {
+                return (Boolean(document.cookie), false);
+            } catch {
+                return true;
+            }
+        }),
+    );
+    await cachedDocument.close();
     // Use a DOM event: DevTools Runtime.evaluate intentionally bypasses eval CSP.
     await page.locator("#test-unapproved-scripts").click();
     check(
@@ -272,6 +378,9 @@ top.postMessage(outcome,'*');
         "backend/scripts/verify-userland-content-security.ts",
         "backend/src/http/common/userland-static.ts",
         "backend/src/http/common/userland-content-security.ts",
+        "backend/src/http/common/token-image-cache-static.ts",
+        "indexer/src/infra/media/sharp-token-image-cache.ts",
+        "shared/media/token-image-cache-source.ts",
         "shared/media/token-media-frame.ts",
         "frontend/src/lib/components/TokenMediaFrame.svelte",
         "frontend/src/lib/token-media.ts",

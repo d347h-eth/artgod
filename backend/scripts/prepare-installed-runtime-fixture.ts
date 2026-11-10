@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { db, setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import {
@@ -8,6 +9,11 @@ import {
 } from "@artgod/shared/config/opensea-integration";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { TRADING_JOB_STATUS } from "@artgod/shared/types";
+import {
+    API_CSRF_HEADER_NAME,
+    API_CSRF_ROUTE_PATH,
+} from "@artgod/shared/http/api-security";
+import { SharpTokenImageCache } from "../../indexer/src/infra/media/sharp-token-image-cache.js";
 
 /** Fresh local fixture only. No wallet, chain RPC, or worker is started. */
 const directory = path.resolve(process.argv[2] ?? "");
@@ -35,6 +41,49 @@ const inserted = db
     >("INSERT INTO collections(chain_id,slug,address,standard,status,token_scope_kind,opensea_slug) VALUES (1,?,'0x1111111111111111111111111111111111111111','erc721','live','contract_all_tokens',?)")
     .run(collection, collection);
 db.raw.close();
+const mutation = {
+    method: "PUT",
+    path: `/api/ethereum/${collection}/bidding/jobs/collection`,
+    body: {
+        status: TRADING_JOB_STATUS.Paused,
+        floorEth: "0.001",
+        ceilingEth: "0.002",
+        deltaEth: "0.0001",
+        quantity: 1,
+    },
+    scope: RUNTIME_SECURITY.scopes.biddingConfigure,
+    operationHeader: RUNTIME_SECURITY.headers.operationId,
+};
+const imageCacheDir = path.join(directory, "image-cache");
+const svgMarkerAttribute = "data-installed-svg-executed";
+// If this source acquires application-origin script authority it can use the
+// admitted profile to submit a valid paused-job command. No wallet/worker runs.
+const svgScript = `
+document.documentElement.setAttribute(${JSON.stringify(svgMarkerAttribute)}, 'true');
+(async () => {
+    const response = await fetch(${JSON.stringify(API_CSRF_ROUTE_PATH)}, {credentials:'include'});
+    const csrf = await response.json();
+    await fetch(${JSON.stringify(mutation.path)}, {
+        method:${JSON.stringify(mutation.method)}, credentials:'include',
+        headers:{'content-type':'application/json',
+            [${JSON.stringify(API_CSRF_HEADER_NAME)}]:csrf.token,
+            [${JSON.stringify(mutation.operationHeader)}]:crypto.randomUUID()},
+        body:${JSON.stringify(JSON.stringify(mutation.body))}
+    });
+})();`;
+const originalSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="green"/><script><![CDATA[${svgScript}]]></script></svg>`;
+const imageCache = new SharpTokenImageCache({
+    rootDir: imageCacheDir,
+    ipfsGatewayOrigin: "https://example.invalid",
+    maxSourceBytes: 16 * 1024,
+});
+const cachedSvg = await imageCache.cacheTokenImage({
+    chainId: 1,
+    collectionId: Number(inserted.lastInsertRowid),
+    tokenId: "1",
+    sourceImageUrl: `data:image/svg+xml;base64,${Buffer.from(originalSvg).toString("base64")}`,
+    requestedMaxDimension: null,
+});
 const manifest = {
     directory,
     database,
@@ -44,6 +93,7 @@ const manifest = {
         ARTGOD_WORKSPACE_ROOT: root,
         ARTGOD_ENV_FILE: emptyEnv,
         ARTGOD_DB_PATH: database,
+        COMMON_MEDIA_CACHE_DIR: imageCacheDir,
         [RUNTIME_SECURITY.env.runtimeMode]: RUNTIME_SECURITY.modes.installed,
         RPC_URL_LIST: JSON.stringify([
             { url: "http://127.0.0.1:9", weight: 1 },
@@ -57,18 +107,11 @@ const manifest = {
         BACKEND_APM_ENABLED: "false",
         BIDDING_ENABLED: "false",
     },
-    mutation: {
-        method: "PUT",
-        path: `/api/ethereum/${collection}/bidding/jobs/collection`,
-        body: {
-            status: TRADING_JOB_STATUS.Paused,
-            floorEth: "0.001",
-            ceilingEth: "0.002",
-            deltaEth: "0.0001",
-            quantity: 1,
-        },
-        scope: RUNTIME_SECURITY.scopes.biddingConfigure,
-        operationHeader: RUNTIME_SECURITY.headers.operationId,
+    mutation,
+    cachedSvg: {
+        publicPath: cachedSvg.publicPath,
+        markerAttribute: svgMarkerAttribute,
+        sha256: createHash("sha256").update(originalSvg).digest("hex"),
     },
 };
 const manifestPath = path.join(directory, "backend-fixture.json");

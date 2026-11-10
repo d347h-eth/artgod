@@ -370,6 +370,51 @@ try {
         contract.scopes.catalogConfigure,
         contract.scopes.runtimeInspect,
     ]);
+    const cachedDocument = await context.newPage();
+    const cachedResponse = await cachedDocument.goto(
+        `${status.origin}${fixture.cachedSvg.publicPath}`,
+        { waitUntil: "networkidle" },
+    );
+    check(
+        "Installed gateway preserves original SVG bytes and passive sandbox headers",
+        cachedResponse.status() === 200 &&
+            createHash("sha256")
+                .update(await cachedResponse.body())
+                .digest("hex") === fixture.cachedSvg.sha256 &&
+            /^image\/svg\+xml/.test(
+                cachedResponse.headers()["content-type"] ?? "",
+            ) &&
+            /(?:^|;)\s*sandbox\s*(?:;|$)/.test(
+                cachedResponse.headers()["content-security-policy"] ?? "",
+            ) &&
+            cachedResponse.headers()["x-content-type-options"] === "nosniff",
+    );
+    check(
+        "Admitted-profile SVG navigation cannot execute script or commit its valid command",
+        (await cachedDocument
+            .locator("svg")
+            .getAttribute(fixture.cachedSvg.markerAttribute)) === null &&
+            receipts().length === 0,
+    );
+    await cachedDocument.close();
+    await page.evaluate((source) => {
+        const image = document.createElement("img");
+        image.id = "installed-cached-svg";
+        image.src = source;
+        document.body.append(image);
+    }, fixture.cachedSvg.publicPath);
+    await page.waitForFunction(() => {
+        const image = document.querySelector("#installed-cached-svg");
+        return (
+            image?.complete &&
+            image.naturalWidth === 32 &&
+            image.naturalHeight === 32
+        );
+    });
+    check("Admitted profile still renders the original cached SVG as an image");
+    await page
+        .locator("#installed-cached-svg")
+        .screenshot({ path: join(run, "cached-original-svg.png") });
     const operationId = randomUUID();
     const first = await mutate(page, operationId);
     check(
@@ -637,6 +682,10 @@ try {
         "shared/security/runtime-bootstrap.ts",
         "backend/src/http-app.ts",
         "backend/src/http/common/runtime-security.ts",
+        "backend/src/http/common/token-image-cache-static.ts",
+        "backend/src/http/common/userland-content-security.ts",
+        "indexer/src/infra/media/sharp-token-image-cache.ts",
+        "shared/media/token-image-cache-source.ts",
         "backend/src/application/security/authorized-application.ts",
         "backend/src/infra/security/sqlite-accepted-operation.ts",
         "backend/src/infra/security/sqlite-bidding-policy.ts",
