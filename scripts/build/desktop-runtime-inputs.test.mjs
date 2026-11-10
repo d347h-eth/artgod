@@ -41,6 +41,21 @@ test("reviewed runtime pins cover every concrete distribution target", () => {
     }
 });
 
+test("hosted Docker build and runtime use the reviewed project Node pin", async () => {
+    const inputs = validate(manifest);
+    const dockerfile = await readFile(
+        new URL("../../Dockerfile.deploy", import.meta.url),
+        "utf8",
+    );
+    const stages = [...dockerfile.matchAll(/^FROM\s+(.+)$/gm)].map(
+        ([, stage]) => stage.trim(),
+    );
+    assert.deepEqual(stages, [
+        `node:${inputs.node.version}-bookworm AS build`,
+        `node:${inputs.node.version}-bookworm-slim AS runtime`,
+    ]);
+});
+
 test("version changes and incomplete, duplicate or inconsistent pins fail admission", () => {
     const mutations = [
         (value) => {
