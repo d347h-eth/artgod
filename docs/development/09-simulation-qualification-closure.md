@@ -443,3 +443,7 @@ Runtime SIGSEGV and pre-Ready cryptography causes, a published complete engine
 closure, SC-03's coherent validation-B/persisted-A history without rollback, and
 the new F8/F10 histories remain deferred. The older complete corpus retains its
 original source and verdicts.
+
+The subsequent [baseline follow-up](10-simulation-baseline-follow-up.md) records
+the completed hosted run, the work authorized on 11 November, and the scenarios
+that await a separate decision.
