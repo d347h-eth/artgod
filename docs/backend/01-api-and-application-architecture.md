@@ -161,13 +161,30 @@ by this deferral; the current transaction remains a documented
 ## Query Caching
 
 The query-cache port supports `disabled` and bounded in-memory modes. The public
-single-collection composition can additionally maintain:
+read-only compositions can additionally maintain:
 
-- a periodically refreshed collection-detail snapshot;
+- a periodically refreshed collection-detail snapshot for each published scope;
 - bounded token-preview entries with stale-while-refresh behavior and warmup
   concurrency;
 - demand-loaded collection coverage and bounded complete blockspace responses,
   refreshed on the first request after their shared refresh interval expires.
+
+Configured aliases share scope owners. `PublicCollectionDetailCaches` and
+`PublicBlockspaceCaches` dispatch only to startup-configured instances; requests
+never allocate new scope caches. Each page has its own default-media resolver,
+freshness and failure state. Shutdown stops every owner in `preClose`, prevents
+late page refresh publication/warmup, and drains admitted preview work.
+Preview retention is bounded per process and warmup batches share one concurrency
+budget. Price-history snapshots retain one entry per published scope, bounded at
+100,000 observations each. See the [hosted runbook](../deploy/01-web-hosted-read-only.md)
+for aggregate limits and capacity qualifications.
+
+`GetRuntimeConfigUseCase` also returns the nonsecret deployment descriptor.
+The web layout resolves the request URL's hostname against this configuration
+and passes only the selected scope to child loaders. Universal loading preserves
+static desktop targets and SvelteKit's SSR-fetch replay during hydration; there
+is no mutable process-wide current collection. Admin skips public site loading
+so its startup controls remain available before backend readiness.
 
 Cache values are derived from local read models. A cache miss or refresh does
 not change domain state. Debug response headers are emitted only when a query
@@ -198,7 +215,8 @@ not raw database, transport, RPC, or marketplace errors.
 - The OpenAPI document describes registered non-wildcard HTTP routes, not the
   wildcard API `OPTIONS` handler, cached media, or built frontend static-file
   paths.
-- Read-only public hosting is a fixed configured collection view, not a general
-  multi-tenant API. See [deployment modes](02-http-security-and-deployment-modes.md).
+- Public hosting admits an explicitly configured collection set. Host selection
+  is page context rather than tenant authentication. See
+  [deployment modes](02-http-security-and-deployment-modes.md).
 - Loopback browser mutation protection is not proof that the browser belongs to
   the supervised desktop runtime. See [local runtime trust](../desktop/07-local-runtime-trust.md).

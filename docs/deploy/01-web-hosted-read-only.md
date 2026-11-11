@@ -2,7 +2,14 @@
 
 This document describes the current hosted deployment for a public, read-only ArtGod instance.
 
-Today that public mode is intended for a single fixed collection deployment:
+`public_read_only` supports one SSR process for several hostname-bound
+collections, sharing the backend, workers, SQLite and NATS. Each hostname keeps
+flat URLs. The backend admits only the configured public collection set.
+Collection preparation is independent operator work; a hostname binding does
+not bootstrap a collection or prove its readiness.
+
+The existing `public_single_collection` mode remains supported without URL or
+scope changes. For example, Terraforms retains:
 
 - `terraforms.artgod.network/` -> Terraforms tokens
 - `terraforms.artgod.network/activity` -> Terraforms activities
@@ -23,9 +30,9 @@ Today that public mode is intended for a single fixed collection deployment:
 
 The deploy compose intentionally keeps public writes/admin surfaces disabled by route registration:
 
-- backend runs in `public_single_collection` mode
+- backend runs in `public_read_only` or legacy `public_single_collection` mode
 - collection and chain data routes are read-only and reject references outside
-  the configured public scope
+  the explicitly published set
 - read-only health, default-chain, and runtime-config routes also remain
   registered
 - bootstrap and customization routes are not registered
@@ -81,16 +88,16 @@ Keep this network separate from `public-edge`. The public edge network is for Cl
 
 If you already have a Caddy container running from another compose project, connect that Caddy service to the same external network and route:
 
-- `/api/*` and `/health/*` -> `artgod-backend:42710`
+- `/api/*`, `/health/*`, and `/media/token-images/*` -> `artgod-backend:42710`
 - everything else -> `artgod-frontend:42700`
 
 Example Caddy site block:
 
 ```caddy
-terraforms.artgod.network {
+terraforms.artgod.network, 111k.artgod.network {
   encode zstd gzip
 
-  @backend path /api/* /health/*
+  @backend path /api/* /health/* /media/token-images/*
   reverse_proxy @backend artgod-backend:42710
 
   reverse_proxy artgod-frontend:42700
@@ -108,7 +115,7 @@ The bundled Caddy service exposes:
 
 Its routing is:
 
-- `/api/*` and `/health/*` -> `backend:42710`
+- `/api/*`, `/health/*`, and `/media/token-images/*` -> `backend:42710`
 - everything else -> `frontend-web:42700`
 
 ArtGod `backend` and `frontend-web` are not published to host ports by default. They are reachable only on the Docker networks (`default` and the shared `public-edge` network), which avoids host-port conflicts with other stacks on the VPS.
@@ -119,9 +126,12 @@ ArtGod `backend` and `frontend-web` are not published to host ports by default. 
 
 Before starting the stack:
 
-- point `PUBLIC_SITE_HOST` (for example `terraforms.artgod.network`) at the VPS with an `A` / `AAAA` record
+- point every published hostname at the VPS with an `A` / `AAAA` record
+- for bundled Caddy, set `PUBLIC_SITE_HOST` to its comma-separated hostnames
+  (for example `terraforms.artgod.network, 111k.artgod.network`)
 - open inbound `80/tcp`, `443/tcp`, and `443/udp`
-- make `PUBLIC_BACKEND_ORIGIN` match the same public site origin, e.g. `https://terraforms.artgod.network`
+- retain a valid `PUBLIC_BACKEND_ORIGIN` fallback, e.g. `https://terraforms.artgod.network`;
+  browsers use same-origin API paths for each site
 - create the shared Docker edge network before starting the stack
 
 ## Build And Start
@@ -143,9 +153,8 @@ cp .env.deploy.example .env.deploy
 - `INTERNAL_BACKEND_ORIGIN=http://backend:42710`
 - `PUBLIC_EDGE_NETWORK=public-edge`
 - `ETHEREUM_RPC_NETWORK=ethereum-rpc`
-- `PUBLIC_APP_DEPLOYMENT_MODE=public_single_collection`
-- `PUBLIC_APP_CHAIN_REF=ethereum`
-- `PUBLIC_APP_COLLECTION_REF=terraforms`
+- `PUBLIC_APP_DEPLOYMENT_MODE=public_read_only`
+- `PUBLIC_APP_SITES` with the prepared collection bindings shown below
 - `BACKEND_QUERY_CACHE_PROVIDER=memory`
 - `BACKEND_PUBLIC_BLOCKSPACE_CACHE_REFRESH_MS=60000`
 - `BACKEND_QUERY_CACHE_TOKEN_PREVIEW_FRESH_MS=600000`
@@ -153,6 +162,43 @@ cp .env.deploy.example .env.deploy
 - `RPC_URL_LIST=[{"url":"http://ethereum-rpc:8545","weight":1}]`
 - `RPC_WS_URL_LIST=[{"url":"ws://ethereum-rpc:8546","weight":1}]` if using the node WebSocket endpoint
 - `OPENSEA_API_KEY`
+
+Example runtime binding configuration in `.env.deploy`:
+
+```dotenv
+PUBLIC_APP_DEPLOYMENT_MODE=public_read_only
+PUBLIC_APP_SITES='[{"hostname":"terraforms.artgod.network","chainRef":"ethereum","collectionRef":"terraforms"},{"hostname":"111k.artgod.network","chainRef":"ethereum","collectionRef":"second-collection"}]'
+```
+
+Replace `second-collection` with the slug of the prepared collection in this
+instance. For 111K, see the [embedded mainnet bootstrap contract](../extensions/03-111k-bootstrap.md)
+and [collection views and trait catalogs](../extensions/04-111k-trait-catalogs.md).
+Host aliases for the same chain and collection share their caches. `PUBLIC_APP_CHAIN_REF` and
+`PUBLIC_APP_COLLECTION_REF` apply only to legacy singleton mode and are ignored
+in `public_read_only`; leave `PUBLIC_APP_SITES` blank in other modes.
+
+This composition still indexes its configured chain. A binding with a different
+chain reference does not create another chain runtime.
+
+Bindings are read by backend at startup. To add, change or withdraw a published
+site in an existing `public_read_only` deployment, update bindings and the
+operator's Caddy routes, then recreate backend using the same Compose project,
+profiles and volumes. Frontend does not need a per-collection rebuild; reload
+existing browser pages after applying bindings. There is no hot configuration
+reload. Changing the compiled deployment mode, legacy scope or fallback origin
+still requires rebuilding the shared image and recreating its consumers.
+
+Keep the original Host header through the page proxy and leave adapter-node
+`ORIGIN` unset: a fixed ORIGIN would collapse hostname selection. The checked-in
+Caddyfile does not rewrite Host. Do not enable forwarded-host processing from
+untrusted sources. SSR uses `INTERNAL_BACKEND_ORIGIN`; the API publication guard
+uses explicit scope, not the SSR connection's internal Host. Unknown page hosts
+return 404 and a multi-site artifact paired with an incompatible backend mode
+returns 503. Missing collections return 404 on direct/cold reads, without
+selecting another collection. Cache owners keep their existing failure policies:
+page refresh failures retain that scope's last successful page, while blockspace
+retires an observed missing/ineligible scope at refresh. Temporary blockspace
+failures retain prior success and cold failures return 503.
 
 If enabling deploy observability, also set:
 
@@ -206,12 +252,13 @@ them from inside their containers:
 
 ```sh
 docker compose --env-file .env.deploy -f docker-compose.deploy.yml exec -T frontend-web \
-    node -e "fetch('http://127.0.0.1:42700/').then((response) => { console.log(response.status); process.exit(response.ok ? 0 : 1); })"
+    node -e "fetch('http://127.0.0.1:42700/', { headers: { Host: 'terraforms.artgod.network' } }).then((response) => { console.log(response.status); process.exit(response.ok ? 0 : 1); })"
 docker compose --env-file .env.deploy -f docker-compose.deploy.yml exec -T backend \
     node -e "fetch('http://127.0.0.1:42710/health/runtime').then((response) => { console.log(response.status); process.exit(response.ok ? 0 : 1); })"
 ```
 
-Both commands must print `200`. A successful root response also proves the SSR
+Both commands must print `200`. Repeat the frontend probe for every configured
+hostname and representative section, token and cached-media paths. A successful root response also proves the SSR
 frontend can reach the backend through `INTERNAL_BACKEND_ORIGIN`; it is a
 stronger deployment probe than checking only that the frontend port accepts a
 connection.
@@ -313,9 +360,12 @@ docker compose --env-file .env.deploy -f docker-compose.deploy.yml exec backend 
     --metadata-mode strict
 ```
 
-After bootstrap and the required historical backfill complete, switch the stack
-to public single-collection mode, rebuild the shared app image, and recreate
-both backend and frontend before enabling public ingress:
+After operator-owned preparation completes, configure the intended public mode,
+rebuild the shared app image, and recreate its consumers before enabling public
+ingress. For an existing `public_read_only` image, later site bindings are a
+runtime backend change; no bootstrap or CLI change is part of public serving.
+The existing legacy singleton switch still requires rebuilding frontend and
+backend:
 
 ```sh
 docker compose --env-file .env.deploy -f docker-compose.deploy.yml up --build -d backend frontend-web
@@ -330,26 +380,44 @@ mutations that are intentionally absent from the public mode.
 
 - Project versioning is documented in `docs/development/01-local-development.md`.
 - The deploy stack does not take a separate app-version env override; the frontend build reads the root workspace version directly.
-- `PUBLIC_BACKEND_ORIGIN` is the browser-facing backend origin baked into the SSR frontend build. If you change the public domain, rebuild the image.
+- `PUBLIC_BACKEND_ORIGIN` is a compiled SSR fallback. Browser reads use their
+  current origin; this value never selects a collection. Keep
+  `INTERNAL_BACKEND_ORIGIN` configured for hosted SSR.
 - `INTERNAL_BACKEND_ORIGIN` is the runtime-only backend origin used by the SSR frontend server process itself; in the default compose setup it should stay `http://backend:42710`.
-- `PUBLIC_SITE_HOST` is consumed by the optional bundled Caddy service and should match the host portion of `PUBLIC_BACKEND_ORIGIN`.
+- `PUBLIC_SITE_HOST` is consumed by optional bundled Caddy and accepts a
+  comma-separated hostname list. External Caddy remains operator-managed.
+  `Caddyfile.deploy` is generated by `yarn config:generate` so its media prefix
+  follows the shared backend path contract.
 - `PUBLIC_EDGE_NETWORK` is the shared external Docker network used to reach `artgod-backend` and `artgod-frontend` from another compose project.
 - `ETHEREUM_RPC_NETWORK` is the shared external Docker network used by backend/indexer runtimes to reach a same-host Ethereum node without publishing RPC beyond the host.
 - In same-host reth deployments, use `RPC_URL_LIST=[{"url":"http://ethereum-rpc:8545","weight":1}]` and `RPC_WS_URL_LIST=[{"url":"ws://ethereum-rpc:8546","weight":1}]`; the reth container must join `ETHEREUM_RPC_NETWORK` with the `ethereum-rpc` alias.
 - `OBSERVABILITY_GRAFANA_HOST_BIND_IP` and `OBSERVABILITY_GRAFANA_HOST_BIND_PORT` publish deploy Grafana privately on the host, for example `http://10.77.0.1:42735` over WireGuard. Grafana is not joined to `public-edge` by default.
-- `PUBLIC_APP_DEPLOYMENT_MODE`, `PUBLIC_APP_CHAIN_REF`, and `PUBLIC_APP_COLLECTION_REF` are also build-time inputs for the SSR frontend image, and runtime inputs for the backend service.
+- `PUBLIC_APP_DEPLOYMENT_MODE` is a frontend build input and backend runtime
+  input. The legacy chain/collection refs are also compiled. `PUBLIC_APP_SITES`
+  is backend runtime configuration returned through the sanitized runtime-config
+  use case and resolved independently for each SSR/hydration load.
 - `BACKEND_QUERY_CACHE_PROVIDER`, `BACKEND_PUBLIC_COLLECTION_*`, `BACKEND_PUBLIC_BLOCKSPACE_CACHE_REFRESH_MS`, and `BACKEND_QUERY_CACHE_TOKEN_PREVIEW_*` are backend runtime-only env vars. They do not affect the frontend image build. Recreating only the `backend` container is enough after changing them.
 - `BACKEND_QUERY_CACHE_PROVIDER=memory` enables the backend in-memory query cache for the public VPS deployment.
 - `BACKEND_PUBLIC_COLLECTION_CACHE_REFRESH_MS` controls how often the backend refreshes the cached public collection page (`listed`, first page, no filters) in the background.
 - With the memory provider, the same setting controls the collection chart's
   fills snapshot TTL (default 30 seconds). That snapshot loads on request,
-  expires without a stale fallback, and is limited to one collection and
-  100,000 eligible sales. Range/bucket changes reuse it; manual refresh may
+  expires without a stale fallback, and retains one entry per distinct published
+  collection with at most 100,000 observations each. Range/bucket changes reuse it; manual refresh may
   still see the cached snapshot until expiry. Desktop chart reads are uncached.
   Trait-filtered chart requests bypass the snapshot and match current token attributes.
-- `BACKEND_PUBLIC_COLLECTION_PREVIEW_WARM_REFRESH_MS` controls how often those background collection refreshes also trigger preview warmup for the current 250 visible tokens.
+- `BACKEND_PUBLIC_COLLECTION_PREVIEW_WARM_REFRESH_MS` controls how often each
+  background collection refresh also triggers preview warmup for its current
+  250 visible tokens. Collections with mapped views, including 111K, skip this
+  warmup and resolve each token's current catalog when its preview is requested.
+  Warmup batches for eligible collections run serially. The
+  `BACKEND_QUERY_CACHE_TOKEN_PREVIEW_WARMUP_CONCURRENCY` default of 3 is a
+  process-wide warmup budget. Foreground preview reads retain their existing
+  behavior. The default 250 preview entries are shared across the process,
+  so two full warmups compete for retention; this deliberately preserves the
+  existing memory bound rather than multiplying it by collection count.
 - `BACKEND_PUBLIC_BLOCKSPACE_CACHE_REFRESH_MS` controls the shared freshness of
-  coverage and saved blockspace responses for the configured collection. The
+  coverage and saved blockspace responses independently for each configured
+  public collection. The
   first request loads coverage; the first request after expiry starts a full
   refresh while previous success remains available. Idle time does no work.
   See [blockspace caching](../indexer/16-blockspace-exploration.md#public-single-collection-cache).
@@ -368,3 +436,38 @@ mutations that are intentionally absent from the public mode.
 - SQLite is persisted in the named Docker volume mounted at `/data`.
 - Bundled Caddy certificates and config state are persisted in the named Docker volumes `caddy-data` and `caddy-config`.
 - Deploy observability data is persisted in the named Docker volumes `loki-data`, `tempo-data`, `pyroscope-data`, `prometheus-data`, and `grafana-data`.
+
+## Capacity and Serving Verification
+
+Page/blockspace instances exist only for configured distinct scopes, with aliases
+sharing an instance. Each page keeps one default snapshot of up to 250 tokens. Each
+blockspace instance retains at most 64 responses, admits 64 requests with 8
+distinct pending responses, and can use up to 32 MiB of bitmap membership plus
+prefix data. Two published scopes therefore permit two such bounds; this is not
+a process memory estimate. Chart retention is one bounded snapshot per scope.
+Preview entry capacity remains process-wide. Keep existing freshness settings
+and choose deployment capacities against the operator's measured headroom.
+The controlled harness records memory after loading both coverage scopes in
+`tmp/public-web-memory.json`. Its combined source backend, SSR and TypeScript
+loader process is not a sizing estimate for separate deploy containers or large
+production collections.
+
+Run the repository-owned checks:
+
+```sh
+yarn config:check
+yarn test:deploy:config
+yarn test:public:web
+yarn test:bidding:automation:public
+yarn check:docs
+```
+
+The built web test exercises actual SSR and Chromium hydration through a
+controlled edge and production backend with disposable prepared collections.
+Backend integration additionally checks unpublished media/API denial, independent
+historical-coverage refresh/failure and all-scope shutdown. It does not build or
+start Docker, qualify a live Caddy, measure public-traffic capacity, or establish
+111K readiness. A real rollout must verify both hosts through the actual proxy
+and retain the existing Compose project, profiles, networks, backups and volumes.
+Withdraw a failed site binding/route without purging its collection or removing
+volumes. Image/schema rollback needs its separately qualified recovery procedure.

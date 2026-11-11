@@ -189,9 +189,20 @@ response reuse. `SqlitePublicBlockspaceCoverage` owns the private coverage read;
 `GetSyncBackfillStateUseCase` continues to own geometry, markers, totals,
 validation, head fallback and timestamps.
 
-The cache is enabled only for `public_single_collection` with a configured chain
-and collection and a query-cache provider other than `disabled`. Standard
-private/desktop reads use `SqliteSyncBackfillRepository` directly.
+The cache is enabled for `public_single_collection` and `public_read_only`
+with a query-cache provider other than `disabled`. Each distinct configured
+public scope owns one instance; hostname aliases share it.
+`PublicBlockspaceCaches` dispatches only within that finite set and stops every
+instance in `preClose`. Coverage generations, response stores and failures are
+independent. Standard private/desktop reads use
+`SqliteSyncBackfillRepository` directly.
+
+In `public_read_only`, callers must supply a published collection to both chain
+blockspace endpoints; missing selection returns 400 and `any`/unpublished
+selection returns 404. The legacy singleton still forces its configured scope
+and ignores caller selection. Both modes expose only the selected collection
+in response context options. The limits below apply per collection and therefore
+multiply with the number of published scopes; they are not process-wide caps.
 
 ### Demand and Freshness
 

@@ -411,6 +411,9 @@ yarn test:collection:views
 # Run deterministic public single-collection guardrails; verifies bid books stay visible while local bidding writes stay hidden.
 yarn test:bidding:automation:public
 
+# Build and exercise two-host SSR plus hydration against disposable prepared collections.
+yarn test:public:web
+
 # Run deterministic Terraforms media source, preference, version, retry, and responsive-layout checks.
 yarn test:terraforms:media
 
@@ -450,8 +453,9 @@ cp .env.deploy.example .env.deploy
 docker compose --env-file .env.deploy -f docker-compose.deploy.yml up --build -d
 ```
 
-Hosted deployment is currently documented as a public read-only instance that
-can sit behind an existing VPS reverse proxy, with an optional bundled Caddy
+Hosted deployment supports runtime hostname bindings for one or more explicitly
+published collections, as well as legacy fixed-collection hosting. It can sit
+behind an existing VPS reverse proxy, with an optional bundled Caddy
 profile in the deploy compose. For the exact env contract, routing shape, and
 manual admin model, see:
 

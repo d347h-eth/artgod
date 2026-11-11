@@ -1,11 +1,13 @@
 # Backend HTTP Security and Deployment Modes
 
-The backend has two compositions with deliberately different route surfaces:
+The backend has local and public compositions with deliberately different route surfaces:
 
 - `standard` serves the local Admin/Userland application and includes operator
   mutations;
 - `public_single_collection` serves a read-only view constrained to one
-  configured chain and collection.
+  configured chain and collection;
+- `public_read_only` serves the explicitly published collections in runtime
+  hostname bindings (`PUBLIC_APP_SITES`).
 
 Changing the frontend navigation alone cannot turn one mode into the other. The
 backend route registry and scope guards enforce the server-side boundary.
@@ -30,24 +32,37 @@ HTTPS.
 Allowed-origin CORS responses echo only a configured origin, enable credentials,
 and set `Vary: Origin`. There is no wildcard credentialed CORS policy.
 
-## Public Single-Collection Mode
+## Public Read-Only Modes
 
 Public mode does not register the CSRF issuer or any Admin routes. Its read
 surface includes health/config reads plus collection, token, activity, trait,
 holder, preview, tokenURI, bid-book, owner-resolution, and blockspace reads that
 are useful to the public site.
 
-Route guards enforce:
+Route guards admit only configured public chain/collection pairs. In
+`public_read_only`, those pairs are the deduplicated union of `PUBLIC_APP_SITES`
+bindings; the API can serve that union through either site hostname. Hostnames
+select frontend page context, not an API authentication tenant. An unpublished
+collection remains inaccessible even when its database row is live.
 
-- chain-scoped reads must match `PUBLIC_APP_CHAIN_REF`;
-- collection-scoped reads must also match `PUBLIC_APP_COLLECTION_REF`;
-- blockspace is fixed to the configured collection and uses its cached read
-  coverage and complete responses when the backend query-cache provider is enabled;
-- private bidding context is omitted from collection and token bid-book
-  responses.
+In legacy `public_single_collection`, guards still require `PUBLIC_APP_CHAIN_REF`
+and `PUBLIC_APP_COLLECTION_REF`. Blockspace ignores caller selection and fixes
+that collection, including when `collection=other` is supplied. In
+`public_read_only`, both blockspace endpoints require an explicit published
+`collection` query: missing selection returns 400; `any`, unknown, unpublished
+selections and wrong chains return 404 before coverage work. Responses expose
+only the selected context. Cache-disabled reads retain these guards.
 
-The fixed collection can have an extension such as Terraforms, but the mode is
-generic: it is not a Terraforms-only backend contract.
+Both public modes omit private bidding context, job attribution, settings and
+pricing-tier controls. Collection-specific media, traits and presentation remain
+extension-owned. No collection-specific contract is imported by public hosting.
+
+The shared deployment parser rejects unknown modes, malformed or empty binding
+arrays, duplicate normalized hosts and invalid references. Host bindings accept
+DNS names without schemes, ports, paths or wildcards; case and a trailing dot
+normalize. References use normalized slugs or decimal chain references, matched
+textually: configuring `ethereum` does not also admit `1`. Use the same canonical
+pair for every alias of a collection.
 
 See the [hosted topology](../diagrams/08-hosted-read-only-topology.md) and
 [deployment runbook](../deploy/01-web-hosted-read-only.md).
@@ -71,8 +86,13 @@ mode directly to an untrusted network.
 
 ## Cached Media
 
-The backend can serve files from the configured token-image cache through a
-dedicated static route. The route rejects lexical path traversal outside the
+The backend serves `/media/token-images/...` from the configured token-image
+cache through a dedicated static route. Public requests must resolve to a
+currently published numeric chain/collection identity. Missing or unpublished
+collections return 404, including after deletion/recreation changes their IDs.
+The proxy must forward this prefix to backend as well as API and health paths.
+The route rejects encoded separators, dot segments and malformed storage IDs
+before public admission. The route rejects lexical path traversal outside the
 configured cache root and serves targets that filesystem metadata reports as
 regular files. It currently follows symlinks during metadata and file reads, so
 the cache root must not contain untrusted symlinks. The cache is derived media,
