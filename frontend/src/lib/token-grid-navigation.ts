@@ -18,7 +18,7 @@ import {
 	normalizeMediaPreference,
 	resolveInitialMediaMode
 } from '$lib/media-mode';
-import { IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT } from '$lib/runtime/public-deployment';
+import { IS_PUBLIC_DEPLOYMENT } from '$lib/runtime/public-deployment';
 import { parseCollectionTokenStatus, TOKEN_STATUS_QUERY_PARAM } from '$lib/token-browser-query';
 import { parseSelectedTraitRanges, parseSelectedTraits } from '$lib/trait-filters';
 
@@ -39,7 +39,7 @@ export function isTokenGridRoute({ route, url }: RouteTarget): boolean {
 	return (
 		id === '/[chain_ref]/[collection_ref]' ||
 		id.endsWith('/holders/[owner_ref]') ||
-		(id === '/' && IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT)
+		(id === '/' && IS_PUBLIC_DEPLOYMENT)
 	);
 }
 

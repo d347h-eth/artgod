@@ -1,4 +1,5 @@
 import { copyCatalogScope } from '$lib/collection-view';
+import { publicCollectionScopeForLoad } from '$lib/runtime/public-site-context';
 import { error, redirect } from '@sveltejs/kit';
 import type { PageLoad } from './$types';
 import { COLLECTION_MEDIA_MODE_OPTIONS, COLLECTION_MEDIA_MODES } from '@artgod/shared/extensions';
@@ -24,20 +25,17 @@ import {
 import { withQuery } from '$lib/route-paths';
 import { defaultTraitFilterPresentationState } from '$lib/trait-filter-presentation';
 import {
-	IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
-	PUBLIC_COLLECTION_SCOPE,
+	IS_PUBLIC_DEPLOYMENT,
 	matchesPublicCollectionRoute,
 	publicCollectionTokenDetailPath
 } from '$lib/runtime/public-deployment';
 import { IS_ADMIN_FRONTEND_TARGET } from '$lib/runtime/frontend-target';
 
 export const load: PageLoad = async ({ parent, fetch, params, url }) => {
-	await parent();
-	if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) {
-		if (!PUBLIC_COLLECTION_SCOPE) {
-			throw error(500, 'Public collection scope is not configured');
-		}
-		if (!matchesPublicCollectionRoute(params.chain_ref, params.collection_ref)) {
+	const layout = await parent();
+	if (IS_PUBLIC_DEPLOYMENT) {
+		const publicScope = publicCollectionScopeForLoad(layout);
+		if (!matchesPublicCollectionRoute(publicScope, params.chain_ref, params.collection_ref)) {
 			throw error(404, 'Not found');
 		}
 		throw redirect(

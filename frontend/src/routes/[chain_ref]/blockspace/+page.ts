@@ -3,7 +3,7 @@ import type { PageLoad } from './$types';
 import { BLOCKSPACE_CONTEXT_ANY, BLOCKSPACE_QUERY_PARAMS } from '@artgod/shared/config/blockspace';
 import { BackendApiError, getBlockspaceStateWithHeaders } from '$lib/backend-api';
 import { forwardQueryCacheResponseHeaders } from '$lib/query-cache-response-headers';
-import { IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT } from '$lib/runtime/public-deployment';
+import { IS_PUBLIC_DEPLOYMENT } from '$lib/runtime/public-deployment';
 import { IS_ADMIN_FRONTEND_TARGET } from '$lib/runtime/frontend-target';
 import {
 	buildBlockspaceStackStateApiParams,
@@ -15,7 +15,7 @@ import {
 } from '$lib/blockspace-page-stack';
 
 export const load: PageLoad = async ({ fetch, params, setHeaders, url }) => {
-	if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) {
+	if (IS_PUBLIC_DEPLOYMENT) {
 		throw error(404, 'Not found');
 	}
 
@@ -34,9 +34,7 @@ export const load: PageLoad = async ({ fetch, params, setHeaders, url }) => {
 			buildBlockspaceStackStateApiParams(
 				query.collection,
 				buildBlockspaceVisibleStackPagesFromEntries(query.stackPages)
-			).map((apiParams) =>
-				getBlockspaceStateWithHeaders(fetch, params.chain_ref, apiParams)
-			)
+			).map((apiParams) => getBlockspaceStateWithHeaders(fetch, params.chain_ref, apiParams))
 		);
 		forwardQueryCacheResponseHeaders(
 			setHeaders,

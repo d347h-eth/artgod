@@ -1,3 +1,4 @@
+import { publicCollectionScopeForLoad } from '$lib/runtime/public-site-context';
 import { error, redirect } from '@sveltejs/kit';
 import { DEFAULT_PAGE_LIMIT } from '@artgod/shared/config/pagination';
 import { getDefaultBlockExplorerConfig } from '@artgod/shared/config/block-explorer';
@@ -16,8 +17,7 @@ import {
 } from '$lib/activity-query';
 import { withQuery } from '$lib/route-paths';
 import {
-	IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
-	PUBLIC_COLLECTION_SCOPE,
+	IS_PUBLIC_DEPLOYMENT,
 	matchesPublicCollectionRoute,
 	publicCollectionActivityPath
 } from '$lib/runtime/public-deployment';
@@ -25,12 +25,10 @@ import { IS_ADMIN_FRONTEND_TARGET } from '$lib/runtime/frontend-target';
 import type { PageLoad } from './$types';
 
 export const load: PageLoad = async ({ parent, fetch, params, url }) => {
-	await parent();
-	if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) {
-		if (!PUBLIC_COLLECTION_SCOPE) {
-			throw error(500, 'Public collection scope is not configured');
-		}
-		if (!matchesPublicCollectionRoute(params.chain_ref, params.collection_ref)) {
+	const layout = await parent();
+	if (IS_PUBLIC_DEPLOYMENT) {
+		const publicScope = publicCollectionScopeForLoad(layout);
+		if (!matchesPublicCollectionRoute(publicScope, params.chain_ref, params.collection_ref)) {
 			throw error(404, 'Not found');
 		}
 		throw redirect(307, withQuery(publicCollectionActivityPath(), url.searchParams));

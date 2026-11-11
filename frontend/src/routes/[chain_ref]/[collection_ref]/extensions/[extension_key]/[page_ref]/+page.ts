@@ -1,3 +1,4 @@
+import { publicCollectionScopeForLoad } from '$lib/runtime/public-site-context';
 import { error, redirect } from '@sveltejs/kit';
 import type { PageLoad } from './$types';
 import {
@@ -7,24 +8,21 @@ import {
 import { withQuery } from '$lib/route-paths';
 import { IS_ADMIN_FRONTEND_TARGET } from '$lib/runtime/frontend-target';
 import {
-	IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
-	PUBLIC_COLLECTION_SCOPE,
+	IS_PUBLIC_DEPLOYMENT,
 	matchesPublicCollectionRoute,
 	publicCollectionExtensionPagePath
 } from '$lib/runtime/public-deployment';
 
 export const load: PageLoad = async ({ parent, fetch, params, setHeaders, url }) => {
-	await parent();
+	const layout = await parent();
 	const page = {
 		extensionKey: params.extension_key,
 		pageRef: params.page_ref
 	};
 
-	if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) {
-		if (!PUBLIC_COLLECTION_SCOPE) {
-			throw error(500, 'Public collection scope is not configured');
-		}
-		if (!matchesPublicCollectionRoute(params.chain_ref, params.collection_ref)) {
+	if (IS_PUBLIC_DEPLOYMENT) {
+		const publicScope = publicCollectionScopeForLoad(layout);
+		if (!matchesPublicCollectionRoute(publicScope, params.chain_ref, params.collection_ref)) {
 			throw error(404, 'Not found');
 		}
 		throw redirect(

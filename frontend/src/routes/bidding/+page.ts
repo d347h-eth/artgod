@@ -1,4 +1,5 @@
 import { withTokenGridRecovery } from '$lib/token-grid-load';
+import { publicCollectionScopeForLoad } from '$lib/runtime/public-site-context';
 import { error, redirect } from '@sveltejs/kit';
 import type { PageLoad } from './$types';
 import { BackendApiError, getCollectionBiddingBidBook, getRuntimeConfig } from '$lib/backend-api';
@@ -11,17 +12,13 @@ import {
 	parseShowMutedBidBook
 } from '$lib/bidding-query';
 import { MEDIA_MODE_QUERY_PARAM, normalizeMediaMode } from '$lib/media-mode';
-import {
-	IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
-	PUBLIC_COLLECTION_SCOPE,
-	publicCollectionTokensPath
-} from '$lib/runtime/public-deployment';
+import { IS_PUBLIC_DEPLOYMENT, publicCollectionTokensPath } from '$lib/runtime/public-deployment';
 
 const loadPage = async ({ parent, fetch, url }: Parameters<PageLoad>[0]) => {
-	await parent();
-	if (!IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT || !PUBLIC_COLLECTION_SCOPE) {
+	if (!IS_PUBLIC_DEPLOYMENT) {
 		throw error(404, 'Not found');
 	}
+	const publicScope = publicCollectionScopeForLoad(await parent());
 
 	const preferredHref = resolvePreferredCollectionBiddingNavigationHref(url);
 	if (preferredHref) {
@@ -35,8 +32,8 @@ const loadPage = async ({ parent, fetch, url }: Parameters<PageLoad>[0]) => {
 		const [bidBookResponse, runtimeConfigResponse] = await Promise.all([
 			getCollectionBiddingBidBook(
 				fetch,
-				PUBLIC_COLLECTION_SCOPE.chainRef,
-				PUBLIC_COLLECTION_SCOPE.collectionRef,
+				publicScope.chainRef,
+				publicScope.collectionRef,
 				url.searchParams
 			),
 			getRuntimeConfig(fetch)

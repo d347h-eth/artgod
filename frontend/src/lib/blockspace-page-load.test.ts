@@ -24,11 +24,7 @@ describe('public blockspace page load', () => {
 		];
 		const stateStatuses = [QUERY_CACHE_DEBUG_STATUSES.Hit, QUERY_CACHE_DEBUG_STATUSES.Miss];
 		vi.doMock('$lib/runtime/public-deployment', () => ({
-			IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT: true,
-			PUBLIC_COLLECTION_SCOPE: {
-				chainRef: 'ethereum',
-				collectionRef: 'terraforms'
-			},
+			IS_PUBLIC_DEPLOYMENT: true,
 			publicCollectionBlockspacePath: () => '/blockspace'
 		}));
 		vi.doMock('$lib/backend-api', () => ({
@@ -67,6 +63,9 @@ describe('public blockspace page load', () => {
 		const setHeaders = vi.fn();
 
 		const result = await load({
+			parent: async () => ({
+				publicCollectionScope: { chainRef: 'ethereum', collectionRef: 'terraforms' }
+			}),
 			fetch: globalThis.fetch,
 			setHeaders,
 			url: new URL('http://artgod.local/blockspace?stack=24117248:1024')
@@ -104,7 +103,7 @@ describe('standard blockspace page load', () => {
 		];
 		const stateStatuses = [QUERY_CACHE_DEBUG_STATUSES.Hit, QUERY_CACHE_DEBUG_STATUSES.Miss];
 		vi.doMock('$lib/runtime/public-deployment', () => ({
-			IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT: false
+			IS_PUBLIC_DEPLOYMENT: false
 		}));
 		vi.doMock('$lib/runtime/frontend-target', () => ({
 			IS_ADMIN_FRONTEND_TARGET: false

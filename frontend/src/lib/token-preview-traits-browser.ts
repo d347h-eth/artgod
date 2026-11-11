@@ -15,10 +15,7 @@ import {
 } from '$lib/customization-query';
 import { LOCAL_STORAGE_KEYS } from '$lib/local-storage-keys';
 import type { CollectionMediaPreferenceInput } from '$lib/media-mode';
-import {
-	IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
-	publicCollectionTokensPath
-} from '$lib/runtime/public-deployment';
+import { IS_PUBLIC_DEPLOYMENT, publicCollectionTokensPath } from '$lib/runtime/public-deployment';
 import { buildTokenBrowserHref, TOKEN_BROWSER_DISPLAY_MODES } from '$lib/token-browser-query';
 import { canRepresentTraitFilters } from '$lib/trait-filters';
 
@@ -90,7 +87,7 @@ export function buildTokenPreviewCustomizationHref(
 	params: PreviewCollectionNavigation
 ): string | null {
 	// Public deployments do not expose a customization editor.
-	if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) return null;
+	if (IS_PUBLIC_DEPLOYMENT) return null;
 	return buildCollectionCustomizationHref({
 		basePath: previewCollectionBasePath(params),
 		selectedTraits: [],
@@ -103,7 +100,5 @@ export function buildTokenPreviewCustomizationHref(
 }
 
 function previewCollectionBasePath(target: CollectionRouteTarget): string {
-	return IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT
-		? publicCollectionTokensPath()
-		: buildCollectionBasePath(target);
+	return IS_PUBLIC_DEPLOYMENT ? publicCollectionTokensPath() : buildCollectionBasePath(target);
 }

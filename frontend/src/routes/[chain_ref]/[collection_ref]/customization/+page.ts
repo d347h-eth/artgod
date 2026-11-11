@@ -8,13 +8,13 @@ import {
 	normalizeMediaMode,
 	normalizeMediaPreferenceValue
 } from '$lib/media-mode';
-import { IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT } from '$lib/runtime/public-deployment';
+import { IS_PUBLIC_DEPLOYMENT } from '$lib/runtime/public-deployment';
 import { IS_ADMIN_FRONTEND_TARGET } from '$lib/runtime/frontend-target';
 import { parseSelectedTraitRanges, parseSelectedTraits } from '$lib/trait-filters';
 
 export const load: PageLoad = async ({ parent, fetch, params, url }) => {
 	await parent();
-	if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) {
+	if (IS_PUBLIC_DEPLOYMENT) {
 		throw error(404, 'Not found');
 	}
 

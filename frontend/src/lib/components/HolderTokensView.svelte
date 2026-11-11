@@ -57,7 +57,7 @@
 	import { createKeyboardShortcutsHelpController } from '$lib/components/keyboard-shortcuts-help-controller';
 	import {
 		collectionBiddingNavigationVisibilityForDeployment,
-		IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
+		IS_PUBLIC_DEPLOYMENT,
 		publicCollectionTokensPath
 	} from '$lib/runtime/public-deployment';
 	import {
@@ -156,7 +156,7 @@
 	);
 	const biddingSelectionControlPolicy = $derived(
 		resolveTokenBrowserBiddingSelectionControlPolicy({
-			publicSingleCollection: IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
+			publicDeployment: IS_PUBLIC_DEPLOYMENT,
 			canBidOnTraits
 		})
 	);
@@ -196,7 +196,7 @@
 	});
 
 	function collectionsHref(): string {
-		if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) return publicCollectionTokensPath();
+		if (IS_PUBLIC_DEPLOYMENT) return publicCollectionTokensPath();
 		if (!chain) return '/';
 		return `/${chain.slug}`;
 	}
@@ -364,11 +364,11 @@
 	navigation={collectionNavigation()}
 	activeSection={null}
 	collectionAvailable={collection !== null}
-	showCustomization={!IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT}
+	showCustomization={!IS_PUBLIC_DEPLOYMENT}
 >
 	{#snippet breadcrumbs()}
 		{#if collection}
-			{#if IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT}
+			{#if IS_PUBLIC_DEPLOYMENT}
 				<a href={collectionNavigation().hrefs.asks}>{collection.slug}</a>
 				<span class="breadcrumbs-separator">/</span>
 				<a href={collectionNavigation().hrefs.holders}>holders</a>
@@ -412,7 +412,7 @@
 				onSelectedFiltersChange={applyTraitFilters}
 			/>
 		</div>
-		{#if !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT && biddingSelectionControlPolicy.renderRow}
+		{#if !IS_PUBLIC_DEPLOYMENT && biddingSelectionControlPolicy.renderRow}
 			<div class="panel-top-actions-row">
 				<BiddingSelectionControls
 					summary={biddingSelectionSummary}
@@ -435,7 +435,7 @@
 	{/if}
 	{/snippet}
 
-	{#if !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT && collection}
+	{#if !IS_PUBLIC_DEPLOYMENT && collection}
 		<BiddingCompetitionPresetPanel
 			{chain}
 			{collection}
@@ -446,7 +446,7 @@
 			}}
 		/>
 	{/if}
-	{#if !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT && priceTierPanelOpen && collection}
+	{#if !IS_PUBLIC_DEPLOYMENT && priceTierPanelOpen && collection}
 		<BiddingPriceTierPanel
 			{chain}
 			{collection}
@@ -477,7 +477,7 @@
 		collectionNavigation={collectionNavigation()}
 		tokenStatus={TOKEN_BROWSER_STATUS.ListedThenUnlisted}
 		displayMode={displayMode}
-		selection={!IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT
+		selection={!IS_PUBLIC_DEPLOYMENT
 			? {
 					stateKey: biddingSelectionStateKey,
 					state: biddingTokenSelectionState,
@@ -485,9 +485,9 @@
 				}
 			: null}
 		onVisibleBiddableTokenIdsChange={handleVisibleBiddableTokenIdsChange}
-		onToggleTiers={!IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT ? togglePriceTierPanel : null}
+		onToggleTiers={!IS_PUBLIC_DEPLOYMENT ? togglePriceTierPanel : null}
 	/>
-	{#if !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT && collection}
+	{#if !IS_PUBLIC_DEPLOYMENT && collection}
 		<BiddingAutomationPanel
 			open={biddingAutomationPanelOpen}
 			{chain}

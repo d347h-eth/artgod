@@ -35,8 +35,8 @@ export function withTokenGridRecovery<
 				throw cause;
 
 			// The same route, collection, owner and catalog produced these committed page props.
-			// Leave the parent layout's discovery data under its own load function.
-			const { collectionViewPage: _layout, ...committed } = page.data;
+			// The parent layout owns the current site scope and view discovery.
+			const { publicCollectionScope: _scope, collectionViewPage: _view, ...committed } = page.data;
 			return {
 				...(committed as Data),
 				tokenGridLastSuccessfulQuery: page.data.tokenGridLastSuccessfulQuery ?? current.search

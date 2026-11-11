@@ -26,10 +26,10 @@ vi.mock('$lib/backend-api', () => ({
 }));
 
 vi.mock('$lib/runtime/public-deployment', () => ({
-	get IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT() {
+	get IS_PUBLIC_DEPLOYMENT() {
 		return frontend.isPublic;
 	},
-	get PUBLIC_COLLECTION_SCOPE() {
+	get LEGACY_PUBLIC_COLLECTION_SCOPE() {
 		return frontend.scope;
 	}
 }));
@@ -61,7 +61,7 @@ describe('/+page load', () => {
 			frontend.isPublic = isPublic;
 			frontend.scope = { chainRef: 'example-chain', collectionRef: 'example-collection' };
 			const result = await load({
-				parent: async () => ({}),
+				parent: async () => ({ publicCollectionScope: frontend.scope }),
 				fetch: vi.fn(),
 				setHeaders: vi.fn(),
 				url: new URL('https://artgod.test/')
@@ -90,7 +90,7 @@ describe('/+page load', () => {
 		});
 		backendApi.getRuntimeConfig.mockResolvedValue({ blockExplorer: null });
 		const result = await load({
-			parent: async () => ({}),
+			parent: async () => ({ publicCollectionScope: frontend.scope }),
 			fetch,
 			setHeaders: vi.fn(),
 			url: new URL('https://artgod.test/')
@@ -138,7 +138,7 @@ describe('/+page load', () => {
 		});
 
 		const result = await load({
-			parent: async () => ({}),
+			parent: async () => ({ publicCollectionScope: frontend.scope }),
 			fetch: vi.fn(),
 			setHeaders: vi.fn(),
 			url: new URL('https://artgod.test/')

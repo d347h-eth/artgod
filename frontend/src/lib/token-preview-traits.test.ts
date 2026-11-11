@@ -21,7 +21,7 @@ import { COLLECTION_CUSTOMIZATION_SECTION } from './customization-query';
 const { deployment } = vi.hoisted(() => ({ deployment: { isPublic: false } }));
 vi.mock('$lib/runtime/public-deployment', async (importOriginal) => ({
 	...(await importOriginal<typeof import('$lib/runtime/public-deployment')>()),
-	get IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT() {
+	get IS_PUBLIC_DEPLOYMENT() {
 		return deployment.isPublic;
 	}
 }));
