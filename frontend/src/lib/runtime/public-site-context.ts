@@ -1,3 +1,4 @@
+import { IS_ADMIN_FRONTEND_TARGET } from './frontend-target';
 import { error } from '@sveltejs/kit';
 import {
 	APP_DEPLOYMENT_MODE,
@@ -21,6 +22,8 @@ export async function loadPublicSiteContext(
 	fetchFn: typeof fetch,
 	url: URL
 ): Promise<{ publicCollectionScope: PublicCollectionScope | null }> {
+	// Admin must render its local startup controls before backend readiness.
+	if (IS_ADMIN_FRONTEND_TARGET) return { publicCollectionScope: null };
 	if (getFrontendDeploymentMode() !== APP_DEPLOYMENT_MODE.PublicReadOnly) {
 		return { publicCollectionScope: LEGACY_PUBLIC_COLLECTION_SCOPE };
 	}
