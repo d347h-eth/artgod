@@ -6,10 +6,12 @@ import { fileURLToPath } from "node:url";
 import { pinFile } from "./artifacts.mjs";
 import { DOCKER_OWNER_LABEL } from "./docker.mjs";
 import { readInputPins } from "./input-pins.mjs";
+import { preparePublishedEngine } from "./published-engine.mjs";
 import { QEMU_ENVIRONMENT } from "./qemu-replay.mjs";
 import {
     admitToolCapsule,
     admitToolCapsuleExecution,
+    CAPSULE_TOOL_PATHS,
     createToolCapsuleExecution,
     createToolCapsuleExecutor,
     prepareToolCapsule,
@@ -142,6 +144,158 @@ async function manifestAddressFixture() {
     };
     return { ...f, archive, inspection, execute };
 }
+
+async function publishedEngineFixture() {
+    const f = await manifestAddressFixture();
+    const archiveBytes = f.archive.bytes;
+    const capsule = structuredClone(f.descriptor);
+    capsule.archive.path = "tool-image.tar";
+    for (const [name, pin] of Object.entries(capsule.tools))
+        pin.path = path.basename(CAPSULE_TOOL_PATHS[name]);
+    const asset = {
+        url: "https://api.github.com/repos/example/tools/releases/assets/123",
+        assetName: "engine-fixture.tar",
+        releaseTag: "simulation-engine-fixture",
+        sourceRevision: "a".repeat(40),
+        publishedAt: "2026-10-01T00:00:00Z",
+    };
+    const metadata = {
+        tag_name: asset.releaseTag,
+        target_commitish: asset.sourceRevision,
+        draft: false,
+        published_at: asset.publishedAt,
+        assets: [
+            {
+                id: 123,
+                name: asset.assetName,
+                size: capsule.archive.sizeBytes,
+                digest: `sha256:${capsule.archive.sha256}`,
+                created_at: asset.publishedAt,
+                updated_at: asset.publishedAt,
+            },
+        ],
+    };
+    const pin = { version: 1, asset, capsule };
+    const pinFile = path.join(f.directory, "published-engine.json");
+    const outputRoot = path.join(f.directory, "materialized");
+    const fetchCalls = [];
+    const fetchImplementation = async (url, { headers }) => {
+        fetchCalls.push({ url, accept: headers.Accept });
+        if (url === asset.url) {
+            assert.equal(headers.Accept, "application/octet-stream");
+            return new Response(archiveBytes);
+        }
+        assert.equal(
+            url,
+            `https://api.github.com/repos/example/tools/releases/tags/${asset.releaseTag}`,
+        );
+        assert.equal(headers.Accept, "application/vnd.github+json");
+        return Response.json(metadata);
+    };
+    const execute = async (binary, args, options) => {
+        if (args[0] === "image" && args[1] === "load")
+            assert.deepEqual(await readFile(args.at(-1)), archiveBytes);
+        if (args[0] === "create") {
+            assert.ok(args.includes(f.archive.runtimeImageId));
+            assert.ok(args.includes("--pull=never"));
+        }
+        if (args[0] === "cp") {
+            assert.equal(binary, "docker");
+            f.calls.push(args);
+            const name = Object.keys(CAPSULE_TOOL_PATHS).find((key) =>
+                args[1].endsWith(`:${CAPSULE_TOOL_PATHS[key]}`),
+            );
+            assert.ok(name);
+            await writeFile(
+                args[2],
+                await readFile(f.descriptor.tools[name].path),
+            );
+            return okay();
+        }
+        if (args[0] === "start") {
+            assert.equal(binary, "docker");
+            f.calls.push(args);
+            const create = f.calls.find(
+                (call) =>
+                    call[0] === "create" &&
+                    call[call.indexOf("--name") + 1] === args.at(-1),
+            );
+            assert.equal(create.at(-1), "--version");
+            const name = Object.keys(CAPSULE_TOOL_PATHS).find(
+                (key) => create.at(-2) === CAPSULE_TOOL_PATHS[key],
+            );
+            assert.ok(name);
+            return okay(`${capsule.tools[name].version}\n`);
+        }
+        return f.execute(binary, args, options);
+    };
+    return {
+        ...f,
+        pin,
+        metadata,
+        archiveBytes,
+        fetchCalls,
+        execute,
+        async prepare(options = {}) {
+            await writeFile(pinFile, JSON.stringify(pin));
+            return preparePublishedEngine({
+                pinFile,
+                outputRoot,
+                execute,
+                fetchImplementation,
+                environment: {},
+                ...options,
+            });
+        },
+    };
+}
+
+test("a published engine installs the exact verified OCI archive and retains the portable capsule format", async () => {
+    const f = await publishedEngineFixture();
+    const result = await f.prepare();
+    assert.deepEqual(
+        f.fetchCalls.map((call) => call.accept),
+        ["application/vnd.github+json", "application/octet-stream"],
+    );
+    assert.deepEqual(f.calls[0].slice(0, 3), ["image", "load", "--input"]);
+    assert.deepEqual(result.capsule, f.pin.capsule);
+    assert.deepEqual(
+        JSON.parse(await readFile(result.filename)),
+        f.pin.capsule,
+    );
+    assert.equal(f.containers.size, 0);
+    const restored = await restoreToolCapsule(result.filename, {
+        execute: f.execute,
+    });
+    assert.equal(restored.imageId, f.archive.recordedImageId);
+    assert.equal(restored.archive.path, f.calls[0].at(-1));
+    assert.ok(!f.calls.some((args) => ["build", "pull"].includes(args[0])));
+});
+
+test("published engine provenance mismatch rejects before download or Docker load", async () => {
+    const f = await publishedEngineFixture();
+    f.metadata.target_commitish = "b".repeat(40);
+    await assert.rejects(f.prepare(), /release asset metadata mismatch/);
+    assert.deepEqual(
+        f.fetchCalls.map((call) => call.accept),
+        ["application/vnd.github+json"],
+    );
+    assert.deepEqual(f.calls, []);
+});
+
+test("published engine archive bytes and OCI config identity are both checked before Docker load", async () => {
+    const wrongBytes = await publishedEngineFixture();
+    wrongBytes.archiveBytes[0] ^= 1;
+    await assert.rejects(wrongBytes.prepare(), /SHA-256 mismatch/);
+    assert.equal(wrongBytes.fetchCalls.length, 2);
+    assert.deepEqual(wrongBytes.calls, []);
+
+    const wrongImage = await publishedEngineFixture();
+    wrongImage.pin.capsule.imageId = IMAGE;
+    await assert.rejects(wrongImage.prepare(), /config digest differs/);
+    assert.equal(wrongImage.fetchCalls.length, 2);
+    assert.deepEqual(wrongImage.calls, []);
+});
 
 test("capsule admission binds archive, platform and tool byte pins before any container execution", async () => {
     const f = await fixture();

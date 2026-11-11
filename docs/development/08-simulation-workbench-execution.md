@@ -361,6 +361,27 @@ the original saved image archive rather than expecting a future build to
 reconstruct it. The host kernel and container daemon remain external to this
 userspace capsule; replay on a different host still needs qualification.
 
+### Consume a Published Engine
+
+The published engine loader accepts a lock containing one GitHub release asset
+ID, its publication metadata and the existing v1 capsule descriptor. The
+archive digest fixes the complete image. The loader checks the release metadata
+and archive bytes, validates the portable OCI graph before Docker load, and
+extracts and verifies the emulator, disk tool and firmware from the admitted
+image. It returns the usual capsule path for guest preparation.
+
+```sh
+node scripts/simulation/published-engine.mjs config/simulation-engine.json
+```
+
+When preparing a replacement, build a candidate and retain a portable saved
+archive with one Linux amd64 manifest and uncompressed layers. Admit that archive
+and run the eight-check substrate pair before selecting it. Retain the exact
+source, build recipe, byte pins and qualification report. Publish a separate
+versioned testing asset, then change the lock to its actual asset ID and metadata.
+Use the same reviewed lock in both CI lanes. This rotation preserves the old
+image bytes and profile needed by previous recordings.
+
 ## Reuse the Runtime Image for Another Case
 
 The selected case is a separate pinned 8 MiB raw ext4 disk, mounted read-only as
