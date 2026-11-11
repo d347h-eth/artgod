@@ -1,3 +1,9 @@
+import { BLOCKSPACE_CONTEXT_ANY } from "@artgod/shared/config/blockspace";
+import {
+    API_CSRF_COOKIE_NAME,
+    API_CSRF_HEADER_NAME,
+    API_CSRF_ROUTE_PATH,
+} from "@artgod/shared/http/api-security";
 import { setImmediate } from "node:timers/promises";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -91,6 +97,13 @@ describe("multi-site public production composition", () => {
                 });
                 expect(preview.statusCode).toBe(200);
                 expect(preview.json().token.image).toBe(scope.image);
+                const activity = await app.inject({
+                    url: `${collectionPath(scope.slug)}/activity?kind=transfers`,
+                });
+                expect(activity.statusCode).toBe(200);
+                expect(activity.json().activities.items).toMatchObject([
+                    { tokenId: Fixture.tokenRef, to: scope.owner },
+                ]);
                 const media = await app.inject({ url: scope.image });
                 expect(media.statusCode).toBe(200);
                 expect(media.body).toContain(scope.slug);
@@ -99,7 +112,7 @@ describe("multi-site public production composition", () => {
                 "",
                 "/activity",
                 "/holders",
-                "/traits",
+                "/traits/catalog",
                 `/${Fixture.tokenRef}`,
                 `/${Fixture.tokenRef}/preview`,
                 "/bidding/bids",
@@ -216,7 +229,7 @@ describe("multi-site public production composition", () => {
     it("omits operator routes and private bidding reads on every public site", async () => {
         app = createBackendApp(fixture.config());
         for (const url of [
-            "/api/security/csrf",
+            API_CSRF_ROUTE_PATH,
             `/api/${Fixture.chainRef}/collections`,
             `/api/${Fixture.chainRef}/collections/bootstrap/probe`,
             `${collectionPath(Fixture.sites[0].collectionRef)}/customization`,
@@ -225,7 +238,6 @@ describe("multi-site public production composition", () => {
         }
         for (const site of Fixture.sites) {
             for (const suffix of [
-                "/bidding/settings",
                 "/bidding/price-tiers",
                 `/${Fixture.tokenRef}/bidding/job`,
             ]) {
@@ -238,12 +250,41 @@ describe("multi-site public production composition", () => {
                 ).toBe(404);
             }
         }
-        const route = `${collectionPath(Fixture.sites[0].collectionRef)}/bidding/jobs`;
-        expect(app.hasRoute({ method: "POST", url: route })).toBe(false);
-        expect(
-            (await app.inject({ method: "POST", url: route, payload: {} }))
-                .statusCode,
-        ).toBe(403);
+        const csrf = "0".repeat(32);
+        for (const site of Fixture.sites) {
+            for (const suffix of [
+                "/customization",
+                `/${Fixture.tokenRef}/bidding/job`,
+                "/bidding/jobs/traits",
+                "/bidding/jobs/collection",
+                "/bidding/settings",
+            ]) {
+                const url = collectionPath(site.collectionRef) + suffix;
+                expect(app.hasRoute({ method: "PUT", url })).toBe(false);
+                // Pass the local security hook so 404 proves route omission.
+                const denied = await app.inject({
+                    method: "PUT",
+                    url,
+                    payload: {},
+                    headers: {
+                        host: "127.0.0.1",
+                        origin: "http://127.0.0.1:42701",
+                        [API_CSRF_HEADER_NAME]: csrf,
+                        cookie: `${API_CSRF_COOKIE_NAME}=${csrf}`,
+                    },
+                });
+                expect(denied.statusCode).toBe(404);
+            }
+            for (const query of ["own_state=active", "price_tier=manual"]) {
+                expect(
+                    (
+                        await app.inject({
+                            url: `${collectionPath(site.collectionRef)}/bidding/bids?${query}`,
+                        })
+                    ).statusCode,
+                ).toBe(400);
+            }
+        }
         const descriptor = (
             await app.inject({ url: "/api/runtime/config" })
         ).json();
@@ -312,4 +353,38 @@ describe("multi-site public production composition", () => {
             503, 503,
         ]);
     });
+    it.each(["memory", "disabled"])(
+        "never admits the chain-wide selector even if it appears in bindings (%s)",
+        async (provider) => {
+            const config = fixture.config(provider);
+            config.deployment.publicSites = [
+                ...config.deployment.publicSites!,
+                {
+                    hostname: "reserved.localhost",
+                    chainRef: Fixture.chainRef,
+                    collectionRef: BLOCKSPACE_CONTEXT_ANY,
+                },
+            ];
+            const coverage = vi.spyOn(
+                SqlitePublicBlockspaceCoverage.prototype,
+                "load",
+            );
+            app = createBackendApp(config);
+            const response = await app.inject({
+                url: blockspacePath(BLOCKSPACE_CONTEXT_ANY),
+            });
+            expect(response.statusCode).toBe(404);
+            expect(coverage).not.toHaveBeenCalled();
+            expect(
+                (
+                    await app.inject({
+                        url: `${blockspacePath(BLOCKSPACE_CONTEXT_ANY)}&from_block=0&to_block=100`.replace(
+                            "blockspace?",
+                            "blockspace/range?",
+                        ),
+                    })
+                ).statusCode,
+            ).toBe(404);
+        },
+    );
 });

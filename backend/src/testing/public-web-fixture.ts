@@ -1,3 +1,8 @@
+import {
+    ACTIVITY_KIND,
+    ACTIVITY_SCOPE_KIND,
+    ACTIVITY_SOURCE_KIND,
+} from "@artgod/shared/types";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { db } from "@artgod/shared/database";
@@ -38,6 +43,20 @@ export async function createPublicWebFixture() {
             db.prepare(
                 "INSERT INTO nft_balances (chain_id, collection_id, contract_address, token_id, owner, amount, last_block_number, last_block_hash, last_block_timestamp, last_tx_hash, last_log_index) VALUES (1, ?, ?, ?, ?, '1', 100, '0xblock100', 1200, '0xtransfer', 0)",
             ).run(id, address, token, owner);
+            db.prepare(
+                "INSERT INTO activities (chain_id, collection_id, scope_kind, kind, contract_address, token_id, occurred_at, source_kind, source_name, from_address, to_address, amount, dedupe_key) VALUES (1, ?, ?, ?, ?, ?, 1200, ?, ?, ?, ?, '1', ?)",
+            ).run(
+                id,
+                ACTIVITY_SCOPE_KIND.Token,
+                ACTIVITY_KIND.Transfer,
+                address,
+                token,
+                ACTIVITY_SOURCE_KIND.Onchain,
+                slug,
+                address,
+                owner,
+                slug,
+            );
             base.seedCoverage(index === 0 ? [17, 18, 100] : [40, 80], id);
             const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"><text x="4" y="80">${slug}</text></svg>`;
             await mkdir(dirname(join(mediaDir, relativePath)), {

@@ -1,4 +1,4 @@
-FROM node:24.3.0-bookworm AS build
+FROM node:24.22.1-bookworm AS build
 
 WORKDIR /app
 
@@ -32,7 +32,7 @@ RUN shell_cache="/app/indexer/orderbook-browser/linux-$(node -p process.arch)" \
 RUN yarn build:runtime
 RUN yarn node ./scripts/build/check-native-runtime-dependencies.mjs
 
-FROM node:24.3.0-bookworm-slim AS runtime
+FROM node:24.22.1-bookworm-slim AS runtime
 
 WORKDIR /app
 

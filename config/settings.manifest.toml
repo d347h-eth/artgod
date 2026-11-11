@@ -308,7 +308,7 @@ group = "deploy"
 label = "public site host"
 defaults = { deploy = "terraforms.artgod.network" }
 targets = ["deploy"]
-help = "Public hostname served by the bundled deploy Caddy profile."
+help = "Comma-separated public hostnames served by the optional bundled deploy Caddy profile."
 
 [[settings]]
 key = "PUBLIC_EDGE_NETWORK"

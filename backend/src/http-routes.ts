@@ -1,6 +1,9 @@
 import type { PublicCollectionScope } from "@artgod/shared/config/deployment";
 import { matchesPublicCollectionScope } from "@artgod/shared/config/deployment";
-import { BLOCKSPACE_QUERY_PARAMS } from "@artgod/shared/config/blockspace";
+import {
+    BLOCKSPACE_CONTEXT_ANY,
+    BLOCKSPACE_QUERY_PARAMS,
+} from "@artgod/shared/config/blockspace";
 import { ReadModelBadRequestError } from "@artgod/shared/read-models/errors";
 import { getSearchParams } from "./http/common/request-query.js";
 import type {
@@ -1025,6 +1028,7 @@ function createPublicBlockspaceScopeGuard(
         if (!collectionRef?.trim())
             throw new ReadModelBadRequestError("collection is required");
         if (
+            normalizeSlugRef(collectionRef) === BLOCKSPACE_CONTEXT_ANY ||
             !scopes.some((scope) =>
                 matchesPublicCollectionScope(scope, chainRef, collectionRef),
             )

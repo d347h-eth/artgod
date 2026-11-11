@@ -1,6 +1,6 @@
 /** Generic prepared collections shared by HTTP, SSR, and browser verification. */
 export const PUBLIC_WEB_FIXTURE = {
-    port: 42708,
+    port: 42709,
     chainRef: "ethereum",
     tokenRef: "101",
     sites: [
