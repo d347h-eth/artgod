@@ -71,3 +71,58 @@ The [unified backlog](../planning/01-unified-backlog.md#simulation-qualification
 tracks status. Record current-scope outcomes here with the source, reached
 assertions, artifact provenance and any remaining limits before the next owner
 decision.
+
+## 11 November Execution
+
+The new histories run through the existing regression discovery and the same
+production actors. Local execution used the complete saved engine from
+[hosted run 42745082425](https://github.com/d347h-eth/artgod/actions/runs/42745082425).
+The archive SHA-256 is
+`657631ab72b9a0946f4b3a99bd3b7d36ddb039a287167e06c990e281c176ac86`.
+Both substrate pairs passed all eight checks, exact serial replay and complete
+disk comparison (`run-sfFRSL` on `ab3dc6fe` and `run-WtXT0p` on `2f552595`).
+The final supporting suite passed all 530 tests with zero skips. The initial
+parallel build and supporting run overlapped SQLite binding recreation and
+reported five missing-binding failures. The sequential run at `2f552595`
+passed all 528 tests before the fixture correction added two tests.
+
+| History                | Executed source and artifact | Reached evidence                                                                                                                                                                                                                                                                                        |
+| ---------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Same-chain source race | `2f552595`, `run-QXR33k`     | Two real reconcile observations advanced the source-time requirement while the order and chain revision stayed fixed. The older proof completed while generation 2 remained pending and the next response was held. Fresh proof settled that same requirement. All six checks and strict replay passed. |
+| Positive event height  | `c1de1a4e`, `run-vSo1Xf`     | Sync acquired the B104 approval. A finished B103 head read left the actual maker requirement and its cursor outstanding. Healing and cache expiry allowed a fresh proof at B109. All six checks and strict replay passed.                                                                               |
+| Pending maintenance    | `c1de1a4e`, `run-H3rpnx`     | An isolated maker read created a real pending per-order requirement for B104. The complete stopped row matched before and after maintenance. The same requirement remained pending at reopen and settled with proof at B120. All seven checks and strict replay passed.                                 |
+
+The earlier positive-height recording `run-rHz6mv` reached adequate proof at
+B111 and failed the final queue drain. The corresponding native maintenance
+control `control-vsYd2u` retained the pending row through maintenance and reopen,
+then left a dead-letter envelope for the lagging-head error. The SDK cached the
+low head through successive retries. The corrected fixture pauses the real
+Domain worker after the observed refusal and resumes it after provider healing
+and the SDK cache interval. Production retry policy and the final drain
+assertion still apply. The original failed outcomes remain retained.
+
+### Worker Reliability
+
+The retained `run-hWnwIL` exit was Domain SIGSEGV during the A104 sale, before
+the held validation or fork actions. A new Domain SIGSEGV in `run-K4Mn9S` occurred
+after the B104 approval and maker enqueue, before the lag refusal and maintenance
+cut. Both reproduce with strict replay. The exact-source native maintenance
+control reached the later retention boundary with the worker alive. CPU,
+kernel, storage and realized timing differ across these profiles. The crash
+cause remains open, and the existing CPU and storage controls do not establish
+a single-variable correction.
+
+### Engine Activation
+
+The complete archive and its tool bytes passed local load, admission and
+substrate qualification. The [published engine loader](08-simulation-workbench-execution.md#consume-a-published-engine)
+reuses the repository's pinned release download and the existing capsule
+admission. Tests cover provenance, archive bytes and OCI identity before Docker
+load. The prepared release candidate and CI activation diff are under
+`tmp/start-now-engine/`. Hosted activation requires the approved public
+testing asset and a pin to its actual release asset ID. Publication approval
+is pending.
+
+The local verification receipt is `tmp/start-now-app/verification.json`.
+The earlier hosted result and the later decision scope are recorded separately
+above.
