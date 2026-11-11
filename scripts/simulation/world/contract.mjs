@@ -32,3 +32,8 @@ export function tailBlockIntervalSeconds(value = 1) {
         );
     return value;
 }
+// This event is isolated to a quiet B tail with no A-side sale or counter change.
+export const EVENT_HEIGHT_APPROVAL = Object.freeze({
+    branch: "B",
+    blockNumber: 104,
+});

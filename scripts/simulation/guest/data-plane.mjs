@@ -74,6 +74,11 @@ import {
     assertRestartedRuntime,
 } from "./process-faults.mjs";
 import { executeStartupMaintenance } from "./lifecycle.mjs";
+import {
+    eventHeightWorldOptions,
+    prepareEventHeight,
+} from "./event-height.mjs";
+import { executeNewerSourceRace } from "./newer-source-race.mjs";
 import { declareTradingIntent } from "./operator-inputs.mjs";
 import { DATA_PLANE_CHECK as CHECK } from "../qualification-protocol.mjs";
 import { observeRetainedRawInput } from "./queue-observation.mjs";
@@ -260,7 +265,7 @@ function observe(database, collectionId) {
         .transaction(() => {
             const makerRuns = database
                 .prepare(
-                    "SELECT run_id,chain_id,source_job_id,payload_json,status,after_id,upper_order_id,upper_rowid,lease_owner,lease_version,lease_until,step,resolved_orders,deferred_orders,generation,pass_generation,pass_started_at,failures,last_error,created_at,updated_at FROM maker_order_revalidation_runs WHERE chain_id=1 AND status<>? ORDER BY run_id",
+                    "SELECT run_id,chain_id,source_job_id,payload_json,status,after_id,upper_order_id,upper_rowid,lease_owner,lease_version,lease_until,step,resolved_orders,deferred_orders,generation,pass_generation,pass_started_at,isolate_order_id,failures,last_error,created_at,updated_at FROM maker_order_revalidation_runs WHERE chain_id=1 AND status<>? ORDER BY run_id",
                 )
                 .all(MAKER_REVALIDATION_STATUS.Completed);
             return {
@@ -335,7 +340,7 @@ function observe(database, collectionId) {
                     .all(),
                 validationProofs: database
                     .prepare(
-                        "SELECT order_id,generation,pending,required_at,minimum_block,proof_revision,proof_at,proof_block,proof_chain_revision FROM order_validation_demand WHERE chain_id=1 ORDER BY order_id",
+                        "SELECT order_id,generation,revision,pending,required_at,minimum_block,anchor_independent,proof_revision,proof_at,proof_block,proof_chain_revision,lease_owner,lease_version,lease_until,failures,last_error,next_attempt_at,updated_at FROM order_validation_demand WHERE chain_id=1 ORDER BY order_id",
                     )
                     .all(),
                 pendingOutbox: database
@@ -351,7 +356,7 @@ function observe(database, collectionId) {
                     .all(),
                 observations: database
                     .prepare(
-                        "SELECT channel,event_type,order_id,source_event_at FROM offchain_order_observations WHERE chain_id=1 AND collection_id=? ORDER BY observation_id",
+                        "SELECT channel,event_type,order_id,source_event_at,received_at FROM offchain_order_observations WHERE chain_id=1 AND collection_id=? ORDER BY observation_id",
                     )
                     .all(collectionId),
             };
@@ -416,6 +421,8 @@ export async function runDataPlane(
     await mkdir(path.join(state, "tmp"), { recursive: true });
     await mkdir(output, { recursive: true });
     const databasePath = path.join(state, "artgod.sqlite");
+    const maintenanceJourney =
+        scenario.journey === DATA_PLANE_JOURNEY.StartupMaintenance;
     const server = await startWorldServer({
         host: "127.0.0.1",
         port: 443,
@@ -427,11 +434,16 @@ export async function runDataPlane(
         scenario: {
             epochSeconds: Math.floor(Date.now() / 1000),
             ...scenario.world,
+            ...(scenario.eventHeight
+                ? eventHeightWorldOptions({ maintenance: maintenanceJourney })
+                : {}),
         },
     });
     const { ledger } = server.world;
     const bootstrapJourney =
         scenario.journey === DATA_PLANE_JOURNEY.CollectionBootstrap;
+    const newerSourceRaceJourney =
+        scenario.journey === DATA_PLANE_JOURNEY.NewerSourceRace;
     // The bootstrap fixture snapshots through the actual depth3 anchor, while
     // ordinary scenarios deliberately start with an already-live anchor100.
     const acquisitionLedger = bootstrapJourney
@@ -453,6 +465,7 @@ export async function runDataPlane(
     let providerDisagreementReached = false;
     let activeCheck = CHECK.RuntimeEntrypoints;
     try {
+        if (newerSourceRaceJourney) server.world.setMarket({ listings: [] });
         if (scenario.nativeDiagnostics)
             nativeDiagnostics = await prepareNativeDiagnostics({
                 settings: scenario.nativeDiagnostics,
@@ -752,6 +765,46 @@ export async function runDataPlane(
             ],
         );
         checks[CHECK.ChainAcquisition] = true;
+        if (newerSourceRaceJourney) {
+            activeCheck = CHECK.NewerSourceRace;
+            checks[activeCheck] = false;
+            // This live collection can reconcile directly. Keep both inputs
+            // on the same REST path so a source-kind change cannot own the race.
+            await closeSources([RUNTIME_PROCESS.OpenSeaBootstrap]);
+            const requestTimeoutMs = parseRpcHttpRequestTimeoutMs(env);
+            const newerSourceRace = await executeNewerSourceRace({
+                world: server.world,
+                ledger,
+                observe: snapshot,
+                eventually,
+                assertAlive: alive,
+                requestTimeoutMs,
+                async stopRestInput(assertOriginalLive) {
+                    await closeSources([
+                        RUNTIME_PROCESS.OpenSeaReconcileScheduler,
+                    ]);
+                    const manager = await broker.connection.jetstreamManager();
+                    await eventually(
+                        async () => {
+                            assertOriginalLive();
+                            const stream = await manager.streams.info(
+                                resolveNatsJobStreamName(
+                                    env.NATS_STREAM_PREFIX,
+                                ),
+                            );
+                            return stream.state.messages === 0;
+                        },
+                        "retained REST and broker inputs drain before the old reply release",
+                        requestTimeoutMs,
+                    );
+                },
+            });
+            checkpoints.push({
+                name: CHECK.NewerSourceRace,
+                ...newerSourceRace,
+            });
+            checks[activeCheck] = true;
+        }
         activeCheck = CHECK.OrderValidation;
         checks[activeCheck] = false;
         await eventually(
@@ -825,6 +878,7 @@ export async function runDataPlane(
         });
         if (
             headProgress &&
+            !scenario.eventHeight &&
             ![
                 DATA_PLANE_JOURNEY.Fork,
                 DATA_PLANE_JOURNEY.CollectionBootstrap,
@@ -872,7 +926,37 @@ export async function runDataPlane(
                 processFault: evidence,
             });
         }
-        if (scenario.journey === DATA_PLANE_JOURNEY.StartupMaintenance) {
+        let eventHeight;
+        if (scenario.eventHeight) {
+            activeCheck = CHECK.EventHeight;
+            checks[activeCheck] = false;
+            const manager = await broker.connection.jetstreamManager();
+            const streamName = resolveNatsJobStreamName(env.NATS_STREAM_PREFIX);
+            eventHeight = await prepareEventHeight(
+                {
+                    ...faultContext,
+                    world: server.world,
+                    headProgress,
+                    closeRestSources: () =>
+                        closeSources([
+                            RUNTIME_PROCESS.OpenSeaReconcileScheduler,
+                            RUNTIME_PROCESS.OpenSeaBootstrap,
+                        ]),
+                    quiet: async () =>
+                        publishedBusinessWorkDrained(
+                            snapshot(),
+                            (await manager.streams.info(streamName)).state
+                                .messages,
+                        ),
+                },
+                { maintenance: maintenanceJourney },
+            );
+            checkpoints.push({
+                name: "event-height-prepared",
+                ...eventHeight.prepared,
+            });
+        }
+        if (maintenanceJourney) {
             activeCheck = CHECK.StartupMaintenance;
             checks[activeCheck] = false;
             const operatorIntent = await declareTradingIntent({
@@ -896,7 +980,9 @@ export async function runDataPlane(
                 name: PASSIVE_BID_BOOK_STAGE.Before,
                 passiveBidBook: passiveBefore,
             });
-            const evidence = await executeStartupMaintenance(faultContext);
+            const evidence = await executeStartupMaintenance(faultContext, {
+                pendingValidation: eventHeight?.pendingValidation,
+            });
             const passiveAfter = await assertPassiveBidBook({
                 ...passiveReadContext,
                 expectedBidVisible: false,
@@ -912,6 +998,12 @@ export async function runDataPlane(
                 lifecycle: evidence,
                 passiveBidBook: { before: passiveBefore, after: passiveAfter },
             });
+        }
+        if (eventHeight) {
+            activeCheck = CHECK.EventHeight;
+            const evidence = await eventHeight.complete();
+            checkpoints.push({ name: CHECK.EventHeight, ...evidence });
+            checks[activeCheck] = true;
         }
 
         if (scenario.journey === DATA_PLANE_JOURNEY.Fork) {

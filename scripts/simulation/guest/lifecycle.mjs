@@ -15,6 +15,7 @@ export const STARTUP_LIFECYCLE_PROPERTY = Object.freeze({
     CoverageFixture: "nonempty-completed-validation-coverage",
     Maintenance: "production-startup-maintenance-completed",
     CoverageRetained: "completed-validation-coverage-retained",
+    PendingValidationRetained: "pending-validation-demand-retained",
     Retained: "maintenance-preserves-retained-input",
     Restarted: "complete-production-runtime-restarted",
     Preserved: "operator-declarations-and-commands-preserved",
@@ -41,7 +42,7 @@ function assertDeclarations(snapshot) {
         );
 }
 
-async function observeValidationCoverage(context) {
+async function observeValidationCoverage(context, pendingValidation) {
     const snapshot = await context.observe();
     assert.ok(
         Array.isArray(snapshot?.orders) &&
@@ -51,6 +52,9 @@ async function observeValidationCoverage(context) {
     return structuredClone({
         orders: snapshot.orders,
         validationProofs: snapshot.validationProofs,
+        ...(pendingValidation
+            ? { pendingValidation: pendingValidation.observePending(snapshot) }
+            : {}),
     });
 }
 
@@ -78,8 +82,12 @@ function completedCoverage(snapshot) {
  */
 export async function executeStartupMaintenance(
     context,
-    { timeoutMs = 180_000 } = {},
+    { timeoutMs = 180_000, pendingValidation } = {},
 ) {
+    if (pendingValidation !== undefined) {
+        assert.equal(typeof pendingValidation?.observePending, "function");
+        assert.equal(typeof pendingValidation.release, "function");
+    }
     for (const name of [
         "restartProcess",
         "runOneShot",
@@ -167,8 +175,15 @@ export async function executeStartupMaintenance(
                 phase = current.phase =
                     STARTUP_LIFECYCLE_PROPERTY.CoverageFixture;
                 const coverage = (current.coverageRetention = {
-                    before: await observeValidationCoverage(context),
+                    before: await observeValidationCoverage(
+                        context,
+                        pendingValidation,
+                    ),
                 });
+                if (pendingValidation)
+                    current.pendingValidationRetention = {
+                        before: coverage.before.pendingValidation,
+                    };
                 const completed = completedCoverage(coverage.before);
                 assert.ok(
                     completed.length > 0,
@@ -220,7 +235,10 @@ export async function executeStartupMaintenance(
                 });
                 phase = current.phase =
                     STARTUP_LIFECYCLE_PROPERTY.CoverageRetained;
-                coverage.after = await observeValidationCoverage(context);
+                coverage.after = await observeValidationCoverage(
+                    context,
+                    pendingValidation,
+                );
                 const retainedOrders = new Set(
                     coverage.after.orders.map((order) => order.id),
                 );
@@ -250,6 +268,24 @@ export async function executeStartupMaintenance(
                     orderIds: coverage.retainedOrderIds,
                     removedOrderIds: coverage.removedOrderIds,
                 });
+                if (pendingValidation) {
+                    phase = current.phase =
+                        STARTUP_LIFECYCLE_PROPERTY.PendingValidationRetained;
+                    const retained = current.pendingValidationRetention;
+                    retained.after = coverage.after.pendingValidation;
+                    assert.deepEqual(
+                        retained.after,
+                        retained.before,
+                        "Stopped maintenance must preserve the complete pending validation row",
+                    );
+                    record(
+                        STARTUP_LIFECYCLE_PROPERTY.PendingValidationRetained,
+                        {
+                            orderId: retained.after.order_id,
+                            minimumBlock: retained.after.minimum_block,
+                        },
+                    );
+                }
                 phase = current.phase = STARTUP_LIFECYCLE_PROPERTY.Retained;
                 const pending = await context.queueState(input);
                 assert.ok(
@@ -288,6 +324,15 @@ export async function executeStartupMaintenance(
                 // Reopened source workers are real, but the finite test input must
                 // close again before asserting durable work convergence.
                 await context.closeSources();
+                if (pendingValidation) {
+                    current.pendingValidationRetention.reopened =
+                        structuredClone(
+                            pendingValidation.observePending(
+                                await context.observe(),
+                            ),
+                        );
+                    pendingValidation.release();
+                }
             },
             { kind: STARTUP_LIFECYCLE_KIND, timeoutMs },
         );
