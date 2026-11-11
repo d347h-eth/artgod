@@ -39,6 +39,11 @@ import { createBaseEnv } from "./config.test-fixture.js";
 import { loadBackendConfig } from "./config.js";
 import { QUERY_CACHE_PROVIDERS } from "./ports/query-cache.js";
 
+import {
+    APP_DEPLOYMENT_MODE,
+    PUBLIC_APP_DEPLOYMENT_ENV_KEY,
+} from "@artgod/shared/config/deployment";
+
 const TEST_RPC_REQUEST_TIMEOUT_MS = 2_500;
 
 describe("loadBackendConfig", () => {
@@ -510,3 +515,35 @@ function expectedDefaultRpcPolicy() {
         resilience: getDefaultRpcEndpointResilienceConfig(),
     };
 }
+
+describe("public deployment configuration", () => {
+    it("uses the shared runtime publication parser", () => {
+        const sites = [
+            {
+                hostname: "One.Example",
+                chainRef: "Ethereum",
+                collectionRef: "alpha",
+            },
+        ];
+        const config = loadBackendConfig({
+            ...createBaseEnv(),
+            [PUBLIC_APP_DEPLOYMENT_ENV_KEY.Mode]:
+                APP_DEPLOYMENT_MODE.PublicReadOnly,
+            [PUBLIC_APP_DEPLOYMENT_ENV_KEY.Sites]: JSON.stringify(sites),
+        });
+        expect(config.deployment.publicSites).toEqual([
+            {
+                hostname: "one.example",
+                chainRef: "ethereum",
+                collectionRef: "alpha",
+            },
+        ]);
+        expect(() =>
+            loadBackendConfig({
+                ...createBaseEnv(),
+                [PUBLIC_APP_DEPLOYMENT_ENV_KEY.Mode]:
+                    APP_DEPLOYMENT_MODE.PublicReadOnly,
+            }),
+        ).toThrow(PUBLIC_APP_DEPLOYMENT_ENV_KEY.Sites);
+    });
+});

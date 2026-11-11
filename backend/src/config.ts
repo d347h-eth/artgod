@@ -1,6 +1,5 @@
 import dotenv from "dotenv";
 import { resolveRuntimeEnvPath } from "@artgod/shared/utils";
-import { normalizeSlugRef } from "@artgod/shared/utils/ref-resolver";
 import {
     OPENSEA_API_KEY_ENV,
     resolveOpenSeaIntegrationStatus,
@@ -18,8 +17,9 @@ import {
 } from "@artgod/shared/config/generated-settings-defaults";
 import { NATS_ENV_KEY } from "@artgod/shared/config/nats";
 import {
-    APP_DEPLOYMENT_MODE,
-    PUBLIC_APP_DEPLOYMENT_ENV_KEY,
+    parseAppDeploymentConfig,
+    type AppDeploymentConfig,
+    type PublicCollectionScope,
     type AppDeploymentMode,
 } from "@artgod/shared/config/deployment";
 import {
@@ -122,9 +122,7 @@ const DEFAULT_OBSERVABILITY_OTLP_HTTP_URL = getSettingDefault(
 const DEFAULT_OBSERVABILITY_PYROSCOPE_URL = getSettingDefault(
     "OBSERVABILITY_PYROSCOPE_URL",
 );
-const DEFAULT_PUBLIC_APP_DEPLOYMENT_MODE = getSettingDefault(
-    PUBLIC_APP_DEPLOYMENT_ENV_KEY.Mode,
-);
+
 const DEFAULT_COMMON_IPFS_GATEWAY_ORIGIN = getSettingDefault(
     COMMON_MEDIA_ENV_KEY.IpfsGatewayOrigin,
 );
@@ -143,15 +141,8 @@ export type BackendSecurityConfig = {
 
 export type BackendDeploymentMode = AppDeploymentMode;
 
-export type BackendPublicCollectionScope = {
-    chainRef: string;
-    collectionRef: string;
-};
-
-export type BackendDeploymentConfig = {
-    mode: BackendDeploymentMode;
-    publicCollectionScope: BackendPublicCollectionScope | null;
-};
+export type BackendPublicCollectionScope = PublicCollectionScope;
+export type BackendDeploymentConfig = AppDeploymentConfig;
 
 export type BackendQueryCacheConfig = {
     provider: QueryCacheProvider;
@@ -289,7 +280,7 @@ export function loadBackendConfig(
             DEFAULT_BACKEND_CSRF_COOKIE_SECURE,
         ),
     };
-    const deployment = parseDeploymentConfig(env);
+    const deployment = parseAppDeploymentConfig(env);
     const queryCache = parseQueryCacheConfig(env);
     const blockExplorer = parseBlockExplorerConfig(env);
     const sync = parseBackendSyncConfig(env);
@@ -496,42 +487,6 @@ function parseQueryCacheConfig(
                 "BACKEND_QUERY_CACHE_TOKEN_PREVIEW_WARMUP_CONCURRENCY",
                 DEFAULT_BACKEND_QUERY_CACHE_TOKEN_PREVIEW_WARMUP_CONCURRENCY,
             ),
-        },
-    };
-}
-
-function parseDeploymentConfig(
-    env: Record<string, string | undefined>,
-): BackendDeploymentConfig {
-    const rawMode =
-        env[PUBLIC_APP_DEPLOYMENT_ENV_KEY.Mode]?.trim() ||
-        DEFAULT_PUBLIC_APP_DEPLOYMENT_MODE;
-    if (rawMode === APP_DEPLOYMENT_MODE.Standard) {
-        return {
-            mode: APP_DEPLOYMENT_MODE.Standard,
-            publicCollectionScope: null,
-        };
-    }
-    if (rawMode !== APP_DEPLOYMENT_MODE.PublicSingleCollection) {
-        throw new Error(
-            `Invalid ${PUBLIC_APP_DEPLOYMENT_ENV_KEY.Mode}: ${rawMode}`,
-        );
-    }
-
-    const rawChainRef = parseRequiredString(
-        env[PUBLIC_APP_DEPLOYMENT_ENV_KEY.ChainRef],
-        PUBLIC_APP_DEPLOYMENT_ENV_KEY.ChainRef,
-    );
-    const rawCollectionRef = parseRequiredString(
-        env[PUBLIC_APP_DEPLOYMENT_ENV_KEY.CollectionRef],
-        PUBLIC_APP_DEPLOYMENT_ENV_KEY.CollectionRef,
-    );
-
-    return {
-        mode: APP_DEPLOYMENT_MODE.PublicSingleCollection,
-        publicCollectionScope: {
-            chainRef: normalizeSlugRef(rawChainRef),
-            collectionRef: normalizeSlugRef(rawCollectionRef),
         },
     };
 }

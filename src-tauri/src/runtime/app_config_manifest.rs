@@ -329,6 +329,7 @@ mod tests {
             "PUBLIC_APP_DEPLOYMENT_MODE",
             "PUBLIC_APP_CHAIN_REF",
             "PUBLIC_APP_COLLECTION_REF",
+            "PUBLIC_APP_SITES",
         ];
 
         for key in public_keys {

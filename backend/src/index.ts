@@ -414,6 +414,7 @@ export function createBackendApp(
         config.blockExplorer,
         config.bidding.bidBookLiveRefresh,
         config.bidding.trustOpenSeaSignedZoneTraitOffers,
+        config.deployment,
     );
     const listCollectionsUseCase = new ListCollectionsUseCase(
         config.defaultChainId,

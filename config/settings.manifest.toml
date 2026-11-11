@@ -271,9 +271,18 @@ label = "public app deployment mode"
 defaults = { local = "standard", deploy = "public_single_collection" }
 targets = ["local", "deploy"]
 input = "select"
-options = ["standard", "public_single_collection"]
+options = ["standard", "public_single_collection", "public_read_only"]
 desktop_managed = false
-help = "Selects standard multi-collection UI or public single-collection mode for hosted builds."
+help = "Selects local operator UI, legacy public single-collection hosting, or hostname-selected public read-only hosting."
+
+[[settings]]
+key = "PUBLIC_APP_SITES"
+group = "public-deployment"
+label = "public site bindings"
+default = ""
+targets = ["local", "deploy"]
+desktop_managed = false
+help = "Runtime JSON array of hostname, chainRef, and collectionRef bindings required by public_read_only. Aliases share collection caches."
 
 [[settings]]
 key = "PUBLIC_APP_CHAIN_REF"
