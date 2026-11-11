@@ -10,6 +10,7 @@ import {
 import { PROCESS_FAULT_KIND } from "./process-faults.mjs";
 import { validateSplitProviderSelection } from "./split-provider-fork.mjs";
 import {
+    EVENT_HEIGHT_APPROVAL,
     METADATA_TRANSPORT,
     tailBlockIntervalSeconds,
 } from "../world/contract.mjs";
@@ -27,6 +28,7 @@ export const DATA_PLANE_JOURNEY = Object.freeze({
     RefusedProof: "refused-proof",
     StartupMaintenance: "startup-maintenance",
     CollectionBootstrap: "collection-bootstrap",
+    NewerSourceRace: "newer-source-race",
 });
 export const RUNTIME_PROFILE = Object.freeze({
     Default: "default",
@@ -76,6 +78,10 @@ export const SCENARIO_CHECKS = Object.freeze({
         ...BASELINE_CHECKS,
         CHECK.CollectionBootstrap,
     ],
+    [DATA_PLANE_JOURNEY.NewerSourceRace]: [
+        ...BASELINE_CHECKS,
+        CHECK.NewerSourceRace,
+    ],
 });
 
 /** Host and guest consume the same finite, explicit workload/check contract. */
@@ -98,6 +104,7 @@ export function validateScenario(value) {
         "splitProviderFork",
         "staleResultCut",
         "staleResultReorgRestart",
+        "eventHeight",
         "nativeDiagnostics",
     ];
     for (const key of Object.keys(value))
@@ -128,10 +135,11 @@ export function validateScenario(value) {
         SCENARIO_CHECKS[
             value.kind !== SCENARIO_KIND.DataPlane ? value.kind : value.journey
         ];
-    const required =
-        value.staleResultCut === true
-            ? [...journeyChecks, CHECK.StaleResultSafetyCut]
-            : journeyChecks;
+    const required = [
+        ...journeyChecks,
+        ...(value.staleResultCut === true ? [CHECK.StaleResultSafetyCut] : []),
+        ...(value.eventHeight === true ? [CHECK.EventHeight] : []),
+    ];
     if (
         !Array.isArray(value.expectedChecks) ||
         value.expectedChecks.length !== required.length ||
@@ -344,5 +352,25 @@ export function validateScenario(value) {
                 "The stale-result safety cut requires an isolated fork variant with canonical switch before release and both source actions later",
             );
     }
+    if (
+        value.eventHeight !== undefined &&
+        (value.eventHeight !== true ||
+            ![
+                DATA_PLANE_JOURNEY.Baseline,
+                DATA_PLANE_JOURNEY.StartupMaintenance,
+            ].includes(value.journey) ||
+            value.runtimeProfile !== RUNTIME_PROFILE.Default ||
+            !value.headProgress ||
+            value.rpcProviders?.length !== 1 ||
+            value.rpcProviders[0] !== "default" ||
+            value.world?.providers?.default?.branch !==
+                EVENT_HEIGHT_APPROVAL.branch ||
+            value.world.providers.default.head !==
+                EVENT_HEIGHT_APPROVAL.blockNumber - 1 ||
+            (value.world.scripts?.length ?? 0) !== 0)
+    )
+        throw new Error(
+            "Event-height validation requires an isolated baseline or maintenance journey from B103 with default RPC budgets and bounded head progress",
+        );
     return structuredClone(value);
 }

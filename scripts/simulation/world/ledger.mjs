@@ -9,8 +9,10 @@ import {
     wireQuantity,
     WORLD_FIXTURE_ACCOUNTS,
     counterLog,
+    approvalForAllLog,
 } from "./wire.mjs";
 import {
+    EVENT_HEIGHT_APPROVAL,
     SCRIPTED_CHAIN_END_BLOCK,
     tailBlockIntervalSeconds as validateTailBlockInterval,
 } from "./contract.mjs";
@@ -31,12 +33,15 @@ export function createBaselineLedger({
     maximumBlock = 140,
     addresses = {},
     transferOnly = false,
+    eventHeightApproval = false,
     tailBlockIntervalSeconds,
 } = {}) {
     if (!Number.isSafeInteger(epochSeconds) || epochSeconds < 1)
         throw new Error("World requires a positive integer epochSeconds");
     if (!Number.isSafeInteger(maximumBlock) || maximumBlock < 107)
         throw new Error("World maximumBlock must be at least 107");
+    if (typeof eventHeightApproval !== "boolean")
+        throw new Error("The event-height approval fixture must be explicit");
     const tailInterval = validateTailBlockInterval(tailBlockIntervalSeconds);
     const counterBlock = 105;
     const a = { ...BASELINE_ADDRESSES, ...addresses };
@@ -55,13 +60,21 @@ export function createBaselineLedger({
     const branches = new Map();
     const transactions = new Map();
     const receipts = new Map();
+    const blockHash = (branch, number) => {
+        const identity =
+            number <= 103
+                ? "common"
+                : eventHeightApproval && branch === EVENT_HEIGHT_APPROVAL.branch
+                  ? `${branch}:approval`
+                  : branch;
+        return hashIdentity(`artgod-world:${identity}:${number}`);
+    };
     for (const branch of ["A", "B"]) {
         const blocks = new Map();
         for (let number = 0; number <= maximumBlock; number++) {
             // Both branches share the exact prefix through the verified ancestor.
             const identity = number <= 103 ? "common" : branch;
-            const parentIdentity = number - 1 <= 103 ? "common" : branch;
-            const hash = hashIdentity(`artgod-world:${identity}:${number}`);
+            const hash = blockHash(branch, number);
             const events = [];
             const txs = [];
             if (number === 101 || number === 102) {
@@ -102,6 +115,24 @@ export function createBaselineLedger({
                     },
                 );
             }
+            if (
+                eventHeightApproval &&
+                branch === EVENT_HEIGHT_APPROVAL.branch &&
+                number === EVENT_HEIGHT_APPROVAL.blockNumber
+            ) {
+                const approval = {
+                    owner: a.seller,
+                    operator: a.seaport,
+                    approved: true,
+                };
+                events.push({ kind: "operator", ...approval });
+                txs.push({
+                    key: "event-height:approval-for-all",
+                    from: a.seller,
+                    to: a.nft,
+                    logs: [approvalForAllLog({ address: a.nft, ...approval })],
+                });
+            }
             if (branch === "A" && number === 104) {
                 events.push({ kind: "owner", tokenId: "1", owner: a.buyer });
                 if (!transferOnly)
@@ -141,11 +172,7 @@ export function createBaselineLedger({
                 number,
                 hash,
                 parentHash:
-                    number === 0
-                        ? ZERO_HASH
-                        : hashIdentity(
-                              `artgod-world:${parentIdentity}:${number - 1}`,
-                          ),
+                    number === 0 ? ZERO_HASH : blockHash(branch, number - 1),
                 // Keep the authored fork window intact. Later empty canonical
                 // blocks have a declared immutable cadence for fair recovery.
                 timestamp:
@@ -263,7 +290,25 @@ export function createBaselineLedger({
         return state;
     }
 
+    const approval = eventHeightApproval
+        ? blockAt(
+              EVENT_HEIGHT_APPROVAL.branch,
+              EVENT_HEIGHT_APPROVAL.blockNumber,
+          ).logs[0]
+        : undefined;
     return {
+        ...(approval
+            ? {
+                  eventHeightApproval: {
+                      ...EVENT_HEIGHT_APPROVAL,
+                      blockHash: approval.blockHash,
+                      txHash: approval.transactionHash,
+                      logIndex: Number(BigInt(approval.logIndex)),
+                      maker: a.seller,
+                      contract: a.nft,
+                  },
+              }
+            : {}),
         addresses: a,
         epochSeconds,
         maximumBlock,

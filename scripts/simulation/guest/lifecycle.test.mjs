@@ -10,6 +10,8 @@ import {
     RUNTIME_PROCESS,
 } from "./runtime-manifest.mjs";
 import { processFixture } from "./fixtures/process-control-fixture.mjs";
+import { assertPendingEventHeight } from "./event-height.mjs";
+import { ORDER_SOURCE_STATUS } from "../../../shared/market-data/orders.ts";
 
 // Guard/ordering tests only; execution of real maintenance belongs to the VM.
 function fixture(options = {}) {
@@ -139,6 +141,90 @@ function fixture(options = {}) {
     }
     return { ...f, originals, declarations, coverageReads };
 }
+
+function pendingValidationFixture() {
+    const f = fixture();
+    const orderId = `0x${"2".repeat(64)}`;
+    const row = {
+        order_id: orderId,
+        pending: 1,
+        revision: 2,
+        generation: 5,
+        minimum_block: 104,
+        required_at: 1_800_000_000,
+        anchor_independent: 0,
+        lease_version: 1,
+    };
+    const expected = structuredClone(row);
+    f.state.orders.push({
+        id: orderId,
+        source_status: ORDER_SOURCE_STATUS.Active,
+        state_revision: 2,
+    });
+    f.state.validationProofs.push(row);
+    f.state.pendingDemand.push({ order_id: orderId });
+    let released = false;
+    const pendingValidation = {
+        observePending: (state) =>
+            assertPendingEventHeight(state, orderId, 104, expected),
+        release() {
+            assert.ok(
+                f.context.processes.every(
+                    (process) => process.child.pid >= 30000,
+                ),
+            );
+            released = true;
+            row.pending = 0;
+            f.state.pendingDemand.length = 0;
+        },
+    };
+    return { ...f, row, expected, pendingValidation, released: () => released };
+}
+
+test("startup checks the pending event requirement across stopped maintenance and reopen before healing", async () => {
+    const f = pendingValidationFixture();
+    const { restartProcess } = f.context;
+    f.context.restartProcess = async (id) => {
+        const replacement = await restartProcess(id);
+        if (id === RUNTIME_PROCESS.Domain) f.row.lease_version++;
+        return replacement;
+    };
+    const evidence = await executeStartupMaintenance(f.context, {
+        pendingValidation: f.pendingValidation,
+    });
+    assert.deepEqual(evidence.pendingValidationRetention, {
+        before: f.expected,
+        after: f.expected,
+        reopened: {
+            ...f.expected,
+            lease_version: f.expected.lease_version + 1,
+        },
+    });
+    assert.equal(f.released(), true);
+});
+
+test("startup rejects a mutated pending row before any actor restarts or validation heals", async () => {
+    const f = pendingValidationFixture();
+    const { runOneShot } = f.context;
+    f.context.runOneShot = async (spec) => {
+        const result = await runOneShot(spec);
+        f.row.lease_version++;
+        return result;
+    };
+    await assert.rejects(
+        executeStartupMaintenance(f.context, {
+            pendingValidation: f.pendingValidation,
+        }),
+        {
+            failureProperty:
+                STARTUP_LIFECYCLE_PROPERTY.PendingValidationRetained,
+        },
+    );
+    assert.equal(f.released(), false);
+    assert.ok(
+        f.context.processes.every((process) => process.child.pid < 30000),
+    );
+});
 
 test("complete runtime restart invokes real-artifact maintenance in order and preserves nonempty declared intent", async () => {
     const f = fixture();

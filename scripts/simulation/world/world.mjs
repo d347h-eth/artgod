@@ -54,10 +54,16 @@ export function createSimulationWorld(scenario = {}) {
     const trace = [];
     const barriers = new Map();
     const responseGates = new Map();
-    const scripts = (scenario.scripts ?? []).map((script) => ({
-        ...script,
-        used: false,
-    }));
+    const scripts = (scenario.scripts ?? []).map((script) => {
+        const remainingUses = script.uses === undefined ? 1 : script.uses;
+        if (
+            !Number.isSafeInteger(remainingUses) ||
+            remainingUses < 1 ||
+            remainingUses > 128
+        )
+            throw invalid("External RPC script uses must be between 1 and 128");
+        return { ...script, used: false, remainingUses };
+    });
     const occurrences = new Map();
     const market = {
         listings: [ledger.orders.listing.raw],
@@ -738,9 +744,12 @@ export function createSimulationWorld(scenario = {}) {
                     (key === "phase" ? phase : context[key]) === value,
             );
         const selected = scripts.filter(
-            (script) => !script.used && matches(script),
+            (script) => script.remainingUses > 0 && matches(script),
         );
-        for (const script of selected) script.used = true;
+        for (const script of selected) {
+            script.used = true;
+            script.remainingUses--;
+        }
         addTrace({
             type: "request",
             ...context,
@@ -987,6 +996,12 @@ export function createSimulationWorld(scenario = {}) {
                     ...(script.id === undefined ? {} : { id: script.id }),
                     when: script.when,
                     used: script.used,
+                    ...(script.uses === undefined
+                        ? {}
+                        : {
+                              uses: script.uses,
+                              remainingUses: script.remainingUses,
+                          }),
                     ...(script.fault
                         ? { applied: script.applied === true }
                         : {}),

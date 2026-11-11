@@ -15,6 +15,10 @@ import {
     multicall3Abi,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import {
+    ERC721_ABI,
+    ERC721_EVENT_NAME,
+} from "../../../indexer/src/abi/index.ts";
 
 // Public, deliberately trivial fixture keys. Never read operator wallet input.
 export const WORLD_FIXTURE_KEYS = Object.freeze({
@@ -363,6 +367,18 @@ export function transferLog({ from, to, tokenId, address }) {
             args: { from, to, tokenId: BigInt(tokenId) },
         }),
         data: "0x",
+    };
+}
+
+export function approvalForAllLog({ address, owner, operator, approved }) {
+    return {
+        address,
+        topics: encodeEventTopics({
+            abi: ERC721_ABI,
+            eventName: ERC721_EVENT_NAME.ApprovalForAll,
+            args: { owner, operator },
+        }),
+        data: encodeAbiParameters([{ type: "bool" }], [approved]),
     };
 }
 
