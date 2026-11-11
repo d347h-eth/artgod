@@ -17,6 +17,7 @@ import { inspectToolImageArchive } from "./tool-image-archive.mjs";
 const ROOT = path.resolve(fileURLToPath(new URL("../../", import.meta.url)));
 // Package acquisition has its own bounded startup budget, separate from execution.
 const TOOL_IMAGE_BUILD_TIMEOUT_MS = 30 * 60_000;
+const TOOL_IMAGE_ARCHIVE = "tool-image.tar";
 export const CAPSULE_TOOL_PATHS = Object.freeze({
     qemu: "/usr/bin/qemu-system-x86_64",
     qemuImg: "/usr/bin/qemu-img",
@@ -114,47 +115,26 @@ function assertSuccess(result, operation) {
     return result;
 }
 
+async function assertToolBytes(name, pin) {
+    const metadata = await stat(pin.path);
+    if (
+        !metadata.isFile() ||
+        metadata.size !== pin.sizeBytes ||
+        (await hashFile(pin.path)) !== pin.sha256
+    )
+        throw new Error(`Pinned capsule ${name} bytes changed`);
+}
+
 async function assertCapsuleBytes(capsule) {
     for (const [name, pin] of Object.entries({
         archive: capsule.archive,
         ...capsule.tools,
     })) {
-        const metadata = await stat(pin.path);
-        if (
-            !metadata.isFile() ||
-            metadata.size !== pin.sizeBytes ||
-            (await hashFile(pin.path)) !== pin.sha256
-        )
-            throw new Error(`Pinned capsule ${name} bytes changed`);
+        await assertToolBytes(name, pin);
     }
 }
 
-/** Resolve a daemon address without changing the recorded capsule or image.
- * A saved config digest can identify the same image by its proven OCI manifest
- * on a different Docker image store. Only that exact archive graph is eligible.
- */
-export async function admitToolCapsuleExecution(
-    filename,
-    { execute = executeCommand, manifest } = {},
-) {
-    const absolute = path.resolve(filename);
-    const capsule = validateToolCapsule(
-        JSON.parse(await readFile(absolute, "utf8")),
-        absolute,
-    );
-    await assertCapsuleBytes(capsule);
-    if (manifest)
-        for (const name of TOOL_NAMES) {
-            if (
-                manifest[name].sha256 !== capsule.tools[name].sha256 ||
-                manifest[name].sizeBytes !== capsule.tools[name].sizeBytes ||
-                (name !== "firmware" &&
-                    manifest[name].version !== capsule.tools[name].version)
-            )
-                throw new Error(
-                    `Manifest ${name} does not match the tool capsule`,
-                );
-        }
+async function resolveLoadedToolImage(capsule, execute) {
     const inspect = (image) =>
         execute(
             "docker",
@@ -205,21 +185,48 @@ export async function admitToolCapsuleExecution(
             !isDeepStrictEqual(image.RootFS.Layers, graph.rootfsDiffIds))
     )
         throw new Error("Loaded tool image differs from its saved OCI graph");
-    await assertCapsuleBytes(capsule);
     return {
-        capsule,
-        identity: {
-            version: 1,
-            recordedImageId: capsule.imageId,
-            runtimeImageId,
-            addressing: graph
-                ? TOOL_IMAGE_ADDRESSING.SavedManifest
-                : TOOL_IMAGE_ADDRESSING.Recorded,
-            archive: capsule.archive,
-            tools: capsule.tools,
-            ...(graph ? { graph } : {}),
-        },
+        version: 1,
+        recordedImageId: capsule.imageId,
+        runtimeImageId,
+        addressing: graph
+            ? TOOL_IMAGE_ADDRESSING.SavedManifest
+            : TOOL_IMAGE_ADDRESSING.Recorded,
+        archive: capsule.archive,
+        tools: capsule.tools,
+        ...(graph ? { graph } : {}),
     };
+}
+
+/** Resolve a daemon address without changing the recorded capsule or image.
+ * A saved config digest can identify the same image by its proven OCI manifest
+ * on a different Docker image store. Only that exact archive graph is eligible.
+ */
+export async function admitToolCapsuleExecution(
+    filename,
+    { execute = executeCommand, manifest } = {},
+) {
+    const absolute = path.resolve(filename);
+    const capsule = validateToolCapsule(
+        JSON.parse(await readFile(absolute, "utf8")),
+        absolute,
+    );
+    await assertCapsuleBytes(capsule);
+    if (manifest)
+        for (const name of TOOL_NAMES) {
+            if (
+                manifest[name].sha256 !== capsule.tools[name].sha256 ||
+                manifest[name].sizeBytes !== capsule.tools[name].sizeBytes ||
+                (name !== "firmware" &&
+                    manifest[name].version !== capsule.tools[name].version)
+            )
+                throw new Error(
+                    `Manifest ${name} does not match the tool capsule`,
+                );
+        }
+    const identity = await resolveLoadedToolImage(capsule, execute);
+    await assertCapsuleBytes(capsule);
+    return { capsule, identity };
 }
 
 /** Read-only admission never pulls, loads or rebuilds an absent tool image. */
@@ -377,8 +384,24 @@ export async function prepareToolCapsule({
     const imageId = (await readFile(iid, "utf8")).trim();
     if (!/^sha256:[a-f0-9]{64}$/.test(imageId))
         throw new Error("Docker returned an invalid tool image ID");
-    const archive = path.join(directory, "tool-image.tar");
+    const archive = path.join(directory, TOOL_IMAGE_ARCHIVE);
     await command(["image", "save", "--output", archive, imageId]);
+    const tools = await extractToolFiles(directory, imageId, execute);
+    const capsule = {
+        version: 1,
+        architecture: "amd64",
+        imageId,
+        archive: await pinFile(archive, directory),
+        tools,
+        build: {
+            baseImage: pins.toolBaseImage,
+            dockerfileSha256: await hashFile(dockerfilePath),
+        },
+    };
+    return publishCapsule(directory, capsule, execute);
+}
+
+async function extractToolFiles(directory, imageId, execute) {
     const tools = {};
     await withOwnedContainer(
         {
@@ -407,21 +430,74 @@ export async function prepareToolCapsule({
         });
         tools[name].version = version.stdout.split(/\r?\n/, 1)[0];
     }
-    const capsule = {
-        version: 1,
-        architecture: "amd64",
-        imageId,
-        archive: await pinFile(archive, directory),
-        tools,
-        build: {
-            baseImage: pins.toolBaseImage,
-            dockerfileSha256: await hashFile(dockerfilePath),
-        },
-    };
+    return tools;
+}
+
+async function publishCapsule(directory, capsule, execute) {
     const filename = path.join(directory, "tool-capsule.json");
-    await writeFile(filename, `${JSON.stringify(capsule, null, 2)}\n`);
-    await admitToolCapsule(filename, { execute });
+    const resolved = validateToolCapsule(capsule, filename);
+    await assertCapsuleBytes(resolved);
+    await resolveLoadedToolImage(resolved, execute);
+    await assertCapsuleBytes(resolved);
+    await writeFile(filename, `${JSON.stringify(capsule, null, 2)}\n`, {
+        flag: "wx",
+    });
     return { directory, filename, capsule };
+}
+
+async function loadToolImage(archive, execute, directory) {
+    await assertToolBytes("archive", archive);
+    assertSuccess(
+        await execute("docker", ["image", "load", "--input", archive.path], {
+            cwd: ROOT,
+            env: process.env,
+            timeoutMs: 600_000,
+            ...(directory
+                ? {
+                      stdoutPath: path.join(directory, "docker-load.stdout"),
+                      stderrPath: path.join(directory, "docker-load.stderr"),
+                  }
+                : {}),
+        }),
+        "Capsule image load",
+    );
+}
+
+/** Materialize the original complete image and its tools from explicit byte pins. */
+export async function materializeToolCapsule({
+    capsule,
+    materializeArchive,
+    outputRoot = path.join(ROOT, "tmp/simulation-tools"),
+    execute = executeCommand,
+}) {
+    const directory = await createArtifactRunDirectory(outputRoot, "tools-");
+    const filename = path.join(directory, "tool-capsule.json");
+    const resolved = validateToolCapsule(capsule, filename);
+    if (
+        capsule.archive.path !== TOOL_IMAGE_ARCHIVE ||
+        TOOL_NAMES.some(
+            (name) =>
+                capsule.tools[name].path !==
+                path.basename(CAPSULE_TOOL_PATHS[name]),
+        )
+    )
+        throw new Error(
+            "Published capsule must use the standard local member names",
+        );
+    await materializeArchive(resolved.archive.path);
+    // Require the portable archive form before importing it into the daemon.
+    await inspectToolImageArchive({
+        archive: resolved.archive,
+        recordedImageId: resolved.imageId,
+    });
+    await loadToolImage(resolved.archive, execute, directory);
+    const { runtimeImageId } = await resolveLoadedToolImage(resolved, execute);
+    const tools = await extractToolFiles(directory, runtimeImageId, execute);
+    if (!isDeepStrictEqual(tools, capsule.tools))
+        throw new Error(
+            "Extracted tools differ from the published capsule pins",
+        );
+    return publishCapsule(directory, capsule, execute);
 }
 
 /** Restore only an explicitly selected, byte-verified saved image. */
@@ -435,14 +511,7 @@ export async function restoreToolCapsule(
         absolute,
     );
     await assertCapsuleBytes(capsule);
-    assertSuccess(
-        await execute(
-            "docker",
-            ["image", "load", "--input", capsule.archive.path],
-            { cwd: ROOT, env: process.env, timeoutMs: 600_000 },
-        ),
-        "Capsule image load",
-    );
+    await loadToolImage(capsule.archive, execute);
     return await admitToolCapsule(absolute, { execute });
 }
 
