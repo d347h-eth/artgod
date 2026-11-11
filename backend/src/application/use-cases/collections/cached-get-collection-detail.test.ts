@@ -10,6 +10,7 @@ import {
     isCollectionDetailDefaultQueryCacheEligible,
     isPublicCollectionDetailCacheEligible,
     PublicCollectionDetailCache,
+    PublicCollectionDetailCaches,
 } from "./cached-get-collection-detail.js";
 import type {
     GetCollectionDetailInput,
@@ -413,3 +414,99 @@ function createDefaultMediaModePort(): {
         getDefaultMediaMode: () => COLLECTION_MEDIA_MODES.Snapshot,
     };
 }
+
+it("keeps page refreshes and failures independent across configured collections", async () => {
+    vi.useFakeTimers();
+    let failAlpha = false;
+    let revision = 1;
+    const inner = {
+        getCollectionDetail: vi.fn((input: GetCollectionDetailInput) => {
+            if (failAlpha && input.collectionRef === "alpha")
+                throw new Error("unavailable");
+            const output = createOutput();
+            output.collection.slug = input.collectionRef;
+            output.tokens.items[0]!.image = `${input.collectionRef}-${revision}`;
+            return output;
+        }),
+    };
+    const entries = ["alpha", "beta"].map((collectionRef) => {
+        const input = createInput({ collectionRef });
+        return {
+            scope: input,
+            cache: new PublicCollectionDetailCache(
+                inner,
+                createDefaultMediaModePort(),
+                null,
+                {
+                    defaultInput: input,
+                    refreshMs: 1000,
+                    previewWarmRefreshMs: 5000,
+                },
+            ),
+        };
+    });
+    const caches = new PublicCollectionDetailCaches(inner, entries);
+    const log = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    try {
+        caches.start();
+        await flushMicrotasks();
+        const alpha = await caches.getCollectionDetail(
+            createInput({ collectionRef: "alpha" }),
+        );
+        const beta = await caches.getCollectionDetail(
+            createInput({ collectionRef: "beta" }),
+        );
+        expect(alpha.tokens.items[0]!.image).toBe("alpha-1");
+        expect(beta.tokens.items[0]!.image).toBe("beta-1");
+        failAlpha = true;
+        revision++;
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(
+            await caches.getCollectionDetail(
+                createInput({ collectionRef: "alpha" }),
+            ),
+        ).toBe(alpha);
+        expect(
+            (
+                await caches.getCollectionDetail(
+                    createInput({ collectionRef: "beta" }),
+                )
+            ).tokens.items[0]!.image,
+        ).toBe("beta-2");
+        await caches.stop();
+        const calls = inner.getCollectionDetail.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(10000);
+        expect(inner.getCollectionDetail).toHaveBeenCalledTimes(calls);
+    } finally {
+        await caches.stop();
+        log.mockRestore();
+        vi.useRealTimers();
+    }
+});
+
+it("does not publish or warm a refresh completed after stop", async () => {
+    let release!: (output: GetCollectionDetailOutput) => void;
+    const inner = {
+        getCollectionDetail: () =>
+            new Promise<GetCollectionDetailOutput>((resolve) => {
+                release = resolve;
+            }),
+    };
+    const warmup = { warmTokenPreviews: vi.fn() };
+    const cache = new PublicCollectionDetailCache(
+        inner,
+        createDefaultMediaModePort(),
+        warmup,
+        {
+            defaultInput: createInput(),
+            refreshMs: 1000,
+            previewWarmRefreshMs: 1000,
+        },
+    );
+    const read = cache.getCollectionDetail(createInput());
+    await flushMicrotasks();
+    const stopped = cache.stop();
+    release(createOutput());
+    await Promise.all([read, stopped]);
+    expect(warmup.warmTokenPreviews).not.toHaveBeenCalled();
+});

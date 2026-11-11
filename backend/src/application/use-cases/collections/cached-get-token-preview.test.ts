@@ -410,3 +410,54 @@ function createPreviewOutput(
         ...overrides,
     };
 }
+
+it("shares one bounded warmup concurrency budget across collections with matching token IDs", async () => {
+    vi.useFakeTimers();
+    let active = 0,
+        peak = 0;
+    const cache = new MemoryQueryCache({ maxEntries: 8 });
+    const inner = {
+        getTokenPreview: vi.fn(async (input: GetTokenPreviewInput) => {
+            peak = Math.max(peak, ++active);
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            active--;
+            return createPreviewOutput({
+                token: {
+                    tokenId: input.tokenRef,
+                    image: input.collectionRef,
+                    animationUrl: null,
+                    attributes: [],
+                    traitSummary: null,
+                },
+            });
+        }),
+    };
+    const cached = new CachedGetTokenPreview(cache, inner, {
+        freshMs: 1000,
+        staleMs: 2000,
+        warmupConcurrency: 2,
+    });
+    try {
+        for (const collectionRef of ["alpha", "beta"])
+            cached.warmTokenPreviews({
+                chainRef: "ethereum",
+                collectionRef,
+                tokenRefs: ["1", "2"],
+            });
+        await vi.runAllTimersAsync();
+        expect(peak).toBe(2);
+        expect(inner.getTokenPreview).toHaveBeenCalledTimes(4);
+        for (const collectionRef of ["alpha", "beta"]) {
+            expect(
+                (
+                    await cached.getTokenPreview(
+                        createInput({ collectionRef, tokenRef: "1" }),
+                    )
+                ).token.image,
+            ).toBe(collectionRef);
+        }
+        await cached.stop();
+    } finally {
+        vi.useRealTimers();
+    }
+});

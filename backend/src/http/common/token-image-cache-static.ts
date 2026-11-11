@@ -1,7 +1,11 @@
+import type { PublicMediaAdmissionPort } from "../../application/use-cases/collections/public-media-admission.js";
 import path from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { TOKEN_IMAGE_CACHE_PUBLIC_PATH_PREFIX } from "@artgod/shared/media/token-image-cache-paths";
+import {
+    TOKEN_IMAGE_CACHE_PUBLIC_PATH_PREFIX,
+    tokenImageCachePathScope,
+} from "@artgod/shared/media/token-image-cache-paths";
 
 const CONTENT_TYPE_BY_EXT = new Map<string, string>([
     [".gif", "image/gif"],
@@ -16,6 +20,7 @@ const CONTENT_TYPE_BY_EXT = new Map<string, string>([
 export function registerTokenImageCacheStaticRoutes(
     app: FastifyInstance,
     tokenImageCacheDir: string,
+    publicAdmission: PublicMediaAdmissionPort | null = null,
 ): void {
     const cacheDir = path.resolve(tokenImageCacheDir);
     const routePrefix = `${TOKEN_IMAGE_CACHE_PUBLIC_PATH_PREFIX}/*`;
@@ -26,6 +31,17 @@ export function registerTokenImageCacheStaticRoutes(
             return reply.code(404).send({ error: "media not found" });
         }
 
+        if (publicAdmission) {
+            const scope = tokenImageCachePathScope(
+                relativePath.split(path.sep).join("/"),
+            );
+            if (
+                !scope ||
+                !publicAdmission.isPublished(scope.chainId, scope.collectionId)
+            ) {
+                return reply.code(404).send({ error: "media not found" });
+            }
+        }
         const target = resolveCachePath(cacheDir, relativePath);
         if (!target) {
             return reply.code(404).send({ error: "media not found" });
@@ -48,17 +64,29 @@ function normalizeCachePath(request: FastifyRequest): string | null {
         return null;
     }
     try {
-        return relativePath
+        const parts = relativePath
             .split("/")
-            .filter(Boolean)
-            .map((segment) => decodeURIComponent(segment))
-            .join(path.sep);
+            .map((segment) => decodeURIComponent(segment));
+        if (
+            parts.some(
+                (part) =>
+                    !part ||
+                    part === "." ||
+                    part === ".." ||
+                    /[/\\\0]/.test(part),
+            )
+        )
+            return null;
+        return parts.join(path.sep);
     } catch {
         return null;
     }
 }
 
-function resolveCachePath(cacheDir: string, relativePath: string): string | null {
+function resolveCachePath(
+    cacheDir: string,
+    relativePath: string,
+): string | null {
     const resolved = path.resolve(cacheDir, relativePath);
     if (!resolved.startsWith(`${cacheDir}${path.sep}`)) {
         return null;

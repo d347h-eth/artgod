@@ -1,6 +1,6 @@
 import type { SettingsDefaultKey } from "./generated-settings-defaults.js";
 import { getSettingDefault } from "./generated-settings-defaults.js";
-import { normalizeSlugRef } from "../utils/ref-resolver.js";
+import { isSlugRef, normalizeSlugRef } from "../utils/ref-resolver.js";
 
 export const PUBLIC_APP_DEPLOYMENT_ENV_KEY = {
     Mode: "PUBLIC_APP_DEPLOYMENT_MODE",
@@ -222,7 +222,6 @@ function parsePublicRef(value: unknown, key: string): string {
     if (typeof value !== "string" || !value.trim())
         throw new Error(`Missing ${key}`);
     const ref = normalizeSlugRef(value);
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(ref))
-        throw new Error(`Invalid ${key}`);
+    if (!isSlugRef(ref)) throw new Error(`Invalid ${key}`);
     return ref;
 }

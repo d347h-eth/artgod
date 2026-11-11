@@ -1,3 +1,4 @@
+import type { PublicCollectionScope } from "@artgod/shared/config/deployment";
 import { normalizeSlugRef } from "@artgod/shared/utils/ref-resolver";
 import {
     QUERY_CACHE_NAMESPACES,
@@ -36,7 +37,7 @@ export type TokenPreviewWarmupPort = {
 };
 
 type CachedGetTokenPreviewOptions = {
-    requiresView?: () => boolean;
+    requiresView?: (scope: PublicCollectionScope) => boolean;
     freshMs: number;
     staleMs: number;
     warmupConcurrency: number;
@@ -45,6 +46,8 @@ type CachedGetTokenPreviewOptions = {
 export class CachedGetTokenPreview
     implements GetTokenPreviewPort, TokenPreviewWarmupPort
 {
+    private stopped = false;
+    private warmupQueue: Promise<void> = Promise.resolve();
     private readonly freshMs: number;
     private readonly staleMs: number;
     private readonly warmupConcurrency: number;
@@ -65,7 +68,7 @@ export class CachedGetTokenPreview
         input: GetTokenPreviewInput,
     ): MaybePromise<GetTokenPreviewOutput> {
         if (
-            this.options.requiresView?.() ||
+            this.options.requiresView?.(input) ||
             input.view ||
             input.viewGroup ||
             input.traitCatalog ||
@@ -108,6 +111,7 @@ export class CachedGetTokenPreview
     }
 
     warmTokenPreviews(input: WarmTokenPreviewEntriesInput): void {
+        if (this.stopped) return;
         const tokenRefs = uniqueTokenRefs(input.tokenRefs);
         if (tokenRefs.length === 0) {
             return;
@@ -123,17 +127,31 @@ export class CachedGetTokenPreview
             return;
         }
 
-        const promise = new Promise<void>((resolve) => {
-            setTimeout(() => {
-                void this.runWarmup({ ...input, tokenRefs })
-                    .catch(() => undefined)
-                    .finally(resolve);
-            }, 0);
-        }).finally(() => {
-            this.warmupInFlight.delete(warmupKey);
-        });
+        // One warmup batch at a time: concurrency is a process-wide budget,
+        // rather than multiplying with each published collection.
+        const promise = this.warmupQueue
+            .then(
+                () =>
+                    new Promise<void>((resolve) => {
+                        setTimeout(() => {
+                            void this.runWarmup({ ...input, tokenRefs })
+                                .catch(() => undefined)
+                                .finally(resolve);
+                        }, 0);
+                    }),
+            )
+            .finally(() => {
+                this.warmupInFlight.delete(warmupKey);
+            });
+        this.warmupQueue = promise;
 
         this.warmupInFlight.set(warmupKey, promise);
+    }
+
+    async stop(): Promise<void> {
+        this.stopped = true;
+        await this.warmupQueue;
+        await Promise.allSettled(this.refreshInFlight.values());
     }
 
     private finalizeColdLoad(
@@ -157,7 +175,7 @@ export class CachedGetTokenPreview
     }
 
     private scheduleRefresh(key: string, input: GetTokenPreviewInput): void {
-        if (this.refreshInFlight.has(key)) {
+        if (this.stopped || this.refreshInFlight.has(key)) {
             return;
         }
 
@@ -184,7 +202,7 @@ export class CachedGetTokenPreview
     private async runWarmupWorker(
         input: WarmTokenPreviewEntriesInput,
     ): Promise<void> {
-        while (input.tokenRefs.length > 0) {
+        while (!this.stopped && input.tokenRefs.length > 0) {
             const tokenRef = input.tokenRefs.shift();
             if (!tokenRef) {
                 return;
@@ -223,6 +241,7 @@ export class CachedGetTokenPreview
         const refresh = Promise.resolve()
             .then(() => this.inner.getTokenPreview(input))
             .then((output) => {
+                if (this.stopped) return;
                 if (!isTokenPreviewDefaultCacheEntryEligible(input, output)) {
                     this.cache.delete(
                         QUERY_CACHE_NAMESPACES.TokenPreviewDefault,

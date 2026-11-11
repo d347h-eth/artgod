@@ -18,7 +18,10 @@ export async function createBlockspaceFixture() {
     const path = join(await mkdtemp(join(root, "coverage-")), "main.sqlite");
     setDbPath(path);
     await createMigrationRunner().runMigrations();
-    const seedCollection = () =>
+    const seedCollection = (
+        slug = BLOCKSPACE_FIXTURE_SLUG,
+        address = "0x1111111111111111111111111111111111111111",
+    ) =>
         Number(
             db
                 .prepare(
@@ -26,8 +29,8 @@ export async function createBlockspaceFixture() {
                         "VALUES (1, ?, ?, ?, ?, ?, ?, 100)",
                 )
                 .run(
-                    BLOCKSPACE_FIXTURE_SLUG,
-                    "0x1111111111111111111111111111111111111111",
+                    slug,
+                    address,
                     COLLECTION_STANDARD.Erc721,
                     COLLECTION_STATUS.Live,
                     EMBEDDED_COLLECTION_EXTENSION_SCOPE_KIND.AllContractTokens,

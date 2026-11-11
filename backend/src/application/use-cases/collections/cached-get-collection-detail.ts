@@ -1,3 +1,7 @@
+import {
+    publicCollectionScopeKey,
+    type PublicCollectionScope,
+} from "@artgod/shared/config/deployment";
 import { logger } from "@artgod/shared/utils";
 import { DEFAULT_PAGE_LIMIT } from "@artgod/shared/config/pagination";
 import { normalizeSlugRef } from "@artgod/shared/utils/ref-resolver";
@@ -20,9 +24,11 @@ export type PublicCollectionDetailCacheOptions = {
     previewWarmRefreshMs: number;
 };
 
-type PublicCollectionDefaultMediaModePort = {
-    requiresView?(): boolean;
-    getDefaultMediaMode():
+export type PublicCollectionDefaultMediaModePort = {
+    requiresView?(scope: PublicCollectionScope): boolean;
+    getDefaultMediaMode(
+        scope: PublicCollectionScope,
+    ):
         | CollectionMediaState["defaultMode"]
         | Promise<CollectionMediaState["defaultMode"]>;
 };
@@ -33,6 +39,7 @@ type CollectionDetailCacheEntry = {
 };
 
 export class PublicCollectionDetailCache implements GetCollectionDetailPort {
+    private stopped = false;
     private readonly refreshMs: number;
     private readonly previewWarmRefreshMs: number;
     private readonly defaultInput: GetCollectionDetailInput;
@@ -54,6 +61,7 @@ export class PublicCollectionDetailCache implements GetCollectionDetailPort {
     }
 
     start(): void {
+        this.stopped = false;
         if (this.refreshTimer) {
             return;
         }
@@ -65,12 +73,11 @@ export class PublicCollectionDetailCache implements GetCollectionDetailPort {
         this.refreshTimer.unref?.();
     }
 
-    stop(): void {
-        if (!this.refreshTimer) {
-            return;
-        }
-        clearInterval(this.refreshTimer);
+    async stop(): Promise<void> {
+        this.stopped = true;
+        if (this.refreshTimer) clearInterval(this.refreshTimer);
         this.refreshTimer = null;
+        await this.refreshInFlight?.catch(() => undefined);
     }
 
     getCollectionDetail(
@@ -140,6 +147,7 @@ export class PublicCollectionDetailCache implements GetCollectionDetailPort {
         const refresh = Promise.resolve()
             .then(() => this.inner.getCollectionDetail(this.defaultInput))
             .then((output) => {
+                if (this.stopped) return output;
                 const storedAt = Date.now();
                 this.cachedEntry = {
                     output,
@@ -164,7 +172,7 @@ export class PublicCollectionDetailCache implements GetCollectionDetailPort {
         // Each token resolves its own leaf. An unscoped preview warmup cannot serve those reads.
         if (
             !this.tokenPreviewWarmupPort ||
-            this.defaultMediaModePort.requiresView?.()
+            this.defaultMediaModePort.requiresView?.(this.defaultInput)
         ) {
             return;
         }
@@ -212,8 +220,9 @@ export class PublicCollectionDetailCache implements GetCollectionDetailPort {
             return this.defaultMediaMode;
         }
 
-        const defaultMediaMode =
-            this.defaultMediaModePort.getDefaultMediaMode();
+        const defaultMediaMode = this.defaultMediaModePort.getDefaultMediaMode(
+            this.defaultInput,
+        );
         if (isPromiseLike(defaultMediaMode)) {
             return defaultMediaMode.then((resolvedMode) => {
                 this.defaultMediaMode = resolvedMode;
@@ -301,4 +310,35 @@ export function buildCollectionDetailDefaultQueryCacheKey(
         `status=${input.tokenStatus}`,
         `limit=${input.limit}`,
     ].join("|");
+}
+
+/** Owns only startup-configured scopes, including every timer and in-flight refresh. */
+export class PublicCollectionDetailCaches implements GetCollectionDetailPort {
+    private readonly caches: ReadonlyMap<string, PublicCollectionDetailCache>;
+    constructor(
+        private readonly inner: GetCollectionDetailPort,
+        entries: readonly {
+            scope: PublicCollectionScope;
+            cache: PublicCollectionDetailCache;
+        }[],
+    ) {
+        this.caches = new Map(
+            entries.map(({ scope, cache }) => [
+                publicCollectionScopeKey(scope),
+                cache,
+            ]),
+        );
+    }
+    getCollectionDetail(input: GetCollectionDetailInput) {
+        const cache = this.caches.get(publicCollectionScopeKey(input));
+        return (cache ?? this.inner).getCollectionDetail(input);
+    }
+    start(): void {
+        for (const cache of this.caches.values()) cache.start();
+    }
+    async stop(): Promise<void> {
+        await Promise.all(
+            [...this.caches.values()].map((cache) => cache.stop()),
+        );
+    }
 }

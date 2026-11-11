@@ -1,3 +1,7 @@
+import {
+    publicCollectionScopeKey,
+    type PublicCollectionScope,
+} from "@artgod/shared/config/deployment";
 import type { ChainRecord } from "@artgod/shared/types/browse";
 import { setMaxListeners } from "node:events";
 import { normalizeSlugRef } from "@artgod/shared/utils/ref-resolver";
@@ -306,5 +310,50 @@ export class CachedGetPublicBlockspace {
             });
         // Stale callers deliberately do not await the replacement.
         void this.loading.catch(() => undefined);
+    }
+}
+
+/** Scope dispatch is finite and never allocates a cache from an HTTP selection. */
+export class PublicBlockspaceCaches {
+    private readonly caches: ReadonlyMap<string, CachedGetPublicBlockspace>;
+    constructor(
+        entries: readonly {
+            scope: PublicCollectionScope;
+            cache: CachedGetPublicBlockspace;
+        }[],
+    ) {
+        this.caches = new Map(
+            entries.map(({ scope, cache }) => [
+                publicCollectionScopeKey(scope),
+                cache,
+            ]),
+        );
+    }
+    getState(
+        input: GetSyncBackfillStateInput,
+    ): Promise<GetSyncBackfillStateOutput> {
+        return this.select(input).getState(input);
+    }
+    getRangeSummary(
+        input: GetSyncBackfillRangeSummaryInput,
+    ): Promise<GetSyncBackfillRangeSummaryOutput> {
+        return this.select(input).getRangeSummary(input);
+    }
+    async stop(): Promise<void> {
+        await Promise.all(
+            [...this.caches.values()].map((cache) => cache.stop()),
+        );
+    }
+    private select(
+        input: Pick<GetSyncBackfillStateInput, "chainRef" | "collectionRef">,
+    ): CachedGetPublicBlockspace {
+        const cache = this.caches.get(
+            publicCollectionScopeKey({
+                chainRef: input.chainRef ?? "",
+                collectionRef: input.collectionRef ?? "",
+            }),
+        );
+        if (!cache) throw new ReadModelNotFoundError("Collection not found");
+        return cache;
     }
 }

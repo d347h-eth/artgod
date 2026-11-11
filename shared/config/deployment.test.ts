@@ -61,20 +61,22 @@ describe("public deployment contract", () => {
         ).toBeNull();
     });
 
-    it.each([
-        null,
-        [],
-        {},
-        [null],
-        [{ ...sites[0], extra: true }],
-        [{ ...sites[0], hostname: "https://one.example" }],
-        [{ ...sites[0], hostname: "*.example" }],
-        [{ ...sites[0], hostname: "one.example:443" }],
-        [{ ...sites[0], hostname: "" }],
-        [{ ...sites[0], chainRef: "../ethereum" }],
-        [{ ...sites[0], collectionRef: "" }],
-        [sites[0], { ...sites[1], hostname: "one.example" }],
-    ])("rejects malformed or conflicting publication %j", (value) => {
+    it.each(
+        [
+            null,
+            [],
+            {},
+            [null],
+            [{ ...sites[0], extra: true }],
+            [{ ...sites[0], hostname: "https://one.example" }],
+            [{ ...sites[0], hostname: "*.example" }],
+            [{ ...sites[0], hostname: "one.example:443" }],
+            [{ ...sites[0], hostname: "" }],
+            [{ ...sites[0], chainRef: "../ethereum" }],
+            [{ ...sites[0], collectionRef: "" }],
+            [sites[0], { ...sites[1], hostname: "one.example" }],
+        ].map((value) => ({ value })),
+    )("rejects malformed or conflicting publication $value", ({ value }) => {
         expect(() => multi(value)).toThrow();
     });
 

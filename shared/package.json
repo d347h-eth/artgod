@@ -83,6 +83,7 @@
         "./network/opensea-contract-lookup": "./network/opensea-contract-lookup.ts",
         "./offchain/opensea-jobs": "./offchain/opensea-jobs.ts",
         "./offchain/normalizer-utils": "./offchain/normalizer-utils.ts",
+        "./testing/public-web": "./testing/public-web.ts",
         "./types": "./types/index.ts",
         "./types/browse": "./types/browse.ts",
         "./types/customization": "./types/customization.ts",
