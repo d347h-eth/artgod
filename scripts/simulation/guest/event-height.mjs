@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createPublicClient, custom } from "viem";
 import {
     ORDER_SOURCE_STATUS,
     ORDER_STATUS,
@@ -19,6 +20,7 @@ const PHASE = Object.freeze({
 export const EVENT_HEIGHT_PROPERTY = Object.freeze({
     Acquisition: "event-height-approval-acquired",
     Lagged: "event-height-retained-under-lag",
+    CacheExpired: "event-height-cache-expired-after-healing",
     Handoff: "event-height-pending-order-handoff",
     Retention: "event-height-pending-validation-retained",
     Completion: "event-height-adequate-proof",
@@ -208,6 +210,7 @@ export function assertEventHeightCompletion(state, before, orderId, event) {
  * provider, and optionally carry its isolated per-order handoff into startup. */
 export async function prepareEventHeight(context, { maintenance }) {
     const { world, observe, eventually, headProgress, processes } = context;
+    const now = context.now ?? Date.now;
     const { ledger } = world;
     const event = ledger.eventHeightApproval;
     assert.ok(
@@ -263,42 +266,49 @@ export async function prepareEventHeight(context, { maintenance }) {
             (entry) => entry.id === RUNTIME_PROCESS.Domain,
         );
         assert.ok(domain?.child && !domain.intentionallyStopped);
-        assert.equal(domain.child.kill("SIGSTOP"), true);
-        let laggedAfter;
-        try {
-            await eventually(
-                async () =>
-                    ["T", "t"].includes(
-                        await (
-                            context.readProcessState ?? readRuntimeProcessState
-                        )(domain.child),
-                    ),
-                "the real Domain process is stopped before approval publication",
-                10_000,
-            );
-            world.setPhase(PHASE.Acquiring);
-            world.advanceHead(event.blockNumber);
-            await eventually(
-                () => eventAcquired(observe(), event),
-                "Sync acquires the authored approval block",
-                120_000,
-            );
-            assertSameChain(observe(), before, event);
-            mark(property, {
-                blockNumber: event.blockNumber,
-                blockHash: event.blockHash,
-                pausedDomainPid: domain.child.pid,
-            });
-            world.setPhase(PHASE.Lagged);
-            world.advanceHead(lag);
-            laggedAfter = world.trace.at(-1)?.sequence ?? 0;
-        } finally {
-            if (
-                domain.child.exitCode === null &&
-                domain.child.signalCode === null
-            )
-                assert.equal(domain.child.kill("SIGCONT"), true);
-        }
+        const readProcessState =
+            context.readProcessState ?? readRuntimeProcessState;
+        const whileDomainPaused = async (label, operation) => {
+            assert.equal(domain.child.kill("SIGSTOP"), true);
+            try {
+                await eventually(
+                    async () =>
+                        ["T", "t"].includes(
+                            await readProcessState(domain.child),
+                        ),
+                    label,
+                    10_000,
+                );
+                return await operation();
+            } finally {
+                if (
+                    domain.child.exitCode === null &&
+                    domain.child.signalCode === null
+                )
+                    assert.equal(domain.child.kill("SIGCONT"), true);
+            }
+        };
+        const laggedAfter = await whileDomainPaused(
+            "the real Domain process is stopped before approval publication",
+            async () => {
+                world.setPhase(PHASE.Acquiring);
+                world.advanceHead(event.blockNumber);
+                await eventually(
+                    () => eventAcquired(observe(), event),
+                    "Sync acquires the authored approval block",
+                    120_000,
+                );
+                assertSameChain(observe(), before, event);
+                mark(property, {
+                    blockNumber: event.blockNumber,
+                    blockHash: event.blockHash,
+                    pausedDomainPid: domain.child.pid,
+                });
+                world.setPhase(PHASE.Lagged);
+                world.advanceHead(lag);
+                return world.trace.at(-1)?.sequence ?? 0;
+            },
+        );
 
         property = EVENT_HEIGHT_PROPERTY.Lagged;
         let laggedRun;
@@ -333,14 +343,60 @@ export async function prepareEventHeight(context, { maintenance }) {
             120_000,
         );
 
-        world.setPhase(maintenance ? PHASE.Isolating : PHASE.Healed);
-        world.advanceHead(event.blockNumber);
-        headProgress.start();
+        property = EVENT_HEIGHT_PROPERTY.CacheExpired;
+        // The production Viem client supplies only its transport. Read the
+        // locked SDK's public default without opening any connection.
+        const { cacheTime } = createPublicClient({
+            transport: custom({
+                request() {
+                    throw new Error(
+                        "Cache policy observation does not issue RPC",
+                    );
+                },
+            }),
+        });
+        assert.ok(Number.isSafeInteger(cacheTime) && cacheTime >= 0);
+        const failureAfter = await whileDomainPaused(
+            "the real Domain process is stopped after the witnessed lag refusal",
+            async () => {
+                const run = makerForEvent(observe(), ledger, event);
+                assert.equal(run?.run_id, laggedRun.run_id);
+                assert.equal(run.step, laggedRun.step);
+                assert.equal(run.after_id, laggedRun.after_id);
+                assert.ok(
+                    Number.isSafeInteger(run.failures) &&
+                        run.failures >= laggedRun.failures,
+                    "The same maker obligation must retain its witnessed refusal",
+                );
+                const pausedAt = now();
+                world.setPhase(maintenance ? PHASE.Isolating : PHASE.Healed);
+                world.advanceHead(event.blockNumber);
+                headProgress.start();
+                const healedAfter = world.trace.at(-1)?.sequence ?? 0;
+                const cacheExpiresAt = pausedAt + cacheTime;
+                await eventually(
+                    () => now() >= cacheExpiresAt,
+                    "the stopped Domain client's cached low head expires after provider healing",
+                    cacheTime + 10_000,
+                );
+                mark(property, {
+                    runId: run.run_id,
+                    pausedDomainPid: domain.child.pid,
+                    lagFailures: run.failures,
+                    cacheTime,
+                    pausedAt,
+                    cacheExpiresAt,
+                    observedAt: now(),
+                    healedAfter,
+                    providerView: world.providerView("default"),
+                });
+                return healedAfter;
+            },
+        );
         let pendingValidation;
         let requirement;
         if (maintenance) {
             property = EVENT_HEIGHT_PROPERTY.Handoff;
-            const failureAfter = world.trace.at(-1)?.sequence ?? 0;
             let isolated;
             await eventually(
                 () => {
