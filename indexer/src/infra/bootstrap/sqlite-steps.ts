@@ -49,11 +49,27 @@ export class SqliteBootstrapSteps
 {
     constructor(private readonly nowMs: () => number = Date.now) {}
 
-    ownsEnumerationLease({
-        run,
-        anchor,
-        leaseOwner,
-    }: BootstrapEnumerationClaim): boolean {
+    // The claim and every synchronous write it authorizes share one SQLite writer.
+    writeSnapshotStep(
+        claim: BootstrapEnumerationClaim,
+        stepKey:
+            | typeof BOOTSTRAP_STEP_KEY.Enumeration
+            | typeof BOOTSTRAP_STEP_KEY.Ownership,
+        write: () => void,
+    ): boolean {
+        return db.writeTransaction(() => {
+            if (!this.ownsSnapshotLease(claim, stepKey)) return false;
+            write();
+            return true;
+        })();
+    }
+
+    private ownsSnapshotLease(
+        { run, anchor, leaseOwner }: BootstrapEnumerationClaim,
+        stepKey:
+            | typeof BOOTSTRAP_STEP_KEY.Enumeration
+            | typeof BOOTSTRAP_STEP_KEY.Ownership,
+    ): boolean {
         return (
             db
                 .prepare(
@@ -66,7 +82,7 @@ export class SqliteBootstrapSteps
                 )
                 .get({
                     runId: run.runId,
-                    stepKey: BOOTSTRAP_STEP_KEY.Enumeration,
+                    stepKey,
                     running: BOOTSTRAP_STEP_STATUS.Running,
                     failed: BOOTSTRAP_RUN_STATUS.Failed,
                     chainId: run.chainId,
@@ -86,7 +102,8 @@ export class SqliteBootstrapSteps
         >[0],
     ): boolean {
         return db.writeTransaction(() => {
-            if (!this.ownsEnumerationLease(input)) return false;
+            if (!this.ownsSnapshotLease(input, BOOTSTRAP_STEP_KEY.Enumeration))
+                return false;
             const { run, anchor, tokenCount, firstTokenId } = input;
             // This small run-owned output outlives snapshot/task cleanup. Task
             // counts on resume cannot reconstruct or replace a confirmed token.

@@ -561,7 +561,7 @@ describe("deployment input produced by anchored enumeration", () => {
             // Neither path is allowed to reconstruct this input from current state.
             claimEnumeration(101);
             await enumeration.execute();
-            expect(enumeration.resolveTokenIds).toHaveBeenCalledTimes(1);
+            expect(enumeration.resolveTokenIds).toHaveBeenCalledTimes(2);
             for (const tokenId of present)
                 enumeration.storage.markMetadataTaskSucceeded(101, tokenId, 1);
             enumeration.runs.updateRunStatus(
@@ -597,6 +597,44 @@ describe("deployment input produced by anchored enumeration", () => {
             );
         },
     );
+
+    it("keeps metadata blocked when only the first seed batch survives a lost lease", async () => {
+        seed(101);
+        const enumeration = producingEnumeration(101, ["4", "2", "0"]);
+        const insert = enumeration.storage.insertMetadataTasks.bind(
+            enumeration.storage,
+        );
+        vi.spyOn(
+            enumeration.storage,
+            "insertMetadataTasks",
+        ).mockImplementationOnce((rows) => {
+            const inserted = insert(rows);
+            db.prepare(
+                "UPDATE bootstrap_run_steps SET lease_owner = ? WHERE run_id = ? AND step_key = ?",
+            ).run("replacement", 101, BOOTSTRAP_STEP_KEY.Enumeration);
+            return inserted;
+        });
+        expect((await enumeration.execute()).outcome).toBe(
+            BOOTSTRAP_ENUMERATION_EXECUTOR_OUTCOME.LeaseLost,
+        );
+        expect(enumeration.storage.getMetadataTaskCounts(101).total).toBe(2);
+        expect(
+            enumeration.steps.getStep(101, BOOTSTRAP_STEP_KEY.Enumeration)
+                ?.status,
+        ).toBe(BOOTSTRAP_STEP_STATUS.Running);
+        expect(
+            new SqliteBootstrapDeployment(() => NOW).getEnumerationConfirmation(
+                enumeration.claim.run,
+            ),
+        ).toBeNull();
+        claimEnumeration(101);
+        expect((await enumeration.execute()).tokenCount).toBe(3);
+        expect(enumeration.storage.getMetadataTaskCounts(101).total).toBe(3);
+        expect(
+            enumeration.steps.getStep(101, BOOTSTRAP_STEP_KEY.Enumeration)
+                ?.status,
+        ).toBe(BOOTSTRAP_STEP_STATUS.Succeeded);
+    });
 
     it("does not use another run's confirmation, declared list, event, or existing inventory", async () => {
         seed(101, BOOTSTRAP_RUN_STATUS.Queued, null, 1, true);
