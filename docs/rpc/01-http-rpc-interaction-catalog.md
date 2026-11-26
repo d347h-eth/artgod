@@ -250,6 +250,7 @@ oversized response remains an explicit failure. See
   manual scopes use `eth_getLogs` with indexed mint-sender and token-ID filters;
   their historical code lookup first establishes the inclusive lower bound for
   those mint pages. All other scopes use code deployment as the marker.
+- Enumerable ID and individual owner reads use an exact canonical block hash. Manual and extension holders verified at that hash are reused. Ownership settlement rechecks the fresh header once before publishing. The bounded read pool shares the existing bootstrap budget.
 - Resilience: full indexer HTTP adapter coverage for the main bootstrap RPC
   provider.
 - Separate metadata lane: metadata URI resolution uses `metadata-rpc`, covered

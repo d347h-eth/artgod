@@ -230,7 +230,7 @@ There are no medium- or long-horizon rechecks of completed blocks. A reorg deepe
 than the configured confirmation depth remains outside this guarantee. Any future
 tiers must preserve bounded ancestor search and idempotent retained resync.
 
-### Deferred Ownership Workload Scaling
+### Ownership Workload Scaling
 
 Rollback prepares the distinct affected ERC721 tokens outside the SQLite
 writer. `REORG_OWNERSHIP_CONCURRENCY` sets the concurrent exact-hash owner
