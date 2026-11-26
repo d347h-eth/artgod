@@ -669,14 +669,24 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 					validation: null
 				},
 				{
+					key: 'BOOTSTRAP_OWNERSHIP_CONCURRENCY',
+					label: 'parallel token reads per bootstrap',
+					inputKind: 'text',
+					secret: false,
+					options: [],
+					help: 'Maximum simultaneous token ID or owner lookups for one collection bootstrap.',
+					requiredForLaunch: false,
+					validation: 'positive_integer'
+				},
+				{
 					key: 'BOOTSTRAP_SNAPSHOT_BATCH_SIZE',
 					label: 'bootstrap snapshot batch size',
 					inputKind: 'text',
 					secret: false,
 					options: [],
-					help: 'Token count per ownership snapshot task during collection bootstrap.',
+					help: 'Maximum tokens processed in one bootstrap ownership pass.',
 					requiredForLaunch: false,
-					validation: null,
+					validation: 'positive_integer',
 					view: 'basic'
 				},
 				{
@@ -685,9 +695,9 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 					inputKind: 'text',
 					secret: false,
 					options: [],
-					help: 'Token count per metadata snapshot task during collection bootstrap.',
+					help: 'Maximum tokens per enumeration page or metadata processing pass.',
 					requiredForLaunch: false,
-					validation: null,
+					validation: 'positive_integer',
 					view: 'basic'
 				},
 				{
@@ -1529,6 +1539,7 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 		GAP_FILL_RPC_REQUESTS_PER_SECOND: '1.5',
 		GAP_FILL_RPC_MAX_IN_FLIGHT: '3',
 		LOG_CHUNK_SIZE: '2000',
+		BOOTSTRAP_OWNERSHIP_CONCURRENCY: '1',
 		BOOTSTRAP_SNAPSHOT_BATCH_SIZE: '200',
 		BOOTSTRAP_METADATA_BATCH_SIZE: '200',
 		BOOTSTRAP_METADATA_CONCURRENCY: '8',

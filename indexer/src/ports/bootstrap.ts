@@ -1,3 +1,4 @@
+import type { BootstrapSnapshotClaim } from "./bootstrap-steps.js";
 import type { Hex } from "./rpc.js";
 import type { CollectionExtensionKey } from "@artgod/shared/extensions";
 import type {
@@ -24,6 +25,20 @@ export type SnapshotFinalizeInput = {
     anchorHash: Hex;
     anchorTimestamp: number;
 };
+
+/** Identity shared by enumeration evidence, ownership tasks and final balances. */
+export function bootstrapSnapshotIdentity({
+    run,
+    anchor,
+}: BootstrapSnapshotClaim): SnapshotFinalizeInput {
+    return {
+        runId: run.runId,
+        chainId: run.chainId,
+        collectionId: run.collectionId,
+        contract: run.requestAddress.toLowerCase(),
+        ...anchor,
+    };
+}
 
 export type BootstrapMetadataTaskStatus = BootstrapTaskStatus;
 
@@ -74,6 +89,7 @@ export type BootstrapImageCacheTask = {
 export type BootstrapImageCacheTaskCounts = BootstrapTaskCounts;
 
 export type BootstrapOwnershipTaskSeed = {
+    anchorOwner?: string | null;
     runId: number;
     chainId: number;
     collectionId: number;
@@ -185,6 +201,19 @@ export interface BootstrapSnapshotPort {
     resetOwnershipTasks(runId: number): void;
     deleteSucceededOwnershipTasks(runId: number): number;
     insertOwnershipTasks(rows: BootstrapOwnershipTaskSeed[]): void;
+    seedMissingOwnershipPage(
+        runId: number,
+        after: string,
+        limit: number,
+    ): string | null;
+    hasCompleteInventory(
+        identity: SnapshotFinalizeInput,
+        expected: number,
+    ): boolean;
+    hasCompleteOwnershipSnapshot(
+        identity: SnapshotFinalizeInput,
+        expected: number,
+    ): boolean;
     listOwnershipTasksDueNow(
         runId: number,
         nowMs: number,

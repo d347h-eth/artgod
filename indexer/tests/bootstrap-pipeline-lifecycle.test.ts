@@ -1,3 +1,4 @@
+import { SqliteBootstrapInventory } from "../src/infra/bootstrap/sqlite-inventory.js";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { db, setDbPath } from "@artgod/shared/database";
@@ -136,13 +137,14 @@ describe("bootstrap pipeline lifecycle", () => {
         );
         const enumerationExecutor = new BootstrapEnumerationExecutor(
             {
-                resolveTokenIds: async ({ onProgress }) => {
-                    onProgress({ resolved: 0, total: 2 });
-                    onProgress({ resolved: 2, total: 2 });
-                    return ["1", "2"];
-                },
+                enumerate: async ({ pages }) =>
+                    pages.saveTokens({
+                        checked: 2,
+                        total: 2,
+                        tokens: [{ tokenId: "1" }, { tokenId: "2" }],
+                    }),
             },
-            bootstrapStorage,
+            new SqliteBootstrapInventory(bootstrapStorage),
             bootstrapRuns,
             bootstrapSteps,
             1,
@@ -358,9 +360,14 @@ describe("bootstrap pipeline lifecycle", () => {
         );
         const enumerationExecutor = new BootstrapEnumerationExecutor(
             {
-                resolveTokenIds: async () => ["1", "2"],
+                enumerate: async ({ pages }) =>
+                    pages.saveTokens({
+                        checked: 2,
+                        total: 2,
+                        tokens: [{ tokenId: "1" }, { tokenId: "2" }],
+                    }),
             },
-            bootstrapStorage,
+            new SqliteBootstrapInventory(bootstrapStorage),
             bootstrapRuns,
             bootstrapSteps,
             1,
@@ -561,9 +568,14 @@ describe("bootstrap pipeline lifecycle", () => {
         );
         const enumerationExecutor = new BootstrapEnumerationExecutor(
             {
-                resolveTokenIds: async () => ["1", "2"],
+                enumerate: async ({ pages }) =>
+                    pages.saveTokens({
+                        checked: 2,
+                        total: 2,
+                        tokens: [{ tokenId: "1" }, { tokenId: "2" }],
+                    }),
             },
-            bootstrapStorage,
+            new SqliteBootstrapInventory(bootstrapStorage),
             bootstrapRuns,
             bootstrapSteps,
             1,

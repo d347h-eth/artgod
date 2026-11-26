@@ -1,3 +1,4 @@
+import type { BootstrapInventoryPages } from "../bootstrap-inventory.js";
 import type { TraitCatalogMapper } from "@artgod/shared/types/trait-catalog";
 import type {
     CollectionExtensionInstall,
@@ -32,7 +33,7 @@ export type CollectionExtensionBootstrapEnumerationContext = {
     install: CollectionExtensionInstall;
     contract: string;
     anchor: ChainBlockReference;
-    onProgress(progress: { resolved: number; total: number | null }): void;
+    pages: BootstrapInventoryPages;
 };
 
 export type CollectionExtensionSyncDecodeResult = {
@@ -105,10 +106,10 @@ export interface IndexerCollectionExtension {
     isMetadataReady?(target: MetadataTarget, metadata: TokenMetadata): boolean;
     /** Absolute ages for incomplete-content checks; transport recovery is independent. */
     metadataContentRetryPolicy?: MetadataContentRetryPolicy;
-    /** Return confirmed present IDs at the exact anchor, never a replacement scope. */
+    /** Checkpoint confirmed present IDs and any verified owners at the exact anchor. */
     enumerateBootstrapTokenIds?(
         context: CollectionExtensionBootstrapEnumerationContext,
-    ): Promise<string[]>;
+    ): Promise<void>;
     resolveImageCachePolicyConfig?(
         install: CollectionExtensionInstall,
     ): ImageCachePolicyConfig | null;

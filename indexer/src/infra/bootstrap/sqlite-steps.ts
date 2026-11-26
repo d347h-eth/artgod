@@ -10,6 +10,7 @@ import {
     type BootstrapStepStatus,
 } from "@artgod/shared/bootstrap/pipeline";
 import type {
+    BootstrapSnapshotClaim,
     BootstrapDueStepRunQuery,
     BootstrapNextDueStepQuery,
     BootstrapStepProgress,
@@ -17,10 +18,7 @@ import type {
     BootstrapStepsPort,
     BootstrapEnumerationConfirmation,
 } from "../../ports/bootstrap-steps.js";
-import type {
-    BootstrapEnumerationClaim,
-    BootstrapEnumerationStepsPort,
-} from "../../application/bootstrap-enumeration-executor.js";
+import type { BootstrapEnumerationStepsPort } from "../../application/bootstrap-enumeration-executor.js";
 
 type BootstrapStepDbRow = {
     run_id: number;
@@ -49,9 +47,20 @@ export class SqliteBootstrapSteps
 {
     constructor(private readonly nowMs: () => number = Date.now) {}
 
+    private readonly snapshotLease = db.prepare(`
+        SELECT 1 FROM bootstrap_run_steps s
+        JOIN bootstrap_runs r ON r.run_id=s.run_id
+        JOIN collections c ON c.collection_id=r.collection_id AND c.chain_id=r.chain_id AND lower(c.address)=lower(r.request_address)
+        WHERE (c.bootstrap_anchor_block IS NULL OR c.bootstrap_anchor_block=r.anchor_block)
+          AND s.run_id=@runId AND s.step_key=@stepKey AND s.status=@running
+          AND s.lease_owner=@leaseOwner AND s.lease_until>@nowMs AND r.status NOT IN (@failed,@completed)
+          AND r.chain_id=@chainId AND r.collection_id=@collectionId AND lower(r.request_address)=lower(@address)
+          AND r.anchor_block=@anchorBlock AND r.anchor_block_hash=@anchorHash AND r.anchor_block_timestamp=@anchorTimestamp
+    `);
+
     // The claim and every synchronous write it authorizes share one SQLite writer.
     writeSnapshotStep(
-        claim: BootstrapEnumerationClaim,
+        claim: BootstrapSnapshotClaim,
         stepKey:
             | typeof BOOTSTRAP_STEP_KEY.Enumeration
             | typeof BOOTSTRAP_STEP_KEY.Ownership,
@@ -64,35 +73,34 @@ export class SqliteBootstrapSteps
         })();
     }
 
-    private ownsSnapshotLease(
-        { run, anchor, leaseOwner }: BootstrapEnumerationClaim,
+    ownsSnapshotLease(
+        { run, anchor, leaseOwner }: BootstrapSnapshotClaim,
         stepKey:
             | typeof BOOTSTRAP_STEP_KEY.Enumeration
             | typeof BOOTSTRAP_STEP_KEY.Ownership,
     ): boolean {
+        if (
+            run.anchorBlock !== anchor.anchorBlock ||
+            run.anchorBlockHash !== anchor.anchorHash ||
+            run.anchorBlockTimestamp !== anchor.anchorTimestamp
+        )
+            return false;
         return (
-            db
-                .prepare(
-                    "SELECT 1 FROM bootstrap_run_steps s JOIN bootstrap_runs r ON r.run_id = s.run_id " +
-                        "WHERE s.run_id = @runId AND s.step_key = @stepKey AND s.status = @running " +
-                        "AND s.lease_owner = @leaseOwner AND s.lease_until > @nowMs " +
-                        "AND r.status != @failed AND r.chain_id = @chainId AND r.collection_id = @collectionId " +
-                        "AND lower(r.request_address) = lower(@address) " +
-                        "AND r.anchor_block = @anchorBlock AND r.anchor_block_hash = @anchorHash",
-                )
-                .get({
-                    runId: run.runId,
-                    stepKey,
-                    running: BOOTSTRAP_STEP_STATUS.Running,
-                    failed: BOOTSTRAP_RUN_STATUS.Failed,
-                    chainId: run.chainId,
-                    collectionId: run.collectionId,
-                    address: run.requestAddress,
-                    anchorBlock: anchor.anchorBlock,
-                    anchorHash: anchor.anchorHash,
-                    leaseOwner,
-                    nowMs: this.nowMs(),
-                }) !== undefined
+            this.snapshotLease.get({
+                runId: run.runId,
+                stepKey,
+                running: BOOTSTRAP_STEP_STATUS.Running,
+                failed: BOOTSTRAP_RUN_STATUS.Failed,
+                completed: BOOTSTRAP_RUN_STATUS.Completed,
+                anchorTimestamp: anchor.anchorTimestamp,
+                chainId: run.chainId,
+                collectionId: run.collectionId,
+                address: run.requestAddress,
+                anchorBlock: anchor.anchorBlock,
+                anchorHash: anchor.anchorHash,
+                leaseOwner,
+                nowMs: this.nowMs(),
+            }) !== undefined
         );
     }
 
@@ -108,6 +116,7 @@ export class SqliteBootstrapSteps
             // This small run-owned output outlives snapshot/task cleanup. Task
             // counts on resume cannot reconstruct or replace a confirmed token.
             const result = {
+                nextBlock: null,
                 completed: tokenCount,
                 total: tokenCount,
                 ...(firstTokenId === undefined

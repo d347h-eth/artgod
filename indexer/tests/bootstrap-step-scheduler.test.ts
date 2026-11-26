@@ -148,9 +148,9 @@ describe("bootstrap step scheduler", () => {
 
         expect(result.runIds).toEqual([run.runId]);
         expect(result.claimedStepKeys).toEqual([]);
-        expect(steps.isStepPaused(run.runId, BOOTSTRAP_STEP_KEY.Ownership)).toBe(
-            true,
-        );
+        expect(
+            steps.isStepPaused(run.runId, BOOTSTRAP_STEP_KEY.Ownership),
+        ).toBe(true);
     });
 
     it("prioritizes due rows before startup sweep candidates", async () => {
@@ -241,6 +241,14 @@ function wakePort(): BootstrapStepWakePort {
 
 class InMemoryStepsPort implements BootstrapStepSchedulerStepsPort {
     constructor(private readonly steps: BootstrapStepRecord[]) {}
+    writeSnapshotStep(
+        ...[_claim, _key, write]: Parameters<
+            BootstrapStepSchedulerStepsPort["writeSnapshotStep"]
+        >
+    ) {
+        write();
+        return true;
+    }
 
     getStep(
         runId: number,
