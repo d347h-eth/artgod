@@ -1,6 +1,7 @@
 import {
     BOOTSTRAP_RUN_STATUS,
     BOOTSTRAP_STEP_KEY,
+    BOOTSTRAP_STEP_STATUS,
     isBootstrapStepTerminalStatus,
 } from "@artgod/shared/bootstrap/pipeline";
 import { BOOTSTRAP_RUN_EVENT_CODE } from "@artgod/shared/bootstrap/run-events";
@@ -21,6 +22,7 @@ import { parseBootstrapBackfillLiveBlock } from "./bootstrap-backfill-executor.j
 // Collection-live executor outcomes are returned to runtime logs/tests.
 export const BOOTSTRAP_COLLECTION_LIVE_EXECUTOR_OUTCOME = {
     Completed: "completed",
+    IncompleteMetadata: "incomplete_metadata",
     CollectionMissing: "collection_missing",
 } as const;
 
@@ -30,10 +32,13 @@ export type BootstrapCollectionLiveExecutorOutcome =
 // Collection-live failure codes are stored on failed bootstrap runs.
 export const BOOTSTRAP_COLLECTION_LIVE_FAILURE_CODE = {
     CollectionMissing: "collection_live_collection_missing",
+    IncompleteMetadata: "collection_live_incomplete_metadata",
 } as const;
 
 // Collection-live failure messages are persisted on step/run failure state.
 export const BOOTSTRAP_COLLECTION_LIVE_FAILURE_MESSAGE = {
+    IncompleteMetadata:
+        "The retained snapshot is incomplete. Start a new bootstrap for this collection.",
     MissingBackfillLiveBlock: "Backfill step did not provide live block",
     CollectionMissing: "Collection missing during live finalization",
 } as const;
@@ -91,6 +96,7 @@ export interface BootstrapCollectionLiveStepsPort {
     getStep(
         runId: number,
         stepKey:
+            | typeof BOOTSTRAP_STEP_KEY.Enumeration
             | typeof BOOTSTRAP_STEP_KEY.Backfill
             | typeof BOOTSTRAP_STEP_KEY.CollectionExtensionArtifacts,
     ): BootstrapStepRecord | null;
@@ -142,19 +148,37 @@ export class BootstrapCollectionLiveExecutor {
             );
         }
 
+        // An older worker may already have caught up from an incomplete seed.
+        // Replaying ownership here would overwrite post-anchor transfers.
+        const enumeration = this.stepsPort.getStep(
+            input.run.runId,
+            BOOTSTRAP_STEP_KEY.Enumeration,
+        );
+        if (
+            input.run.status !== BOOTSTRAP_RUN_STATUS.Completed &&
+            enumeration?.status === BOOTSTRAP_STEP_STATUS.Succeeded &&
+            enumeration.progressTotal !== null &&
+            this.temporaryDataPort.getMetadataTaskCounts(input.run.runId)
+                .total !== enumeration.progressTotal
+        ) {
+            return this.failCollectionLive(
+                input,
+                liveBlock,
+                "IncompleteMetadata",
+            );
+        }
+
         const updated = this.collectionPort.markBootstrapFinished(
             input.run.chainId,
             input.run.collectionId,
             liveBlock,
         );
         if (!updated) {
-            this.failCollectionLive(input);
-            return {
-                outcome:
-                    BOOTSTRAP_COLLECTION_LIVE_EXECUTOR_OUTCOME.CollectionMissing,
+            return this.failCollectionLive(
+                input,
                 liveBlock,
-                cleanup: { deleted: false },
-            };
+                "CollectionMissing",
+            );
         }
 
         this.stepsPort.markStepSucceeded(
@@ -207,20 +231,23 @@ export class BootstrapCollectionLiveExecutor {
         };
     }
 
-    private failCollectionLive(input: BootstrapCollectionLiveInput): void {
+    private failCollectionLive(
+        input: BootstrapCollectionLiveInput,
+        liveBlock: number,
+        reason: keyof typeof BOOTSTRAP_COLLECTION_LIVE_FAILURE_CODE,
+    ): BootstrapCollectionLiveResult {
         this.stepsPort.markStepFailedTerminal({
             runId: input.run.runId,
             stepKey: BOOTSTRAP_STEP_KEY.CollectionLive,
             attempts: input.step.attempts + 1,
-            error: BOOTSTRAP_COLLECTION_LIVE_FAILURE_MESSAGE.CollectionMissing,
+            error: BOOTSTRAP_COLLECTION_LIVE_FAILURE_MESSAGE[reason],
         });
         this.runsPort.updateRunStatus(
             input.run.runId,
             BOOTSTRAP_RUN_STATUS.Failed,
             {
-                code: BOOTSTRAP_COLLECTION_LIVE_FAILURE_CODE.CollectionMissing,
-                message:
-                    BOOTSTRAP_COLLECTION_LIVE_FAILURE_MESSAGE.CollectionMissing,
+                code: BOOTSTRAP_COLLECTION_LIVE_FAILURE_CODE[reason],
+                message: BOOTSTRAP_COLLECTION_LIVE_FAILURE_MESSAGE[reason],
             },
         );
         this.runsPort.appendRunEvent({
@@ -229,13 +256,17 @@ export class BootstrapCollectionLiveExecutor {
             collectionId: input.run.collectionId,
             eventCode: BOOTSTRAP_RUN_EVENT_CODE.RunFailed,
             eventLevel: "error",
-            message:
-                BOOTSTRAP_COLLECTION_LIVE_FAILURE_MESSAGE.CollectionMissing,
+            message: BOOTSTRAP_COLLECTION_LIVE_FAILURE_MESSAGE[reason],
             payloadJson: JSON.stringify({
                 [BOOTSTRAP_COLLECTION_LIVE_EVENT_PAYLOAD_FIELD.SourceJobId]:
                     input.sourceJobId,
             }),
         });
+        return {
+            outcome: BOOTSTRAP_COLLECTION_LIVE_EXECUTOR_OUTCOME[reason],
+            liveBlock,
+            cleanup: { deleted: false },
+        };
     }
 }
 

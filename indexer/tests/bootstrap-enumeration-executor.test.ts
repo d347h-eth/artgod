@@ -77,9 +77,7 @@ describe("bootstrap enumeration executor", () => {
             "image_cache",
             "ownership",
         ]);
-        expect(harness.runningSteps).toEqual([
-            { runId: 41, stepKey: BOOTSTRAP_STEP_KEY.Enumeration },
-        ]);
+        expect(harness.runningSteps).toEqual([]);
         expect(
             harness.insertedMetadataBatches.map((batch) => batch.length),
         ).toEqual([2, 1]);
@@ -152,34 +150,22 @@ describe("bootstrap enumeration executor", () => {
         );
     });
 
-    it("treats existing metadata tasks as an already seeded handoff", async () => {
+    it("re-enumerates an incomplete legacy seed instead of accepting the partial count", async () => {
         const harness = createHarness({
-            existingMetadataTaskCount: 3,
+            existingMetadataTaskCount: 1,
+            tokenIds: ["0", "1", "2"],
         });
-
         const result = await harness.executor.execute({
             run: harness.run,
             anchor: TEST_ANCHOR,
             leaseOwner: "enumeration-test",
             metadataBatchSize: 2,
-            traceId: "trace-duplicate",
+            traceId: "resume",
         });
-
-        expect(result).toEqual(
-            expect.objectContaining({
-                outcome: BOOTSTRAP_ENUMERATION_EXECUTOR_OUTCOME.MetadataQueued,
-                tokenCount: 3,
-            }),
-        );
-        expect(harness.resets).toEqual([]);
-        expect(harness.insertedMetadataBatches).toEqual([]);
-        expect(harness.succeededSteps).toEqual([
-            {
-                runId: 41,
-                stepKey: BOOTSTRAP_STEP_KEY.Enumeration,
-                progress: { completed: 3, total: 3 },
-            },
-        ]);
+        expect(result.tokenCount).toBe(3);
+        expect(
+            harness.insertedMetadataBatches.flat().map((row) => row.tokenId),
+        ).toEqual(["0", "1", "2"]);
     });
 
     it("fails the enumeration step when token resolution fails", async () => {
@@ -222,7 +208,7 @@ describe("bootstrap enumeration executor", () => {
         );
     });
 
-    it("fails the metadata step when task seeding fails", async () => {
+    it("keeps metadata blocked when task seeding fails", async () => {
         const harness = createHarness({
             tokenIds: ["1"],
             insertError: new Error("seed failed"),
@@ -241,7 +227,7 @@ describe("bootstrap enumeration executor", () => {
         expect(harness.failedSteps).toEqual([
             {
                 runId: 41,
-                stepKey: BOOTSTRAP_STEP_KEY.Metadata,
+                stepKey: BOOTSTRAP_STEP_KEY.Enumeration,
                 attempts: 1,
                 error: "Error: seed failed",
             },
@@ -325,7 +311,9 @@ function createHarness(input: {
             return rows.length;
         },
         getMetadataTaskCounts: () => {
-            const existingCount = input.existingMetadataTaskCount ?? 0;
+            const existingCount = resets.includes("metadata")
+                ? insertedMetadataBatches.flat().length
+                : (input.existingMetadataTaskCount ?? 0);
             return {
                 pending: existingCount,
                 retry: 0,
@@ -350,7 +338,10 @@ function createHarness(input: {
         markStepRunning: (runId, stepKey) => {
             runningSteps.push({ runId, stepKey });
         },
-        ownsEnumerationLease: () => true,
+        writeSnapshotStep: (_claim, _step, write) => {
+            write();
+            return true;
+        },
         completeEnumeration: (input) => {
             confirmations.push(input);
             events.push({
