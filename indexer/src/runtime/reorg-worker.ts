@@ -63,7 +63,10 @@ async function main() {
         const checks = new SqliteCanonicalChecks();
         const rollback = new RollbackChainRange(
             storage,
-            new RpcRollbackOwnershipSnapshot(rpc),
+            new RpcRollbackOwnershipSnapshot(
+                rpc,
+                config.sync.rollbackOwnershipConcurrency,
+            ),
         );
 
         const recovery = new RecoverChainReorg(

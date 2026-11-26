@@ -851,6 +851,14 @@ default = "42752"
 help = "Prometheus metrics port for the collection-extension worker."
 
 [[settings]]
+key = "REORG_OWNERSHIP_CONCURRENCY"
+group = "indexer"
+label = "parallel owner reads per rollback"
+default = "1"
+help = "Maximum simultaneous owner lookups while restoring balances after a chain reorganization."
+validation = "positive_integer"
+
+[[settings]]
 key = "REORG_DEPTH"
 group = "indexer"
 label = "reorg depth"

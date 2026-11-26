@@ -232,16 +232,31 @@ tiers must preserve bounded ancestor search and idempotent retained resync.
 
 ### Deferred Ownership Workload Scaling
 
-Rollback prepares all distinct affected ERC721 tokens and reads owners serially
-outside the SQLite writer. Large-token RPC latency and memory cost have not been
-qualified by the local storage rollback measurements. Configurable concurrency
-is deferred under the existing `BKL-037` ownership-scaling item in the
-[unified backlog](../planning/01-unified-backlog.md); see also
-[bootstrap ownership scaling](17-bootstrap-execution-and-concurrency.md#deferred-anchored-ownership-reuse).
+Rollback prepares the distinct affected ERC721 tokens outside the SQLite
+writer. `REORG_OWNERSHIP_CONCURRENCY` sets the concurrent exact-hash owner
+reads per rollback and defaults to 1. Each read consumes the existing RPC
+budget. An uncertain result stops new reads and drains outstanding work. The
+final fresh-header check, affected-set and revision checks, and atomic rollback
+still gate publication.
 
-Measure affected-token count, RPC latency, rate-limit pressure, and memory before
-choosing bounded read batches or a worker pool. Any future scaling must preserve
-one exact fork identity, absence/error classification, plan/revision fencing,
-and an atomic checkpoint/rollback commit without RPC inside the writer. Durable
-check/recovery ownership and conditional commits are correctness requirements
-independent of throughput.
+A local comparison used the 59 distinct token IDs in the captured 111K
+warehouse-opening block, reconstructed fork owners, a migrated temporary
+SQLite database and a controlled 60 ms delay per RPC. Each run performed 59
+owner reads and two header reads. Over three runs the median read phase took
+3.684 s at width 1, 1.933 s at 2, 1.028 s at 4 and 0.605 s at 8 with an
+uncapped endpoint. With one endpoint capped at 5 requests/s and a burst of 5,
+widths 1 and 4 both took 11.26 s. For one affected token both took about
+0.18 s. Higher widths help when latency leaves RPC capacity idle.
+
+At 10,000 and 50,000 synthetic affected tokens, the plan and owners retained
+about 3.9 and 19.5 MiB of additional JavaScript heap after GC at widths 1 and 4. SQLite commit took 0.23–0.24 s and 1.10–1.13 s respectively. Both the
+current plan and the atomic commit require memory proportional to the affected
+set. The probe uses isolated checkpoint rows, a local token bucket and
+controlled responses. Live RPC quotas, broker contention and the distribution
+of real reorg sizes require operator measurements.
+
+From a prepared checkout, reproduce a case with
+`yarn node --expose-gc --import tsx indexer/benchmarks/rollback-ownership.mjs opening 4 60 5`.
+The arguments select the workload, concurrent reads, delay in milliseconds and
+RPC requests/s (0 for unlimited). Use `one` or a positive token count for the
+other workloads. Each invocation writes a disposable database under `tmp/`.

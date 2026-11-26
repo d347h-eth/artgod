@@ -100,6 +100,7 @@ const DEFAULT_BACKFILL_WORKER_COUNT = getSettingDefaultNumber(
 const DEFAULT_LOG_CHUNK_SIZE = getSettingDefaultNumber("LOG_CHUNK_SIZE");
 const DEFAULT_CACHE_MAX_ENTRIES = getSettingDefaultNumber("CACHE_MAX_ENTRIES");
 const DEFAULT_CACHE_TTL_MS = getSettingDefaultNumber("CACHE_TTL_MS");
+export const REORG_OWNERSHIP_CONCURRENCY_KEY = "REORG_OWNERSHIP_CONCURRENCY";
 const DEFAULT_BOOTSTRAP_SNAPSHOT_BATCH_SIZE = getSettingDefaultNumber(
     "BOOTSTRAP_SNAPSHOT_BATCH_SIZE",
 );
@@ -188,6 +189,7 @@ export type IndexerConfig = {
     };
     sync: {
         reorgDepth: number;
+        rollbackOwnershipConcurrency: number;
         backfillBatchSize: number;
         backfillWorkerCount: number;
         logChunkSize: number;
@@ -294,6 +296,11 @@ export function loadConfig(
         },
         queue,
         sync: {
+            rollbackOwnershipConcurrency: parsePositiveInteger(
+                env[REORG_OWNERSHIP_CONCURRENCY_KEY],
+                REORG_OWNERSHIP_CONCURRENCY_KEY,
+                getSettingDefaultNumber(REORG_OWNERSHIP_CONCURRENCY_KEY),
+            ),
             reorgDepth: parseNumber(
                 env.REORG_DEPTH,
                 "REORG_DEPTH",
