@@ -1,3 +1,6 @@
+import { deferred } from "./helpers/deferred.js";
+import type { BootstrapSnapshotAnchor } from "../src/ports/bootstrap-steps.js";
+import { SqliteBootstrapInventory } from "../src/infra/bootstrap/sqlite-inventory.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ContractFunctionRevertedError, encodeErrorResult } from "viem";
 import {
@@ -68,9 +71,8 @@ import { createTempDbPath } from "./helpers/test-helpers.js";
 import {
     BootstrapEnumerationExecutor,
     BOOTSTRAP_ENUMERATION_EXECUTOR_OUTCOME,
-    type BootstrapEnumerationAnchor,
 } from "../src/application/bootstrap-enumeration-executor.js";
-import { resolveTokenIdsForRun } from "../src/application/bootstrap-token-enumeration.js";
+import { enumerateBootstrapTokens } from "../src/application/bootstrap-token-enumeration.js";
 import { Erc721TokenOwnership } from "../src/infra/ownership/erc721-token-ownership.js";
 import { cleanupSuccessfulBootstrapTemporaryData } from "../src/application/bootstrap-temporary-data-cleanup.js";
 
@@ -80,14 +82,6 @@ const OTHER_HASH = `0x${"b".repeat(64)}` as const;
 const NOW = 1_000;
 const OWNER = "deployment-test";
 const DEPLOYMENT = 42;
-
-function deferred<T>() {
-    let resolve!: (value: T | PromiseLike<T>) => void;
-    const promise = new Promise<T>((done) => {
-        resolve = done;
-    });
-    return { promise, resolve };
-}
 
 function bootstrapCreator(
     publishBootstrapStart: BootstrapCommandQueuePort["publishBootstrapStart"],
@@ -312,7 +306,7 @@ function collectionBlock(id: number): number | null {
 
 function claimEnumeration(
     runId: number,
-    anchor: BootstrapEnumerationAnchor = {
+    anchor: BootstrapSnapshotAnchor = {
         anchorBlock: 100,
         anchorHash: HASH,
         anchorTimestamp: 1_700_000_000,
@@ -345,9 +339,15 @@ function claimEnumeration(
 function recordEnumeration(
     runId: number,
     firstTokenId?: string,
-    anchor?: BootstrapEnumerationAnchor,
+    anchor?: BootstrapSnapshotAnchor,
 ) {
     if (firstTokenId !== undefined) {
+        // Model the original enumeration before a completed run retained its confirmation.
+        const runs = new SqliteBootstrapRuns();
+        const completed =
+            runs.getRun(runId)?.status === BOOTSTRAP_RUN_STATUS.Completed;
+        if (completed)
+            runs.updateRunStatus(runId, BOOTSTRAP_RUN_STATUS.Metadata);
         const input = claimEnumeration(runId, anchor);
         expect(
             new SqliteBootstrapSteps(() => NOW).completeEnumeration({
@@ -357,6 +357,8 @@ function recordEnumeration(
                 firstTokenId,
             }),
         ).toBe(true);
+        if (completed)
+            runs.updateRunStatus(runId, BOOTSTRAP_RUN_STATUS.Completed);
     } else {
         const run = new SqliteBootstrapRuns().getRun(runId)!;
         new SqliteBootstrapRuns().appendRunEvent({
@@ -403,21 +405,9 @@ function seedOwnedToken(runId: number, tokenId: string, synthetic = false) {
 function producingEnumeration(runId: number, presentIds: string[]) {
     const claim = claimEnumeration(runId);
     const present = new Set(presentIds);
+    const indices: number[] = [];
     const calls: string[] = [];
-    const network: Pick<
-        RpcProviderPort,
-        "readContract" | "readContractAtBlock"
-    > = {
-        readContract: async <T>(
-            input: Parameters<RpcProviderPort["readContract"]>[0],
-        ) => {
-            expect(input.blockNumber).toBe(claim.anchor.anchorBlock);
-            return (
-                input.functionName === "totalSupply"
-                    ? BigInt(presentIds.length)
-                    : BigInt(presentIds[Number(input.args![0])]!)
-            ) as T;
-        },
+    const network: Pick<RpcProviderPort, "readContractAtBlock"> = {
         readContractAtBlock: async <T>(
             input: Parameters<RpcProviderPort["readContractAtBlock"]>[0],
         ) => {
@@ -426,6 +416,13 @@ function producingEnumeration(runId: number, presentIds: string[]) {
                 blockNumber: claim.anchor.anchorBlock,
                 blockHash: claim.anchor.anchorHash,
             });
+            if (input.functionName === "totalSupply")
+                return BigInt(presentIds.length) as T;
+            if (input.functionName === "tokenByIndex") {
+                const index = Number(input.args![0]);
+                indices.push(index);
+                return BigInt(presentIds[index]!) as T;
+            }
             const tokenId = String(input.args![0]);
             calls.push(tokenId);
             if (!present.has(tokenId))
@@ -445,30 +442,31 @@ function producingEnumeration(runId: number, presentIds: string[]) {
         ({
             run,
             anchorBlock,
-            onProgress,
+            pages,
         }: Parameters<
-            import("../src/application/bootstrap-enumeration-executor.js").BootstrapEnumerationResolverPort["resolveTokenIds"]
+            import("../src/application/bootstrap-enumeration-executor.js").BootstrapEnumerationResolverPort["enumerate"]
         >[0]) =>
-            resolveTokenIdsForRun(
+            enumerateBootstrapTokens(
                 network,
                 new Erc721TokenOwnership(network),
                 run,
                 anchorBlock,
-                onProgress,
+                pages,
             ),
     );
     const storage = new SqliteBootstrapStorage();
     const runs = new SqliteBootstrapRuns();
     const steps = new SqliteBootstrapSteps(() => NOW);
     const executor = new BootstrapEnumerationExecutor(
-        { resolveTokenIds },
-        storage,
+        { enumerate: resolveTokenIds },
+        new SqliteBootstrapInventory(storage),
         runs,
         steps,
         60_000,
     );
     return {
         claim,
+        indices,
         calls,
         resolveTokenIds,
         storage,
@@ -604,16 +602,16 @@ describe("deployment input produced by anchored enumeration", () => {
         const insert = enumeration.storage.insertMetadataTasks.bind(
             enumeration.storage,
         );
-        vi.spyOn(
-            enumeration.storage,
-            "insertMetadataTasks",
-        ).mockImplementationOnce((rows) => {
-            const inserted = insert(rows);
-            db.prepare(
-                "UPDATE bootstrap_run_steps SET lease_owner = ? WHERE run_id = ? AND step_key = ?",
-            ).run("replacement", 101, BOOTSTRAP_STEP_KEY.Enumeration);
-            return inserted;
-        });
+        vi.spyOn(enumeration.storage, "insertMetadataTasks").mockImplementation(
+            (rows) => {
+                const inserted = insert(rows);
+                if (!rows.some((row) => row.tokenId === "2")) return inserted;
+                db.prepare(
+                    "UPDATE bootstrap_run_steps SET lease_owner = ? WHERE run_id = ? AND step_key = ?",
+                ).run("replacement", 101, BOOTSTRAP_STEP_KEY.Enumeration);
+                return inserted;
+            },
+        );
         expect((await enumeration.execute()).outcome).toBe(
             BOOTSTRAP_ENUMERATION_EXECUTOR_OUTCOME.LeaseLost,
         );
@@ -630,6 +628,7 @@ describe("deployment input produced by anchored enumeration", () => {
         claimEnumeration(101);
         expect((await enumeration.execute()).tokenCount).toBe(3);
         expect(enumeration.storage.getMetadataTaskCounts(101).total).toBe(3);
+        expect(enumeration.indices).toEqual([0, 1, 2]);
         expect(
             enumeration.steps.getStep(101, BOOTSTRAP_STEP_KEY.Enumeration)
                 ?.status,
@@ -638,11 +637,15 @@ describe("deployment input produced by anchored enumeration", () => {
 
     it("does not use another run's confirmation, declared list, event, or existing inventory", async () => {
         seed(101, BOOTSTRAP_RUN_STATUS.Queued, null, 1, true);
-        seed(102, BOOTSTRAP_RUN_STATUS.Completed, null, 1, true);
+        seed(102, BOOTSTRAP_RUN_STATUS.Queued, null, 1, true);
+        recordEnumeration(102, "2");
+        new SqliteBootstrapRuns().updateRunStatus(
+            102,
+            BOOTSTRAP_RUN_STATUS.Completed,
+        );
         db.prepare(
             "UPDATE bootstrap_runs SET collection_id = ? WHERE run_id = ?",
         ).run(101, 102);
-        recordEnumeration(102, "2");
         new SqliteBootstrapSteps(() => NOW).markStepSucceeded(
             102,
             BOOTSTRAP_STEP_KEY.DeploymentBlock,
@@ -674,7 +677,14 @@ describe("deployment input produced by anchored enumeration", () => {
             const enumeration = producingEnumeration(101, ["0"]);
             const response = deferred<string[]>();
             enumeration.resolveTokenIds.mockImplementationOnce(
-                () => response.promise,
+                async ({ pages }) => {
+                    const ids = await response.promise;
+                    pages.saveTokens({
+                        checked: ids.length,
+                        total: ids.length,
+                        tokens: ids.map((tokenId) => ({ tokenId })),
+                    });
+                },
             );
             const running = enumeration.execute();
             if (change === "failure")

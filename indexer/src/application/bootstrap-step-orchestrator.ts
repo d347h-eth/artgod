@@ -1,4 +1,5 @@
 import {
+    BOOTSTRAP_STEP_KEY,
     BOOTSTRAP_STEP_STATUS,
     BOOTSTRAP_RUN_STATUS,
     isBootstrapStepTerminalStatus,
@@ -8,7 +9,11 @@ import { logger } from "@artgod/shared/utils";
 import { getRpcBudgetDeferral } from "@artgod/shared/evm/rpc-budget";
 import { getRetryDelayMs, type RetryPolicy } from "../domain/retry.js";
 import type { BootstrapRunDefinition } from "../ports/bootstrap-runs.js";
-import type { BootstrapStepRecord } from "../ports/bootstrap-steps.js";
+import {
+    bootstrapSnapshotClaim,
+    type BootstrapSnapshotLeasePort,
+    type BootstrapStepRecord,
+} from "../ports/bootstrap-steps.js";
 import { resolveReadyBootstrapSteps } from "./bootstrap-step-reconciler.js";
 
 // Structured scheduler component label used by bootstrap orchestration logs.
@@ -92,7 +97,10 @@ export interface BootstrapStepOrchestratorRunsPort {
     getRun(runId: number): BootstrapRunDefinition | null;
 }
 
-export interface BootstrapStepOrchestratorStepsPort {
+export interface BootstrapStepOrchestratorStepsPort extends Pick<
+    BootstrapSnapshotLeasePort,
+    "writeSnapshotStep"
+> {
     listRunSteps(runId: number): BootstrapStepRecord[];
     markStepReady(runId: number, stepKey: BootstrapStepKey): void;
     claimReadySteps(input: {
@@ -307,28 +315,30 @@ export class BootstrapStepOrchestrator {
             ) {
                 return;
             }
-            const deferral = getRpcBudgetDeferral(error);
-            if (deferral) {
-                // Waiting for shared local capacity is not an RPC failure. Keep
-                // the saved cursor and retry allowance while yielding this lease.
-                const nextAttemptAt =
-                    this.nowMs() + Math.max(1, deferral.retryAfterMs);
-                this.stepsPort.releaseStepLease({
-                    runId: run.runId,
-                    stepKey: step.stepKey,
-                    leaseOwner: input.leaseOwner,
-                    nextAttemptAt,
-                });
-                this.logDebug(
-                    input,
-                    run,
-                    step.stepKey,
-                    BOOTSTRAP_STEP_ORCHESTRATOR_LOG_ACTION.RpcBudgetDeferred,
-                    { nextAttemptAt },
-                );
-                return;
-            }
-            this.markProcessorException(run, step, input, error);
+            this.writeProcessorOutcome(run, step, input, () => {
+                const deferral = getRpcBudgetDeferral(error);
+                if (deferral) {
+                    // Waiting for shared local capacity is not an RPC failure. Keep
+                    // the saved cursor and retry allowance while yielding this lease.
+                    const nextAttemptAt =
+                        this.nowMs() + Math.max(1, deferral.retryAfterMs);
+                    this.stepsPort.releaseStepLease({
+                        runId: run.runId,
+                        stepKey: step.stepKey,
+                        leaseOwner: input.leaseOwner,
+                        nextAttemptAt,
+                    });
+                    this.logDebug(
+                        input,
+                        run,
+                        step.stepKey,
+                        BOOTSTRAP_STEP_ORCHESTRATOR_LOG_ACTION.RpcBudgetDeferred,
+                        { nextAttemptAt },
+                    );
+                    return;
+                }
+                this.markProcessorException(run, step, input, error);
+            });
             return;
         } finally {
             stopLeaseRenewal();
@@ -367,6 +377,38 @@ export class BootstrapStepOrchestrator {
             );
             return;
         }
+        this.writeProcessorOutcome(run, step, input, () =>
+            this.releaseClaim(run, step, input, result),
+        );
+    }
+
+    // Snapshot processors await external reads. A late exception or budget
+    // deferral must respect the same generation as their staged data writes.
+    private writeProcessorOutcome(
+        run: BootstrapRunDefinition,
+        step: BootstrapStepRecord,
+        input: BootstrapStepOrchestratorInput,
+        write: () => void,
+    ): void {
+        if (
+            step.stepKey === BOOTSTRAP_STEP_KEY.Enumeration ||
+            step.stepKey === BOOTSTRAP_STEP_KEY.Ownership
+        ) {
+            const claim = bootstrapSnapshotClaim(run, input.leaseOwner);
+            if (claim) {
+                this.stepsPort.writeSnapshotStep(claim, step.stepKey, write);
+                return;
+            }
+        }
+        write();
+    }
+
+    private releaseClaim(
+        run: BootstrapRunDefinition,
+        step: BootstrapStepRecord,
+        input: BootstrapStepOrchestratorInput,
+        result: BootstrapClaimedStepProcessorResult,
+    ): void {
         if (result.release === BOOTSTRAP_STEP_PROCESSOR_RELEASE.Terminal) {
             this.markInvalidOutcome(
                 run,

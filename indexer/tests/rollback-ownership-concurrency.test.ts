@@ -1,3 +1,4 @@
+import { deferred } from "./helpers/deferred.js";
 import { describe, expect, it, vi } from "vitest";
 import { RpcRollbackOwnershipSnapshot } from "../src/infra/ownership/rpc-rollback-snapshot.js";
 import type { RpcProviderPort } from "../src/ports/rpc.js";
@@ -12,7 +13,7 @@ const tokens = ["1", "2", "3"].map((tokenId) => ({
 }));
 
 function fixture() {
-    const responses = tokens.map(() => Promise.withResolvers<string>());
+    const responses = tokens.map(() => deferred<string>());
     const calls: bigint[] = [];
     const getBlock = vi.fn(async () => fork);
     const readContractAtBlock: RpcProviderPort["readContractAtBlock"] = async <

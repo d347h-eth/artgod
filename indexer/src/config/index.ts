@@ -6,6 +6,7 @@ import {
     type OpenSeaIntegrationStatus,
 } from "@artgod/shared/config/opensea-integration";
 import {
+    SETTINGS_KEY,
     getSettingDefault,
     getSettingDefaultBoolean,
     getSettingDefaultNumber,
@@ -100,7 +101,6 @@ const DEFAULT_BACKFILL_WORKER_COUNT = getSettingDefaultNumber(
 const DEFAULT_LOG_CHUNK_SIZE = getSettingDefaultNumber("LOG_CHUNK_SIZE");
 const DEFAULT_CACHE_MAX_ENTRIES = getSettingDefaultNumber("CACHE_MAX_ENTRIES");
 const DEFAULT_CACHE_TTL_MS = getSettingDefaultNumber("CACHE_TTL_MS");
-export const REORG_OWNERSHIP_CONCURRENCY_KEY = "REORG_OWNERSHIP_CONCURRENCY";
 const DEFAULT_BOOTSTRAP_SNAPSHOT_BATCH_SIZE = getSettingDefaultNumber(
     "BOOTSTRAP_SNAPSHOT_BATCH_SIZE",
 );
@@ -200,6 +200,7 @@ export type IndexerConfig = {
     };
     bootstrap: {
         snapshotBatchSize: number;
+        ownershipConcurrency: number;
         metadataBatchSize: number;
         metadataConcurrency: number;
         metadataProcessPollMs: number;
@@ -297,9 +298,11 @@ export function loadConfig(
         queue,
         sync: {
             rollbackOwnershipConcurrency: parsePositiveInteger(
-                env[REORG_OWNERSHIP_CONCURRENCY_KEY],
-                REORG_OWNERSHIP_CONCURRENCY_KEY,
-                getSettingDefaultNumber(REORG_OWNERSHIP_CONCURRENCY_KEY),
+                env[SETTINGS_KEY.REORG_OWNERSHIP_CONCURRENCY],
+                SETTINGS_KEY.REORG_OWNERSHIP_CONCURRENCY,
+                getSettingDefaultNumber(
+                    SETTINGS_KEY.REORG_OWNERSHIP_CONCURRENCY,
+                ),
             ),
             reorgDepth: parseNumber(
                 env.REORG_DEPTH,
@@ -335,12 +338,19 @@ export function loadConfig(
             ),
         },
         bootstrap: {
-            snapshotBatchSize: parseNumber(
+            ownershipConcurrency: parsePositiveInteger(
+                env[SETTINGS_KEY.BOOTSTRAP_OWNERSHIP_CONCURRENCY],
+                SETTINGS_KEY.BOOTSTRAP_OWNERSHIP_CONCURRENCY,
+                getSettingDefaultNumber(
+                    SETTINGS_KEY.BOOTSTRAP_OWNERSHIP_CONCURRENCY,
+                ),
+            ),
+            snapshotBatchSize: parsePositiveInteger(
                 env.BOOTSTRAP_SNAPSHOT_BATCH_SIZE,
                 "BOOTSTRAP_SNAPSHOT_BATCH_SIZE",
                 DEFAULT_BOOTSTRAP_SNAPSHOT_BATCH_SIZE,
             ),
-            metadataBatchSize: parseNumber(
+            metadataBatchSize: parsePositiveInteger(
                 env.BOOTSTRAP_METADATA_BATCH_SIZE,
                 "BOOTSTRAP_METADATA_BATCH_SIZE",
                 DEFAULT_BOOTSTRAP_METADATA_BATCH_SIZE,
