@@ -58,7 +58,7 @@ present-ID array is written back as a range or explicit tracking list.
 The original bounded implementation decisions still apply:
 
 - Keep the existing request/run fields, enumeration executor, metadata task
-  seeding, individual anchored `ownerOf` phase, catch-up and collection-live gates.
+  seeding, ownership settlement, catch-up and collection-live gates.
 - Keep all 111K identity, ABI and inventory rules in its extension modules.
 - Keep ordinary ERC721 transfer routing for mints and burns; add no mint watcher,
   supply polling or special activity semantics.
@@ -69,8 +69,6 @@ The original bounded implementation decisions still apply:
 
 The following remain deferred:
 
-- `BKL-037`: durable enumeration pages, broader concurrency and anchor-owner reuse.
-- `BKL-061`: crash-safe completion of enumeration plus all metadata task seeding.
 - General scope/strategy separation, new enumeration modes, arbitrary ERC721
   discovery, custom renderers, synthetic production tokens and marketplace policy.
 
@@ -124,13 +122,12 @@ and rejection of client attempts to select the hook for manual scope.
 
 [`IndexerCollectionExtension`](../../indexer/src/application/collection-extensions/types.ts)
 has an optional `enumerateBootstrapTokenIds` hook. Its context contains a narrow
-RPC port, enabled install, contract, exact `ChainBlockReference` and progress
-callback. It returns confirmed present IDs into the existing executor.
+RPC port, enabled install, contract, exact `ChainBlockReference` and a durable page writer. It publishes confirmed present IDs and holders for that anchor.
 
 [`bindCollectionExtensionBootstrapEnumerator`](../../indexer/src/application/collection-extensions/bootstrap-enumeration.ts)
 checks the requested key and the install's chain, collection and enabled state.
 Bootstrap composition passes the bound callback as the optional final argument
-to [`resolveTokenIdsForRun`](../../indexer/src/application/bootstrap-token-enumeration.ts).
+to [`enumerateBootstrapTokens`](../../indexer/src/application/bootstrap-token-enumeration.ts).
 
 Dispatch order is:
 
@@ -159,26 +156,26 @@ The implementation is
    The RPC adapter owns endpoint selection, retries, budgets and further splitting.
 4. Validate each selected log's address, requested block range and successful
    mint decoding through `decodeNftTransferLog`. Malformed selected logs fail;
-   they are not silently ignored. Deduplicate IDs and sort numerically with bigint.
+   they are not silently ignored. Commit unique IDs and the next block together in SQLite. Read them in numeric keyset order.
 5. Resolve candidates in positional batches of at most 150 using anchored
    `getTokenInfos`. Validate result count, kinds, display IDs and owners through
-   `normalizeErc721Owner`. Exclude only consistent confirmed absence.
+   `normalizeErc721Owner`. Exclude only consistent confirmed absence. Store each valid holder with its ownership task and commit the last checked ID in the same transaction.
 6. Require present count to equal anchored supply, re-read that same exact-anchor
    supply and recheck the fresh header before returning.
 
 No RPC failure or unavailable historical state becomes token absence. The
 adapter's configured retries are exhausted before the existing executor records
-the failure. A normal retry rescans the bounded history; there is no durable page
-cursor in this feature.
+the failure. A retry at the same anchor resumes from the saved block or last
+checked candidate. A changed anchor or a contradictory checksum requires fresh
+discovery.
 
-Progress begins with `{ resolved: 0, total: null }` during discovery, then counts
-checked candidates against candidate count. The executor's final seeded count is
-present IDs. It does not switch progress units between blocks and NFTs. The
-in-memory candidate set and returned array follow the existing executor boundary;
-network pages and ownership batches stay bounded.
+Discovery retains its next block even for empty pages. Candidate validation
+reports checked IDs against the unique candidate count. The final count is the
+number of present IDs. Candidate and present sets live in SQLite. The worker
+only holds its current log page or owner batch.
 
-The existing later ownership phase still reads individual `ownerOf` values.
-Bootstrap catch-up starts at `anchor + 1`; realtime continues after the ordinary
+Ownership settlement uses the saved holders and checks a fresh anchor header
+before publishing balances. Bootstrap catch-up starts at `anchor + 1`; realtime continues after the ordinary
 live gates. Burned token records may remain browseable even after their balances
 are removed. Unavailable metadata remains in the permanent pending backlog
 independently of initial snapshot settlement.
@@ -199,7 +196,7 @@ It contains actual mainnet anchor/opening headers, eight relevant transactions
 and receipts, and all 337 contract Transfer logs through block `26392804`.
 At anchor `26392803`, 275 ever-minted candidates reduce to 272 present IDs. The
 component test uses reconstructed, controlled state replies and data-URI metadata.
-Its later ownership phase still makes 272 individual anchored `ownerOf` reads.
+The ownership executor settles all 272 holders from the validated batches with zero individual `ownerOf` reads. It checks one fresh header before publishing the balances.
 
 The warehouse opening transaction
 `0x8f684c6a9cb7f10bd015f03f3c54702b8d67ec904fde1236aee9accc28876ffa`
@@ -289,6 +286,4 @@ by these checks.
    that a later metadata event reopens exhausted work. Check pause/resume and
    restart without manually editing data or holding delayed metadata jobs in NATS.
 
-Durable enumeration/seeding remain separate deferred work. Permanent metadata
-recovery is implemented as described in the [backlog contract](../indexer/20-metadata-pending-backlog.md);
-this installed-desktop live qualification remains user-run.
+Installed-desktop mainnet qualification remains user-run. The [metadata backlog contract](../indexer/20-metadata-pending-backlog.md) covers reveal recovery.

@@ -245,15 +245,13 @@ Initial inventory uses bounded zero-address mint Transfer log pages from the
 embedded deployment block through the worker anchor, then exact-hash
 `getTokenInfos` batches of at most 150 IDs. Burned IDs are excluded. Validated
 holders, fresh anchor headers and an anchored `totalSupply` checksum are required;
-incomplete history and unavailable historical state fail visibly. The complete
-present array goes through ordinary metadata seeding and later `ownerOf` reads.
+incomplete history and unavailable historical state fail visibly. Confirmed pages seed metadata and retain verified holders for ownership settlement. Both phases resume from durable progress.
 Tracking stays all-contract, including future high-ID containers and receipts.
 
 This extension has no custom watch specs or presentation. Existing
 metadata-derived artifact jobs complete without attribute changes or RPC reads.
 There are no extension-specific queues, migrations, synthetic token records or mint watchers.
-Enumeration page durability, owner reuse (`BKL-037`), crash-safe metadata seeding
-(`BKL-061`) remain deferred. The optional `isMetadataReady` rule receives canonical
+The optional `isMetadataReady` rule receives canonical
 token identity alongside metadata. It requires non-placeholder media, accepts
 contract-identified containers and explicitly categorized eggs without an artwork
 root, and requires `collection block` on other responses. It runs independently

@@ -90,8 +90,8 @@ sequenceDiagram
             Main->>DB: Persist anchor and terminal step state
         else Enumeration
             Main->>Net: Resolve token IDs through shared RPC harness
-            Main->>DB: Seed metadata and ownership task tables
-            Main->>DB: Persist enumeration progress and terminal state
+            Main->>DB: Commit each page cursor, metadata tasks and anchored ownership evidence
+            Main->>DB: Verify both task sets and release metadata atomically
         else Metadata
             Main->>Net: Read tokenURI and fetch metadata payloads
             Main->>DB: Upsert token metadata and task counts
@@ -101,12 +101,15 @@ sequenceDiagram
                 Main->>DB: Mark metadata terminal
             end
         else Ownership
-            Main->>Net: Read ownerOf at the anchor block
-            Main->>DB: Upsert ownership snapshot task results
-            alt Ownership failures remain terminal
+            Main->>Net: Read missing owners at exact anchor hash
+            Main->>DB: Stage each owner under the active lease
+            alt Some owners are still due
+                Main->>DB: Release ownership for its next pass
+            else Terminal failure or incomplete coverage
                 Main->>DB: Mark ownership and run failed
-            else Ownership settled
-                Main->>DB: Mark ownership terminal
+            else All owners succeeded
+                Main->>Net: Verify fresh anchor header
+                Main->>DB: Verify balances and publish checkpoint and step together
             end
         else Backfill
             Main->>DB: Mark delegated running with health-check deadline

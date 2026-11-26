@@ -24,21 +24,24 @@ runs, scheduler entry points, or processes.
 - Bootstrap step planner: `backend/src/application/use-cases/bootstrap/bootstrap-pipeline-planner.ts`
 - Deployment search: `shared/evm/contract-deployment.ts`
 - Deployment enrichment: `indexer/src/application/bootstrap-deployment-executor.ts`, `indexer/src/infra/bootstrap/sqlite-deployment.ts`
+- Anchored inventory: `indexer/src/application/bootstrap-token-enumeration.ts`, `indexer/src/infra/bootstrap/sqlite-inventory.ts`
+- Ownership settlement: `indexer/src/application/bootstrap-ownership-executor.ts`
 - Bootstrap storage adapter: `indexer/src/infra/bootstrap/sqlite.ts`
 
 ## Current Configured Values
 
-| Setting                                                 | Current default | Main config surface                                              | Notes                                                              |
-| ------------------------------------------------------- | --------------: | ---------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `BOOTSTRAP_METADATA_CONCURRENCY`                        |               8 | `IndexerConfig.bootstrap.metadataConcurrency`                    | Local worker-pool width inside the metadata step.                  |
-| `BOOTSTRAP_METADATA_BATCH_SIZE`                         |             200 | `IndexerConfig.bootstrap.metadataBatchSize`                      | Due task read/write batch size, not concurrency.                   |
-| `BOOTSTRAP_SNAPSHOT_BATCH_SIZE`                         |             200 | `IndexerConfig.bootstrap.snapshotBatchSize`                      | Ownership task seeding and processing batch size, not concurrency. |
-| `BOOTSTRAP_IMAGE_CACHE_BATCH_SIZE`                      |              50 | `IndexerConfig.bootstrap.imageCacheBatchSize`                    | Due image-cache task read batch size.                              |
-| `BOOTSTRAP_IMAGE_CACHE_CONCURRENCY`                     |               4 | `IndexerConfig.bootstrap.imageCacheConcurrency`                  | Local worker-pool width inside the image-cache step.               |
-| `BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_CONCURRENCY`   |               2 | `IndexerConfig.bootstrap.collectionExtensionArtifactConcurrency` | Queue max-in-flight for collection-extension artifact jobs.        |
-| `BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_TASK_LEASE_MS` |           60000 | `IndexerConfig.bootstrap.collectionExtensionArtifactTaskLeaseMs` | Per artifact task lease duration.                                  |
-| `BACKFILL_BATCH_SIZE`                                   |              10 | `IndexerConfig.sync.backfillBatchSize`                           | Bootstrap catchup range chunk size.                                |
-| `BACKFILL_WORKER_COUNT`                                 |               1 | `IndexerConfig.sync.backfillWorkerCount`                         | Backfill sync queue max-in-flight.                                 |
+| Setting                                                 | Current default | Main config surface                                              | Notes                                                                     |
+| ------------------------------------------------------- | --------------: | ---------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `BOOTSTRAP_OWNERSHIP_CONCURRENCY`                       |               1 | `IndexerConfig.bootstrap.ownershipConcurrency`                   | Parallel individual token reads within one enumeration or ownership step. |
+| `BOOTSTRAP_METADATA_CONCURRENCY`                        |               8 | `IndexerConfig.bootstrap.metadataConcurrency`                    | Local worker-pool width inside the metadata step.                         |
+| `BOOTSTRAP_METADATA_BATCH_SIZE`                         |             200 | `IndexerConfig.bootstrap.metadataBatchSize`                      | Maximum enumeration page or metadata work batch.                          |
+| `BOOTSTRAP_SNAPSHOT_BATCH_SIZE`                         |             200 | `IndexerConfig.bootstrap.snapshotBatchSize`                      | Maximum ownership work batch.                                             |
+| `BOOTSTRAP_IMAGE_CACHE_BATCH_SIZE`                      |              50 | `IndexerConfig.bootstrap.imageCacheBatchSize`                    | Due image-cache task read batch size.                                     |
+| `BOOTSTRAP_IMAGE_CACHE_CONCURRENCY`                     |               4 | `IndexerConfig.bootstrap.imageCacheConcurrency`                  | Local worker-pool width inside the image-cache step.                      |
+| `BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_CONCURRENCY`   |               2 | `IndexerConfig.bootstrap.collectionExtensionArtifactConcurrency` | Queue max-in-flight for collection-extension artifact jobs.               |
+| `BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_TASK_LEASE_MS` |           60000 | `IndexerConfig.bootstrap.collectionExtensionArtifactTaskLeaseMs` | Per artifact task lease duration.                                         |
+| `BACKFILL_BATCH_SIZE`                                   |              10 | `IndexerConfig.sync.backfillBatchSize`                           | Bootstrap catchup range chunk size.                                       |
+| `BACKFILL_WORKER_COUNT`                                 |               1 | `IndexerConfig.sync.backfillWorkerCount`                         | Backfill sync queue max-in-flight.                                        |
 
 There is no dedicated OpenSea bootstrap concurrency setting. The OpenSea bootstrap worker currently subscribes with `maxInFlight: 1`.
 
@@ -173,103 +176,59 @@ Scaling boundary:
 
 ### 4. Token Enumeration
 
-Current concurrency setting: serial within one claimed enumeration step.
+One lease holder advances the configured scope in pages of up to
+`BOOTSTRAP_METADATA_BATCH_SIZE` tokens. `BOOTSTRAP_OWNERSHIP_CONCURRENCY`
+bounds simultaneous individual token reads. Its default is 1. All RPC requests
+use the existing bootstrap endpoint budget.
 
-Typed runtime config: no.
+- **Enumerable.** Read `totalSupply` and `tokenByIndex` at the exact canonical
+  anchor hash. Results may arrive out of order. Only a contiguous prefix in
+  enumeration order advances the saved index.
+- **Manual range or list.** Generate range candidates lazily or walk the
+  configured list in its declared order. The anchored ERC721 reader identifies
+  a present holder or a recognized absence. Uncertain errors interrupt the step.
+  The configured tracking scope still admits later mints.
+- **Extension.** The run's requested, enabled install can supply an inventory
+  hook. The [111K extension](../extensions/03-111k-bootstrap.md#111k-inventory-algorithm)
+  saves distinct issued IDs and the next log block after each successful range,
+  including empty ranges. It reads candidates in numeric order and checkpoints
+  positional owner batches of at most 150. A fresh anchor header and a repeated
+  exact-hash supply checksum gate completion.
 
-Current model:
+#### Anchored ownership reuse
 
-- Entire-contract runs first bind an optional inventory hook from the requested,
-  enabled install for that run's chain and collection. The hook receives the
-  exact anchor hash and returns present IDs into the existing executor. Missing
-  or mismatched requested installs and hook failures are terminal errors, with
-  no fallback. Extensions without a hook and generic Enumerable runs call
-  `totalSupply`, then `tokenByIndex` sequentially from index `0` to `totalSupply - 1`.
-- The exact Ethereum mainnet 111K extension scans bounded mint-log pages and filters
-  candidate IDs through anchored batches of at most 150. Progress counts checked
-  candidates, not live supply or blocks. It verifies fresh headers and anchored
-  total supply before returning; retries rescan history. See the
-  [111K contract](../extensions/03-111k-bootstrap.md).
-- Manual token-id and manual-range runs iterate the configured candidates and
-  read ownerOf at the anchor through Ethereum JSON-RPC. Only confirmed present
-  tokens enter the snapshot; recognized absence reverts are skipped, while
-  uncertain reads fail. No historical events or marketplace inventory are read.
-- Enumerable runs store progress on the durable step at intervals of 1% of
-  supply rounded down to whole tokens, with a minimum of one token and a
-  maximum of 1,000 tokens. The initial and final counts are
-  reported too. Run events retain their 1,000-token checkpoints, and heartbeat
-  logging is unchanged. Run-detail chips display whole percentages and poll
-  every five seconds, so fast checkpoints can be combined in one visible update.
-- Enumeration retains its first confirmed token and anchor in the enumeration
-  step result for deployment lookup. Completion, output, and the completion
-  event are written atomically under the current lease and run identity. Task
-  cleanup/reset does not remove that small result; count-only restart paths
-  preserve it without deriving a token from task rows or current inventory.
-- Manual ranges generate candidates lazily. The confirmed-present token list
-  remains in memory for the existing metadata seeding boundary. Anchored owners
-  are currently read again by ownership tasks; durable enumeration pages/owner
-  reuse remain a separate scalability improvement.
+The checkpoint identifies the run, chain, collection, contract, height, hash
+and timestamp. A confirmed page saves its cursor, metadata tasks and ownership
+tasks together. A verified manual or extension holder travels with its
+ownership task. Generic Enumerable tasks leave the owner empty for the later
+exact-hash lookup. A confirmed absent candidate advances the cursor without
+creating either task.
 
-Scaling boundary:
+After a restart, a new lease holder resumes the last committed prefix. Local
+RPC-budget deferral preserves confirmed work and retry allowances. A replaced
+anchor starts a fresh inventory. Contradictory inventory, such as a supply
+mismatch, discards the staged set before an explicit retry. All admissions
+and page writes check the active claim. Enumeration retains the first present
+token in source order for optional deployment lookup.
 
-- The cleanest scalability upgrade is durable page/task enumeration:
-    - create enumeration page tasks with cursor/index ranges,
-    - claim pages with leases,
-    - write discovered token ids into a staging table with unique constraints,
-    - seed metadata tasks after all pages are terminal,
-    - keep run progress derived from persisted page/task counts.
-- A lighter local-only worker pool around `tokenByIndex` could reduce latency, but it is weaker because progress, retries, and crash recovery still depend on one long-running step. That is acceptable only if deliberately scoped as an optimization, not as the durable concurrency model.
-- For large collections, a streamed approach would also avoid building the full token id array in memory. Token ids could be inserted into metadata tasks as pages complete, with completion determined by page task terminality.
-
-#### Deferred Anchored Ownership Reuse
-
-`BKL-037` in the [unified backlog](../planning/01-unified-backlog.md) retains
-durable enumeration and ownership scaling, including reuse of the owners
-already read for manual scopes. A future design may combine enumeration and
-ownership work before metadata, but the current pipeline still has separate
-steps and re-reads those owners. Any change must:
-
-- bind staged token/owner results to the same run and anchor, never reuse a
-  current-state probe owner as snapshot truth;
-- distinguish confirmed presence, recognized absence, and uncertain errors
-  through the owning RPC/domain contracts, without broad error-message matching;
-- persist progress and ownership evidence with idempotent writes and active
-  lease/generation fencing;
-- preserve the complete configured scope for future mints while keeping the
-  anchor's present subset separate;
-- prove complete metadata seeding before terminal enumeration; the existing
-  crash gap is tracked independently by `BKL-061`;
-- preserve ownership finalization and catch-up gates before liveness, even if
-  phase names or task organization change.
-
-Design the durable boundary before raising concurrency or supporting very large
-sparse intervals. This is snapshot work; it must not turn the short preflight
-into event-history reconstruction or marketplace inventory discovery.
+Generic and manual paths update progress at page boundaries and at whole 1%
+increments rounded down, capped at 1,000 tokens. Run events retain intermediate
+1,000-token checkpoints. During 111K discovery the block cursor keeps the lease
+watchdog informed. Its token progress uses checked candidates as the denominator.
 
 ### 5. Metadata Task Seeding
 
-Current concurrency setting: no concurrency. Batch size is `BOOTSTRAP_METADATA_BATCH_SIZE=200`.
+SQLite enforces uniqueness per run and token. Before releasing metadata, one
+writer checks that the source reached its total and both task sets contain
+exactly the same present IDs at the run's anchor. It records enumeration
+completion and the first confirmed token, updates metadata progress, emits the
+handoff events and removes temporary discovery rows. A worker exit leaves
+either a resumable cursor or a complete handoff.
 
-Typed runtime config: yes, as batch size.
-
-Current model:
-
-- After enumeration, metadata task seeding writes `bootstrap_metadata_snapshot_tasks` in batches.
-- `BOOTSTRAP_METADATA_BATCH_SIZE` controls insert batch size, not parallelism.
-- The executor marks enumeration succeeded before it inserts metadata task
-  batches.
-- If the enumeration executor itself is re-entered and any metadata tasks
-  already exist, it skips seeding and treats that count as the token count.
-
-Scaling boundary:
-
-- Do not add write concurrency first. SQLite benefits more from bounded transaction shape than concurrent writers.
-- If enumeration becomes page/task based, metadata task seeding can happen page-by-page in the same page task transaction, with unique `(run_id, token_id)` conflict handling.
-- For clean recovery, the completion condition should be persisted page terminality plus task counts, not in-memory counters.
-- Current recovery does not prove full seeding after a process exit between
-  enumeration success and the last metadata task batch. That transition needs a
-  persisted expected count or an atomic/page-terminal boundary before it can be
-  described as crash-safe.
+Migration 079 reopens an identifiable partial handoff from an older worker
+when dependent work is still pending. If an older run already advanced with
+incomplete coverage, finalization fails with a request to start a new bootstrap.
+Completed runs can have cleaned their task rows.
 
 ### 6. Metadata Fetch / Store
 
@@ -362,34 +321,20 @@ Scaling boundary:
 
 ### 9. Ownership Snapshot
 
-Current concurrency setting: serial within one claimed ownership step.
+After metadata settles, the lease holder processes up to
+`BOOTSTRAP_SNAPSHOT_BATCH_SIZE` due tokens per pass. It reuses an owner
+verified for this exact run and anchor. Remaining tokens use exact-hash
+`ownerOf` with up to `BOOTSTRAP_OWNERSHIP_CONCURRENCY` in flight. Older runs
+recover missing tasks from metadata in bounded batches and retain prior
+successful ownership reads.
 
-Typed runtime config: no. `BOOTSTRAP_SNAPSHOT_BATCH_SIZE=200` is only a batch size.
-
-Current model:
-
-- The ownership step depends on metadata.
-- Ownership tasks are seeded from metadata task token ids.
-- Each pass reads up to `BOOTSTRAP_SNAPSHOT_BATCH_SIZE` due ownership tasks.
-- Tasks are processed serially. Each task calls `ownerOf(tokenId)` at the anchor block.
-- Success writes a snapshot row and marks the ownership task succeeded in a transaction.
-- Once all ownership tasks succeed, `finalizeSnapshot` projects the snapshot into current ownership state at the anchor block.
-- Ownership is mandatory: terminal ownership task failures fail the bootstrap run and block collection liveness.
-
-Scaling boundary:
-
-- A bounded in-step pool could parallelize independent `ownerOf` reads from one
-  selected batch, as metadata already does. It would still rely on step-level
-  ownership, need a typed concurrency setting, and need tests for retries,
-  pause/resume, stale processors, and crash recovery. Per-task leases are not
-  an inherent requirement of local parallel reads.
-- Distributing one run's ownership tasks across independent workers is a
-  separate design: add exclusive task claims, lease renewal, and fenced
-  snapshot/task writes and settlement, or an equivalent ownership mechanism.
-- Snapshot finalization must remain a single transaction after all required
-  ownership tasks **succeed**, not merely become terminal. A terminal failure
-  still blocks liveness. Neither scaling approach may finalize a partial
-  snapshot or allow a stale step owner to overwrite newer state.
+A successful task and its temporary balance commit together. A late result or
+error after pause, expiry or claim replacement cannot change tasks or balances.
+Terminal failures block backfill and liveness. Once every token succeeds, the
+worker rechecks the canonical header outside the writer. A final lease-fenced
+transaction verifies one matching balance per expected token, replaces current
+balances, advances the collection checkpoint and completes the ownership step.
+A collection already beyond the anchor retains its newer balances.
 
 ### 10. Short Backfill
 
@@ -506,30 +451,20 @@ Scaling boundary:
 The pipeline already has three different concurrency tiers:
 
 1. Durable step leases for bootstrap phase orchestration.
-2. Local bounded worker pools for metadata and image cache task batches.
+2. Bounded token reads within enumeration, ownership, metadata and image-cache steps.
 3. Durable per-task leases for collection-extension artifacts.
 
-Collection-extension artifact task claims and settlement are leased, but their
-data writes precede the settlement fence. Metadata and image cache use local
-pools under a step lease; ownership currently uses a serial loop under that
-same kind of lease. These are implemented mechanisms, not proof that stale
-processors or arbitrary additional workers are safe.
-
-Choose the next optimization from measurements. A bounded ownership pool can
-reduce serial RPC latency; persisted enumeration pages can improve restart
-behavior and memory use. Neither requires treating independently distributed
-task workers as the only acceptable design.
+Enumeration and ownership commit under their active step lease. RPC calls run
+outside the writer. Each process holds a bounded working page while SQLite
+retains the verified prefix. Metadata and image cache use their existing local
+pools. Extension artifact data writes precede task settlement.
 
 ## Current Limits and Future Direction
 
-- Ownership reads are serial. Measure their share of bootstrap time before
-  choosing a bounded in-step pool or independently leased task workers.
-- Enumerable discovery is one long-running step. Persisted enumeration page
-  tasks would improve crash recovery and avoid retaining the full token list in
-  memory before metadata seeding.
-- Enumeration terminality currently precedes completion of batched metadata task
-  seeding. Persist an expected count or couple terminality to verified seeding
-  so restart cannot accept an empty or partial task set as complete.
+- The node's shared RPC capacity limits throughput. Increasing the ownership
+  pool can reduce latency when capacity is available. The
+  [rollback measurements](06-reorg-handling.md#ownership-workload-scaling)
+  illustrate both regimes.
 - Step lease renewal and release are owner-fenced, but generic progress and
   terminal-settlement writes are not. A processor that outlives its lease can
   still update the step row, so those writes need the active lease owner or an

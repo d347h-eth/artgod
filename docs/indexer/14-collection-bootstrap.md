@@ -480,7 +480,7 @@ Current v1 limits:
 - resolve the selected scope at the anchor: Enumerable mode uses totalSupply
   and tokenByIndex unless the requested installed extension supplies
   `enumerateBootstrapTokenIds`; manual ranges/lists check ownerOf for each candidate
-- the optional extension hook returns confirmed-present IDs at the exact anchor
+- the optional extension hook checkpoints confirmed IDs and verified holders at the exact anchor
   hash through the same executor and lease fences. A requested missing/disabled/
   mismatched install or a hook failure never falls back to Enumerable
 - manual ranges are iterated lazily; only IDs with confirmed nonzero ownership
@@ -492,6 +492,7 @@ Current v1 limits:
 - an empty anchor snapshot fails visibly. Generic paths do not discover inventory
   from history or marketplaces. The exact-deployment [111K extension](../extensions/01-collection-extensions.md#bundled-extension-111k)
   uses mint history and anchored batch-presence reads, with a supply checksum
+- each confirmed page saves eligible metadata and ownership tasks with its restart cursor. Metadata becomes ready after the complete same-anchor task set is verified
 - fetch/store metadata first
 - this step runs before OpenSea offchain work so local token/attribute context exists
 - bootstrap metadata writes do not publish per-token extension work; the later
@@ -575,16 +576,15 @@ The first embedded extension, Terraforms, uses this shadow path to cache version
 
 ### 6. Ownership snapshot
 
-- seed one ownership task per token after metadata completes
-- each task calls `ownerOf(tokenId)` at the anchor block through the shared
-  resilient bootstrap RPC lane (manual-scope ownership is currently re-read after
-  enumeration rather than cached across steps)
-- successful tasks persist snapshot rows
-- task retries use the bootstrap retry policy
-- ownership is mandatory: terminal ownership task failures fail the bootstrap
-  run and block collection liveness
-- once all ownership tasks succeed, snapshot rows finalize the base
-  `nft_balances` state
+- process the ownership tasks staged during enumeration after metadata settles
+- reuse a verified anchor holder from a manual scope or extension. Generic
+  Enumerable and older tasks use exact-hash `ownerOf` through the existing RPC
+  budget, bounded by `BOOTSTRAP_OWNERSHIP_CONCURRENCY` (default 1)
+- each success commits the temporary balance and task result under the active
+  lease. Uncertain reads use the bootstrap retry policy
+- terminal ownership failures block backfill and collection liveness
+- verify the fresh anchor header and complete balance coverage, then publish
+  `nft_balances`, collection progress and step success in one transaction
 
 ### 7. Schedule short backfill
 
@@ -906,20 +906,9 @@ collection liveness, and the actions valid for its current state.
 
 ## Current Limits and Future Direction
 
-- Enumerable/extension discovery and manual-scope ownership filtering still execute in
-  one step and collect present IDs before seeding tasks. Very large collections
-  would benefit from persisted enumeration pages. Manual and 111K batch owners are read again
-  by the later ownership step; reuse or phase consolidation remains deferred
-  under `BKL-037` in the [unified backlog](../planning/01-unified-backlog.md).
-- Enumeration is marked succeeded before metadata task batches are fully
-  seeded. A process exit in that gap can leave a terminal enumeration step with
-  an empty or partial metadata task set; the restart path does not currently
-  prove that seeding reached the enumerated total.
-- Ownership tasks are durable and retryable but processed serially. A bounded
-  pool inside the owning step and independent task workers are different
-  scaling choices; either must preserve exclusive task ownership and finalize
-  the snapshot only after every required ownership task succeeds. See
-  [execution and concurrency](17-bootstrap-execution-and-concurrency.md#9-ownership-snapshot).
+- Enumeration and ownership operate under one lease holder per step. Page size,
+  concurrent reads and node RPC capacity determine throughput. See
+  [execution and concurrency](17-bootstrap-execution-and-concurrency.md#anchored-ownership-reuse).
 - OpenSea bootstrap is one collection snapshot at a time. Collection-level
   concurrency needs fenced source-state reconciliation and shared API limits.
 - Successful operational tasks and ownership snapshots are cleaned only after

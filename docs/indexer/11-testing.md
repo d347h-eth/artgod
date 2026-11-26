@@ -181,6 +181,13 @@ deterministic RPC/broker test doubles. They do not use a live chain, broker, or 
 - `tests/ownership-balances.test.ts` covers out-of-order ERC721 blocks/logs,
   burns, ERC1155 delta convergence, duplicate processing, anchor guards, and
   collection coverage rollback.
+- `tests/bootstrap-ownership-pages.test.ts` exercises checkpoint recovery, anchor
+  replacement, legacy handoffs, late RPC replies, task-set completeness and
+  atomic publication using migrated SQLite databases. The 111K bootstrap sync
+  fixture settles 272 holders with zero individual ownership reads before catch-up.
+- `tests/rollback-ownership-concurrency.test.ts` checks the bounded pool, result
+  order and failure handling. The [rollback benchmark](06-reorg-handling.md#ownership-workload-scaling)
+  records latency with and without a quota, retained heap and SQLite commit cost.
 - `tests/reorg-rollback.test.ts` covers verified fork ownership with incomplete
   history and empty resync, persistent absent-token checkpoints, stale sync
   writes, changing rollback token scope, RPC and transactional failure, paged

@@ -142,10 +142,10 @@ sequenceDiagram
             Bootstrap->>DB: Persist extension install if requested
         else Enumeration
             Bootstrap->>RPC: Resolve approved token scope
-            Bootstrap->>DB: Mark enumeration succeeded
-            Bootstrap->>DB: Seed metadata tasks in batches
+            Bootstrap->>DB: Commit each cursor with metadata and ownership tasks
+            Bootstrap->>DB: Verify complete task sets, seal enumeration and release metadata
         else Metadata / ownership
-            Bootstrap->>RPC: Fetch canonical metadata / ownerOf at anchor
+            Bootstrap->>RPC: Fetch metadata, resolve missing owners at exact hash, recheck header
             Bootstrap->>DB: Settle durable tasks + progress
         else Image cache
             Bootstrap->>RPC: Fetch bounded source media
