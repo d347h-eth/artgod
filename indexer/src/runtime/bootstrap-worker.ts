@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from "../application/bounded-workers.js";
 import type { MetadataDomain } from "../application/metadata/domain.js";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import { connectIndexerRpcBudget } from "./rpc-budget.js";
@@ -2970,23 +2971,4 @@ async function scheduleOpenSeaBootstrap(
         collectionId: payload.collectionId,
     };
     await queue.publish(QUEUE_NAMES.OpenSeaBootstrap, job);
-}
-
-async function mapWithConcurrency<T>(
-    items: T[],
-    limit: number,
-    handler: (item: T) => Promise<void>,
-): Promise<void> {
-    let cursor = 0;
-    const workers = Array.from({ length: Math.max(1, limit) }, async () => {
-        for (;;) {
-            const index = cursor;
-            cursor += 1;
-            if (index >= items.length) {
-                return;
-            }
-            await handler(items[index]);
-        }
-    });
-    await Promise.all(workers);
 }

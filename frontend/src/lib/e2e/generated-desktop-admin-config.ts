@@ -584,6 +584,16 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 					validation: 'positive_integer'
 				},
 				{
+					key: 'REORG_OWNERSHIP_CONCURRENCY',
+					label: 'parallel owner reads per rollback',
+					inputKind: 'text',
+					secret: false,
+					options: [],
+					help: 'Maximum simultaneous owner lookups while restoring balances after a chain reorganization.',
+					requiredForLaunch: false,
+					validation: 'positive_integer'
+				},
+				{
 					key: 'REORG_DEPTH',
 					label: 'reorg depth',
 					inputKind: 'text',
@@ -1511,6 +1521,7 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 		COMMON_HTTP_FETCH_RETRY_MAX_DELAY_MS: '2000',
 		NATS_URL: 'nats://127.0.0.1:42720',
 		NATS_STREAM_PREFIX: 'artgod',
+		REORG_OWNERSHIP_CONCURRENCY: '1',
 		REORG_DEPTH: '32',
 		BACKFILL_BATCH_SIZE: '10',
 		BACKFILL_WORKER_COUNT: '1',
