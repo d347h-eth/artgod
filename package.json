@@ -20,8 +20,10 @@
     "resolutions": {
         "undici@npm:^6.25.0": "npm:6.29.1",
         "undici@npm:^7.25.0": "npm:7.30.1",
-        "ws@npm:8.17.1": "npm:8.21.0",
-        "ws@npm:8.20.1": "npm:8.21.0",
+        "ws@npm:8.17.1": "npm:8.23.1",
+        "ws@npm:8.20.1": "npm:8.23.1",
+        "ws@npm:8.21.0": "npm:8.23.1",
+        "ws@npm:^8.19.0": "npm:8.23.1",
         "cookie@npm:^0.6.0": "npm:0.7.2",
         "devalue@npm:^5.8.1": "npm:5.9.3",
         "@grpc/grpc-js@npm:^1.11.1": "npm:1.14.5",
