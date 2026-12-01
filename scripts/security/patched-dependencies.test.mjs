@@ -183,19 +183,29 @@ test("glob stops reading directories when an active walk is aborted", async () =
     assert.equal(reads, 1);
 });
 
+const expansionPattern = "a/**/../b/**/../c/**/../d/**/../file.js";
+const expansionLimit = 2;
+const expansionOptions = {
+    optimizationLevel: 2,
+    braceExpandMax: expansionLimit,
+};
+
 for (const [consumer, consumerRequire] of [
     ["ESLint", eslintRequire],
-    ["glob", globRequire],
     ["readdir-glob", readdirGlobRequire],
 ]) {
     test(`${consumer}'s minimatch bounds globstar-parent pattern expansion`, () => {
         const { Minimatch } = consumerRequire("minimatch");
-        const expansionLimit = 2;
-        const matcher = new Minimatch(
-            "a/**/../b/**/../c/**/../d/**/../file.js",
-            { optimizationLevel: 2, braceExpandMax: expansionLimit },
-        );
+        const matcher = new Minimatch(expansionPattern, expansionOptions);
         assert.ok(matcher.set.length > 0);
         assert.ok(matcher.set.length <= expansionLimit);
     });
 }
+
+test("glob's minimatch rejects patterns that exceed the expansion limit", () => {
+    const { Minimatch } = globRequire("minimatch");
+    assert.throws(() => new Minimatch(expansionPattern, expansionOptions), {
+        name: "RangeError",
+        message: /too many patterns/,
+    });
+});
