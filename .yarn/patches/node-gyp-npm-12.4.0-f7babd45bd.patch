@@ -1,0 +1,42 @@
+diff --git a/lib/install.js b/lib/install.js
+index 3580cdd003b210dd1a93baa759c7cddb05e8c79d..8c510b4c535b3782263deedb37ba77c558785409 100644
+--- a/lib/install.js
++++ b/lib/install.js
+@@ -208,13 +208,15 @@ async function install (gyp, argv) {
+     try {
+       if (shouldDownloadTarball) {
++        const extractOptions = {
++          strip: 1,
++          filter: isValid,
++          onwarn,
++          cwd: tarExtractDir,
++          // Yarn PnP's FileHandle does not implement utimes; headers do not need archive timestamps.
++          noMtime: true
++        }
+         if (tarPath) {
+-          await tar.extract({
+-            file: tarPath,
+-            strip: 1,
+-            filter: isValid,
+-            onwarn,
+-            cwd: tarExtractDir
+-          })
++          await tar.extract({ ...extractOptions, file: tarPath })
+         } else {
+           try {
+             const res = await download(gyp, release.tarballUrl)
+@@ -231,12 +233,8 @@ async function install (gyp, argv) {
+                 contentShasums[filename] = checksum
+                 log.verbose('content checksum', filename, checksum)
+               }),
+-              tar.extract({
+-                strip: 1,
+-                cwd: tarExtractDir,
+-                filter: isValid,
+-                onwarn
+-              })
++              // tar v8 consumes the checksummed stream through its input option.
++              input => tar.extract({ ...extractOptions, input })
+             )
+           } catch (err) {
+           // something went wrong downloading the tarball?
