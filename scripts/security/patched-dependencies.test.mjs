@@ -192,20 +192,14 @@ const expansionOptions = {
 
 for (const [consumer, consumerRequire] of [
     ["ESLint", eslintRequire],
+    ["glob", globRequire],
     ["readdir-glob", readdirGlobRequire],
 ]) {
-    test(`${consumer}'s minimatch bounds globstar-parent pattern expansion`, () => {
+    test(`${consumer}'s minimatch rejects patterns that exceed the expansion limit`, () => {
         const { Minimatch } = consumerRequire("minimatch");
-        const matcher = new Minimatch(expansionPattern, expansionOptions);
-        assert.ok(matcher.set.length > 0);
-        assert.ok(matcher.set.length <= expansionLimit);
+        assert.throws(() => new Minimatch(expansionPattern, expansionOptions), {
+            name: "RangeError",
+            message: /too many patterns/,
+        });
     });
 }
-
-test("glob's minimatch rejects patterns that exceed the expansion limit", () => {
-    const { Minimatch } = globRequire("minimatch");
-    assert.throws(() => new Minimatch(expansionPattern, expansionOptions), {
-        name: "RangeError",
-        message: /too many patterns/,
-    });
-});
