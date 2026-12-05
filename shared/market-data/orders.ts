@@ -33,3 +33,5 @@ export type OrderSourceScopeKind =
 
 export const ORDER_SIDE = { Buy: "buy", Sell: "sell" } as const;
 export type OrderSide = (typeof ORDER_SIDE)[keyof typeof ORDER_SIDE];
+
+export const ORDERBOOK_VENUE = { OpenSea: "opensea", Vvv: "vvv" } as const;

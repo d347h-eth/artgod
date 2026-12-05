@@ -1,3 +1,7 @@
+import { ORDER_SIDE } from "../../domain/orders.js";
+import { ORDERBOOK_VENUE, type ChangeRef, type MarketChange, type PlacementTerms } from "../../domain/orderbook.js";
+import type { OrderbookChangePort } from "../../application/offchain/placement-terms.js";
+import type { JobEnvelope } from "../../domain/jobs.js";
 import type { OrderMutationObserver } from "../../application/orders/observability.js";
 import { observeBestEffort } from "../../application/processing-observability.js";
 import { ORDER_DOMAIN_LOG_COMPONENT } from "./orders-reporting.js";
@@ -835,9 +839,101 @@ export class SqliteOrdersDomain
         validationNeeded: boolean;
         validationRevision: number;
     }> {
-        // Admission, tombstone checks and mutation share the writer snapshot.
-        // There is no network work inside this transaction.
-        const outcome = db.writeTransaction(() => {
+        return db.writeTransaction(() => {
+            const result = this.admitOrderUpsert(payload);
+            this.adoptInlineOrder(payload);
+            this.listingPrices.refreshOrder(payload.chainId,payload.orderId,this.nowSeconds());
+            return result;
+        })();
+    }
+
+    /** Bridge for inline deliveries already in JetStream at upgrade. A later
+     * reference-based placement owns its venue position and cannot be overwritten. */
+    private adoptInlineOrder(payload:OrderUpsertPayload) {
+        const c = db.raw.prepare("SELECT opensea_slug,slug,address FROM collections WHERE chain_id=? AND collection_id=?")
+            .get(payload.chainId,payload.collectionId) as {opensea_slug:string|null;slug:string;address:string}|undefined;
+        if (!c || payload.source!==ORDERBOOK_VENUE.OpenSea || c.address.toLowerCase()!==payload.contract.toLowerCase()) return;
+        const slug=c.opensea_slug??c.slug;
+        db.raw.prepare("INSERT OR IGNORE INTO orderbook_markets(collection_id,chain_id,venue,slug,contract) VALUES(?,?,?,?,?)")
+            .run(payload.collectionId,payload.chainId,payload.source,slug,c.address.toLowerCase());
+        db.raw.prepare(`INSERT INTO orderbook_placements(market_id,native_id,order_id,position,present,confirmed_at,price,fingerprint)
+            SELECT m.market_id,o.id,o.id,0,o.source_status='active',o.observed_at*1000,o.price,'' FROM orders o
+            JOIN orderbook_markets m USING(chain_id,collection_id) WHERE o.id=? AND o.collection_id=? AND m.slug=? AND m.venue=?
+            ON CONFLICT(market_id,native_id) DO UPDATE SET price=excluded.price,present=excluded.present,
+            confirmed_at=MAX(confirmed_at,excluded.confirmed_at) WHERE position=0`)
+            .run(payload.orderId,payload.collectionId,slug,payload.source);
+    }
+
+    /** Compare each delivered position to its committed placement and refresh
+     * the seller once after every part of a ready replacement is visible. */
+    settlePlacement(job:JobEnvelope<ChangeRef>, changes:OrderbookChangePort) {
+        db.writeTransaction(() => {
+            const change=changes.delivery(job.payload,job.collectionId!);
+            if (!change) return;
+            if (change.chain_id!==job.chainId) throw new Error("Orderbook reference chain mismatch");
+            const sellers=new Map<string,{chain_id:number;collection_id:number;token_id:string;maker:string}>();
+            const collectSeller=(id:string|null) => {
+                if (!id) return;
+                const seller=db.raw.prepare("SELECT chain_id,collection_id,token_id,maker FROM orders WHERE id=? AND side=? AND token_id IS NOT NULL")
+                    .get(id,ORDER_SIDE.Sell) as {chain_id:number;collection_id:number;token_id:string;maker:string}|undefined;
+                if (seller) sellers.set(JSON.stringify(seller),seller);
+            };
+            const apply=(part:MarketChange) => {
+                if (part.settled_at!==null) return;
+                const existing=db.raw.prepare(`SELECT p.position,p.order_id,p.price,o.execution_hash FROM orderbook_placements p
+                    LEFT JOIN orders o ON o.id=p.order_id WHERE p.market_id=? AND p.native_id=?`).get(part.market_id,part.native_id) as
+                    {position:number;order_id:string|null;price:string|null;execution_hash:string|null}|undefined;
+                if (!existing || part.position>existing.position) {
+                    if (!part.terms_json) throw new Error("Orderbook change awaits normalized terms");
+                    const terms=JSON.parse(part.terms_json) as PlacementTerms;
+                    let orderId=existing?.order_id??null;
+                    let price=terms.price;
+                    collectSeller(orderId);
+                    if (terms.order) {
+                        const order=terms.order;
+                        const protocol=order.seaportData?.protocolAddress.toLowerCase()??null;
+                        const linked=terms.verifiedHash ? db.raw.prepare(`SELECT id FROM orders WHERE chain_id=? AND
+                            collection_id=? AND protocol_address=? AND execution_hash=?`)
+                            .get(part.chain_id,part.collection_id,protocol,terms.verifiedHash) as {id:string}|undefined : undefined;
+                        if (existing?.execution_hash && !terms.verifiedHash) {
+                            // A weaker report can confirm the venue, but cannot overwrite its signed execution.
+                            price=existing.price;
+                        } else {
+                            const collision=db.raw.prepare("SELECT id,collection_id,source,protocol_address,execution_hash FROM orders WHERE id=?")
+                                .get(part.native_id) as {id:string;collection_id:number;source:string;protocol_address:string|null;execution_hash:string|null}|undefined;
+                            const sameLocal=!collision || (collision.collection_id===part.collection_id &&
+                                collision.source===part.venue && (!collision.execution_hash || collision.protocol_address===protocol));
+                            orderId=linked?.id ?? (sameLocal?part.native_id:`${part.market_id}:${protocol??part.venue}:${part.native_id}`);
+                            if (!linked) {
+                                this.admitOrderUpsert({...order,orderId,observedAt:Math.floor(part.confirmed_at/1000)});
+                                if (terms.verifiedHash) db.raw.prepare("UPDATE orders SET execution_hash=? WHERE id=? AND collection_id=? AND protocol_address=?")
+                                    .run(terms.verifiedHash,orderId,part.collection_id,protocol);
+                            }
+                            if (!db.raw.prepare("SELECT 1 FROM orders WHERE id=? AND collection_id=?").get(orderId,part.collection_id)) orderId=null;
+                        }
+                    }
+                    db.raw.prepare(`INSERT INTO orderbook_placements(market_id,native_id,position,present,fingerprint,confirmed_at,change_id,order_id,price,restricted,seller_target)
+                        VALUES (@market,@native,@position,@present,@fingerprint,@confirmed,@id,@order,@price,@restricted,@seller)
+                        ON CONFLICT(market_id,native_id) DO UPDATE SET position=excluded.position,present=excluded.present,
+                        fingerprint=excluded.fingerprint,confirmed_at=excluded.confirmed_at,change_id=excluded.change_id,
+                        order_id=excluded.order_id,price=excluded.price,restricted=excluded.restricted,seller_target=excluded.seller_target`)
+                        .run({market:part.market_id,native:part.native_id,position:part.position,present:part.present,fingerprint:part.fingerprint,
+                            confirmed:part.confirmed_at,id:part.change_id,order:orderId,price,restricted:Number(terms.restricted),seller:part.seller_target});
+                    collectSeller(orderId);
+                }
+                db.raw.prepare("UPDATE orderbook_changes SET settled_at=?,raw_json=NULL,terms_json=NULL WHERE change_id=?")
+                    .run(this.nowSeconds()*1000,part.change_id);
+            };
+            if (change.replacement_id) {
+                const replacement=changes.change(change.replacement_id,change.collection_id);
+                if (replacement && replacement.market_id===change.market_id) apply(replacement);
+            }
+            apply(change);
+            for (const seller of sellers.values()) this.listingPrices.refreshSeller(seller,this.nowSeconds());
+        })();
+    }
+
+    private admitOrderUpsert(payload: OrderUpsertPayload) {
             const outcome = this.applyOrderUpsert(payload);
             if (payload.validateAfterUpsert && outcome.validationNeeded) {
                 const now = this.nowSeconds() * 1_000;
@@ -855,10 +951,8 @@ export class SqliteOrdersDomain
                     now,
                 );
             }
+            observeBestEffort(() => this.mutations?.upserted(outcome.changed));
             return outcome;
-        })();
-        observeBestEffort(() => this.mutations?.upserted(outcome.changed));
-        return outcome;
     }
 
     private applyOrderUpsert(payload: OrderUpsertPayload): {
@@ -940,8 +1034,7 @@ export class SqliteOrdersDomain
                     existingRow.source_status === ORDER_SOURCE_STATUS.Active &&
                     (existingRow.valid_until === null ||
                         existingRow.valid_until > now) &&
-                    existingRow.validated_at <=
-                        now - STORAGE_POLICY.orderRevalidationSeconds,
+                    existingRow.validated_at === 0,
                 validationRevision: existingRow.state_revision,
             };
         }
@@ -1031,15 +1124,12 @@ export class SqliteOrdersDomain
             ).run(observedAt, payload.chainId, payload.orderId);
         }
         if (retired) this.retirements.forget(payload.chainId, payload.orderId);
-        this.listingPrices.refreshOrder(payload.chainId, payload.orderId, now);
-
         return {
             changed: result.changes > 0,
             validationNeeded:
                 result.changes > 0 ||
                 (!!existingRow &&
-                    existingRow.validated_at <=
-                        now - STORAGE_POLICY.orderRevalidationSeconds),
+                    existingRow.validated_at === 0),
             validationRevision: existingRow
                 ? existingRow.state_revision + (result.changes > 0 ? 1 : 0)
                 : 0,

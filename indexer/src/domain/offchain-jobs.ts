@@ -3,9 +3,8 @@ export const OFFCHAIN_JOB_KIND = {
 } as const;
 
 // Names raw offchain payload producers recognized by normalizers and workers.
-export const OFFCHAIN_ORDER_SOURCE = {
-    OpenSea: "opensea",
-} as const;
+export { ORDERBOOK_VENUE as OFFCHAIN_ORDER_SOURCE } from "@artgod/shared/market-data/orders";
+import { ORDERBOOK_VENUE as OFFCHAIN_ORDER_SOURCE } from "@artgod/shared/market-data/orders";
 
 export type OffchainOrderSource =
     (typeof OFFCHAIN_ORDER_SOURCE)[keyof typeof OFFCHAIN_ORDER_SOURCE];

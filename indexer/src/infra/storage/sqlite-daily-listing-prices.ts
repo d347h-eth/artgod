@@ -44,7 +44,7 @@ export class SqliteDailyListingPrices {
             "UPDATE activities SET order_id=@orderId,price=@price,currency=@currency,amount=@amount,listing_price_at=@observedAt," +
                 "updated_at=CASE WHEN (price,currency,amount) IS NOT (@price,@currency,@amount) THEN CURRENT_TIMESTAMP ELSE updated_at END " +
                 "WHERE id=@id AND COALESCE(listing_price_at,0)<=@observedAt " +
-                "AND ((price,currency,amount) IS NOT (@price,@currency,@amount) OR COALESCE(listing_price_at,0)<@observedAt)",
+                "AND ((order_id,price,currency,amount) IS NOT (@orderId,@price,@currency,@amount) OR COALESCE(listing_price_at,0)<@observedAt)",
         );
         this.selectOrder = conn.prepare(
             `SELECT chain_id,collection_id,token_id,maker FROM orders WHERE chain_id=? AND id=? AND side='${ORDER_SIDE.Sell}'`,
@@ -106,7 +106,7 @@ export class SqliteDailyListingPrices {
         const ask = this.bestAsk(seller, now);
         if (
             !ask ||
-            (row.price === ask.price &&
+            (row.order_id === ask.id && row.price === ask.price &&
                 row.currency === ask.currency &&
                 row.amount === ask.quantity &&
                 (row.listing_price_at ?? 0) >= now)

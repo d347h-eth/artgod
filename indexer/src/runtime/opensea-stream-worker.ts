@@ -1,3 +1,6 @@
+import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
+import { openSeaBinding } from "../application/offchain/opensea-orderbook-sync.js";
+import { isPlacementSighting } from "../application/offchain/source-observation.js";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -58,6 +61,7 @@ async function main() {
         const collections = new SqliteCollectionRegistry();
         const stream = new OpenSeaStreamAdapter(config.opensea.apiKey);
 
+        const book = new SqliteOrderbook();
         const subscriptions = new Map<string, SubscriptionRecord>();
         let routedCollections = new Map<string, CollectionRecord[]>();
         let stopped = false;
@@ -84,6 +88,7 @@ async function main() {
                     const unsubscribe = stream.subscribe(slug, (event) => {
                         handleOpenSeaEvent(
                             queue,
+                            book,
                             collections,
                             slug,
                             routedCollections,
@@ -170,6 +175,7 @@ main();
 
 async function handleOpenSeaEvent(
     queue: NatsJetStreamQueue,
+    book: SqliteOrderbook,
     collections: SqliteCollectionRegistry,
     slug: string,
     routedCollections: Map<string, CollectionRecord[]>,
@@ -215,7 +221,8 @@ async function handleOpenSeaEvent(
             chainId: collection.chainId,
             collectionId: collection.id,
         };
-        await queue.publish(QUEUE_NAMES.OffchainOrdersRaw, job);
+        if (isPlacementSighting(rawPayload)) book.observeStream(openSeaBinding(collection),rawPayload);
+        else await queue.publish(QUEUE_NAMES.OffchainOrdersRaw, job);
         collections.touchOpenSeaStreamEvent(collection.chainId, collection.id);
     }
 }

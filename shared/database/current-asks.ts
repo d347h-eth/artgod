@@ -31,7 +31,7 @@ export const CURRENT_ASK_INDEX_SQL = [
 
 /** Scope expressions are adapter-owned SQL, not request input. Bindings after
  * scope are currencies, current time for valid_from, then current time for expiry. */
-export function currentAskIdSql(scope: {
+export function currentAskRouteSql(scope: {
     chain: string;
     collection: string;
     token: string;
@@ -41,11 +41,11 @@ export function currentAskIdSql(scope: {
     if (!Number.isSafeInteger(scope.currencyCount) || scope.currencyCount < 1)
         throw new Error("Current asks require supported listing currencies");
     return (
-        `SELECT ask.id FROM orders ask WHERE ask.chain_id=${scope.chain} AND ask.collection_id=${scope.collection} AND ask.token_id=${scope.token} ` +
+        `SELECT ask.route_id FROM orderbook_routes ask WHERE ask.chain_id=${scope.chain} AND ask.collection_id=${scope.collection} AND ask.token_id=${scope.token} ` +
         (scope.maker ? `AND ask.maker=${scope.maker} ` : "") +
         `AND ${eligibleAskSql("ask")} AND ask.currency IN (${Array(scope.currencyCount).fill("?").join(",")}) ` +
         "AND (ask.valid_from IS NULL OR ask.valid_from<=?) AND (ask.valid_until IS NULL OR ask.valid_until>?) " +
-        `ORDER BY LENGTH(${normalizedAskPriceSql("ask")}),${normalizedAskPriceSql("ask")},ask.currency,ask.id LIMIT 1`
+        `ORDER BY LENGTH(${normalizedAskPriceSql("ask")}),${normalizedAskPriceSql("ask")},ask.currency,ask.id,ask.venue,ask.native_id LIMIT 1`
     );
 }
 
@@ -64,8 +64,8 @@ export class SqliteCurrentAsks {
         private readonly currencies: readonly string[],
     ) {
         this.select = conn.prepare(
-            "SELECT id,price,currency,quantity FROM orders WHERE id=(" +
-                currentAskIdSql({
+            "SELECT id,price,currency,quantity FROM orderbook_routes WHERE route_id=(" +
+                currentAskRouteSql({
                     chain: "?",
                     collection: "?",
                     token: "?",
