@@ -27,7 +27,7 @@ import {
 import { QUEUE_NAMES } from "../domain/queues.js";
 import { SqliteCollectionRegistry } from "../infra/collections/sqlite.js";
 import { SqliteOpenSeaOrderbookRuns } from "../infra/offchain/sqlite-orderbook-runs.js";
-import { SqliteOrderSourceStateStore } from "../infra/offchain/sqlite-order-source-state.js";
+import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
 import { SqliteBootstrapSteps } from "../infra/bootstrap/sqlite-steps.js";
 import { OpenSeaApiAdapter } from "../infra/offchain/opensea-api.js";
 import { NatsJetStreamQueue } from "../infra/queue/nats.js";
@@ -63,12 +63,7 @@ async function main() {
         });
         const collections = new SqliteCollectionRegistry();
         const orderbookRuns = new SqliteOpenSeaOrderbookRuns();
-        const sourceState = new SqliteOrderSourceStateStore(
-            new SqliteDailyListingPrices(db, [
-                zeroAddress,
-                config.tokens.wethAddress,
-            ]),
-        );
+        const sourceState = new SqliteOrderbook();
         const bootstrapSteps = new SqliteBootstrapSteps();
         const api = new OpenSeaApiAdapter({
             apiKey: config.opensea.apiKey,
@@ -76,7 +71,7 @@ async function main() {
             retryPolicy: config.opensea.retryPolicy,
             rateLimiter: config.opensea.rateLimiter,
         });
-        const sync = new OpenSeaOrderbookSync(api, queue, sourceState);
+        const sync = new OpenSeaOrderbookSync(api, sourceState);
 
         const stopWorker = await runWorker(
             queue,

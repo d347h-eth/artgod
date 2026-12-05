@@ -29,6 +29,7 @@ export type QueueOutboxDrainRecord = {
     queueName: QueueName;
     jobJson: string;
     attempts: number;
+    disposable?: boolean;
     retryPolicy: QueueOutboxRetryPolicy;
 };
 
@@ -160,7 +161,7 @@ export async function drainQueueOutbox(
                                 job,
                             );
                             if (
-                                row.retryPolicy ===
+                                row.disposable || row.retryPolicy ===
                                 QUEUE_OUTBOX_RETRY_POLICY.Required
                             )
                                 outbox.removePublishedSyncFollowUp(

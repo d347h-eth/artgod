@@ -1,3 +1,6 @@
+import { ORDERBOOK_JOB, type ChangeRef } from "../domain/orderbook.js";
+import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
+import { forwardPlacement } from "../application/offchain/placement-terms.js";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -52,6 +55,7 @@ async function main() {
             streamPrefix: config.queue.streamPrefix,
         });
         const collections = new SqliteCollectionRegistry();
+        const book = new SqliteOrderbook();
         const tokenSets = new SqliteTokenSetRegistry();
         const observations = new SqliteOffchainObservationStore();
 
@@ -65,6 +69,7 @@ async function main() {
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
             },
             async (job: JobEnvelope<OffchainOrderRawPayload>) => {
+                if (job.kind === ORDERBOOK_JOB.Raw) return forwardPlacement(job as unknown as JobEnvelope<ChangeRef>,book,tokenSets,queue,config.tokens.wethAddress);
                 if (job.kind !== OFFCHAIN_JOB_KIND.OrderRaw) return;
                 if (!shouldProcessOffchainPayload(collections, job.payload)) {
                     logger.info("Offchain payload skipped by collection gate", {

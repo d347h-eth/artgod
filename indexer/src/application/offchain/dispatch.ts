@@ -78,109 +78,18 @@ export async function dispatchOffchainPayload(
         handled = true;
     }
 
-    const normalized = normalizeOffchainOrder(payload);
-    const observedAt =
-        normalized?.rawSourceKind === "rest"
-            ? Math.floor(payload.receivedAt / 1000)
-            : offchainObservationSeconds(payload);
-    if (
-        normalized &&
-        admitsOrderObservation(
-            normalized.validUntil,
-            observedAt,
-            Math.floor(Date.now() / 1000),
-        )
-    ) {
-        let tokenSetId: string | null = null;
-        let tokenSetSchemaHash: string | null = null;
-        let localTokenSetStatus =
-            normalized.localTokenSetStatus ?? ORDER_LOCAL_TOKEN_SET_STATUS.None;
-
-        if (normalized.sourceSchema) {
-            const resolved = tokenSets.ensureTokenSet({
-                chainId: normalized.chainId,
-                collectionId: payload.collectionId,
-                schema: normalized.sourceSchema,
-            });
-            if (!resolved) {
-                localTokenSetStatus = ORDER_LOCAL_TOKEN_SET_STATUS.Unresolved;
-                logger.warn("Offchain token set unresolved", {
-                    component: "OffchainDispatch",
-                    action: "dispatch",
-                    source: normalized.source,
-                    orderId: normalized.orderId,
-                    chainId: normalized.chainId,
-                    collectionId: payload.collectionId,
-                    sourceScopeKind: normalized.sourceScopeKind,
-                });
-            } else if (
-                normalized.sourceScopeKind ===
-                    ORDER_SOURCE_SCOPE_KIND.Attribute &&
-                normalized.sourceCriteriaRoot &&
-                normalized.sourceCriteriaRoot.toLowerCase() !==
-                    resolved.merkleRoot.toLowerCase()
-            ) {
-                localTokenSetStatus = ORDER_LOCAL_TOKEN_SET_STATUS.Mismatch;
-                logger.warn("Offchain token set criteria mismatch", {
-                    component: "OffchainDispatch",
-                    action: "dispatch",
-                    source: normalized.source,
-                    orderId: normalized.orderId,
-                    chainId: normalized.chainId,
-                    collectionId: payload.collectionId,
-                    sourceScopeKind: normalized.sourceScopeKind,
-                    expected: normalized.sourceCriteriaRoot,
-                    resolved: resolved.merkleRoot,
-                });
-            } else {
-                localTokenSetStatus = ORDER_LOCAL_TOKEN_SET_STATUS.Resolved;
-                tokenSetId = resolved.tokenSetId;
-                tokenSetSchemaHash = resolved.schemaHash;
-            }
-        }
-
+    const order = normalizeOrderUpsert(tokenSets, payload);
+    if (order) {
         const upsertJob: JobEnvelope<OrderUpsertPayload> = {
-            jobId: `orders:upsert:${normalized.chainId}:${normalized.orderId}:${payload.receivedAt}`,
+            jobId: `orders:upsert:${order.chainId}:${order.orderId}:${payload.receivedAt}`,
             kind: ORDER_JOB_KIND.Upsert,
             queue: QUEUE_NAMES.OrdersUpsert,
-            payload: {
-                observedAt,
-                chainId: normalized.chainId,
-                collectionId: payload.collectionId,
-                orderId: normalized.orderId,
-                kind: normalized.kind,
-                side: normalized.side,
-                maker: normalized.maker,
-                taker: normalized.taker ?? null,
-                contract: normalized.contract,
-                tokenId: normalized.tokenId ?? null,
-                sourceScopeKind: normalized.sourceScopeKind,
-                sourceCriteriaRoot: normalized.sourceCriteriaRoot ?? null,
-                sourceEncodedTokenIds: normalized.sourceEncodedTokenIds ?? null,
-                sourceSchema: normalized.sourceSchema ?? null,
-                localTokenSetStatus,
-                tokenSetId,
-                tokenSetSchemaHash,
-                quantity: normalized.quantity ?? "1",
-                price: normalized.price ?? null,
-                currency: normalized.currency ?? null,
-                validFrom: normalized.validFrom ?? null,
-                validUntil: normalized.validUntil ?? null,
-                seaportData: normalized.seaportData ?? null,
-                source: normalized.source,
-                sourceStatus: "active",
-                rawSourceKind: normalized.rawSourceKind,
-                rawPayload: normalized.rawPayload,
-                validateAfterUpsert: true,
-            },
-            attempt: 0,
-            scheduledAt: Date.now(),
-            chainId: normalized.chainId,
-            collectionId: payload.collectionId,
+            payload: order, attempt: 0, scheduledAt: Date.now(),
+            chainId: order.chainId, collectionId: order.collectionId,
         };
         await queue.publish(QUEUE_NAMES.OrdersUpsert, upsertJob);
         handled = true;
-        upsertedOrderId = normalized.orderId;
+        upsertedOrderId = order.orderId;
     }
 
     const updateById = normalizeOffchainOrderUpdateById(payload);
@@ -272,4 +181,100 @@ export async function dispatchOffchainPayload(
         handled,
         upsertedOrderId,
     };
+}
+
+export function normalizeOrderUpsert(tokenSets: TokenSetRegistryPort, payload: OffchainOrderRawPayload, now = Date.now()): OrderUpsertPayload | null {
+    const normalized = normalizeOffchainOrder(payload);
+    const observedAt =
+        normalized?.rawSourceKind === "rest"
+            ? Math.floor(payload.receivedAt / 1000)
+            : offchainObservationSeconds(payload);
+    if (
+        normalized &&
+        admitsOrderObservation(
+            normalized.validUntil,
+            observedAt,
+            Math.floor(now / 1000),
+        )
+    ) {
+        let tokenSetId: string | null = null;
+        let tokenSetSchemaHash: string | null = null;
+        let localTokenSetStatus =
+            normalized.localTokenSetStatus ?? ORDER_LOCAL_TOKEN_SET_STATUS.None;
+
+        if (normalized.sourceSchema) {
+            const resolved = tokenSets.ensureTokenSet({
+                chainId: normalized.chainId,
+                collectionId: payload.collectionId,
+                schema: normalized.sourceSchema,
+            });
+            if (!resolved) {
+                localTokenSetStatus = ORDER_LOCAL_TOKEN_SET_STATUS.Unresolved;
+                logger.warn("Offchain token set unresolved", {
+                    component: "OffchainDispatch",
+                    action: "dispatch",
+                    source: normalized.source,
+                    orderId: normalized.orderId,
+                    chainId: normalized.chainId,
+                    collectionId: payload.collectionId,
+                    sourceScopeKind: normalized.sourceScopeKind,
+                });
+            } else if (
+                normalized.sourceScopeKind ===
+                    ORDER_SOURCE_SCOPE_KIND.Attribute &&
+                normalized.sourceCriteriaRoot &&
+                normalized.sourceCriteriaRoot.toLowerCase() !==
+                    resolved.merkleRoot.toLowerCase()
+            ) {
+                localTokenSetStatus = ORDER_LOCAL_TOKEN_SET_STATUS.Mismatch;
+                logger.warn("Offchain token set criteria mismatch", {
+                    component: "OffchainDispatch",
+                    action: "dispatch",
+                    source: normalized.source,
+                    orderId: normalized.orderId,
+                    chainId: normalized.chainId,
+                    collectionId: payload.collectionId,
+                    sourceScopeKind: normalized.sourceScopeKind,
+                    expected: normalized.sourceCriteriaRoot,
+                    resolved: resolved.merkleRoot,
+                });
+            } else {
+                localTokenSetStatus = ORDER_LOCAL_TOKEN_SET_STATUS.Resolved;
+                tokenSetId = resolved.tokenSetId;
+                tokenSetSchemaHash = resolved.schemaHash;
+            }
+        }
+
+        return {
+                observedAt,
+                chainId: normalized.chainId,
+                collectionId: payload.collectionId,
+                orderId: normalized.orderId,
+                kind: normalized.kind,
+                side: normalized.side,
+                maker: normalized.maker,
+                taker: normalized.taker ?? null,
+                contract: normalized.contract,
+                tokenId: normalized.tokenId ?? null,
+                sourceScopeKind: normalized.sourceScopeKind,
+                sourceCriteriaRoot: normalized.sourceCriteriaRoot ?? null,
+                sourceEncodedTokenIds: normalized.sourceEncodedTokenIds ?? null,
+                sourceSchema: normalized.sourceSchema ?? null,
+                localTokenSetStatus,
+                tokenSetId,
+                tokenSetSchemaHash,
+                quantity: normalized.quantity ?? "1",
+                price: normalized.price ?? null,
+                currency: normalized.currency ?? null,
+                validFrom: normalized.validFrom ?? null,
+                validUntil: normalized.validUntil ?? null,
+                seaportData: normalized.seaportData ?? null,
+                source: normalized.source,
+                sourceStatus: "active",
+                rawSourceKind: normalized.rawSourceKind,
+                rawPayload: normalized.rawPayload,
+                validateAfterUpsert: true,
+            };
+    }
+    return null;
 }

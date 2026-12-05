@@ -25,6 +25,7 @@ type QueueOutboxDueDbRow = {
     chain_id: number;
     collection_id: number | null;
     attempts: number;
+    disposable: number;
     retry_policy: QueueOutboxRetryPolicy;
 };
 
@@ -38,6 +39,7 @@ export type QueueOutboxDueRecord = {
     chainId: number;
     collectionId: number | null;
     attempts: number;
+    disposable?: boolean;
     retryPolicy: QueueOutboxRetryPolicy;
 };
 
@@ -73,7 +75,7 @@ export class SqliteQueueOutbox {
         nowMs: number;
         limit: number;
     }>(
-        "SELECT outbox_id, queue_name, job_id, job_kind, job_json, chain_id, collection_id, attempts, retry_policy " +
+        "SELECT outbox_id, queue_name, job_id, job_kind, job_json, chain_id, collection_id, attempts, retry_policy, disposable " +
             "FROM queue_outbox " +
             "WHERE status IN (@pendingStatus, @failedRetryStatus) " +
             "AND next_attempt_at <= @nowMs " +
@@ -114,6 +116,11 @@ export class SqliteQueueOutbox {
             blockNumber: null,
             blockHash: null,
         });
+    }
+
+    enqueueDisposable(job: JobEnvelope): void {
+        const id = this.enqueueJob(job);
+        db.prepare<[number]>("UPDATE queue_outbox SET disposable=1 WHERE outbox_id=?").run(id);
     }
 
     // Called inside the sync data transaction. Revision-qualified IDs allow new
@@ -187,6 +194,7 @@ export class SqliteQueueOutbox {
             chainId: row.chain_id,
             collectionId: row.collection_id,
             attempts: row.attempts,
+            disposable: Boolean(row.disposable),
             retryPolicy: row.retry_policy,
         }));
     }
@@ -204,7 +212,7 @@ export class SqliteQueueOutbox {
     // and idempotent consumers handle a late duplicate acquisition/publication.
     removePublishedSyncFollowUp(outboxId: number): void {
         db.prepare(
-            "DELETE FROM queue_outbox WHERE outbox_id = ? AND retry_policy = ?",
+            "DELETE FROM queue_outbox WHERE outbox_id = ? AND (retry_policy = ? OR disposable=1)",
         ).run(outboxId, QUEUE_OUTBOX_RETRY_POLICY.Required);
     }
 

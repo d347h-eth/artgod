@@ -1,4 +1,6 @@
 import { mapWithConcurrency } from "../application/bounded-workers.js";
+import { ORDERBOOK_JOB, type ChangeRef } from "../domain/orderbook.js";
+import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
 import { OrderMutationProgress } from "../infra/domain/orders-reporting.js";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import {
@@ -413,6 +415,7 @@ async function main() {
                 ),
         });
 
+        const book = new SqliteOrderbook();
         const stopIdConsumers: Array<() => Promise<void>> = [];
         for (const queueName of [
             QUEUE_NAMES.OrdersUpdateById,
@@ -434,6 +437,7 @@ async function main() {
                         chainId: config.chainId,
                         queueName,
                         apply: applyOrderUpdate,
+                        settlePlacement: job => ordersDomain.settlePlacement(job,book),
                     }),
                     {
                         workScope: rpcAllocation.workScope,
@@ -462,6 +466,7 @@ async function main() {
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
             },
             async (job: JobEnvelope<OrderUpsertPayload>) => {
+                if (job.kind === ORDERBOOK_JOB.Apply) return ordersDomain.settlePlacement(job as unknown as JobEnvelope<ChangeRef>,book);
                 if (job.kind !== ORDER_JOB_KIND.Upsert) return;
                 await ordersDomain.handleOrderUpsert({
                     ...job.payload,

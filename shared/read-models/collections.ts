@@ -9,7 +9,7 @@ import {
     withTraitReadSnapshot,
 } from "./trait-catalog.js";
 import {
-    currentAskIdSql,
+    currentAskRouteSql,
     normalizedAskPriceSql,
 } from "../database/current-asks.js";
 import { db } from "../database/db.js";
@@ -3233,8 +3233,8 @@ function buildCheapestListingSql(
         "SELECT t.collection_id,t.token_id,o.price,o.currency," +
         `LENGTH(${price}) AS price_sort_length,${price} AS price_sort_value ` +
         "FROM (SELECT chain_id,collection_id,token_id FROM tokens WHERE chain_id=? AND collection_id=?) t " +
-        "JOIN orders o ON o.id=(" +
-        currentAskIdSql({
+        "JOIN orderbook_routes o ON o.route_id=(" +
+        currentAskRouteSql({
             chain: "t.chain_id",
             collection: "t.collection_id",
             token: "t.token_id",
