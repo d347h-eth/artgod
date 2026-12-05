@@ -51,7 +51,7 @@ export type WorkerRuntimeHooks = {
     marketFailures?: {
         obsolete?(job: JobEnvelope): boolean;
         fail(job: JobEnvelope): number;
-        park(job: JobEnvelope, error: unknown): void;
+        park(job: JobEnvelope, error: unknown): boolean | void;
     };
     admission?: { isCurrent(job: JobEnvelope): boolean };
     workScope?: { run<T>(workClass: SyncWorkClass, task: () => T): T };

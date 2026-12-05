@@ -115,6 +115,11 @@ exhausted two credits in the comparison. The real-broker acceptance case
 keeps both originals recoverable and requires unrelated lifecycle work to
 finish before their archive can be repaired. That case currently fails.
 
+With unlimited push credit, the broker dispatched all 256 queued messages
+before the application acknowledged one. Lowering the delivery limit parked
+an older message with three prior deliveries outside the normal consumer's
+ready set. It remained available by stream sequence.
+
 JetStream rejected conversion of a push durable to pull in place. Terminating
 a test delivery removed its original bytes. In a stopped, disposable
 WorkQueue consumer replacement, the new pull consumer received all three
@@ -205,11 +210,16 @@ yarn workspace @artgod/indexer test:passive-markets
 ```
 
 
-On Linux, the Compose image and workers extracted from the Debian and AppImage
-bundles read the live public VVV endpoint with no OpenSea key. The public
-token-card route returned 301,350,000,000,000 wei for token 118. Two successful
-Compose reads used the same Chromium processes and added zero order changes
-on the second pass. These checks cover Linux package resources and workers.
-The AppImage build used the documented `NO_STRIP=1` option for Fedora
-`.relr.dyn` libraries. The UI journey uses Playwright fixtures. The cash-term and throughput checks
-use captured OpenSea data.
+On Linux, the Compose image and the extracted Debian and AppImage bundles
+ran their scheduler, reconciler, raw ingest worker, Orders worker and public
+HTTP server on disposable SQLite. VVV was live. With OpenSea explicitly
+enabled and its key absent, the public token-card endpoint returned
+301,350,000,000,000 wei for token 118. The committed Compose build at
+`0ed4ed1a` used the deployment's NATS 2.10.29 and settled 2,299 changes
+with zero outstanding. Two reads in the earlier Compose comparison reused
+the same Chromium processes and added zero order changes on the second pass.
+
+The extracted desktop bundles used their own Node 24.22.1, NATS 2.14.9 and
+Chromium headless shell. The AppImage used the documented `NO_STRIP=1`
+build option for Fedora `.relr.dyn` libraries. The UI journey uses Playwright
+fixtures. The cash-term and throughput checks use captured OpenSea data.

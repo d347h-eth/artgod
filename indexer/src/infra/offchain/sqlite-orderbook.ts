@@ -91,6 +91,8 @@ export class SqliteOrderbook implements SourceIntake {
 
     delivery(ref: ChangeRef, collectionId: number) {
         if (
+            !Number.isSafeInteger(collectionId) ||
+            collectionId < 1 ||
             !Number.isSafeInteger(ref?.changeId) ||
             !Number.isSafeInteger(ref.generation)
         )
@@ -107,6 +109,7 @@ export class SqliteOrderbook implements SourceIntake {
     obsolete(job: JobEnvelope) {
         const ref = job.payload as ChangeRef;
         return (
+            Number.isSafeInteger(job.collectionId) &&
             !!ref &&
             Number.isSafeInteger(ref.changeId) &&
             Number.isSafeInteger(ref.generation) &&
@@ -120,6 +123,7 @@ export class SqliteOrderbook implements SourceIntake {
             !Number.isSafeInteger(ref.generation)
         )
             return job.attempt;
+        if (!this.matchesOriginalRouting(job, ref)) return job.attempt;
         const row = this.conn
             .prepare(
                 "UPDATE orderbook_changes SET failed_attempts=failed_attempts+1 WHERE change_id=? AND generation=? AND settled_at IS NULL RETURNING failed_attempts",
@@ -135,22 +139,33 @@ export class SqliteOrderbook implements SourceIntake {
             !Number.isSafeInteger(ref?.changeId) ||
             !Number.isSafeInteger(ref.generation)
         )
-            return;
-        this.conn
-            .prepare(
-                "UPDATE orderbook_changes SET quarantined_at=?,last_error=?,parked=? WHERE change_id=? AND generation=? AND settled_at IS NULL",
-            )
-            .run(
-                this.now(),
-                String(error).slice(0, 512),
-                Number(
-                    error instanceof Error &&
-                        error.name === "InvalidMarketEvidence",
-                ),
-                ref.changeId,
-                ref.generation,
-            );
+            return false;
+        if (!this.matchesOriginalRouting(job, ref)) return false;
+        return (
+            this.conn
+                .prepare(
+                    "UPDATE orderbook_changes SET quarantined_at=?,last_error=?,parked=? WHERE change_id=? AND generation=? AND settled_at IS NULL",
+                )
+                .run(
+                    this.now(),
+                    String(error).slice(0, 512),
+                    Number(
+                        error instanceof Error &&
+                            error.name === "InvalidMarketEvidence",
+                    ),
+                    ref.changeId,
+                    ref.generation,
+                ).changes > 0
+        );
     }
+    private matchesOriginalRouting(job: JobEnvelope, ref: ChangeRef) {
+        return (
+            Number.isSafeInteger(job.collectionId) &&
+            this.change(ref.changeId, job.collectionId!)?.chain_id ===
+                job.chainId
+        );
+    }
+
     saveTerms(change: MarketChange, terms: PlacementTerms) {
         db.writeTransaction(() => {
             checkDeliveryDeadline();

@@ -417,6 +417,23 @@ describe("durable source observations", () => {
                 .get(),
         ).toBe(1);
     }, 30000);
+    it("cannot quarantine an unrelated change through a misrouted reference", async () => {
+        const read = book.beginRead(market);
+        read.observe(raw(1));
+        read.close();
+        const job = messages()[0]!,
+            bad = { ...job, chainId: 2, attempt: 5 };
+        await expect(apply(bad)).rejects.toThrow("chain mismatch");
+        book.fail(bad);
+        book.park(bad, new Error("bad routing"));
+        expect(book.change(job.payload.changeId, 99)).toMatchObject({
+            quarantined_at: null,
+            failed_attempts: 0,
+        });
+        await apply(job);
+        expect(placed(1)).toMatchObject({ price: "800" });
+    });
+
     it("does no per-order work on a complete repeat read of 100,000 applied bids", async () => {
         const marketId = book.bind(market)!.marketId;
         const currency = "0x" + "3".repeat(40);

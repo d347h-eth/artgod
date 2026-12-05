@@ -296,10 +296,17 @@ export async function forwardPlacement(
             changes.saveTerms(part, terms);
         }
     };
-    if (change.replacement_id)
-        await normalize(
-            changes.change(change.replacement_id, change.collection_id),
+    if (change.replacement_id) {
+        const replacement = changes.change(
+            change.replacement_id,
+            change.collection_id,
         );
+        if (replacement && replacement.market_id !== change.market_id)
+            throw new Error(
+                "Orderbook replacement belongs to a different market",
+            );
+        await normalize(replacement);
+    }
     await normalize(change);
     if (!changes.delivery(job.payload, job.collectionId!)) return;
     const next = changeEnvelope(change, true);

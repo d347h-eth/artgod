@@ -1,3 +1,4 @@
+import { QUEUE_NAMES } from "../domain/queues.js";
 import { embeddedPassiveMarkets } from "@artgod/shared/extensions/built-ins";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
@@ -155,14 +156,24 @@ async function main() {
                         queue: fetchQueue(venue),
                         consumerName: `${venue}-reconcile-${config.chainId}`,
                         ...OPENSEA_RECONCILE_WORKER_POLICY,
+                        maxAttempts: ORDERBOOK_POLICY.attempts,
+                        deadLetterQueue: QUEUE_NAMES.DeadLetter,
+                        retryDelayMs: 1000,
                     },
                     async (job) => {
                         if (job.chainId !== config.chainId) return;
-                        if (
-                            job.kind === ORDERBOOK_JOB.Fetch &&
-                            "fetchId" in job.payload
-                        )
+                        if (job.kind === ORDERBOOK_JOB.Fetch) {
+                            if (
+                                !job.payload ||
+                                !("fetchId" in job.payload) ||
+                                !Number.isSafeInteger(job.payload.fetchId) ||
+                                job.payload.fetchId <= 0
+                            )
+                                throw new Error(
+                                    "Invalid orderbook fetch identity",
+                                );
                             return reader.check(job.payload.fetchId);
+                        }
                         // Old manual/scheduled wakes still enter the durable run owner.
                         if (
                             venue === ORDERBOOK_VENUE.OpenSea &&
