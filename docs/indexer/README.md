@@ -34,6 +34,7 @@ and [operator procedure](18-order-queue-recovery.md).
 - [Orders and token sets](07-domain-orders.md)
 - [Metadata and traits](08-domain-metadata.md)
 - [Permanent pending metadata](20-metadata-pending-backlog.md)
+- [Passive market prices](21-market-order-ingestion-and-prices.md) — venue intake, durable fetches, placement settlement, pricing and capacity.
 - [Activities](09-domain-activities.md)
 - [Fill decoding](15-fill-decoding.md)
 - [Blockspace exploration](16-blockspace-exploration.md)

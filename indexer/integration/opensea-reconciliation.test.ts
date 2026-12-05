@@ -10,11 +10,7 @@ import { it } from "node:test";
 import { IsolatedNats as Broker } from "../tests/helpers/isolated-nats.js";
 import { parseRequiredString } from "@artgod/shared/utils/env";
 import { setTimeout as delay } from "node:timers/promises";
-import {
-    consumerOpts,
-    createInbox,
-    nanos,
-} from "nats";
+import { consumerOpts, createInbox, nanos } from "nats";
 import { db, setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import {

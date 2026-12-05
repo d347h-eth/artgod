@@ -6,7 +6,7 @@ import os from "node:os";
 import { createRequire } from "node:module";
 
 // Only the headless shell selected by the locked driver enters runtime resources.
-// A missing cross-target input fails staging before a broken package can ship.
+// Each target uses the matching Playwright distribution and its own build cache.
 export async function stageOrderbookBrowser(root, destination, target) {
     const require = createRequire(path.join(root, "indexer/package.json"));
     const driver = path.dirname(
@@ -86,6 +86,9 @@ export async function stageOrderbookBrowser(root, destination, target) {
             platform,
         );
         await mkdir(parent, { recursive: true });
-        await cp(source, path.join(parent, dir), { recursive: true,verbatimSymlinks:true });
+        await cp(source, path.join(parent, dir), {
+            recursive: true,
+            verbatimSymlinks: true,
+        });
     }
 }
