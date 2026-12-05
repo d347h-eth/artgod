@@ -51,3 +51,6 @@ tmp/
 # user files
 .codex
 nohup.out
+
+# Pinned, target-specific headless shell staged for the orderbook reader.
+/indexer/orderbook-browser/
