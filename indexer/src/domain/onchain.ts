@@ -93,6 +93,7 @@ export type FillEvent = CollectionScopedTokenAttribution & {
 
 // Cancel = explicit on-chain invalidation of an order (e.g. Seaport cancel/counter).
 export type CancelEvent = ChainAttribution & {
+    protocolAddress?: string;
     orderId?: string;
     kind?: string;
     maker?: string;

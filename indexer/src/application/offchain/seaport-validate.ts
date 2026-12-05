@@ -123,7 +123,10 @@ export async function validateSeaportOrder(
         return invalidValidationResult(reason);
     }
 
-    if (orderHash.toLowerCase() !== order.id.toLowerCase()) {
+    if (
+        orderHash.toLowerCase() !==
+        (order.executionHash ?? order.id).toLowerCase()
+    ) {
         const reason = "order-hash-mismatch";
         logInvalidValidation(order, reason, {
             phase: "compareOrderHash",

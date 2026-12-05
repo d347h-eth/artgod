@@ -35,3 +35,35 @@ export const ORDER_SIDE = { Buy: "buy", Sell: "sell" } as const;
 export type OrderSide = (typeof ORDER_SIDE)[keyof typeof ORDER_SIDE];
 
 export const ORDERBOOK_VENUE = { OpenSea: "opensea", Vvv: "vvv" } as const;
+
+export function openseaItemHref(params: {
+    chainSlug: string | null;
+    collectionAddress: string | null;
+    tokenId: string | null;
+}): string | null {
+    if (!params.chainSlug || !params.collectionAddress || !params.tokenId) {
+        return null;
+    }
+    return `https://opensea.io/item/${params.chainSlug}/${params.collectionAddress}/${encodeURIComponent(params.tokenId)}`;
+}
+
+export type PassiveMarketRoute = {
+    nativeId?: string;
+    venue: string;
+    href: string | null;
+    confirmedAt: number | null;
+};
+export function marketRouteLabel(venue: string | undefined) {
+    return venue === ORDERBOOK_VENUE.Vvv
+        ? "VVV"
+        : !venue || venue === ORDERBOOK_VENUE.OpenSea
+          ? "OS"
+          : venue;
+}
+
+export function openseaCollectionHref(slug: string | null): string | null {
+    const normalized = slug?.trim();
+    return normalized
+        ? `https://opensea.io/collection/${encodeURIComponent(normalized)}`
+        : null;
+}

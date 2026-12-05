@@ -69,7 +69,14 @@ async function main() {
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
             },
             async (job: JobEnvelope<OffchainOrderRawPayload>) => {
-                if (job.kind === ORDERBOOK_JOB.Raw) return forwardPlacement(job as unknown as JobEnvelope<ChangeRef>,book,tokenSets,queue,config.tokens.wethAddress);
+                if (job.kind === ORDERBOOK_JOB.Raw)
+                    return forwardPlacement(
+                        job as unknown as JobEnvelope<ChangeRef>,
+                        book,
+                        tokenSets,
+                        queue,
+                        config.tokens.wethAddress,
+                    );
                 if (job.kind !== OFFCHAIN_JOB_KIND.OrderRaw) return;
                 if (!shouldProcessOffchainPayload(collections, job.payload)) {
                     logger.info("Offchain payload skipped by collection gate", {
@@ -119,6 +126,7 @@ async function main() {
             {
                 apm: runtimeApm.apm,
                 spanName: "worker.offchainIngest.consume",
+                marketFailures: book,
             },
         );
 

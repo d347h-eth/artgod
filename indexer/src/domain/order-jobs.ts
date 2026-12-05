@@ -72,6 +72,7 @@ export type OrderUpdateByMakerPayload =
 
 // Order update by id = explicit fill/cancel/on-chain order create for a single order.
 export type OrderUpdateByIdPayload = {
+    protocolAddress?: string;
     chainId: number;
     /** Present on source updates, including cancellation before its create arrives. */
     collectionId?: number;

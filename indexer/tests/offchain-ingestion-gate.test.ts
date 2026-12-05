@@ -50,11 +50,11 @@ describe("offchain ingestion gate", () => {
         ).toBe(true);
     });
 
-    it("keeps existing behavior when collection state is unavailable", () => {
+    it("discards an old inline delivery after its local collection is purged", () => {
         const collections = collectionLookup(null);
 
         expect(shouldProcessOffchainPayload(collections, rawPayload())).toBe(
-            true,
+            false,
         );
     });
 });

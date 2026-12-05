@@ -24,6 +24,10 @@ async function main(): Promise<void> {
     try {
         await createMigrationRunner().runMigrations();
         const storage = new SqliteMarketDataMaintenance(db);
+        if (config.resetPassive) {
+            storage.resetPassive(Date.now());
+            return;
+        }
         const compaction = new CompactMarketData(storage);
         const compact = () =>
             logger.info("SQLite storage compaction completed", {

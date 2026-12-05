@@ -112,6 +112,7 @@ export type SeaportOrderData = {
 
 export type OrderRecord = {
     id: string;
+    executionHash?: string | null;
     chainId: number;
     collectionId: number;
     kind: string;

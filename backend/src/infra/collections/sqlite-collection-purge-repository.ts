@@ -125,6 +125,8 @@ export class SqliteCollectionPurgeRepository {
             this.deleteCollectionRows("opensea_orderbook_runs"),
             this.deleteCollectionRows("offchain_order_observations"),
             this.deleteCollectionRows("activities"),
+            this.deleteCollectionRows("queue_failure_archives"),
+            this.deleteCollectionRows("orderbook_markets"),
             this.deleteCollectionRows("market_order_retirements"),
             this.deleteCollectionRows("market_order_observations"),
             this.deleteCollectionRows("fills"),

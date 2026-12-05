@@ -45,7 +45,7 @@ export class SqliteOrderRetirements {
     record(
         input: OrderRetirementObservation & {
             chainId: number;
-            collectionId: number;
+            collectionId: number | null;
             orderId: string;
             blockNumber?: number | null;
         },

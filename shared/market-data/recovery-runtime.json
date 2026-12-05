@@ -1,6 +1,10 @@
 {
     "workBudgetMs": 2700000,
-    "cliArguments": { "compact": "--compact", "compactOnly": "--compact-only" },
+    "cliArguments": {
+        "compact": "--compact",
+        "compactOnly": "--compact-only",
+        "resetPassive": "--reset-passive"
+    },
     "logComponent": "IndexerSqliteMarketDataMaintenance",
     "logActions": {
         "progress": "sqlite-market-data-recovery-progress",
