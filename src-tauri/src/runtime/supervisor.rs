@@ -2552,8 +2552,7 @@ fn is_opensea_worker(process_name: &str) -> bool {
         process_name,
         "indexer-opensea-stream-worker"
             | "indexer-opensea-bootstrap-worker"
-            | "indexer-opensea-reconcile-worker"
-            | "indexer-opensea-reconcile-scheduler-worker"
+
     )
 }
 

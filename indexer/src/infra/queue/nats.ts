@@ -238,6 +238,12 @@ export class NatsJetStreamQueue implements QueuePort {
         };
     }
 
+    onReconnect(wake:()=>void) {
+        const events=this.nc.status()[Symbol.asyncIterator]();
+        void (async()=>{for(let event=await events.next();!event.done;event=await events.next()) if(event.value.type==="reconnect") wake();})();
+        return ()=>{void events.return?.();};
+    }
+
     async close(): Promise<void> {
         await this.nc.drain();
     }
