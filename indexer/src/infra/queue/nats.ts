@@ -137,7 +137,7 @@ export class NatsJetStreamQueue implements QueuePort {
         msg: JsMsg,
         consumerName: string,
         report: JobEnvelope<DeadLetterPayload>,
-        parked?: () => void,
+        parked?: () => boolean | void,
         forceArchive = false,
     ) {
         const origin = {
@@ -324,7 +324,7 @@ export class NatsJetStreamQueue implements QueuePort {
                             ? {
                                   retainFailure: (
                                       report: JobEnvelope<DeadLetterPayload>,
-                                      parked?: () => void,
+                                      parked?: () => boolean | void,
                                   ) =>
                                       this.retainFailure(
                                           msg,

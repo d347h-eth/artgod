@@ -132,7 +132,7 @@ try {
                 );
             const failed = db.raw
                 .prepare(
-                    "SELECT error_message FROM opensea_orderbook_runs WHERE error_message IS NOT NULL AND error_message NOT LIKE '%waiting for settlement%' LIMIT 1",
+                    "SELECT error_message FROM opensea_orderbook_runs WHERE status='exhausted' LIMIT 1",
                 )
                 .pluck()
                 .get();
@@ -151,7 +151,7 @@ try {
             );
         },
         "complete keyless packaged read",
-        180000,
+        360000,
     );
     const count = db.raw
         .prepare("SELECT count(*) FROM orderbook_routes")
@@ -185,6 +185,12 @@ try {
             deployment: root,
             venue: "live VVV",
             openSeaKey: false,
+            fetchAttempts: db.raw
+                .prepare(
+                    "SELECT attempt FROM opensea_orderbook_runs WHERE status='completed'",
+                )
+                .pluck()
+                .all(),
             priceableRoutes: count,
             price: token.listingPrice,
             route: token.listingRoute,

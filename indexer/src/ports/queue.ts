@@ -17,7 +17,7 @@ export type QueueMessage<TPayload> = {
         report: JobEnvelope<
             import("../domain/dead-letter.js").DeadLetterPayload
         >,
-        parked?: () => void,
+        parked?: () => boolean | void,
     ) => Promise<void>;
     ack: () => Promise<void>;
     nack: (opts?: { delayMs?: number; reason?: string }) => Promise<void>;
