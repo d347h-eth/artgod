@@ -250,6 +250,21 @@ describe("durable source observations", () => {
                 .get(),
         ).toBe(0);
     });
+    it("ignores late pages and absences from a crawl superseded by a complete newer read", async () => {
+        const older = book.beginRead(market),
+            newer = book.beginRead(market);
+        newer.observe(raw(1));
+        await newer.complete();
+        newer.close();
+        await apply(messages()[0]!);
+        older.observe(raw(2));
+        expect(await older.complete()).toBe(0);
+        older.close();
+        expect(messages()).toHaveLength(1);
+        expect(placed(1)).toMatchObject({ present: 1, price: "800" });
+        expect(placed(2)).toBeUndefined();
+    });
+
     it("extends an undated applied stream quote without changing its material position in an older crawl", async () => {
         const event = () => ({
             source: market.venue,

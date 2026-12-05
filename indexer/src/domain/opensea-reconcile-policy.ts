@@ -24,5 +24,4 @@ export class OpenSeaReconcilePolicy {
                 : this.thresholds.reconcileIntervalMs;
         return now - threshold;
     }
-
 }

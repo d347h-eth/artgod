@@ -1341,6 +1341,17 @@ export class SqliteOrdersDomain
                             ORDER_SOURCE_STATUS.Inactive,
                         );
             }
+            if (
+                existing?.order_id &&
+                orderId &&
+                orderId !== existing.order_id &&
+                !existing.execution_hash
+            )
+                this.releaseHydratedSourceOrder(
+                    part,
+                    existing.order_id,
+                    orderId,
+                );
             collectSeller(orderId);
         }
         db.raw
@@ -1348,6 +1359,49 @@ export class SqliteOrdersDomain
                 "UPDATE orderbook_changes SET settled_at=?,last_error=NULL,raw_json=NULL,terms_json=NULL WHERE change_id=?",
             )
             .run(this.nowSeconds() * 1000, part.change_id);
+    }
+
+    /** Hydration can link a provisional OpenSea row to an execution already
+     * verified at another venue. Carry forward independent chain demand before
+     * reclaiming an unreferenced provisional row. Terminal rows keep their grace. */
+    private releaseHydratedSourceOrder(
+        part: MarketChange,
+        previous: string,
+        current: string,
+    ) {
+        const orphan = db.raw
+            .prepare(
+                `SELECT 1 FROM orders o WHERE id=? AND collection_id=? AND execution_hash IS NULL
+            AND source_status NOT IN (?,?) AND fillability_status NOT IN (?,?)
+            AND NOT EXISTS(SELECT 1 FROM orderbook_placements WHERE order_id=o.id)`,
+            )
+            .get(
+                previous,
+                part.collection_id,
+                ORDER_SOURCE_STATUS.Filled,
+                ORDER_SOURCE_STATUS.Cancelled,
+                ORDER_STATUS.Filled,
+                ORDER_STATUS.Cancelled,
+            );
+        if (!orphan) return;
+        const demand = this.validationDemand.get(part.chain_id, previous);
+        if (demand?.pending) {
+            const request = {
+                chainId: part.chain_id,
+                orderId: current,
+                requiredAt: demand.requiredAt,
+                minimumBlock: demand.minimumBlock,
+            };
+            if (demand.anchorIndependent && demand.minimumBlock !== null)
+                this.validationDemand.admit(
+                    { ...request, minimumBlock: null },
+                    this.nowSeconds() * 1000,
+                );
+            this.validationDemand.admit(request, this.nowSeconds() * 1000);
+        }
+        db.raw
+            .prepare("DELETE FROM orders WHERE id=? AND collection_id=?")
+            .run(previous, part.collection_id);
     }
 
     private admitPlacementExecution(

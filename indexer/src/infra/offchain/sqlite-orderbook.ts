@@ -141,7 +141,8 @@ export class SqliteOrderbook implements SourceIntake {
                 "UPDATE orderbook_changes SET quarantined_at=?,last_error=?,parked=? WHERE change_id=? AND generation=? AND settled_at IS NULL",
             )
             .run(
-                this.now(),String(error).slice(0,512),
+                this.now(),
+                String(error).slice(0, 512),
                 Number(
                     error instanceof Error &&
                         error.name === "InvalidMarketEvidence",
@@ -155,9 +156,13 @@ export class SqliteOrderbook implements SourceIntake {
             checkDeliveryDeadline();
             this.conn
                 .prepare(
-                    "UPDATE orderbook_changes SET terms_json=? WHERE change_id=? AND settled_at IS NULL AND terms_json IS NULL",
+                    "UPDATE orderbook_changes SET terms_json=? WHERE change_id=? AND generation=? AND quarantined_at IS NULL AND settled_at IS NULL AND terms_json IS NULL",
                 )
-                .run(JSON.stringify(terms), change.change_id);
+                .run(
+                    JSON.stringify(terms),
+                    change.change_id,
+                    change.generation,
+                );
             checkDeliveryDeadline();
         })();
     }
@@ -202,7 +207,7 @@ export class SqliteOrderbook implements SourceIntake {
         guard: () => boolean = () => true,
         finish?: () => void,
     ): SourceRead {
-        if(!guard()) throw new Error("Orderbook fetch claim expired");
+        if (!guard()) throw new Error("Orderbook fetch claim expired");
         const market = db.writeTransaction(() => this.bind(binding))();
         if (!market)
             return {
@@ -229,11 +234,11 @@ export class SqliteOrderbook implements SourceIntake {
             `INSERT OR REPLACE INTO ${table} VALUES (?,?,?)`,
         );
         const exists = this.conn.prepare(
-            "SELECT 1 FROM orderbook_markets WHERE market_id=?",
+            "SELECT 1 FROM orderbook_markets WHERE market_id=? AND cutoff<?",
         );
         const check = () => {
             if (!guard()) throw new Error("Orderbook fetch claim expired");
-            return !!exists.get(id);
+            return !!exists.get(id, position);
         };
         const candidates = this.conn.prepare(`SELECT native_id FROM (
             SELECT native_id FROM orderbook_placements WHERE market_id=@id AND native_id>@after AND present=1
@@ -537,7 +542,7 @@ export class SqliteOrderbook implements SourceIntake {
     diagnostics(marketId: number) {
         return this.conn
             .prepare(
-                `SELECT count(*) AS pending,count(DISTINCT native_id) AS distinctIds,
+                `SELECT count(*) AS pending,count(DISTINCT native_id) AS distinctIds,COALESCE(sum(octet_length(raw_json)),0) AS rawBytes,COALESCE(sum(octet_length(terms_json)),0) AS normalizedBytes,
             min(observed_at) AS oldest,sum(quarantined_at IS NOT NULL) AS quarantined
             FROM orderbook_changes WHERE market_id=? AND settled_at IS NULL`,
             )

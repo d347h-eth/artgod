@@ -253,7 +253,7 @@ export function extractOpenSeaWethUnitPrice(
             const quantity = nftUnits > 0n ? nftUnits : 1n;
             if (isPartial && quantity > 1n) {
                 return {
-                    price: divCeil(total.value, quantity),
+                    price: ceilWeiPerUnit(total.value, quantity),
                     source: `${total.source}/unit`,
                     quantity,
                     currencyAddress: wethAddress,
@@ -917,7 +917,7 @@ function readAmount(item: unknown): unknown {
     );
 }
 
-function divCeil(numerator: bigint, denominator: bigint): bigint {
+export function ceilWeiPerUnit(numerator: bigint, denominator: bigint): bigint {
     if (denominator === 0n) {
         throw new Error("Division by zero");
     }

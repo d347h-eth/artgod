@@ -53,7 +53,10 @@ export type OpenSeaMakerUpdate = {
     reason: Extract<OrderUpdateByMakerReason, "item_sold" | "item_transferred">;
 };
 
-export function normalizeOpenSeaEvent(raw: unknown): RawOrderPayload | null {
+export function normalizeOpenSeaEvent(
+    raw: unknown,
+    wethAddress?: string,
+): RawOrderPayload | null {
     const { eventType, payload } = parseOpenSeaEnvelope(raw);
 
     if (eventType === OPENSEA_STREAM_EVENT_TYPE.ItemListed) {
@@ -65,7 +68,7 @@ export function normalizeOpenSeaEvent(raw: unknown): RawOrderPayload | null {
         eventType === OPENSEA_STREAM_EVENT_TYPE.CollectionOffer ||
         eventType === OPENSEA_STREAM_EVENT_TYPE.TraitOffer
     ) {
-        return normalizeOpenSeaBuyOrder(payload, { eventType });
+        return normalizeOpenSeaBuyOrder(payload, { eventType }, wethAddress);
     }
 
     // This event is not for "order upsert".

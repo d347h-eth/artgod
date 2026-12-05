@@ -430,6 +430,18 @@ describe("Indexer config", () => {
         });
     });
 
+    it("isolates malformed authenticated marketplace settings from core startup", () => {
+        const config = loadConfig({
+            ...REQUIRED_ENV,
+            OPENSEA_API_KEY: "fixture",
+            OPENSEA_RATE_LIMIT_GET_MAX: "invalid",
+        });
+        expect(config.integrations.opensea.enabled).toBe(false);
+        expect(config.integrations.opensea.reason).toContain(
+            "OPENSEA_RATE_LIMIT_GET_MAX",
+        );
+    });
+
     it.each(["enabled", "invalid"])(
         "keeps the app available when OpenSea cannot start in %s mode",
         (mode) => {

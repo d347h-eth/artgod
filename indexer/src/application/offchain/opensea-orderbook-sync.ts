@@ -84,14 +84,16 @@ export class OpenSeaOrderbookSync {
             activeOrders++;
         };
         try {
-            if(guard && !guard()) throw new Error("Orderbook fetch claim expired");
+            if (guard && !guard())
+                throw new Error("Orderbook fetch claim expired");
             await this.api.forEachListing(
                 binding.slug,
                 binding.contract,
                 observe,
                 signal,
             );
-            if(guard && !guard()) throw new Error("Orderbook fetch claim expired");
+            if (guard && !guard())
+                throw new Error("Orderbook fetch claim expired");
             await this.api.forEachOffer(
                 binding.slug,
                 binding.contract,

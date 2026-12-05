@@ -47,10 +47,12 @@ export type OpenSeaBiddingOrderTerms = {
 export function normalizeOpenSeaBuyOrder(
     payload: Record<string, unknown>,
     context: Record<string, unknown>,
+    wethAddress?: string,
 ): RawOrderPayload {
     const seaportData = normalizeSeaportOrderData(payload);
     const terms = parseRequiredOpenSeaBiddingOrderTerms(payload, {
         context: { ...context, orderHash: getOpenSeaOrderHash(payload) },
+        wethAddress,
     });
     return {
         ...terms,
@@ -66,6 +68,7 @@ export function parseRequiredOpenSeaBiddingOrderTerms(
     rawOffer: unknown,
     params: {
         context: Record<string, unknown>;
+        wethAddress?: string;
     },
 ): OpenSeaBiddingOrderTerms {
     try {
@@ -90,9 +93,12 @@ function parseRequiredOpenSeaBiddingOrderTermsInner(
     rawOffer: unknown,
     params: {
         context: Record<string, unknown>;
+        wethAddress?: string;
     },
 ): OpenSeaBiddingOrderTerms {
-    const parsed = parseOpenSeaBiddingOffer(rawOffer);
+    const parsed = parseOpenSeaBiddingOffer(rawOffer, {
+        wethAddress: params.wethAddress,
+    });
     if (!parsed) {
         throwLoggedParseError("shared parser returned null", params.context);
     }

@@ -31,7 +31,14 @@ export async function retainFailure(
     )
         throw new Error("Dead-letter original digest mismatch");
     db.writeTransaction(() => {
-        const collectionId = report.payload.original.collectionId ?? null;
+        const originalJob = report.payload.original;
+        const inline = originalJob.payload as { collectionId?: unknown } | null;
+        const collectionId =
+            originalJob.collectionId ??
+            (typeof inline?.collectionId === "number" &&
+            Number.isSafeInteger(inline.collectionId)
+                ? inline.collectionId
+                : null);
         if (
             collectionId !== null &&
             !db.raw

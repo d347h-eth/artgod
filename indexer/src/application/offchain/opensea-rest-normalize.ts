@@ -25,6 +25,7 @@ const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 export function normalizeOpenSeaRestOrder(
     recordType: string,
     raw: unknown,
+    wethAddress?: string,
 ): RawOrderPayload | null {
     const payload = asObject(raw, "payload");
 
@@ -34,7 +35,11 @@ export function normalizeOpenSeaRestOrder(
         case OPENSEA_REST_EVENT_TYPE.ItemOffer:
         case OPENSEA_REST_EVENT_TYPE.CollectionOffer:
         case OPENSEA_REST_EVENT_TYPE.TraitOffer:
-            return normalizeOpenSeaBuyOrder(payload, { recordType });
+            return normalizeOpenSeaBuyOrder(
+                payload,
+                { recordType },
+                wethAddress,
+            );
         default:
             return null;
     }

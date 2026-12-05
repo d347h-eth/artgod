@@ -1,3 +1,4 @@
+import { UnsupportedJob } from "../domain/unsupported-job.js";
 import { ORDERBOOK_JOB, type ChangeRef } from "../domain/orderbook.js";
 import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
 import { forwardPlacement } from "../application/offchain/placement-terms.js";
@@ -59,6 +60,11 @@ async function main() {
         const tokenSets = new SqliteTokenSetRegistry();
         const observations = new SqliteOffchainObservationStore();
 
+        const recordRaw = config.offchain.persistRawObservations
+            ? (raw: OffchainOrderRawPayload) =>
+                  observations.recordObservation(raw)
+            : undefined;
+
         const stopIngest = await runWorker(
             queue,
             {
@@ -76,8 +82,12 @@ async function main() {
                         tokenSets,
                         queue,
                         config.tokens.wethAddress,
+                        recordRaw,
                     );
-                if (job.kind !== OFFCHAIN_JOB_KIND.OrderRaw) return;
+                if (job.kind !== OFFCHAIN_JOB_KIND.OrderRaw)
+                    throw new UnsupportedJob(
+                        "Unrecognized offchain raw delivery",
+                    );
                 if (!shouldProcessOffchainPayload(collections, job.payload)) {
                     logger.info("Offchain payload skipped by collection gate", {
                         component: OFFCHAIN_INGEST_WORKER_COMPONENT,
@@ -91,26 +101,13 @@ async function main() {
                     return;
                 }
 
-                if (config.offchain.persistRawObservations) {
-                    observations.recordObservation({
-                        chainId: job.payload.chainId,
-                        collectionId: job.payload.collectionId,
-                        source: job.payload.source,
-                        channel: job.payload.channel,
-                        dedupeKey: job.payload.dedupeKey,
-                        eventType: job.payload.eventType,
-                        orderId: job.payload.orderId ?? null,
-                        runId: job.payload.runId ?? null,
-                        receivedAt: job.payload.receivedAt,
-                        sourceEventAt: job.payload.sourceEventAt ?? null,
-                        payload: job.payload.payload,
-                    });
-                }
+                recordRaw?.(job.payload);
 
                 const result = await dispatchOffchainPayload(
                     queue,
                     tokenSets,
                     job.payload,
+                    config.tokens.wethAddress,
                 );
                 if (result.handled) return;
 
