@@ -79,10 +79,13 @@ export class OpenSeaApiAdapter {
         collectionSlug: string,
         contractAddress: string,
         handler: (record: OpenSeaRestRecord) => Promise<void>,
+        signal?: AbortSignal,
     ): Promise<void> {
         let cursor: string | undefined;
+        const cursors=new Set<string>();
 
         do {
+            signal?.throwIfAborted();
             const response = await this.withGetCost("getAllListings", () =>
                 this.api.getAllListings(
                     collectionSlug,
@@ -91,7 +94,8 @@ export class OpenSeaApiAdapter {
                     false,
                 ),
             );
-            const listings = asArray(response?.listings);
+            if (!Array.isArray(response?.listings)) throw new Error("Incomplete OpenSea listings response");
+            const listings = response.listings;
             for (const entry of listings) {
                 const listing = asRecord(entry);
                 if (!isActiveStatus(listing.status)) continue;
@@ -101,6 +105,8 @@ export class OpenSeaApiAdapter {
             }
             cursor =
                 typeof response?.next === "string" ? response.next : undefined;
+            if(cursor && cursors.has(cursor)) throw new Error("Repeated OpenSea cursor");
+            if(cursor) cursors.add(cursor);
         } while (cursor);
     }
 
@@ -108,14 +114,18 @@ export class OpenSeaApiAdapter {
         collectionSlug: string,
         contractAddress: string,
         handler: (record: OpenSeaRestRecord) => Promise<void>,
+        signal?: AbortSignal,
     ): Promise<void> {
         let cursor: string | undefined;
+        const cursors=new Set<string>();
 
         do {
+            signal?.throwIfAborted();
             const response = await this.withGetCost("getAllOffers", () =>
                 this.api.getAllOffers(collectionSlug, this.pageSize, cursor),
             );
-            const offers = asArray(response?.offers);
+            if (!Array.isArray(response?.offers)) throw new Error("Incomplete OpenSea offers response");
+            const offers = response.offers;
             for (const entry of offers) {
                 const offer = asRecord(entry);
                 if (!isActiveStatus(offer.status)) continue;
@@ -125,6 +135,8 @@ export class OpenSeaApiAdapter {
             }
             cursor =
                 typeof response?.next === "string" ? response.next : undefined;
+            if(cursor && cursors.has(cursor)) throw new Error("Repeated OpenSea cursor");
+            if(cursor) cursors.add(cursor);
         } while (cursor);
     }
 

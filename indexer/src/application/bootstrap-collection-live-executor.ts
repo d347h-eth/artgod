@@ -1,3 +1,4 @@
+import { logger } from "@artgod/shared/utils";
 import {
     BOOTSTRAP_RUN_STATUS,
     BOOTSTRAP_STEP_KEY,
@@ -124,6 +125,7 @@ export class BootstrapCollectionLiveExecutor {
         private readonly stepsPort: BootstrapCollectionLiveStepsPort,
         private readonly temporaryDataPort: BootstrapCollectionLiveTemporaryDataPort,
         private readonly queuePort: BootstrapCollectionLiveQueuePort,
+        private readonly activateMarkets?: (chainId:number,collectionId:number)=>Promise<void>,
     ) {}
 
     async complete(
@@ -177,6 +179,10 @@ export class BootstrapCollectionLiveExecutor {
                     liveBlock,
             }),
         });
+        if (input.run.requestExtensionKey && this.activateMarkets) {
+            try {await this.activateMarkets(input.run.chainId,input.run.collectionId);}
+            catch(error) {logger.warn("Orderbook activation will retry from completed bootstrap",{runId:input.run.runId,error:String(error)});}
+        }
         const cleanup = cleanupSuccessfulBootstrapTemporaryData({
             bootstrapStorage: this.temporaryDataPort,
             bootstrapRuns: this.runsPort,

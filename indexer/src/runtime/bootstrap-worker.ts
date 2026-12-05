@@ -1,4 +1,7 @@
 import { mapWithConcurrency } from "../application/bounded-workers.js";
+import {SqliteOpenSeaOrderbookRuns} from "../infra/offchain/sqlite-orderbook-runs.js";
+import {publishDueFetches} from "../application/offchain/market-fetch.js";
+import {embeddedPassiveMarkets} from "@artgod/shared/extensions/built-ins";
 import type { MetadataDomain } from "../application/metadata/domain.js";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import { connectIndexerRpcBudget } from "./rpc-budget.js";
@@ -328,6 +331,7 @@ async function main() {
             createBootstrapBackfillQueuePort(queue),
             new SqliteSyncGapStore(),
         );
+        const marketRuns = new SqliteOpenSeaOrderbookRuns();
         const bootstrapCollectionLiveExecutor =
             new BootstrapCollectionLiveExecutor(
                 collections,
@@ -337,6 +341,10 @@ async function main() {
                 createBootstrapCollectionLiveQueuePort(
                     metadataRefreshFollowups,
                 ),
+                async(chainId,collectionId)=>{
+                    marketRuns.activateCompleted(chainId,collectionId);
+                    for(const market of embeddedPassiveMarkets(chainId)) await publishDueFetches(marketRuns,queue,chainId,market.venue,collectionId);
+                },
             );
         const bootstrapLiveRunCompletionReconciler =
             new BootstrapLiveRunCompletionReconciler(

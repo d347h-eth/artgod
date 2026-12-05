@@ -1,10 +1,12 @@
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
-import { loadOpenSeaConfig } from "../config/opensea.js";
-import { OPENSEA_RECONCILE_REASON } from "../domain/opensea-jobs.js";
-import { OpenSeaReconcilePolicy } from "../domain/opensea-reconcile-policy.js";
-import { scheduleDueReconciles } from "../application/offchain/opensea-reconcile.js";
+import { loadOrderbookConfig } from "../config/opensea.js";
+import { publishDueFetches } from "../application/offchain/market-fetch.js";
+import { openSeaBinding } from "../application/offchain/opensea-orderbook-sync.js";
+import { ORDERBOOK_VENUE, ORDERBOOK_POLICY } from "../domain/orderbook.js";
+import { SqliteOpenSeaOrderbookRuns } from "../infra/offchain/sqlite-orderbook-runs.js";
+import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
 import { SqliteCollectionRegistry } from "../infra/collections/sqlite.js";
 import { NatsJetStreamQueue } from "../infra/queue/nats.js";
 import { initRuntimeMetrics } from "@artgod/shared/observability/metrics";
@@ -12,7 +14,7 @@ import { initRuntimeApm } from "@artgod/shared/observability/apm";
 
 async function main() {
     try {
-        const config = loadOpenSeaConfig();
+        const config = loadOrderbookConfig();
         setDbPath(config.dbPath);
         const runtimeApm = await initRuntimeApm({
             enabled: config.apm.enabled,
@@ -37,37 +39,23 @@ async function main() {
             streamPrefix: config.queue.streamPrefix,
         });
         const collections = new SqliteCollectionRegistry();
-        const freshness = new OpenSeaReconcilePolicy(config.opensea);
-
-        await scheduleDueReconciles(
-            queue,
-            collections,
-            config.chainId,
-            freshness,
-            OPENSEA_RECONCILE_REASON.StartupStale,
-        );
-
-        const timer = setInterval(() => {
-            scheduleDueReconciles(
-                queue,
-                collections,
-                config.chainId,
-                freshness,
-                OPENSEA_RECONCILE_REASON.Scheduled,
-            ).catch((error) => {
-                logger.warn("OpenSea reconcile scheduling failed", {
-                    component: "OpenSeaReconcileSchedulerWorker",
-                    action: "tick",
-                    error: String(error),
-                });
-            });
-        }, config.opensea.reconcileIntervalMs);
-
-        logger.info("OpenSea reconcile scheduler worker ready", {
-            component: "OpenSeaReconcileSchedulerWorker",
-            action: "main",
-        });
-
+        const runs=new SqliteOpenSeaOrderbookRuns(),book=new SqliteOrderbook();
+        if(config.openSeaError) logger.warn("OpenSea scheduling disabled",{reason:config.openSeaError});
+        const schedule=async(venue:string)=>{
+            if(venue===ORDERBOOK_VENUE.OpenSea) {
+                for(const collection of collections.listCollectionsForOpenSeaReconcile(config.chainId,null)) book.bind(openSeaBinding(collection));
+            } else runs.activateCompleted(config.chainId);
+            await publishDueFetches(runs,queue,config.chainId,venue);
+        };
+        const venues=[ORDERBOOK_VENUE.Vvv,...(config.openSea?[ORDERBOOK_VENUE.OpenSea]:[])];
+        const active=new Set<string>();
+        const tick=()=>{ for(const venue of venues) {
+            if(active.has(venue)) continue;
+            active.add(venue);
+            void schedule(venue).catch(error=>logger.warn("Orderbook scheduling failed",{venue,error:String(error)})).finally(()=>active.delete(venue));
+        }};
+        const timer=setInterval(tick,ORDERBOOK_POLICY.idleMs);
+        tick();
         const shutdown = async () => {
             logger.info("OpenSea reconcile scheduler worker shutting down", {
                 component: "OpenSeaReconcileSchedulerWorker",

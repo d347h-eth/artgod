@@ -17,11 +17,13 @@ type OpenSeaOrderbookApiPort = {
         collectionSlug: string,
         contractAddress: string,
         handler: (record: OpenSeaRestRecord) => Promise<void>,
+        signal?:AbortSignal,
     ): Promise<void>;
     forEachOffer(
         collectionSlug: string,
         contractAddress: string,
         handler: (record: OpenSeaRestRecord) => Promise<void>,
+        signal?:AbortSignal,
     ): Promise<void>;
 };
 
@@ -34,7 +36,7 @@ export function openSeaBinding(collection: CollectionRecord) {
 export class OpenSeaOrderbookSync {
     constructor(private readonly api: OpenSeaOrderbookApiPort, private readonly intake: SourceIntake) {}
 
-    async syncCollection(collection: CollectionRecord, kind: OpenSeaOrderbookRunKind, runId: number, guard?: () => boolean) {
+    async syncCollection(collection: CollectionRecord, kind: OpenSeaOrderbookRunKind, runId: number, guard?: () => boolean, signal?:AbortSignal) {
         const binding = openSeaBinding(collection);
         const read = this.intake.beginRead(binding,guard);
         let activeOrders=0;
@@ -45,8 +47,8 @@ export class OpenSeaOrderbookSync {
             activeOrders++;
         };
         try {
-            await this.api.forEachListing(binding.slug,binding.contract,observe);
-            await this.api.forEachOffer(binding.slug,binding.contract,observe);
+            await this.api.forEachListing(binding.slug,binding.contract,observe,signal);
+            await this.api.forEachOffer(binding.slug,binding.contract,observe,signal);
             const deactivatedOrders=await read.complete();
             return {activeOrders,deactivatedOrders};
         } finally { read.close(); }
