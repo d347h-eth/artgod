@@ -3,7 +3,6 @@ import { resolveRuntimeEnvPath } from "@artgod/shared/utils";
 import { normalizeSlugRef } from "@artgod/shared/utils/ref-resolver";
 import {
     OPENSEA_API_KEY_ENV,
-    assertOpenSeaIntegrationModeSatisfied,
     resolveOpenSeaIntegrationStatus,
     type OpenSeaIntegrationStatus,
 } from "@artgod/shared/config/opensea-integration";
@@ -308,7 +307,6 @@ export function loadBackendConfig(
     const metrics = parseBackendMetricsConfig(env);
     const apm = parseBackendApmConfig(env);
     const openseaIntegration = resolveOpenSeaIntegrationStatus(env);
-    assertOpenSeaIntegrationModeSatisfied(openseaIntegration);
     const openseaApi = openseaIntegration.enabled
         ? {
               apiKey: parseRequiredString(

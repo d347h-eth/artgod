@@ -394,16 +394,17 @@ describe("loadBackendConfig", () => {
         );
     });
 
-    it("fails fast when OpenSea integration is required without an API key", () => {
-        expect(() =>
-            loadBackendConfig({
+    it.each(["enabled", "invalid"])(
+        "keeps the app available when OpenSea cannot start in %s mode",
+        (mode) => {
+            const config = loadBackendConfig({
                 ...createBaseEnv(),
-                OPENSEA_INTEGRATION_MODE: "enabled",
-            }),
-        ).toThrow(
-            `OpenSea integration is enabled but ${OPENSEA_API_KEY_ENV} is not configured`,
-        );
-    });
+                OPENSEA_INTEGRATION_MODE: mode,
+            });
+            expect(config.integrations.opensea.enabled).toBe(false);
+            expect(config.integrations.opensea.reason).toBeTruthy();
+        },
+    );
 
     it("parses memory backend query cache config", () => {
         const config = loadBackendConfig({

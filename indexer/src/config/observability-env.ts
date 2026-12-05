@@ -253,16 +253,7 @@ export function parseOpenSeaMetricsConfig(
                 "INDEXER_METRICS_PORT_OPENSEA_BOOTSTRAP_WORKER",
                 DEFAULT_INDEXER_METRICS_PORTS.openseaBootstrapWorker,
             ),
-            openseaReconcileWorker: parseNumber(
-                env.INDEXER_METRICS_PORT_OPENSEA_RECONCILE_WORKER,
-                "INDEXER_METRICS_PORT_OPENSEA_RECONCILE_WORKER",
-                DEFAULT_INDEXER_METRICS_PORTS.openseaReconcileWorker,
-            ),
-            openseaReconcileSchedulerWorker: parseNumber(
-                env.INDEXER_METRICS_PORT_OPENSEA_RECONCILE_SCHEDULER_WORKER,
-                "INDEXER_METRICS_PORT_OPENSEA_RECONCILE_SCHEDULER_WORKER",
-                DEFAULT_INDEXER_METRICS_PORTS.openseaReconcileSchedulerWorker,
-            ),
+            ...parseMarketReaderPorts(env),
         },
     };
 }
@@ -294,5 +285,32 @@ function parseMetricsBaseConfig(
             ["INDEXER_METRICS_HOST"],
             DEFAULT_INDEXER_METRICS_HOST,
         ),
+    };
+}
+
+function parseMarketReaderPorts(env: Record<string, string | undefined>) {
+    return {
+        openseaReconcileWorker: parseNumber(
+            env.INDEXER_METRICS_PORT_OPENSEA_RECONCILE_WORKER,
+            "INDEXER_METRICS_PORT_OPENSEA_RECONCILE_WORKER",
+            DEFAULT_INDEXER_METRICS_PORTS.openseaReconcileWorker,
+        ),
+        openseaReconcileSchedulerWorker: parseNumber(
+            env.INDEXER_METRICS_PORT_OPENSEA_RECONCILE_SCHEDULER_WORKER,
+            "INDEXER_METRICS_PORT_OPENSEA_RECONCILE_SCHEDULER_WORKER",
+            DEFAULT_INDEXER_METRICS_PORTS.openseaReconcileSchedulerWorker,
+        ),
+    };
+}
+export function parseMarketWorkerMetrics(
+    env: Record<string, string | undefined>,
+) {
+    const ports = parseMarketReaderPorts(env);
+    return {
+        ...parseMetricsBaseConfig(env),
+        ports: {
+            reconcileWorker: ports.openseaReconcileWorker,
+            reconcileSchedulerWorker: ports.openseaReconcileSchedulerWorker,
+        },
     };
 }

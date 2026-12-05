@@ -23,7 +23,18 @@ export type OpenSeaIntegrationStatus = {
 export function resolveOpenSeaIntegrationStatus(
     env: Record<string, string | undefined>,
 ): OpenSeaIntegrationStatus {
-    const mode = parseOpenSeaIntegrationMode(env[OPENSEA_INTEGRATION_MODE_ENV]);
+    let mode: OpenSeaIntegrationMode;
+    try {
+        mode = parseOpenSeaIntegrationMode(env[OPENSEA_INTEGRATION_MODE_ENV]);
+    } catch (error) {
+        return {
+            enabled: false,
+            mode: OPENSEA_INTEGRATION_MODE.Disabled,
+            reason: error instanceof Error ? error.message : String(error),
+            missingKeys: [],
+            requiredKeys: [OPENSEA_API_KEY_ENV],
+        };
+    }
     const apiKey = env[OPENSEA_API_KEY_ENV]?.trim() ?? "";
     const requiredKeys = [OPENSEA_API_KEY_ENV];
 

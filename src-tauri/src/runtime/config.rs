@@ -133,7 +133,6 @@ impl DesktopRuntimeConfig {
             parse_u64(get_required(&process_env, "DESKTOP_RESTART_BACKOFF_MS")?)?;
         let wallet = build_wallet_config(&app_data_dir, &process_env)?;
         let capabilities = build_runtime_capabilities(&process_env)?;
-        validate_runtime_capabilities(&capabilities)?;
 
         // Core runtime env is required for backend/indexer startup.
         get_required(&process_env, "ARTGOD_DB_PATH")?;
@@ -326,21 +325,20 @@ fn build_runtime_capabilities(
     })
 }
 
-fn validate_runtime_capabilities(capabilities: &DesktopRuntimeCapabilities) -> Result<(), String> {
-    if capabilities.opensea.mode == "enabled" && !capabilities.opensea.enabled {
-        return Err(capabilities
-            .opensea
-            .reason
-            .clone()
-            .unwrap_or_else(|| "OpenSea integration is enabled but unavailable".to_owned()));
-    }
-    Ok(())
-}
-
 fn resolve_opensea_capability(
     process_env: &HashMap<String, String>,
 ) -> Result<RuntimeCapability, String> {
-    let mode = parse_opensea_integration_mode(process_env.get("OPENSEA_INTEGRATION_MODE"))?;
+    let mode = match parse_opensea_integration_mode(process_env.get("OPENSEA_INTEGRATION_MODE")) {
+        Ok(mode) => mode,
+        Err(reason) => {
+            return Ok(RuntimeCapability {
+                enabled: false,
+                mode: "disabled".to_owned(),
+                reason: Some(reason),
+                missing_keys: Vec::new(),
+            });
+        }
+    };
     let api_key = process_env
         .get("OPENSEA_API_KEY")
         .map(String::as_str)
@@ -720,20 +718,16 @@ mod tests {
     }
 
     #[test]
-    fn opensea_enabled_without_api_key_is_invalid() {
-        let capabilities = build_runtime_capabilities(&HashMap::from([(
-            "OPENSEA_INTEGRATION_MODE".to_owned(),
-            "enabled".to_owned(),
-        )]))
-        .expect("capabilities should parse");
-
-        let error = validate_runtime_capabilities(&capabilities)
-            .expect_err("enabled OpenSea without an API key should fail");
-
-        assert_eq!(
-            error,
-            "OpenSea integration is enabled but OPENSEA_API_KEY is not configured"
-        );
+    fn missing_key_or_invalid_mode_disables_only_opensea() {
+        for mode in ["enabled", "invalid"] {
+            let capabilities = build_runtime_capabilities(&HashMap::from([(
+                "OPENSEA_INTEGRATION_MODE".to_owned(),
+                mode.to_owned(),
+            )]))
+            .expect("shared startup should succeed");
+            assert!(!capabilities.opensea.enabled);
+            assert!(capabilities.opensea.reason.is_some());
+        }
     }
 
     #[test]
