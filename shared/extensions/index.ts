@@ -113,7 +113,7 @@ export type EmbeddedCollectionExtensionMatch = {
     install: EmbeddedCollectionExtensionInstall;
     /** Identity-based setup recommendation; installation still requires exact scope. */
     bootstrapPreset?: { scope: BootstrapScope };
-    passiveMarket?: {venue:string;slug:string;publicUrl:string};
+    passiveMarket?: { venue: string; slug: string; publicUrl: string };
 };
 
 export type EmbeddedCollectionBootstrapPreset = {

@@ -25,9 +25,4 @@ export class OpenSeaReconcilePolicy {
         return now - threshold;
     }
 
-    scheduledJobBucket(now: number): number {
-        return Math.floor(
-            now / Math.max(this.thresholds.reconcileIntervalMs, 1),
-        );
-    }
 }

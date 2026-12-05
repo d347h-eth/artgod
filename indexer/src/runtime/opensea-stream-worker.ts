@@ -1,6 +1,15 @@
+import {
+    dispatchOffchainActivity,
+    dispatchOffchainMakerUpdate,
+} from "../application/offchain/dispatch.js";
+import { MarketIntakePaused } from "../domain/orderbook.js";
 import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
 import { openSeaBinding } from "../application/offchain/opensea-orderbook-sync.js";
-import { isPlacementSighting } from "../application/offchain/source-observation.js";
+import {
+    isPlacementSighting,
+    isPlacementWithdrawal,
+    isPlacementRevalidation,
+} from "../application/offchain/source-observation.js";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -221,8 +230,26 @@ async function handleOpenSeaEvent(
             chainId: collection.chainId,
             collectionId: collection.id,
         };
-        if (isPlacementSighting(rawPayload)) book.observeStream(openSeaBinding(collection),rawPayload);
-        else await queue.publish(QUEUE_NAMES.OffchainOrdersRaw, job);
+        if (
+            isPlacementSighting(rawPayload) ||
+            isPlacementWithdrawal(rawPayload)
+        ) {
+            // Activities receives each stream event independently of price deduplication
+            // and backpressure. An overflowed live quote is recoverable from the next crawl.
+            try {
+                book.observeStream(openSeaBinding(collection), rawPayload);
+            } catch (error) {
+                if (!(error instanceof MarketIntakePaused)) throw error;
+                book.refreshWhenReady(error.marketId);
+            } finally {
+                await dispatchOffchainActivity(queue, rawPayload);
+                if (isPlacementWithdrawal(rawPayload))
+                    await dispatchOffchainMakerUpdate(queue, rawPayload, true);
+            }
+        } else if (isPlacementRevalidation(rawPayload)) {
+            const market = book.bind(openSeaBinding(collection));
+            if (market) book.refreshWhenReady(market.marketId);
+        } else await queue.publish(QUEUE_NAMES.OffchainOrdersRaw, job);
         collections.touchOpenSeaStreamEvent(collection.chainId, collection.id);
     }
 }

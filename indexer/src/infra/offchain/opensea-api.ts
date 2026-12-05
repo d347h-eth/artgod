@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { ORDERBOOK_POLICY } from "../../domain/orderbook.js";
 import { Chain, OpenSeaAPI } from "@opensea/sdk";
 import { normalizeOpenSeaOfferTraitCriteria } from "@artgod/shared/trading/open-sea-bidding-offers";
 import {
@@ -41,8 +43,26 @@ type OfferRecord = Record<string, unknown>;
 const OPENSEA_API_ADAPTER_LOG_COMPONENT = "OpenSeaApiAdapter";
 const NFT_ITEM_TYPES = new Set([2, 3, 4, 5]);
 
+// SDK collection methods delegate each page to get(). Keep SDK route/field
+// mapping and bound the fetch itself, including the last open cursor.
+class TimedOpenSeaApi extends OpenSeaAPI {
+    readonly requestSignal = new AsyncLocalStorage<AbortSignal>();
+    override get<T>(
+        path: string,
+        query?: object,
+        options?: Parameters<OpenSeaAPI["get"]>[2],
+    ) {
+        const signal = this.requestSignal.getStore();
+        signal?.throwIfAborted();
+        return super.get<T>(path, query, {
+            ...options,
+            timeout: ORDERBOOK_POLICY.attemptMs,
+            ...(signal ? { signal } : {}),
+        });
+    }
+}
 export class OpenSeaApiAdapter {
-    private readonly api: OpenSeaAPI;
+    private readonly api: TimedOpenSeaApi;
     private readonly contractLookup: OpenSeaContractLookupPort;
     private readonly rateLimiter: OpenSeaApiRateLimiter;
     private readonly pageSize: number;
@@ -52,7 +72,7 @@ export class OpenSeaApiAdapter {
         config: OpenSeaApiConfig,
         contractLookup?: OpenSeaContractLookupPort,
     ) {
-        this.api = new OpenSeaAPI({
+        this.api = new TimedOpenSeaApi({
             apiKey: config.apiKey,
             chain: Chain.Mainnet,
         });
@@ -82,19 +102,24 @@ export class OpenSeaApiAdapter {
         signal?: AbortSignal,
     ): Promise<void> {
         let cursor: string | undefined;
-        const cursors=new Set<string>();
+        const cursors = new Set<string>();
 
         do {
             signal?.throwIfAborted();
-            const response = await this.withGetCost("getAllListings", () =>
-                this.api.getAllListings(
-                    collectionSlug,
-                    this.pageSize,
-                    cursor,
-                    false,
-                ),
-            );
-            if (!Array.isArray(response?.listings)) throw new Error("Incomplete OpenSea listings response");
+            const request = () =>
+                this.withGetCost("getAllListings", () =>
+                    this.api.getAllListings(
+                        collectionSlug,
+                        this.pageSize,
+                        cursor,
+                        false,
+                    ),
+                );
+            const response = signal
+                ? await this.api.requestSignal.run(signal, request)
+                : await request();
+            if (!Array.isArray(response?.listings))
+                throw new Error("Incomplete OpenSea listings response");
             const listings = response.listings;
             for (const entry of listings) {
                 const listing = asRecord(entry);
@@ -103,10 +128,13 @@ export class OpenSeaApiAdapter {
                 if (!record) continue;
                 await handler(record);
             }
+            if (response.next != null && typeof response.next !== "string")
+                throw new Error("Malformed OpenSea cursor");
             cursor =
-                typeof response?.next === "string" ? response.next : undefined;
-            if(cursor && cursors.has(cursor)) throw new Error("Repeated OpenSea cursor");
-            if(cursor) cursors.add(cursor);
+                typeof response.next === "string" ? response.next : undefined;
+            if (cursor && cursors.has(cursor))
+                throw new Error("Repeated OpenSea cursor");
+            if (cursor) cursors.add(cursor);
         } while (cursor);
     }
 
@@ -117,14 +145,23 @@ export class OpenSeaApiAdapter {
         signal?: AbortSignal,
     ): Promise<void> {
         let cursor: string | undefined;
-        const cursors=new Set<string>();
+        const cursors = new Set<string>();
 
         do {
             signal?.throwIfAborted();
-            const response = await this.withGetCost("getAllOffers", () =>
-                this.api.getAllOffers(collectionSlug, this.pageSize, cursor),
-            );
-            if (!Array.isArray(response?.offers)) throw new Error("Incomplete OpenSea offers response");
+            const request = () =>
+                this.withGetCost("getAllOffers", () =>
+                    this.api.getAllOffers(
+                        collectionSlug,
+                        this.pageSize,
+                        cursor,
+                    ),
+                );
+            const response = signal
+                ? await this.api.requestSignal.run(signal, request)
+                : await request();
+            if (!Array.isArray(response?.offers))
+                throw new Error("Incomplete OpenSea offers response");
             const offers = response.offers;
             for (const entry of offers) {
                 const offer = asRecord(entry);
@@ -133,10 +170,13 @@ export class OpenSeaApiAdapter {
                 if (!record) continue;
                 await handler(record);
             }
+            if (response.next != null && typeof response.next !== "string")
+                throw new Error("Malformed OpenSea cursor");
             cursor =
-                typeof response?.next === "string" ? response.next : undefined;
-            if(cursor && cursors.has(cursor)) throw new Error("Repeated OpenSea cursor");
-            if(cursor) cursors.add(cursor);
+                typeof response.next === "string" ? response.next : undefined;
+            if (cursor && cursors.has(cursor))
+                throw new Error("Repeated OpenSea cursor");
+            if (cursor) cursors.add(cursor);
         } while (cursor);
     }
 
