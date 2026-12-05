@@ -1,3 +1,16 @@
+import { ORDERBOOK_VENUE, type PassiveMarketRoute } from '@artgod/shared/market-data/orders';
+export function marketRouteTitle(route?: PassiveMarketRoute | null, fallback = 'ask'): string {
+	if (!route) return fallback;
+	const venue =
+		route.venue === ORDERBOOK_VENUE.OpenSea
+			? 'OpenSea'
+			: route.venue === ORDERBOOK_VENUE.Vvv
+				? 'VVV'
+				: route.venue;
+	return route.confirmedAt === null
+		? venue
+		: `${venue} · confirmed ${new Date(route.confirmedAt).toISOString()}`;
+}
 export type MarketPriceKind = 'ask' | 'bid';
 
 export type MarketPriceItem = {
@@ -48,6 +61,7 @@ export function buildBidMarketPrice(params: {
 	currencyAddress?: string | null;
 	currencySymbol?: string | null;
 	title?: string | null;
+	href?: string | null;
 }): MarketPriceItem | null {
 	const label = formatMarketPriceLabel({
 		rawPrice: params.rawPrice,
@@ -57,6 +71,7 @@ export function buildBidMarketPrice(params: {
 	if (!label) return null;
 	return {
 		kind: 'bid',
+		href: params.href ?? null,
 		label,
 		title: params.title ?? 'offer'
 	};

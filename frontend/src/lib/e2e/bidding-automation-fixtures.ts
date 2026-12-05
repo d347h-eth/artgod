@@ -857,6 +857,27 @@ export const BIDDING_E2E_ARCHIVED_JOB: ApiBiddingJob = biddingJob({
 });
 
 // Builds fixture data for the collection token browser harness route.
+function withFixtureMarket<T extends { tokenId: string }>(token: T, query: URLSearchParams): T {
+	const venue = query.get(LISTING_HISTORY_HARNESS.venueKey);
+	if (
+		token.tokenId !== LISTING_HISTORY_HARNESS.soldTokenId ||
+		(venue !== 'opensea' && venue !== 'vvv')
+	)
+		return token;
+	const vvv = venue === 'vvv';
+	return {
+		...token,
+		listingPrice: vvv ? '950000000000000000' : '1000000000000000000',
+		listingCurrency: vvv ? WETH_ADDRESS : '0x' + '0'.repeat(40),
+		listingRoute: {
+			venue,
+			href: vvv
+				? 'https://www.vvv.so/111k/floor'
+				: `https://opensea.io/item/${BIDDING_E2E_CHAIN.slug}/${BIDDING_E2E_COLLECTION.address}/${token.tokenId}`,
+			confirmedAt: 1796436000000
+		}
+	};
+}
 export function buildBiddingE2eCollectionDetailData(searchParams: URLSearchParams) {
 	const selectedTraits = parseSelectedTraits(searchParams);
 	const selectedTraitRanges = parseSelectedTraitRanges(searchParams);
@@ -874,7 +895,18 @@ export function buildBiddingE2eCollectionDetailData(searchParams: URLSearchParam
 	return {
 		chain: BIDDING_E2E_CHAIN,
 		collection: BIDDING_E2E_COLLECTION,
-		tokens,
+		tokens: searchParams.has(LISTING_HISTORY_HARNESS.venueKey)
+			? {
+					...tokens,
+					items: tokens.items
+						.map((token) => withFixtureMarket(token, searchParams))
+						.sort((a, b) => {
+							const ap = BigInt(a.listingPrice ?? 0),
+								bp = BigInt(b.listingPrice ?? 0);
+							return ap < bp ? -1 : ap > bp ? 1 : 0;
+						})
+				}
+			: tokens,
 		facets: BIDDING_E2E_FACETS,
 		selectedTraits,
 		selectedTraitRanges,
@@ -1000,7 +1032,7 @@ export function buildBiddingE2eCollectionBiddingData(searchParams: URLSearchPara
 // Builds fixture data for the token-detail bidding harness route.
 export function buildBiddingE2eTokenDetailData(tokenRef: string, searchParams: URLSearchParams) {
 	const scenario = parseBiddingE2eScenario(searchParams);
-	const token = tokenDetail(tokenRef, scenario);
+	const token = withFixtureMarket(tokenDetail(tokenRef, scenario), searchParams);
 	return {
 		chain: BIDDING_E2E_CHAIN,
 		collection: BIDDING_E2E_COLLECTION,

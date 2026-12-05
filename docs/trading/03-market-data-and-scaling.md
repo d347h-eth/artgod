@@ -186,16 +186,11 @@ background polling lane or change snapshot freshness and stream scheduling.
 
 ## Bid-Book Display Selection
 
-After a successful snapshot, the projection sidecar writes parsed offer rows and
-snapshot metadata to SQLite. Backend reads use that source only when all of
-these are true:
-
-- the collection has enabled bidding jobs;
-- the bot lifecycle resolves to active from a fresh running heartbeat within
-  `BIDDING_RUNTIME_HEARTBEAT_STALE_MS`;
-- the projected snapshot is within `BIDDING_BID_BOOK_SNAPSHOT_STALE_MS`.
-
-Otherwise the backend falls back to canonical indexer orders. The UI labels the
+After a successful snapshot, the projection sidecar writes parsed OpenSea offers
+and their refresh time to SQLite. Collections with enabled bidding jobs and an
+active bot heartbeat use that snapshot, including when it is stale or empty.
+The heartbeat uses `BIDDING_RUNTIME_HEARTBEAT_STALE_MS`. Other collections use
+eligible indexed placements from their configured markets. The UI labels the
 source and refreshes more frequently while a live bot projection is selected.
 Bidder decision freshness and display-projection freshness are intentionally
 separate.

@@ -1,3 +1,4 @@
+import { seedAppliedMarketOrder } from "@artgod/shared/testing/applied-market";
 import {
     TRAIT_CATALOG,
     VIEW_OFFER_APPLICABILITY as APPLIES,
@@ -1442,7 +1443,7 @@ describe("SqliteBiddingBidBookRepository", () => {
         );
     });
 
-    it("keeps indexed order timing off active own job rows in orders fallback", () => {
+    it("keeps indexed timing and opponents out of an active bot with no snapshot rows", () => {
         const repository = new SqliteBiddingBidBookRepository();
         seedBiddingRuntime(collectionId);
         insertIndexedOrder({
@@ -1474,7 +1475,7 @@ describe("SqliteBiddingBidBookRepository", () => {
 
         assert.equal(
             queuedBook.state.source,
-            TRADING_BIDDING_BID_BOOK_SOURCE.Orders,
+            TRADING_BIDDING_BID_BOOK_SOURCE.BotSnapshot,
         );
         assert.deepEqual(
             queuedOwnRows.map((bid) => ({
@@ -1495,8 +1496,8 @@ describe("SqliteBiddingBidBookRepository", () => {
                 },
             ],
         );
-        assert.equal(queuedOpponent?.placedAt, INDEXED_ORDER_PLACED_AT);
-        assert.equal(queuedOpponent?.validUntil, 4_000_000_000);
+        assert.equal(queuedOpponent, undefined);
+        assert.equal(queuedOpponent, undefined);
 
         seedJobRuntimeState({
             jobId: "collection-job",
@@ -3083,7 +3084,35 @@ describe("SqliteBiddingBidBookRepository", () => {
         });
     });
 
-    it("keeps active bot lifecycle separate when enabled bot projections are stale", () => {
+    it("uses a fresh empty bot snapshot even when indexed market bids exist", () => {
+        const repository = new SqliteBiddingBidBookRepository();
+        seedBiddingRuntime(collectionId);
+        insertProjectedState(collectionId, Date.now());
+        insertIndexedOrder({
+            collectionId,
+            id: "passive-only",
+            updatedAt: INDEXED_ORDER_PLACED_AT,
+        });
+        const result = repository.listCollectionBidBook({
+            chainId: 1,
+            collectionId,
+            includeOwnJobContext: false,
+            scopeFilter: COLLECTION_BIDDING_BID_SCOPE_FILTER.Collection,
+            traitFilterJoinMode: COLLECTION_BIDDING_TRAIT_FILTER_JOIN_MODE.Or,
+            selectedTraits: [],
+            selectedTraitRanges: [],
+        });
+        assert.equal(
+            result.state.source,
+            TRADING_BIDDING_BID_BOOK_SOURCE.BotSnapshot,
+        );
+        assert.equal(
+            result.bids.filter((row) => row.orderId === "passive-only").length,
+            0,
+        );
+    });
+
+    it("keeps the active bot on its own OpenSea snapshot after that snapshot goes stale", () => {
         const repository = new SqliteBiddingBidBookRepository();
         seedBiddingRuntime(collectionId);
         const staleSnapshotMs =
@@ -3122,7 +3151,7 @@ describe("SqliteBiddingBidBookRepository", () => {
 
         assert.equal(
             bidBook.state.source,
-            TRADING_BIDDING_BID_BOOK_SOURCE.Orders,
+            TRADING_BIDDING_BID_BOOK_SOURCE.BotSnapshot,
         );
         assert.equal(
             bidBook.biddingBotStatus,
@@ -3130,7 +3159,7 @@ describe("SqliteBiddingBidBookRepository", () => {
         );
         assert.deepEqual(
             bidBook.bids.map((bid) => bid.orderId),
-            ["fresh-indexed-order"],
+            ["stale-projection"],
         );
     });
 
@@ -3685,6 +3714,7 @@ function insertIndexedOrder(input: {
         createdAt: INDEXED_ORDER_PLACED_AT,
         updatedAt: input.updatedAt,
     });
+    seedAppliedMarketOrder(input.id, Date.parse(input.updatedAt));
 }
 
 function makeOpenSeaBuyOrderPayload(input: {

@@ -322,6 +322,7 @@ export type ApiTokenCard = {
 	traitSummary: string | null;
 	listingPrice: string | null;
 	listingCurrency: string | null;
+	listingRoute?: import('@artgod/shared/market-data/orders').PassiveMarketRoute | null;
 	attributes: ApiTokenAttribute[];
 	hasMetadata: boolean;
 	metadataUpdatedAt: string | null;
@@ -607,6 +608,7 @@ export type ApiBiddingBidBookOwnStatus = {
 };
 
 type ApiBiddingBidBookRowBase = {
+	route?: import('@artgod/shared/market-data/orders').PassiveMarketRoute;
 	ownJob?: TradingBiddingBidBookOwnJob | null;
 	orderId: string;
 	source: ApiBiddingBidBookSource;
@@ -654,6 +656,7 @@ export type ApiBiddingBidBookRow = ApiBiddingMarketBidBookRow | ApiBiddingOwnJob
 
 export type ApiBiddingBidBook = {
 	state: {
+		snapshotStale?: boolean;
 		source: ApiBiddingBidBookSource;
 		updatedAt: string | null;
 		snapshotRefreshedAtMs: number | null;

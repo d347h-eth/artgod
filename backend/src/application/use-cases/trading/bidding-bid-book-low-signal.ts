@@ -44,6 +44,7 @@ export function topBidBookRowPriceWei(
     let top: bigint | null = null;
     for (const bid of bids) {
         if (
+            bid.sellerRestricted ||
             bid.scopeKind !== TRADING_BIDDING_BID_SCOPE_KIND.Collection ||
             (bid.encodedTokenIds !== null && bid.encodedTokenIds !== "*")
         )

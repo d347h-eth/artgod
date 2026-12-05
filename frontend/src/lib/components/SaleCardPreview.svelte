@@ -1,4 +1,5 @@
 <script lang="ts">
+	import {marketRouteTitle} from '$lib/market-price';
 	import type { ApiChain, ApiCollection, ApiCollectionMediaState } from '$lib/api-types';
 	import TokenCardTile from './TokenCardTile.svelte';
 	import { getTokenPreviewController } from './token-preview-controller';
@@ -55,7 +56,8 @@
 			? buildAskMarketPrice({
 					rawPrice: token.listingPrice,
 					currencyAddress: token.listingCurrency,
-					href: openseaItemHref({
+					title: marketRouteTitle(token.listingRoute),
+                    href: token.listingRoute ? token.listingRoute.href : openseaItemHref({
 						chainSlug: chain.slug,
 						collectionAddress: collection.address,
 						tokenId: token.tokenId

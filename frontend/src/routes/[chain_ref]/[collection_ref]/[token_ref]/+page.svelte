@@ -69,6 +69,8 @@
 	} from '$lib/bidding-automation';
 	import { BIDDING_SELECTION_ACTION_LABEL } from '$lib/bidding-selection-actions';
 	import { formatListingPrice } from '$lib/listing-price';
+	import {marketRouteTitle} from '$lib/market-price';
+	import {marketRouteLabel} from "@artgod/shared/market-data/orders";
 	import { openseaItemHref as buildOpenseaItemHref } from '$lib/marketplace-links';
 	import {
 		appendCollectionMediaParams,
@@ -216,7 +218,8 @@
 		});
 	}
 
-	function openseaItemHref(): string | null {
+	function listingHref(): string | null {
+		if(displayedToken?.listingRoute) return displayedToken.listingRoute.href;
 		return buildOpenseaItemHref({
 			chainSlug: data?.chain?.slug ?? null,
 			collectionAddress: data?.collection?.address ?? null,
@@ -228,9 +231,10 @@
 		return formatListingPrice(displayedToken?.listingPrice ?? null, displayedToken?.listingCurrency ?? null);
 	}
 
-	function openseaLinkLabel(): string {
+	function listingLinkLabel(): string {
 		const listingLabel = tokenListingLabel();
-		return listingLabel ? `${listingLabel} [OS]` : '[OS]';
+		const venue=marketRouteLabel(displayedToken?.listingRoute?.venue);
+		return listingLabel ? `${listingLabel} [${venue}]` : `[${venue}]`;
 	}
 
 	function backLabel(): string {
@@ -822,18 +826,23 @@
 		<h1 class="token-detail-title">{resolveTokenTitle(displayedToken, data?.collection ?? null)}</h1>
 
 		<section class="panel-header token-detail-meta">
-			{#if openseaItemHref()}
+			{#if listingHref()}
 				<div class="token-detail-meta-block token-grid-price">
 					<a
 						class="mono token-detail-meta-value token-price-link"
-						href={openseaItemHref() ?? '#'}
+						href={listingHref() ?? '#'}
+                        title={marketRouteTitle(displayedToken?.listingRoute)}
 						target="_blank"
 						rel="noreferrer noopener"
 					>
-						{openseaLinkLabel()}
+						{listingLinkLabel()}
 					</a>
 				</div>
-			{/if}
+			{:else if tokenListingLabel()}
+                <div class="token-detail-meta-block token-grid-price">
+                    <span class="mono token-detail-meta-value" title={marketRouteTitle(displayedToken?.listingRoute)}>{listingLinkLabel()}</span>
+                </div>
+            {/if}
             <div class="token-detail-meta-block">
 				<p class="muted token-detail-meta-label">current holder:</p>
 				{#if holderHref()}

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import {marketRouteTitle} from '$lib/market-price';
 	import { useCollectionView } from '$lib/collection-view-context';
 	import { appendCatalogScope, selectedCollectionScope } from '$lib/collection-view';
 	import { browser } from '$app/env';
@@ -250,7 +251,8 @@
 		return formatListingPrice(token.listingPrice, token.listingCurrency);
 	}
 
-	function openseaItemHref(token: ApiTokenCard): string | null {
+	function listingHref(token: ApiTokenCard): string | null {
+		if (token.listingRoute) return token.listingRoute.href;
 		return buildOpenseaItemHref({
 			chainSlug: chain?.slug ?? null,
 			collectionAddress: collection?.address ?? null,
@@ -262,8 +264,8 @@
 		const ask = buildAskMarketPrice({
 			rawPrice: token.listingPrice,
 			currencyAddress: token.listingCurrency,
-			href: openseaItemHref(token),
-			title: 'ask'
+			href: listingHref(token),
+			title: marketRouteTitle(token.listingRoute)
 		});
 		return ask ? [ask] : [];
 	}
@@ -680,10 +682,11 @@
 										</td>
 										<td class="mono token-price-cell">
 											{#if tokenListingLabel(token)}
-												{#if openseaItemHref(token)}
+												{#if listingHref(token)}
 													<a
 														class="token-price-link"
-														href={openseaItemHref(token)}
+														href={listingHref(token)}
+                                                        title={marketRouteTitle(token.listingRoute)}
 														target="_blank"
 														rel="noreferrer noopener"
 													>

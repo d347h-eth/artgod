@@ -24,21 +24,9 @@ export function parseNftUrl(value: string): { contractAddress: string; tokenId: 
 	return tokenId === null ? null : { contractAddress: match[1].toLowerCase(), tokenId };
 }
 
-export function openseaItemHref(params: {
-	chainSlug: string | null;
-	collectionAddress: string | null;
-	tokenId: string | null;
-}): string | null {
-	if (!params.chainSlug || !params.collectionAddress || !params.tokenId) {
-		return null;
-	}
-	return `https://opensea.io/item/${params.chainSlug}/${params.collectionAddress}/${encodeURIComponent(params.tokenId)}`;
-}
+export { openseaItemHref } from '@artgod/shared/market-data/orders';
 
-export function openseaCollectionHref(slug: string | null): string | null {
-	const normalized = slug?.trim();
-	return normalized ? `https://opensea.io/collection/${encodeURIComponent(normalized)}` : null;
-}
+export { openseaCollectionHref } from '@artgod/shared/market-data/orders';
 
 export function blockExplorerTransactionHref(
 	txHash: string | null,

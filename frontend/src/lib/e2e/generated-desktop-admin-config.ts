@@ -1341,7 +1341,7 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 					inputKind: 'text',
 					secret: false,
 					options: [],
-					help: 'How long backend bid books may trust the bot snapshot before falling back to marketplace orders.',
+					help: 'How long the latest OpenSea bot snapshot stays fresh in the bid book.',
 					requiredForLaunch: false,
 					validation: null
 				},
