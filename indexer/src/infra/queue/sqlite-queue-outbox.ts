@@ -1,3 +1,4 @@
+import { wakeAfterCommit } from "../../application/queue-outbox/wake.js";
 import { db } from "@artgod/shared/database";
 import type { JobEnvelope, QueuePublication } from "../../domain/jobs.js";
 import {
@@ -120,7 +121,9 @@ export class SqliteQueueOutbox {
 
     enqueueDisposable(job: JobEnvelope): void {
         const id = this.enqueueJob(job);
-        db.prepare<[number]>("UPDATE queue_outbox SET disposable=1 WHERE outbox_id=?").run(id);
+        db.prepare<[number]>(
+            "UPDATE queue_outbox SET disposable=1 WHERE outbox_id=?",
+        ).run(id);
     }
 
     // Called inside the sync data transaction. Revision-qualified IDs allow new
@@ -175,6 +178,7 @@ export class SqliteQueueOutbox {
                 "Queue outbox insert did not return a persisted row",
             );
         }
+        wakeAfterCommit();
         return row.outbox_id;
     }
 
@@ -210,7 +214,7 @@ export class SqliteQueueOutbox {
 
     // Published sync work no longer needs an outbox owner. Stable envelope IDs
     // and idempotent consumers handle a late duplicate acquisition/publication.
-    removePublishedSyncFollowUp(outboxId: number): void {
+    removeDisposablePublication(outboxId: number): void {
         db.prepare(
             "DELETE FROM queue_outbox WHERE outbox_id = ? AND (retry_policy = ? OR disposable=1)",
         ).run(outboxId, QUEUE_OUTBOX_RETRY_POLICY.Required);

@@ -39,7 +39,7 @@ export interface QueueOutboxDrainPort {
     markSent(outboxId: number, publication?: QueuePublication): void;
     // Required sync follow-ups need retention until broker acceptance, not a
     // permanent delivery receipt. Other workflows retain their sent receipts.
-    removePublishedSyncFollowUp(outboxId: number): void;
+    removeDisposablePublication(outboxId: number): void;
     markFailed(input: {
         outboxId: number;
         attempts: number;
@@ -56,6 +56,8 @@ export type QueueOutboxDrainerOptions = {
     maxAttempts?: number;
     retryBaseDelayMs?: number;
     retryMaxDelayMs?: number;
+    onPage?: (count: number) => void;
+    onRetryDue?: (at: number) => void;
     observability?: ProcessingObservability & {
         observer?: QueueOutboxObserver;
     };
@@ -82,20 +84,58 @@ const QUEUE_OUTBOX_DRAINER_LOG_ACTION = {
 // Starts the background queue-outbox publisher owned by the domain worker.
 export function startQueueOutboxDrainer(
     outbox: QueueOutboxDrainPort,
-    queue: Pick<QueuePort, "publish">,
+    queue: Pick<QueuePort, "publish"> & {
+        onPublicationWake?: (wake: () => void) => () => void;
+    },
     options: QueueOutboxDrainerOptions = {},
 ): () => Promise<void> {
     const pollMs = options.pollMs ?? QUEUE_OUTBOX_DRAINER_DEFAULTS.PollMs;
     let running = false;
     let stopped = false;
 
+    let again = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryAt = Infinity;
+    const wake = () => {
+        again = true;
+        void tick();
+    };
+    const onRetryDue = (at: number) => {
+        if (at >= retryAt || stopped) return;
+        clearTimeout(retryTimer);
+        retryAt = at;
+        retryTimer = setTimeout(
+            () => {
+                retryAt = Infinity;
+                wake();
+            },
+            Math.max(0, at - Date.now()),
+        );
+    };
     const tick = async () => {
         if (running || stopped) {
             return;
         }
         running = true;
         try {
-            await drainQueueOutbox(outbox, queue, options);
+            do {
+                again = false;
+                const processed = await drainQueueOutbox(outbox, queue, {
+                    ...options,
+                    onRetryDue,
+                    onPage: (count) => {
+                        if (
+                            count >=
+                            (options.limit ??
+                                QUEUE_OUTBOX_DRAINER_DEFAULTS.Limit)
+                        )
+                            again = true;
+                    },
+                });
+                if (processed > 0) again = true;
+                if (again)
+                    await new Promise<void>((resolve) => setImmediate(resolve));
+            } while (again && !stopped);
         } catch (error) {
             logger.warn("Queue outbox drain failed", {
                 component: QUEUE_OUTBOX_DRAINER_LOG_COMPONENT,
@@ -107,6 +147,7 @@ export function startQueueOutboxDrainer(
         }
     };
 
+    const unsubscribe = queue.onPublicationWake?.(wake);
     const interval = setInterval(() => {
         void tick();
     }, pollMs);
@@ -119,6 +160,8 @@ export function startQueueOutboxDrainer(
 
     return async () => {
         stopped = true;
+        unsubscribe?.();
+        clearTimeout(retryTimer);
         clearInterval(interval);
         while (running) {
             await sleep(QUEUE_OUTBOX_DRAINER_DEFAULTS.StopWaitMs);
@@ -144,6 +187,7 @@ export async function drainQueueOutbox(
         async () => {
             const limit = options.limit ?? QUEUE_OUTBOX_DRAINER_DEFAULTS.Limit;
             const due = outbox.listDue(Date.now(), limit);
+            options.onPage?.(due.length);
             let published = 0;
             for (const row of due) {
                 const attempts = row.attempts + 1;
@@ -161,10 +205,11 @@ export async function drainQueueOutbox(
                                 job,
                             );
                             if (
-                                row.disposable || row.retryPolicy ===
-                                QUEUE_OUTBOX_RETRY_POLICY.Required
+                                row.disposable ||
+                                row.retryPolicy ===
+                                    QUEUE_OUTBOX_RETRY_POLICY.Required
                             )
-                                outbox.removePublishedSyncFollowUp(
+                                outbox.removeDisposablePublication(
                                     row.outboxId,
                                 );
                             else
@@ -188,13 +233,14 @@ export async function drainQueueOutbox(
                         attempts >=
                             (options.maxAttempts ??
                                 QUEUE_OUTBOX_DRAINER_DEFAULTS.MaxAttempts);
+                    const nextAttemptAt = terminal
+                        ? 0
+                        : Date.now() + resolveRetryDelayMs(attempts, options);
+                    if (!terminal) options.onRetryDue?.(nextAttemptAt);
                     outbox.markFailed({
                         outboxId: row.outboxId,
                         attempts,
-                        nextAttemptAt: terminal
-                            ? 0
-                            : Date.now() +
-                              resolveRetryDelayMs(attempts, options),
+                        nextAttemptAt,
                         lastError: String(error),
                         terminal,
                     });

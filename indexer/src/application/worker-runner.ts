@@ -1,3 +1,9 @@
+import { QUEUE_NAMES } from "../domain/queues.js";
+import {
+    isMarketDelivery,
+    withinDeliveryDeadline,
+} from "./market-delivery-deadline.js";
+import { ORDERBOOK_POLICY as marketPolicy } from "../domain/orderbook.js";
 import { AUTOMATIC_GAP_WORK_POLICY } from "../domain/sync-work.js";
 import type { JobEnvelope } from "../domain/jobs.js";
 import type { QueueName } from "../domain/queues.js";
@@ -39,6 +45,11 @@ export type WorkerOptions = {
 export type WorkerRuntimeHooks = {
     apm?: ApmPort;
     spanName?: string;
+    marketFailures?: {
+        obsolete?(job: JobEnvelope): boolean;
+        fail(job: JobEnvelope): number;
+        park(job: JobEnvelope, error: unknown): void;
+    };
     admission?: { isCurrent(job: JobEnvelope): boolean };
     workScope?: { run<T>(workClass: SyncWorkClass, task: () => T): T };
 };
@@ -131,15 +142,35 @@ export async function runWorker<TPayload>(
 
                     try {
                         if (
+                            isMarketDelivery(message.data) &&
+                            runtimeHooks?.marketFailures?.obsolete?.(
+                                message.data,
+                            )
+                        ) {
+                            await message.ack();
+                            return;
+                        }
+                        if (
                             !runtimeHooks?.admission ||
                             runtimeHooks.admission.isCurrent(message.data)
                         )
                             if (runtimeHooks?.workScope)
                                 await runtimeHooks.workScope.run(
                                     decodeSyncWorkClass(message.data.workClass),
-                                    () => handler(message.data, message.origin),
+                                    () =>
+                                        withinDeliveryDeadline(
+                                            message.data,
+                                            () =>
+                                                handler(
+                                                    message.data,
+                                                    message.origin,
+                                                ),
+                                        ),
                                 );
-                            else await handler(message.data, message.origin);
+                            else
+                                await withinDeliveryDeadline(message.data, () =>
+                                    handler(message.data, message.origin),
+                                );
                         await message.ack();
                     } catch (err) {
                         const budgetDeferral = getRpcBudgetDeferral(err);
@@ -149,7 +180,10 @@ export async function runWorker<TPayload>(
                             });
                             return;
                         }
-                        if (err instanceof UnsupportedJob) {
+                        if (
+                            err instanceof UnsupportedJob &&
+                            !isMarketDelivery(message.data)
+                        ) {
                             logger.error(UNSUPPORTED_JOB_LOG, {
                                 queue: options.queue,
                                 consumer: options.consumerName,
@@ -165,14 +199,27 @@ export async function runWorker<TPayload>(
                             await message.nack({ delayMs: err.delayMs });
                             return;
                         }
-                        const maxAttempts = options.maxAttempts;
-                        const deadLetterQueue = options.deadLetterQueue;
-                        const attempt = message.data.attempt ?? 1;
+                        const market = isMarketDelivery(message.data);
+                        const expired =
+                            market &&
+                            Date.now() >=
+                                message.data.scheduledAt +
+                                    marketPolicy.deadlineMs;
+                        const maxAttempts = market
+                            ? marketPolicy.attempts
+                            : options.maxAttempts;
+                        const deadLetterQueue = market
+                            ? QUEUE_NAMES.DeadLetter
+                            : options.deadLetterQueue;
+                        const attempt =
+                            market && runtimeHooks?.marketFailures
+                                ? runtimeHooks.marketFailures.fail(message.data)
+                                : (message.data.attempt ?? 1);
 
                         if (
                             maxAttempts !== undefined &&
                             deadLetterQueue &&
-                            attempt >= maxAttempts
+                            (expired || attempt >= maxAttempts)
                         ) {
                             const payload: DeadLetterPayload = {
                                 original: message.data as JobEnvelope<unknown>,
@@ -180,7 +227,7 @@ export async function runWorker<TPayload>(
                                 failedAt: Date.now(),
                             };
                             const dlqJob: JobEnvelope<DeadLetterPayload> = {
-                                jobId: `dlq:${message.data.jobId}:${Date.now()}`,
+                                jobId: `dlq:${message.origin?.streamId ?? options.queue}:${message.origin?.sequence ?? message.data.jobId}`,
                                 kind: DEAD_LETTER_KIND,
                                 queue: deadLetterQueue,
                                 payload,
@@ -188,7 +235,33 @@ export async function runWorker<TPayload>(
                                 scheduledAt: Date.now(),
                                 chainId: message.data.chainId,
                             };
-                            await queue.publish(deadLetterQueue, dlqJob);
+                            if (message.retainFailure) {
+                                try {
+                                    await message.retainFailure(
+                                        dlqJob,
+                                        market
+                                            ? () =>
+                                                  runtimeHooks?.marketFailures?.park(
+                                                      message.data,
+                                                      err,
+                                                  )
+                                            : undefined,
+                                    );
+                                } catch (storageError) {
+                                    logger.error(
+                                        "Dead-letter custody unavailable",
+                                        {
+                                            queue: options.queue,
+                                            jobId: message.data.jobId,
+                                            error: String(storageError),
+                                        },
+                                    );
+                                    await message.nack({
+                                        delayMs: options.retryDelayMs ?? 1000,
+                                    });
+                                    return;
+                                }
+                            } else await queue.publish(deadLetterQueue, dlqJob);
                             await message.ack();
                             return;
                         }
@@ -202,9 +275,16 @@ export async function runWorker<TPayload>(
                             });
                         await message.nack({
                             reason: String(err),
-                            ...(options.retryDelayMs !== undefined
-                                ? { delayMs: options.retryDelayMs }
-                                : {}),
+                            ...(market
+                                ? {
+                                      delayMs: Math.min(
+                                          30000,
+                                          1000 * 2 ** Math.min(attempt - 1, 5),
+                                      ),
+                                  }
+                                : options.retryDelayMs !== undefined
+                                  ? { delayMs: options.retryDelayMs }
+                                  : {}),
                         });
                     } finally {
                         if (leaseTimer) clearInterval(leaseTimer);
