@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { stageOrderbookBrowser } from "./stage-orderbook-browser.mjs";
 import { access, cp, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,6 +73,8 @@ await stageDesktopRuntimeDependencies({
     destinationRootDir: resourcesRootDir,
     nodeTarget: nodeDistTarget,
 });
+
+await stageOrderbookBrowser(rootDir, resourcesRootDir, nodeDistTarget);
 
 const binaries = await stageDesktopRuntimeExecutables({
     rootDir,

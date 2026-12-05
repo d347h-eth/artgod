@@ -9,6 +9,21 @@
                 }
             },
             "deb": {
+                "depends": [
+                    "libwebkit2gtk-4.1-0",
+                    "libgtk-3-0",
+                    "libasound2 | libasound2t64",
+                    "libatk-bridge2.0-0",
+                    "libatspi2.0-0",
+                    "libcups2 | libcups2t64",
+                    "libgbm1",
+                    "libnss3",
+                    "libxcomposite1",
+                    "libxdamage1",
+                    "libxfixes3",
+                    "libxkbcommon0",
+                    "libxrandr2"
+                ],
                 "files": {
                     "/usr/lib/ArtGod/resources/runtime": "resources/runtime"
                 }
