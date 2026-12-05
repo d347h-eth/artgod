@@ -2550,9 +2550,7 @@ fn spawn_runtime_processes(
 fn is_opensea_worker(process_name: &str) -> bool {
     matches!(
         process_name,
-        "indexer-opensea-stream-worker"
-            | "indexer-opensea-bootstrap-worker"
-
+        "indexer-opensea-stream-worker" | "indexer-opensea-bootstrap-worker"
     )
 }
 

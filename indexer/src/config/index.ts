@@ -1,7 +1,6 @@
 import dotenv from "dotenv";
 import { resolveRuntimeEnvPath } from "@artgod/shared/utils";
 import {
-    assertOpenSeaIntegrationModeSatisfied,
     resolveOpenSeaIntegrationStatus,
     type OpenSeaIntegrationStatus,
 } from "@artgod/shared/config/opensea-integration";
@@ -265,7 +264,6 @@ export function loadConfig(
           )
         : undefined;
     const openseaIntegration = resolveOpenSeaIntegrationStatus(env);
-    assertOpenSeaIntegrationModeSatisfied(openseaIntegration);
     const ipfsGatewayOrigin = normalizeIpfsGatewayOrigin(
         env[COMMON_MEDIA_ENV_KEY.IpfsGatewayOrigin] ??
             DEFAULT_COMMON_IPFS_GATEWAY_ORIGIN,

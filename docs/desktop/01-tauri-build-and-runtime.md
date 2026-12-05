@@ -831,8 +831,8 @@ Trading bot runtime keys:
 
 OpenSea capability keys:
 
-- `OPENSEA_INTEGRATION_MODE=auto|enabled|disabled` controls whether OpenSea indexer workers and OpenSea-dependent bot starts are allowed.
-- `OPENSEA_API_KEY` enables OpenSea integration in `auto` mode. In `enabled` mode it is mandatory and missing config fails desktop runtime startup.
+- `OPENSEA_INTEGRATION_MODE=auto|enabled|disabled` controls OpenSea workers and bot admission. A missing key or invalid OpenSea setting disables that venue and reports the reason. The app and other orderbook readers can start in all three modes.
+- `OPENSEA_API_KEY` enables OpenSea integration in `auto` mode. OpenSea workers and bot starts require the key in `enabled` mode as well.
 - With `auto` and no `OPENSEA_API_KEY`, desktop startup continues; the supervisor skips OpenSea indexer workers, backend/userland report OpenSea disabled, and Admin bots show the disabled reason instead of starting.
 - Bidding additionally requires `OPENSEA_STREAM_SECRET_KEY`, `OPENSEA_BIDDING_SECRET_KEY`, `OPENSEA_SNAPSHOT_SECRET_KEY`, and `BIDDING_ENABLED=true`.
 

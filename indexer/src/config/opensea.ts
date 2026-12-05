@@ -5,7 +5,10 @@ import {
     parseNumber,
     parseRequiredString,
 } from "@artgod/shared/utils/env";
-import { resolveOpenSeaIntegrationStatus, requireOpenSeaIntegrationEnabled } from "@artgod/shared/config/opensea-integration";
+import {
+    resolveOpenSeaIntegrationStatus,
+    requireOpenSeaIntegrationEnabled,
+} from "@artgod/shared/config/opensea-integration";
 import { getSettingDefaultNumber } from "@artgod/shared/config/generated-settings-defaults";
 import { resolveNatsRuntimeConfig } from "@artgod/shared/config/nats";
 import {
@@ -16,6 +19,7 @@ import {
 import {
     parseIndexerApmConfig,
     parseOpenSeaMetricsConfig,
+    parseMarketWorkerMetrics,
     type IndexerApmConfig,
     type OpenSeaMetricsConfig,
 } from "./observability-env.js";
@@ -113,15 +117,31 @@ export function loadOpenSeaConfig(
 
 /** Scheduler and reconciler can start with just shared process settings. A bad
  * venue configuration disables that venue independently of all other readers. */
-export function loadOrderbookConfig(env:Record<string,string|undefined>=process.env) {
-    let openSea:OpenSeaRuntimeConfig|undefined;
-    let openSeaError:string|undefined;
+export function loadOrderbookConfig(
+    env: Record<string, string | undefined> = process.env,
+) {
+    let openSea: OpenSeaRuntimeConfig | undefined;
+    let openSeaError: string | undefined;
     try {
-        if(resolveOpenSeaIntegrationStatus(env).enabled) openSea=loadOpenSeaConfig(env);
-    } catch(error) {openSeaError=String(error);}
-    return {dbPath:parseRequiredString(env.ARTGOD_DB_PATH,"ARTGOD_DB_PATH"),
-        chainId:parseNumber(env.CHAIN_ID,"CHAIN_ID",DEFAULT_CHAIN_ID),queue:resolveNatsRuntimeConfig(env),
-        metrics:parseOpenSeaRuntimeMetricsConfig(env),apm:parseIndexerApmConfig(env),openSea,openSeaError};
+        const availability = resolveOpenSeaIntegrationStatus(env);
+        if (availability.enabled) openSea = loadOpenSeaConfig(env);
+        else if (
+            availability.mode === "enabled" ||
+            availability.reason?.startsWith("Invalid ")
+        )
+            openSeaError = availability.reason ?? undefined;
+    } catch (error) {
+        openSeaError = String(error);
+    }
+    return {
+        dbPath: parseRequiredString(env.ARTGOD_DB_PATH, "ARTGOD_DB_PATH"),
+        chainId: parseNumber(env.CHAIN_ID, "CHAIN_ID", DEFAULT_CHAIN_ID),
+        queue: resolveNatsRuntimeConfig(env),
+        metrics: parseMarketWorkerMetrics(env),
+        apm: parseIndexerApmConfig(env),
+        openSea,
+        openSeaError,
+    };
 }
 
 function parseOpenSeaRuntimeMetricsConfig(
