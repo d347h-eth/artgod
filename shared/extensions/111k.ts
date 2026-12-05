@@ -1,4 +1,4 @@
-import {ORDERBOOK_VENUE} from "../market-data/orders.js";
+import { ORDERBOOK_VENUE } from "../market-data/orders.js";
 import { BOOTSTRAP_ENUMERATION_MODE } from "../bootstrap/pipeline.js";
 import { normalizeAddressRef } from "../utils/ref-resolver.js";
 import {
@@ -22,7 +22,11 @@ export const NFT111K_EMBEDDED_EXTENSION_MATCHES: readonly EmbeddedCollectionExte
             scope: {
                 kind: EMBEDDED_COLLECTION_EXTENSION_SCOPE_KIND.AllContractTokens,
             },
-            passiveMarket:{venue:ORDERBOOK_VENUE.Vvv,slug:NFT111K_EXTENSION_KEY,publicUrl:"https://www.vvv.so/111k/floor"},
+            passiveMarket: {
+                venue: ORDERBOOK_VENUE.Vvv,
+                slug: NFT111K_EXTENSION_KEY,
+                publicUrl: "https://www.vvv.so/111k/floor",
+            },
             bootstrapPreset: {
                 scope: { mode: BOOTSTRAP_ENUMERATION_MODE.Enumerable },
             },

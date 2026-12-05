@@ -1,13 +1,46 @@
+import { MARKET_DATA_STORAGE_POLICY as storagePolicy } from "@artgod/shared/market-data/storage-policy";
+import { bindMarket } from "./sqlite-orderbook-markets.js";
+import { logger } from "@artgod/shared/utils";
+import { checkDeliveryDeadline } from "../../application/market-delivery-deadline.js";
+import type { JobEnvelope } from "../../domain/jobs.js";
 import { db } from "@artgod/shared/database";
-import { OFFCHAIN_OBSERVATION_CHANNEL, type OffchainOrderRawPayload } from "../../domain/offchain-jobs.js";
-import { ORDERBOOK_POLICY as POLICY, ORDERBOOK_VENUE, changeEnvelope, type ChangeRef, type Market,
-    type MarketBinding, type MarketChange, type PlacementTerms, type SourceIntake, type SourceRead } from "../../domain/orderbook.js";
-import { describeSighting } from "../../application/offchain/source-observation.js";
+import {
+    OFFCHAIN_OBSERVATION_CHANNEL,
+    type OffchainOrderRawPayload,
+} from "../../domain/offchain-jobs.js";
+import {
+    MARKET_PENDING_LIMITS,
+    MarketIntakePaused,
+    type MarketPendingLimits,
+    ORDERBOOK_POLICY as POLICY,
+    ORDERBOOK_VENUE,
+    changeEnvelope,
+    type ChangeRef,
+    type Market,
+    type MarketBinding,
+    type MarketChange,
+    type PlacementTerms,
+    type SourceIntake,
+    type SourceRead,
+} from "../../domain/orderbook.js";
+import {
+    describeSighting,
+    isPlacementWithdrawal,
+} from "../../application/offchain/source-observation.js";
 import { SqliteQueueOutbox } from "../queue/sqlite-queue-outbox.js";
 
 let nextRead = 0;
-type SourceState = {position: number; present: number; fingerprint: string; confirmed_at: number;
-    change_id: number; seller_target: string | null; pending: number};
+type SourceState = {
+    material_position: number;
+    observed_at: number;
+    position: number;
+    present: number;
+    fingerprint: string;
+    confirmed_at: number;
+    change_id: number;
+    seller_target: string | null;
+    pending: number;
+};
 const changeSelect = `SELECT c.*,m.chain_id,m.collection_id,m.venue,m.contract FROM orderbook_changes c
     JOIN orderbook_markets m USING(market_id)`;
 
@@ -17,115 +50,332 @@ export class SqliteOrderbook implements SourceIntake {
     private readonly conn = db.raw;
     private readonly outbox = new SqliteQueueOutbox();
     private readonly latest = this.conn.prepare(`SELECT * FROM (
-        SELECT position,present,fingerprint,confirmed_at,change_id,seller_target,0 AS pending
-        FROM orderbook_placements WHERE market_id=?1 AND native_id=?2
-        UNION ALL SELECT position,present,fingerprint,confirmed_at,change_id,seller_target,1
-        FROM (SELECT * FROM orderbook_changes WHERE market_id=?1 AND native_id=?2 AND settled_at IS NULL
-              ORDER BY position DESC LIMIT 1))
-        ORDER BY position DESC,pending DESC LIMIT 1`.replaceAll("?1","@marketId").replaceAll("?2","@nativeId"));
-    private readonly getChange = this.conn.prepare(changeSelect + " WHERE c.change_id=? AND m.collection_id=?");
+        SELECT material_position,observed_at,position,present,fingerprint,confirmed_at,change_id,seller_target,0 AS pending
+        FROM orderbook_placements WHERE market_id=@marketId AND native_id=@nativeId
+        UNION ALL SELECT material_position,observed_at,position,present,fingerprint,confirmed_at,change_id,seller_target,1
+        FROM (SELECT * FROM orderbook_changes WHERE market_id=@marketId AND native_id=@nativeId AND settled_at IS NULL
+              ORDER BY position DESC,change_id DESC LIMIT 1))
+        ORDER BY position DESC,change_id DESC,pending DESC LIMIT 1`);
+    private readonly getChange = this.conn.prepare(
+        changeSelect + " WHERE c.change_id=? AND m.collection_id=?",
+    );
     private readonly insert = this.conn.prepare(`INSERT INTO orderbook_changes
-        (market_id,native_id,position,present,fingerprint,observed_at,confirmed_at,raw_json,seller_target,replacement_id,delivered_at)
-        VALUES (@marketId,@nativeId,@position,@present,@fingerprint,@time,@confirmation,@raw,@sellerTarget,@replacement,@now)`);
-    constructor(private readonly now = Date.now) {}
+        (market_id,native_id,position,material_position,present,fingerprint,observed_at,confirmed_at,raw_json,seller_target,replacement_id,delivered_at)
+        VALUES (@marketId,@nativeId,@position,@material,@present,@fingerprint,@time,@confirmation,@raw,@sellerTarget,@replacement,@now)`);
+    private readonly warnedAt = new Map<number, number>();
+    private readonly saturated = this.conn.prepare(
+        "SELECT 1 FROM orderbook_changes WHERE market_id=? AND settled_at IS NULL LIMIT 1 OFFSET ?",
+    );
+    constructor(
+        private readonly now = Date.now,
+        private readonly limits: MarketPendingLimits = MARKET_PENDING_LIMITS,
+    ) {}
 
-    bind(binding: MarketBinding): Market | undefined {
-        const collection = this.conn.prepare("SELECT address,opensea_slug FROM collections WHERE chain_id=? AND collection_id=?")
-            .get(binding.chainId,binding.collectionId) as {address: string; opensea_slug: string | null} | undefined;
-        if (!collection || collection.address.toLowerCase() !== binding.contract.toLowerCase() ||
-            (binding.venue === ORDERBOOK_VENUE.OpenSea && binding.slug !== collection.opensea_slug)) return;
-        const key = {...binding, contract: binding.contract.toLowerCase()};
-        this.conn.prepare(`INSERT INTO orderbook_markets(chain_id,collection_id,venue,slug,contract)
-            VALUES(@chainId,@collectionId,@venue,@slug,@contract) ON CONFLICT DO NOTHING`).run(key);
-        const row = this.conn.prepare(`SELECT market_id FROM orderbook_markets WHERE collection_id=@collectionId
-            AND chain_id=@chainId AND venue=@venue AND slug=@slug AND contract=@contract`).get(key) as {market_id: number};
-        return {...key,marketId:row.market_id};
+    bind(binding: MarketBinding) {
+        return bindMarket(binding);
     }
 
     private advance(id: number) {
-        return (this.conn.prepare("UPDATE orderbook_markets SET position=position+1 WHERE market_id=? RETURNING position")
-            .get(id) as {position:number}).position;
+        return (
+            this.conn
+                .prepare(
+                    "UPDATE orderbook_markets SET position=position+1 WHERE market_id=? RETURNING position",
+                )
+                .get(id) as { position: number }
+        ).position;
     }
 
     change(id: number, collectionId: number) {
-        return this.getChange.get(id,collectionId) as MarketChange | undefined;
+        return this.getChange.get(id, collectionId) as MarketChange | undefined;
     }
 
     delivery(ref: ChangeRef, collectionId: number) {
-        if (!Number.isSafeInteger(ref?.changeId) || !Number.isSafeInteger(ref.generation)) throw new Error("Invalid orderbook change reference");
-        const change = this.change(ref.changeId,collectionId);
-        return change && change.settled_at === null && change.generation === ref.generation ? change : undefined;
+        if (
+            !Number.isSafeInteger(ref?.changeId) ||
+            !Number.isSafeInteger(ref.generation)
+        )
+            throw new Error("Invalid orderbook change reference");
+        const change = this.change(ref.changeId, collectionId);
+        return change &&
+            change.settled_at === null &&
+            change.generation === ref.generation &&
+            change.quarantined_at === null
+            ? change
+            : undefined;
     }
 
+    obsolete(job: JobEnvelope) {
+        const ref = job.payload as ChangeRef;
+        return (
+            !!ref &&
+            Number.isSafeInteger(ref.changeId) &&
+            Number.isSafeInteger(ref.generation) &&
+            !this.delivery(ref, job.collectionId!)
+        );
+    }
+    fail(job: JobEnvelope) {
+        const ref = job.payload as ChangeRef;
+        if (
+            !Number.isSafeInteger(ref?.changeId) ||
+            !Number.isSafeInteger(ref.generation)
+        )
+            return job.attempt;
+        const row = this.conn
+            .prepare(
+                "UPDATE orderbook_changes SET failed_attempts=failed_attempts+1 WHERE change_id=? AND generation=? AND settled_at IS NULL RETURNING failed_attempts",
+            )
+            .get(ref.changeId, ref.generation) as
+            | { failed_attempts: number }
+            | undefined;
+        return row?.failed_attempts ?? POLICY.attempts;
+    }
+    park(job: JobEnvelope, error: unknown) {
+        const ref = job.payload as ChangeRef;
+        if (
+            !Number.isSafeInteger(ref?.changeId) ||
+            !Number.isSafeInteger(ref.generation)
+        )
+            return;
+        this.conn
+            .prepare(
+                "UPDATE orderbook_changes SET quarantined_at=?,last_error=?,parked=? WHERE change_id=? AND generation=? AND settled_at IS NULL",
+            )
+            .run(
+                this.now(),String(error).slice(0,512),
+                Number(
+                    error instanceof Error &&
+                        error.name === "InvalidMarketEvidence",
+                ),
+                ref.changeId,
+                ref.generation,
+            );
+    }
     saveTerms(change: MarketChange, terms: PlacementTerms) {
-        this.conn.prepare("UPDATE orderbook_changes SET terms_json=? WHERE change_id=? AND settled_at IS NULL AND terms_json IS NULL")
-            .run(JSON.stringify(terms),change.change_id);
-    }
-
-    observeStream(binding: MarketBinding, raw: OffchainOrderRawPayload) {
-        const description = describeSighting(raw);
         db.writeTransaction(() => {
-            const market = this.bind(binding);
-            if (market) this.accept(market,raw.orderId!.toLowerCase(),this.advance(market.marketId),
-                raw.receivedAt, raw, description);
+            checkDeliveryDeadline();
+            this.conn
+                .prepare(
+                    "UPDATE orderbook_changes SET terms_json=? WHERE change_id=? AND settled_at IS NULL AND terms_json IS NULL",
+                )
+                .run(JSON.stringify(terms), change.change_id);
+            checkDeliveryDeadline();
         })();
     }
 
-    beginRead(binding: MarketBinding, guard: () => boolean = () => true): SourceRead {
+    observeStream(binding: MarketBinding, raw: OffchainOrderRawPayload) {
+        const withdrawal = isPlacementWithdrawal(raw);
+        const description = withdrawal
+            ? { fingerprint: "", sellerTarget: null }
+            : describeSighting(raw);
+        db.writeTransaction(() => {
+            const market = this.bind(binding);
+            if (market)
+                this.accept(
+                    market,
+                    raw.orderId!.toLowerCase(),
+                    this.advance(market.marketId),
+                    raw.receivedAt,
+                    raw,
+                    description,
+                    undefined,
+                    withdrawal,
+                );
+        })();
+    }
+
+    /** Intake can promote a successful read's confirmation once its outstanding
+     * omissions can no longer be exposed by an older delivery. Prices settle independently. */
+    promoteConfirmations(venue: string, chainId: number) {
+        this.conn
+            .prepare(
+                `UPDATE orderbook_markets AS m SET confirmed_at=polled_at WHERE chain_id=? AND venue=?
+            AND confirmed_at<polled_at AND NOT EXISTS(SELECT 1 FROM orderbook_changes c
+                LEFT JOIN orderbook_placements p ON p.market_id=c.market_id AND p.native_id=c.native_id
+                WHERE c.market_id=m.market_id AND c.position<=m.cutoff AND c.settled_at IS NULL AND c.present=0
+                AND (p.position IS NULL OR p.position<c.position))`,
+            )
+            .run(chainId, venue);
+    }
+
+    beginRead(
+        binding: MarketBinding,
+        guard: () => boolean = () => true,
+        finish?: () => void,
+    ): SourceRead {
+        if(!guard()) throw new Error("Orderbook fetch claim expired");
         const market = db.writeTransaction(() => this.bind(binding))();
-        if (!market) return {observe() {}, async complete() {return 0;}, close() {}};
+        if (!market)
+            return {
+                observe() {},
+                async complete() {
+                    return 0;
+                },
+                close() {},
+            };
         const id = market.marketId;
         const startedAt = this.now();
+        this.promoteConfirmations(binding.venue, binding.chainId);
+        const freshness = this.conn
+            .prepare(
+                "SELECT confirmed_at,polled_at FROM orderbook_markets WHERE market_id=?",
+            )
+            .get(id) as { confirmed_at: number; polled_at: number };
         const position = this.advance(id);
         const table = `source_read_${++nextRead}`;
-        this.conn.exec(`CREATE TEMP TABLE ${table}(native_id TEXT PRIMARY KEY, change_id INTEGER, seller_target TEXT) WITHOUT ROWID;
+        this.conn
+            .exec(`CREATE TEMP TABLE ${table}(native_id TEXT PRIMARY KEY, change_id INTEGER, seller_target TEXT) WITHOUT ROWID;
             CREATE INDEX ${table}_seller ON ${table}(seller_target,change_id)`);
-        const seen = this.conn.prepare(`INSERT OR REPLACE INTO ${table} VALUES (?,?,?)`);
-        const exists = this.conn.prepare("SELECT 1 FROM orderbook_markets WHERE market_id=?");
-        const check = () => {if (!guard()) throw new Error("Orderbook fetch claim expired"); return !!exists.get(id);};
+        const seen = this.conn.prepare(
+            `INSERT OR REPLACE INTO ${table} VALUES (?,?,?)`,
+        );
+        const exists = this.conn.prepare(
+            "SELECT 1 FROM orderbook_markets WHERE market_id=?",
+        );
+        const check = () => {
+            if (!guard()) throw new Error("Orderbook fetch claim expired");
+            return !!exists.get(id);
+        };
         const candidates = this.conn.prepare(`SELECT native_id FROM (
             SELECT native_id FROM orderbook_placements WHERE market_id=@id AND native_id>@after AND present=1
             UNION SELECT native_id FROM orderbook_changes WHERE market_id=@id AND native_id>@after AND settled_at IS NULL)
             WHERE native_id NOT IN (SELECT native_id FROM ${table}) ORDER BY native_id LIMIT @limit`);
-        const replacement = this.conn.prepare(`SELECT change_id FROM ${table}
-            WHERE seller_target=? AND change_id IS NOT NULL ORDER BY change_id DESC LIMIT 1`);
+        const replacement = this.conn
+            .prepare(`SELECT s.change_id FROM ${table} s LEFT JOIN orderbook_changes ch ON ch.change_id=s.change_id
+            LEFT JOIN orderbook_placements p ON p.market_id=? AND p.native_id=s.native_id AND p.change_id=s.change_id
+            WHERE s.seller_target=? AND s.change_id IS NOT NULL AND ch.parked IS NOT 1 AND
+              ((p.present=1 AND p.price IS NOT NULL) OR (ch.settled_at IS NULL AND ch.present=1 AND
+                (ch.terms_json IS NULL OR json_extract(ch.terms_json,'$.price') IS NOT NULL)))
+            ORDER BY s.change_id DESC LIMIT 1`);
         return {
-            observe: raw => {
-                if (!raw.orderId) throw new Error("Orderbook observation missing venue order ID");
+            observe: (raw) => {
+                if (!raw.orderId)
+                    throw new Error(
+                        "Orderbook observation missing venue order ID",
+                    );
                 const nativeId = raw.orderId.toLowerCase();
                 const description = describeSighting(raw);
-                const previous = this.latest.get({marketId:id,nativeId}) as SourceState | undefined;
+                const previous = this.latest.get({ marketId: id, nativeId }) as
+                    | SourceState
+                    | undefined;
                 // The usual identical page performs indexed reads and connection-local writes only.
-                if (previous?.present && !previous.pending && previous.fingerprint === description.fingerprint) {
-                    seen.run(nativeId,previous.change_id,description.sellerTarget);
+                const sameApplied =
+                    previous?.present &&
+                    !previous.pending &&
+                    previous.fingerprint === description.fingerprint;
+                // A parked omission must not let other, genuinely confirmed undated
+                // orders expire. A clean repeat poll still has no per-order work.
+                const needsConfirmation =
+                    !!sameApplied &&
+                    freshness.polled_at > freshness.confirmed_at &&
+                    startedAt -
+                        Math.max(
+                            freshness.confirmed_at,
+                            previous!.confirmed_at,
+                        ) >=
+                        storagePolicy.unknownOrderLifetimeSeconds * 1000 -
+                            (market.refreshMs ?? POLICY.refreshMs) &&
+                    !!this.conn
+                        .prepare(
+                            "SELECT 1 FROM orderbook_placements p JOIN orders o ON o.id=p.order_id WHERE p.market_id=? AND p.native_id=? AND o.valid_until IS NULL",
+                        )
+                        .get(id, nativeId);
+                if (sameApplied && !needsConfirmation) {
+                    seen.run(
+                        nativeId,
+                        previous.change_id,
+                        description.sellerTarget,
+                    );
                     return;
                 }
-                const changeId = db.writeTransaction(() => check() ? this.accept(market,nativeId,position,startedAt,raw,description) : null)();
-                seen.run(nativeId,changeId,description.sellerTarget);
+                const changeId = db.writeTransaction(() =>
+                    check()
+                        ? this.accept(
+                              market,
+                              nativeId,
+                              position,
+                              startedAt,
+                              raw,
+                              description,
+                              undefined,
+                              false,
+                              needsConfirmation,
+                          )
+                        : null,
+                )();
+                seen.run(nativeId, changeId, description.sellerTarget);
             },
             complete: async () => {
-                let after="", withdrawn=0;
+                let after = "",
+                    withdrawn = 0;
                 while (check()) {
-                    const page = candidates.all({id,after,limit:POLICY.pageRows}) as {native_id:string}[];
+                    const page = candidates.all({
+                        id,
+                        after,
+                        limit: POLICY.pageRows,
+                    }) as { native_id: string }[];
                     if (!page.length) break;
                     withdrawn += db.writeTransaction(() => {
                         if (!check()) return 0;
-                        let count=0;
-                        for (const {native_id:nativeId} of page) {
-                            const previous = this.latest.get({marketId:id,nativeId}) as SourceState | undefined;
-                            if (!previous || previous.position >= position) continue;
-                            const pair = previous.seller_target ? replacement.get(previous.seller_target) as {change_id:number} | undefined : undefined;
-                            this.accept(market,nativeId,position,startedAt,null,{fingerprint:"",sellerTarget:previous.seller_target},pair?.change_id);
+                        let count = 0;
+                        for (const { native_id: nativeId } of page) {
+                            const previous = this.latest.get({
+                                marketId: id,
+                                nativeId,
+                            }) as SourceState | undefined;
+                            if (!previous || previous.position >= position)
+                                continue;
+                            const pair = previous.seller_target
+                                ? (replacement.get(
+                                      id,
+                                      previous.seller_target,
+                                  ) as { change_id: number } | undefined)
+                                : undefined;
+                            this.accept(
+                                market,
+                                nativeId,
+                                position,
+                                startedAt,
+                                null,
+                                {
+                                    fingerprint: "",
+                                    sellerTarget: previous.seller_target,
+                                },
+                                pair?.change_id,
+                            );
                             if (previous.present) count++;
                         }
                         return count;
                     })();
-                    after=page[page.length-1]!.native_id;
-                    await new Promise<void>(resolve => setImmediate(resolve));
+                    after = page[page.length - 1]!.native_id;
+                    await new Promise<void>((resolve) => setImmediate(resolve));
                 }
                 db.writeTransaction(() => {
-                    if (check()) this.conn.prepare("UPDATE orderbook_markets SET cutoff=?,confirmed_at=? WHERE market_id=? AND cutoff<?")
-                        .run(position,startedAt,id,position);
+                    if (!check()) return;
+                    // A shared confirmation may advance only when every older price it
+                    // could expose was genuinely present. Partial reads never reach here.
+                    const unconfirmed = this.conn
+                        .prepare(
+                            `SELECT 1 FROM (
+                        SELECT native_id FROM orderbook_placements WHERE market_id=? AND present=1 AND position<=?
+                        UNION ALL SELECT native_id FROM orderbook_changes WHERE market_id=? AND present=1 AND settled_at IS NULL AND position<=?)
+                        WHERE native_id NOT IN (SELECT native_id FROM ${table}) LIMIT 1`,
+                        )
+                        .get(id, position, id, position);
+                    this.conn
+                        .prepare(
+                            "UPDATE orderbook_markets SET cutoff=?,polled_at=?,successful_at=?,next_fetch_at=?+refresh_ms,confirmed_at=CASE WHEN ? THEN confirmed_at ELSE ? END WHERE market_id=? AND cutoff<?",
+                        )
+                        .run(
+                            position,
+                            startedAt,
+                            this.now(),
+                            this.now(),
+                            Number(!!unconfirmed),
+                            startedAt,
+                            id,
+                            position,
+                        );
+                    finish?.();
                 })();
                 return withdrawn;
             },
@@ -133,33 +383,263 @@ export class SqliteOrderbook implements SourceIntake {
         };
     }
 
-    private accept(market: Market,nativeId: string,position: number,time: number,raw: OffchainOrderRawPayload | null,
-        description: {fingerprint:string;sellerTarget:string|null}, replacement?:number) {
-        const previous = this.latest.get({marketId:market.marketId,nativeId}) as SourceState | undefined;
+    private accept(
+        market: Market,
+        nativeId: string,
+        position: number,
+        time: number,
+        raw: OffchainOrderRawPayload | null,
+        description: { fingerprint: string; sellerTarget: string | null },
+        replacement?: number,
+        withdrawal = false,
+        forceConfirmation = false,
+    ) {
+        const previous = this.latest.get({
+            marketId: market.marketId,
+            nativeId,
+        }) as SourceState | undefined;
         const stream = raw?.channel === OFFCHAIN_OBSERVATION_CHANNEL.Stream;
-        if (previous && (previous.position > position || (stream && !previous.present &&
-            (!raw?.sourceEventAt || raw.sourceEventAt * 1000 <= previous.confirmed_at)))) return null;
-        const present = raw ? 1 : 0;
-        const same = previous && previous.present === present && previous.fingerprint === description.fingerprint;
-        if (same && !stream) {
+        if (
+            stream &&
+            this.conn
+                .prepare(
+                    "SELECT 1 FROM orderbook_markets WHERE market_id=? AND reset_at>0 AND reset_at>=?",
+                )
+                .get(
+                    market.marketId,
+                    (raw?.sourceEventAt ?? time / 1000) * 1000,
+                )
+        )
+            return null;
+        if (
+            previous &&
+            (previous.position > position ||
+                (stream &&
+                    !withdrawal &&
+                    !previous.present &&
+                    (!raw?.sourceEventAt ||
+                        raw.sourceEventAt * 1000 <= previous.observed_at)))
+        )
+            return null;
+        if (
+            stream &&
+            previous &&
+            raw?.sourceEventAt &&
+            raw.sourceEventAt * 1000 < previous.confirmed_at
+        )
+            return null;
+        const present = raw && !withdrawal ? 1 : 0;
+        const same =
+            previous &&
+            previous.present === present &&
+            previous.fingerprint === description.fingerprint;
+        if (same && !stream && !forceConfirmation) {
             if (previous.pending) {
-                const due = this.conn.prepare(`UPDATE orderbook_changes SET generation=generation+1,delivered_at=?
-                    WHERE change_id=? AND delivered_at<=? AND quarantined_at IS NULL RETURNING change_id`)
-                    .get(this.now(),previous.change_id,this.now()-POLICY.refreshMs);
-                if (due) this.publish(previous.change_id,market.collectionId);
+                const due = this.conn
+                    .prepare(
+                        `UPDATE orderbook_changes SET generation=generation+1,failed_attempts=0,last_error=NULL,quarantined_at=NULL,delivered_at=?
+                    WHERE change_id=? AND delivered_at<=? AND parked=0 RETURNING change_id`,
+                    )
+                    .get(
+                        this.now(),
+                        previous.change_id,
+                        this.now() - (market.refreshMs ?? POLICY.refreshMs),
+                    );
+                if (due) this.publish(previous.change_id, market.collectionId);
             }
             return previous.change_id;
         }
-        const confirmation = raw ? (stream && raw.sourceEventAt ? Math.min(time,raw.sourceEventAt*1000) : time) : previous?.confirmed_at ?? 0;
-        if (same && stream && confirmation <= previous.confirmed_at) return previous.change_id;
-        const result = this.insert.run({marketId:market.marketId,nativeId,position,present,time,confirmation,
-            raw: raw ? JSON.stringify(raw) : null, sellerTarget:description.sellerTarget,
-            replacement:replacement??null,fingerprint:description.fingerprint,now:this.now()});
-        const changeId=Number(result.lastInsertRowid);
-        this.publish(changeId,market.collectionId);
+        const confirmation =
+            raw && present
+                ? stream && raw.sourceEventAt
+                    ? Math.min(time, raw.sourceEventAt * 1000)
+                    : time
+                : (previous?.confirmed_at ?? 0);
+        if (same && stream && confirmation <= previous.confirmed_at)
+            return previous.change_id;
+        const replacementCandidate =
+            description.sellerTarget &&
+            !previous &&
+            !!this.conn
+                .prepare(
+                    `SELECT 1 FROM orderbook_placements WHERE market_id=? AND seller_target=? AND present=1
+            UNION ALL SELECT 1 FROM orderbook_changes WHERE market_id=? AND seller_target=? AND present=1 AND settled_at IS NULL LIMIT 1`,
+                )
+                .get(
+                    market.marketId,
+                    description.sellerTarget,
+                    market.marketId,
+                    description.sellerTarget,
+                );
+        const limit =
+            previous || !present || replacementCandidate
+                ? this.limits.total
+                : this.limits.newOrders;
+        if (this.saturated.get(market.marketId, limit - 1)) {
+            if (
+                this.now() - (this.warnedAt.get(market.marketId) ?? 0) >=
+                60000
+            ) {
+                this.warnedAt.set(market.marketId, this.now());
+                logger.warn("Orderbook intake waiting for settlement", {
+                    marketId: market.marketId,
+                    limit,
+                    ...this.diagnostics(market.marketId),
+                });
+            }
+            throw new MarketIntakePaused(market.marketId);
+        }
+        const result = this.insert.run({
+            marketId: market.marketId,
+            nativeId,
+            position,
+            material: same ? previous.material_position : position,
+            present,
+            time,
+            confirmation,
+            raw: raw ? JSON.stringify(raw) : null,
+            sellerTarget:
+                description.sellerTarget ?? previous?.seller_target ?? null,
+            replacement: replacement ?? null,
+            fingerprint: description.fingerprint,
+            now: this.now(),
+        });
+        const changeId = Number(result.lastInsertRowid);
+        this.publish(changeId, market.collectionId);
         return changeId;
     }
-    private publish(id:number,collectionId:number) {
-        this.outbox.enqueueDisposable(changeEnvelope(this.change(id,collectionId)!,false));
+    replayQuarantined(changeId: number, collectionId: number) {
+        return db.writeTransaction(() => {
+            const change = this.change(changeId, collectionId);
+            if (
+                !change ||
+                change.settled_at !== null ||
+                change.quarantined_at === null
+            )
+                return false;
+            this.conn
+                .prepare(
+                    "UPDATE orderbook_changes SET generation=generation+1,terms_json=NULL,delivered_at=?,failed_attempts=0,last_error=NULL,quarantined_at=NULL,parked=0 WHERE change_id=?",
+                )
+                .run(this.now(), changeId);
+            this.publish(changeId, collectionId);
+            return true;
+        })();
+    }
+
+    refreshWhenReady(marketId: number) {
+        this.conn
+            .prepare(
+                "UPDATE orderbook_markets SET next_fetch_at=0 WHERE market_id=? AND next_fetch_at<>0",
+            )
+            .run(marketId);
+    }
+    diagnostics(marketId: number) {
+        return this.conn
+            .prepare(
+                `SELECT count(*) AS pending,count(DISTINCT native_id) AS distinctIds,
+            min(observed_at) AS oldest,sum(quarantined_at IS NOT NULL) AS quarantined
+            FROM orderbook_changes WHERE market_id=? AND settled_at IS NULL`,
+            )
+            .get(marketId) as {
+            pending: number;
+            distinctIds: number;
+            oldest: number | null;
+            quarantined: number | null;
+        };
+    }
+    private maintenanceAfter = 0;
+    private cleanupWarnedAt = 0;
+
+    maintain(now: number) {
+        const batch = POLICY.pageRows,
+            age = now - POLICY.receiptLifetimeMs;
+        // Run the count-bound index walks outside the writer. A settled receipt never
+        // becomes pending again. Its live placement retains the original change ID.
+        const prune = (ids: unknown[]) => {
+            if (!ids.length) return 0;
+            return this.conn
+                .prepare(
+                    "DELETE FROM orderbook_changes WHERE settled_at IS NOT NULL AND change_id IN (SELECT value FROM json_each(?))",
+                )
+                .run(JSON.stringify(ids)).changes;
+        };
+        let removed = prune(
+            this.conn
+                .prepare(
+                    "SELECT change_id FROM orderbook_changes WHERE settled_at<=? ORDER BY settled_at,change_id LIMIT ?",
+                )
+                .pluck()
+                .all(age, batch),
+        );
+        const markets = this.conn
+            .prepare(
+                "SELECT market_id FROM orderbook_markets WHERE market_id>? ORDER BY market_id LIMIT ?",
+            )
+            .pluck()
+            .all(this.maintenanceAfter, batch) as number[];
+        for (const id of markets) {
+            removed += prune(
+                this.conn
+                    .prepare(
+                        "SELECT change_id FROM orderbook_changes WHERE market_id=? AND settled_at IS NOT NULL ORDER BY settled_at DESC,change_id DESC LIMIT ? OFFSET ?",
+                    )
+                    .pluck()
+                    .all(id, batch, POLICY.receiptsPerMarket),
+            );
+            removed += this.conn
+                .prepare(
+                    `DELETE FROM orderbook_placements WHERE rowid IN(
+                SELECT p.rowid FROM orderbook_placements p WHERE p.market_id=? AND p.present=0 AND p.observed_at<=?
+                AND NOT EXISTS(SELECT 1 FROM orderbook_changes c WHERE c.market_id=p.market_id AND c.native_id=p.native_id AND c.settled_at IS NULL)
+                ORDER BY p.observed_at LIMIT ?)`,
+                )
+                .run(id, age, batch).changes;
+            const stats = this.diagnostics(id);
+            if (
+                stats.quarantined ||
+                (stats.oldest !== null &&
+                    now - stats.oldest >= POLICY.deadlineMs)
+            )
+                logger.warn("Orderbook settlement needs attention", {
+                    marketId: id,
+                    ...stats,
+                });
+        }
+        removed += prune(
+            this.conn
+                .prepare(
+                    "SELECT change_id FROM orderbook_changes WHERE settled_at IS NOT NULL ORDER BY settled_at DESC,change_id DESC LIMIT ? OFFSET ?",
+                )
+                .pluck()
+                .all(batch, POLICY.receiptsTotal),
+        );
+        removed += this.conn
+            .prepare(
+                `DELETE FROM opensea_orderbook_runs WHERE run_id IN(
+            SELECT run_id FROM opensea_orderbook_runs WHERE market_id IS NOT NULL AND status IN ('completed','exhausted') AND completed_at<datetime(?/1000,'unixepoch') LIMIT ?)`,
+            )
+            .run(age, batch).changes;
+        if (removed >= batch && now - this.cleanupWarnedAt >= 60000) {
+            this.cleanupWarnedAt = now;
+            logger.warn("Orderbook receipt cleanup continuing", {
+                removed,
+                batch,
+                oldestReceiptMs: this.conn
+                    .prepare(
+                        "SELECT MIN(settled_at) FROM orderbook_changes WHERE settled_at IS NOT NULL",
+                    )
+                    .pluck()
+                    .get(),
+            });
+        }
+        this.maintenanceAfter = markets.length === batch ? markets.at(-1)! : 0;
+        // The maintenance loop yields between calls and revisits a remaining page.
+        return removed || Number(this.maintenanceAfter !== 0);
+    }
+    private publish(id: number, collectionId: number) {
+        this.outbox.enqueueDisposable(
+            changeEnvelope(this.change(id, collectionId)!, false),
+        );
     }
 }

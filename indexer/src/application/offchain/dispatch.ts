@@ -52,40 +52,18 @@ export async function dispatchOffchainPayload(
 ): Promise<DispatchOffchainPayloadResult> {
     let handled = false;
     let upsertedOrderId: string | null = null;
-    // Cancellation history no longer needs to read an existing canonical payload for enrichment.
-    const activity = normalizeOffchainActivity(payload, null);
-    if (
-        activity &&
-        retainsOffchainActivity(activity.kind) &&
-        activity.orderId &&
-        admitsListingObservation(
-            activity.occurredAt,
-            Math.floor(Date.now() / 1000),
-        )
-    ) {
-        const activityJob: JobEnvelope<ActivityUpsertPayload> = {
-            jobId: `activities:upsert:${activity.chainId}:${activity.sourceName}:${payload.dedupeKey}`,
-            kind: ACTIVITY_JOB_KIND.Upsert,
-            queue: QUEUE_NAMES.ActivityUpsert,
-            payload: activity,
-            attempt: 0,
-            scheduledAt: Date.now(),
-            chainId: activity.chainId,
-            collectionId: activity.collectionId,
-            traceId: payload.source ?? payload.receivedAt.toString(),
-        };
-        await queue.publish(QUEUE_NAMES.ActivityUpsert, activityJob);
-        handled = true;
-    }
-
+    handled = await dispatchOffchainActivity(queue, payload);
     const order = normalizeOrderUpsert(tokenSets, payload);
     if (order) {
         const upsertJob: JobEnvelope<OrderUpsertPayload> = {
             jobId: `orders:upsert:${order.chainId}:${order.orderId}:${payload.receivedAt}`,
             kind: ORDER_JOB_KIND.Upsert,
             queue: QUEUE_NAMES.OrdersUpsert,
-            payload: order, attempt: 0, scheduledAt: Date.now(),
-            chainId: order.chainId, collectionId: order.collectionId,
+            payload: order,
+            attempt: 0,
+            scheduledAt: Date.now(),
+            chainId: order.chainId,
+            collectionId: order.collectionId,
         };
         await queue.publish(QUEUE_NAMES.OrdersUpsert, upsertJob);
         handled = true;
@@ -117,41 +95,8 @@ export async function dispatchOffchainPayload(
         handled = true;
     }
 
-    const updateByMaker = normalizeOffchainOrderUpdateByMaker(payload);
-    if (updateByMaker) {
-        const collectionId = payload.collectionId;
-        const makerJob: JobEnvelope<OrderUpdateByMakerPayload> = {
-            jobId: `orders:update:maker:offchain:${updateByMaker.chainId}:${updateByMaker.maker}:${collectionId}:${updateByMaker.tokenId}:${payload.receivedAt}`,
-            kind: ORDER_JOB_KIND.UpdateByMaker,
-            queue: QUEUE_NAMES.OrdersUpdateByToken,
-            payload: {
-                chainId: updateByMaker.chainId,
-                scope: MAKER_TRIGGER_SCOPE.Token,
-                maker: updateByMaker.maker,
-                collectionId,
-                contract: updateByMaker.contract,
-                tokenId: updateByMaker.tokenId,
-                reason: updateByMaker.reason,
-            },
-            attempt: 0,
-            scheduledAt: Date.now(),
-            chainId: updateByMaker.chainId,
-            collectionId: payload.collectionId,
-            traceId: payload.source ?? payload.receivedAt.toString(),
-        };
-        await queue.publish(makerJob.queue, makerJob);
+    if (await dispatchOffchainMakerUpdate(queue, payload, !!updateById))
         handled = true;
-        if (!updateById) {
-            const sale = getOpenSeaSaleDiagnosticContext(payload);
-            if (sale) {
-                logger.warn(OPENSEA_SALE_LOG.RevalidationQueued, {
-                    component: OPENSEA_SALE_LOG.Component,
-                    action: OPENSEA_SALE_LOG.Action,
-                    ...sale,
-                });
-            }
-        }
-    }
 
     const metadataRefresh = normalizeOffchainMetadataRefresh(payload);
     if (metadataRefresh) {
@@ -183,7 +128,11 @@ export async function dispatchOffchainPayload(
     };
 }
 
-export function normalizeOrderUpsert(tokenSets: TokenSetRegistryPort, payload: OffchainOrderRawPayload, now = Date.now()): OrderUpsertPayload | null {
+export function normalizeOrderUpsert(
+    tokenSets: TokenSetRegistryPort,
+    payload: OffchainOrderRawPayload,
+    now = Date.now(),
+): OrderUpsertPayload | null {
     const normalized = normalizeOffchainOrder(payload);
     const observedAt =
         normalized?.rawSourceKind === "rest"
@@ -246,35 +195,111 @@ export function normalizeOrderUpsert(tokenSets: TokenSetRegistryPort, payload: O
         }
 
         return {
-                observedAt,
-                chainId: normalized.chainId,
-                collectionId: payload.collectionId,
-                orderId: normalized.orderId,
-                kind: normalized.kind,
-                side: normalized.side,
-                maker: normalized.maker,
-                taker: normalized.taker ?? null,
-                contract: normalized.contract,
-                tokenId: normalized.tokenId ?? null,
-                sourceScopeKind: normalized.sourceScopeKind,
-                sourceCriteriaRoot: normalized.sourceCriteriaRoot ?? null,
-                sourceEncodedTokenIds: normalized.sourceEncodedTokenIds ?? null,
-                sourceSchema: normalized.sourceSchema ?? null,
-                localTokenSetStatus,
-                tokenSetId,
-                tokenSetSchemaHash,
-                quantity: normalized.quantity ?? "1",
-                price: normalized.price ?? null,
-                currency: normalized.currency ?? null,
-                validFrom: normalized.validFrom ?? null,
-                validUntil: normalized.validUntil ?? null,
-                seaportData: normalized.seaportData ?? null,
-                source: normalized.source,
-                sourceStatus: "active",
-                rawSourceKind: normalized.rawSourceKind,
-                rawPayload: normalized.rawPayload,
-                validateAfterUpsert: true,
-            };
+            observedAt,
+            chainId: normalized.chainId,
+            collectionId: payload.collectionId,
+            orderId: normalized.orderId,
+            kind: normalized.kind,
+            side: normalized.side,
+            maker: normalized.maker,
+            taker: normalized.taker ?? null,
+            contract: normalized.contract,
+            tokenId: normalized.tokenId ?? null,
+            sourceScopeKind: normalized.sourceScopeKind,
+            sourceCriteriaRoot: normalized.sourceCriteriaRoot ?? null,
+            sourceEncodedTokenIds: normalized.sourceEncodedTokenIds ?? null,
+            sourceSchema: normalized.sourceSchema ?? null,
+            localTokenSetStatus,
+            tokenSetId,
+            tokenSetSchemaHash,
+            quantity: normalized.quantity ?? "1",
+            price: normalized.price ?? null,
+            currency: normalized.currency ?? null,
+            validFrom: normalized.validFrom ?? null,
+            validUntil: normalized.validUntil ?? null,
+            seaportData: normalized.seaportData ?? null,
+            source: normalized.source,
+            sourceStatus: "active",
+            rawSourceKind: normalized.rawSourceKind,
+            rawPayload: normalized.rawPayload,
+            validateAfterUpsert: true,
+        };
     }
     return null;
+}
+
+export async function dispatchOffchainActivity(
+    queue: Pick<QueuePort, "publish">,
+    payload: OffchainOrderRawPayload,
+) {
+    // Cancellation history no longer needs to read an existing canonical payload for enrichment.
+    const activity = normalizeOffchainActivity(payload, null);
+    if (
+        activity &&
+        retainsOffchainActivity(activity.kind) &&
+        activity.orderId &&
+        admitsListingObservation(
+            activity.occurredAt,
+            Math.floor(Date.now() / 1000),
+        )
+    ) {
+        const activityJob: JobEnvelope<ActivityUpsertPayload> = {
+            jobId: `activities:upsert:${activity.chainId}:${activity.sourceName}:${payload.dedupeKey}`,
+            kind: ACTIVITY_JOB_KIND.Upsert,
+            queue: QUEUE_NAMES.ActivityUpsert,
+            payload: activity,
+            attempt: 0,
+            scheduledAt: Date.now(),
+            chainId: activity.chainId,
+            collectionId: activity.collectionId,
+            traceId: payload.source ?? payload.receivedAt.toString(),
+        };
+        await queue.publish(QUEUE_NAMES.ActivityUpsert, activityJob);
+        return true;
+    }
+    return false;
+}
+
+export async function dispatchOffchainMakerUpdate(
+    queue: Pick<QueuePort, "publish">,
+    payload: OffchainOrderRawPayload,
+    hasOrderUpdate: boolean,
+) {
+    const updateByMaker = normalizeOffchainOrderUpdateByMaker(payload);
+    if (updateByMaker) {
+        const collectionId = payload.collectionId;
+        const makerJob: JobEnvelope<OrderUpdateByMakerPayload> = {
+            jobId: `orders:update:maker:offchain:${updateByMaker.chainId}:${updateByMaker.maker}:${collectionId}:${updateByMaker.tokenId}:${payload.receivedAt}`,
+            kind: ORDER_JOB_KIND.UpdateByMaker,
+            queue: QUEUE_NAMES.OrdersUpdateByToken,
+            payload: {
+                chainId: updateByMaker.chainId,
+                scope: MAKER_TRIGGER_SCOPE.Token,
+                maker: updateByMaker.maker,
+                collectionId,
+                contract: updateByMaker.contract,
+                tokenId: updateByMaker.tokenId,
+                reason: updateByMaker.reason,
+            },
+            attempt: 0,
+            scheduledAt: Date.now(),
+            chainId: updateByMaker.chainId,
+            collectionId: payload.collectionId,
+            traceId: payload.source ?? payload.receivedAt.toString(),
+        };
+        await queue.publish(makerJob.queue, makerJob);
+
+        if (!hasOrderUpdate) {
+            const sale = getOpenSeaSaleDiagnosticContext(payload);
+            if (sale) {
+                logger.warn(OPENSEA_SALE_LOG.RevalidationQueued, {
+                    component: OPENSEA_SALE_LOG.Component,
+                    action: OPENSEA_SALE_LOG.Action,
+                    ...sale,
+                });
+            }
+        }
+        return true;
+    }
+    return false;
 }
