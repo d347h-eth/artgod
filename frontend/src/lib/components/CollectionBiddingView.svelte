@@ -1,4 +1,5 @@
 <script lang="ts">
+	import {marketRouteTitle} from '$lib/market-price';
 	import { useCollectionView } from '$lib/collection-view-context';
 	import { appendCatalogScope, selectedCollectionScope } from '$lib/collection-view';
 	import { page } from '$app/state';
@@ -816,8 +817,8 @@
 		const ask = buildAskMarketPrice({
 			rawPrice: card.listingPrice,
 			currencyAddress: card.listingCurrency,
-			href: openseaItemHref(card),
-			title: 'ask'
+			href: listingHref(card),
+			title: marketRouteTitle(card.listingRoute)
 		});
 		if (ask) {
 			prices.push(ask);
@@ -829,14 +830,16 @@
 				rawPrice: bidBookPriceEffectiveWei(topOffer.price),
 				currencyAddress: topOffer.currencyAddress,
 				currencySymbol: topOffer.currencySymbol,
-				title: 'offer'
+				title: marketRouteTitle(topOffer.route,'offer'),
+				href:topOffer.route?.href
 			});
 			if (bid) prices.push(bid);
 		}
 		return prices;
 	}
 
-	function openseaItemHref(token: ApiBiddingTokenOfferCard): string | null {
+	function listingHref(token: ApiBiddingTokenOfferCard): string | null {
+		if (token.listingRoute) return token.listingRoute.href;
 		return buildOpenseaItemHref({
 			chainSlug: chain?.slug ?? null,
 			collectionAddress: collection?.address ?? null,
@@ -1312,7 +1315,7 @@
 								<div>
 									<span class="runtime-k">bid-book feed</span>
 									<span class="runtime-v" title={bidBookFeedTitle(activeBidBook.state.source)}>
-										{bidBookFeedLabel(activeBidBook.state.source)}
+										{bidBookFeedLabel(activeBidBook.state.source,activeBidBook.state.snapshotStale)}
 									</span>
 								</div>
 								<div>

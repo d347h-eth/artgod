@@ -207,6 +207,7 @@ function groupTokenOffers(
     const grouped = new Map<string, PersistedBiddingBidBookRow[]>();
     for (const bid of bids) {
         if (
+            bid.sellerRestricted ||
             bid.scopeKind !== TRADING_BIDDING_BID_SCOPE_KIND.Token ||
             !bid.tokenId ||
             !bidBookRowPassesCollectionBidFloor({

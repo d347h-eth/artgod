@@ -45,6 +45,8 @@ export type {
 } from "@artgod/shared/types";
 
 type PersistedBiddingBidBookRowBase = {
+    route?: import("@artgod/shared/market-data/orders").PassiveMarketRoute;
+    sellerRestricted?: boolean;
     viewApplicability?: ViewOfferApplicability;
     orderId: string;
     source: TradingBiddingBidBookSource;
@@ -129,6 +131,7 @@ export type BiddingBidBookBidLimits = {
 };
 
 export type PersistedBiddingBidBookState = {
+    snapshotStale?: boolean;
     source: TradingBiddingBidBookSource;
     updatedAt: string | null;
     snapshotRefreshedAtMs: number | null;
@@ -189,6 +192,7 @@ export interface BiddingBidBookRepositoryPort {
 }
 
 type BiddingBidBookRowViewBase = {
+    route?: import("@artgod/shared/market-data/orders").PassiveMarketRoute;
     orderId: string;
     source: TradingBiddingBidBookSource;
     scope: {
@@ -325,6 +329,7 @@ function mapPersistedBidRowToView(
     const row = {
         orderId: bid.orderId,
         source: bid.source,
+        ...(bid.route ? { route: bid.route } : {}),
         scope: {
             ...(bid.viewApplicability
                 ? { viewApplicability: bid.viewApplicability }

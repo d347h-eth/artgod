@@ -1421,7 +1421,7 @@ help = "Minimum delay between bid-book projection writes from bot state."
 key = "BIDDING_BID_BOOK_SNAPSHOT_STALE_MS"
 group = "bidding"
 label = "bidding bid book snapshot stale ms"
-help = "How long backend bid books may trust the bot snapshot before falling back to marketplace orders."
+help = "How long the latest OpenSea bot snapshot stays fresh in the bid book."
 default = "120000"
 
 [[settings]]

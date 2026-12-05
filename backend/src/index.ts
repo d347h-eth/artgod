@@ -9,7 +9,7 @@ import { flushPendingLogReports } from "@artgod/shared/observability/log-reporti
 import { InspectBootstrapSampleUseCase } from "./application/use-cases/bootstrap/inspect-bootstrap-sample.js";
 import { pathToFileURL } from "node:url";
 import type { FastifyInstance } from "fastify";
-import { setDbPath } from "@artgod/shared/database";
+import { db, setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { DEFAULT_PAGE_LIMIT } from "@artgod/shared/config/pagination";
 import { isPublicSingleCollectionDeployment } from "@artgod/shared/config/deployment";
@@ -130,7 +130,10 @@ import { SqliteCollectionSettingsRepository } from "./infra/collections/sqlite-c
 import { SqliteCollectionCustomizationRecords } from "./infra/collections/sqlite-collection-customization-records.js";
 import { SqliteCollectionExtensionRecords } from "./infra/collections/sqlite-collection-extension-records.js";
 import { NatsRuntimeHealthAdapter } from "./infra/runtime-health/nats-runtime-health.js";
-import { SqliteRuntimeHealthAdapter } from "./infra/runtime-health/sqlite-runtime-health.js";
+import {
+    startSqliteHealthSampling,
+    SqliteRuntimeHealthAdapter,
+} from "./infra/runtime-health/sqlite-runtime-health.js";
 import { ViemBackendRpcClient } from "./infra/rpc/viem-backend-rpc.js";
 import { NatsTokenImageCacheCommandQueue } from "./infra/media/nats-token-image-cache-command-queue.js";
 import { SqliteTokenImageCacheMaintenance } from "./infra/media/sqlite-token-image-cache-maintenance.js";
@@ -183,7 +186,9 @@ export async function startBackendServer(
             metrics: runtimeMetrics.metrics,
             deploymentMode: config.deployment.mode,
         });
+        let stopStorageHealth: (() => void) | undefined;
         app.addHook("onClose", async () => {
+            stopStorageHealth?.();
             flushPendingLogReports();
             await runtimeMetrics.stop();
             await runtimeApm.stop();
@@ -192,6 +197,10 @@ export async function startBackendServer(
             port: config.port,
             host: config.host,
         });
+        stopStorageHealth = startSqliteHealthSampling(
+            db.raw.name,
+            runtimeMetrics.metrics,
+        );
         return app;
     } catch (error) {
         flushPendingLogReports();
@@ -259,8 +268,8 @@ export function createBackendApp(
     const biddingBidBookRepository = new SqliteBiddingBidBookRepository(
         backendObservability.apm,
         {
-            snapshotStaleMs: config.bidding.bidBookSnapshotStaleMs,
             runtimeHeartbeatStaleMs: config.bidding.runtimeHeartbeat.staleMs,
+            snapshotStaleMs: config.bidding.bidBookSnapshotStaleMs,
         },
     );
     const biddingPriceTiersRepository = new SqliteBiddingPriceTiersRepository();

@@ -52,7 +52,7 @@
 		<div>
 			<span class="runtime-k">bid-book feed</span>
 			<span class="runtime-v" title={bidBookFeedTitle(bidBook.state.source)}>
-				{bidBookFeedLabel(bidBook.state.source)}
+				{bidBookFeedLabel(bidBook.state.source,bidBook.state.snapshotStale)}
 			</span>
 		</div>
 		<div>
