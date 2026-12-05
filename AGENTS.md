@@ -41,9 +41,18 @@ Agent-specific guidance. Project overview and documentation navigation belong in
   end-to-end use case and justify the change by its concrete user value or benefit
   to the overall system design. Do not infer purpose from local code alone or
   implement changes without that justification.
-- Evaluate requested approaches and existing patterns for concrete architectural
-  or correctness problems. Explain material objections and apply corrections to
-  the actual defect. Existing design can evolve as features develop.
+- Apply the same scrutiny to the user's claims, your own recommendations and
+  established practice. Before relying on a factual premise, diagnosis or
+  proposed solution that matters to the outcome, seek the strongest credible
+  counterexample or competing explanation. Check it against primary evidence
+  such as the relevant contract, actual code path or a focused reproduction.
+- State material disagreements plainly, show the evidence and explain the
+  practical consequence. If the evidence is inconclusive, say what would
+  settle the question. Revise your position when contrary evidence warrants
+  it and direct any fix at the demonstrated problem. Respect explicit user
+  goals, preferences, scope and authorization. If a decision rests on a
+  mistaken premise, explain the conflict so the user can make an informed
+  choice.
 - Before implementing behavior, search the repository, including shared packages
   and other consumers, for existing implementations. Read their contracts and
   call sites before deciding they cannot be reused. This check is mandatory
@@ -60,6 +69,58 @@ Agent-specific guidance. Project overview and documentation navigation belong in
   preserve offline-capable behavior where feasible.
 - Prefer cursor/streamed iteration for large datasets; justify large allocations
   with business need or performance evidence.
+
+## Initial discovery and system design
+
+- Start with one concrete user outcome. Trace its current path through the
+  code and domain documentation. Identify who first observes each fact, where
+  it is stored or queued, what survives a restart, who applies it, and when
+  the user sees the result. Include work that has been accepted but is still
+  waiting to run.
+- Deliver the smallest end-to-end change that meets the agreed requirement
+  through its existing owner. Once that path passes the relevant check, keep
+  it and stop. Hypothetical failures and possible future uses do not expand
+  the task.
+- If the simple path fails, demonstrate the specific failure or measured cost
+  in the normal review of that increment. Make the narrowest in-scope fix
+  that satisfies the requirement. Evidence of a defect does not authorize a
+  new subsystem, additional durable state, coordination or cross-domain
+  dependencies beyond the agreed design. If the fix would require that
+  expansion, bring the evidence to the user before making it.
+- Try to disprove the recommendation before presenting it. Compare it with
+  the strongest simpler alternative on the same ordinary case and the failure
+  most likely to distinguish them. Use a code trace, existing test or focused
+  experiment that can settle the question. Keep verification on the affected
+  path.
+- When a decision changes what a component knows, owns or guarantees, revisit
+  earlier decisions that depended on the old assumption. Remove complexity
+  whose original justification no longer holds.
+- Keep the handoff short. Give the recommendation, the strongest alternative
+  examined, the evidence that decided between them and any material
+  uncertainty. Resolve engineering questions during discovery. Ask the user
+  to choose when the options change the user experience and their priorities
+  decide the tradeoff.
+
+## Persistent data and queued work
+
+- For every new or expanded persistent data set, identify its owner, what adds
+  rows or bytes, and when they can be reclaimed safely. Specify retention,
+  compaction or capacity limits for disposable data, including indexes,
+  receipts, retries and dead letters. Exercise duplicates, peak churn and a
+  stalled consumer. Ship low-cost size, growth and cleanup-lag measurements
+  with actionable early warnings before disk exhaustion. When all valid live
+  or permanent records must be kept, document that exposure and how intake
+  behaves under pressure.
+- Give queued work an enforceable deadline per attempt and a finite retry
+  budget appropriate to the operation. Back off transient failures and release
+  the consumer slot between attempts. Abort or isolate hung work, release its
+  capacity and fence late writes. Durably dead-letter malformed, poisoned or
+  exhausted deliveries before acknowledging them. Retain bounded, replayable
+  evidence for any business obligation that still needs to be applied.
+  Separate a logical change from its delivery attempts. A failed delivery must
+  allow a newer valid event or a justified resend of unapplied work to proceed.
+  Test idempotency and progress of unrelated work through a hang, retry
+  exhaustion and redelivery.
 
 ## Bug triage and fix selection
 
