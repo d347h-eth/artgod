@@ -6,6 +6,7 @@ import { NatsJetStreamQueue } from "../infra/queue/nats.js";
 import type { JobEnvelope } from "../domain/jobs.js";
 import {
     DEAD_LETTER_KIND,
+    DEAD_LETTER_ARCHIVE_KIND,
     type DeadLetterPayload,
 } from "../domain/dead-letter.js";
 import { QUEUE_NAMES } from "../domain/queues.js";
@@ -47,6 +48,13 @@ async function main() {
                 maxInFlight: 1,
             },
             async (job: JobEnvelope<DeadLetterPayload>) => {
+                if (job.kind === DEAD_LETTER_ARCHIVE_KIND) {
+                    logger.error("Dead-letter original archived", {
+                        jobId: job.jobId,
+                        ...job.payload,
+                    });
+                    return;
+                }
                 if (job.kind !== DEAD_LETTER_KIND) return;
                 const sale =
                     job.payload.original.kind === OFFCHAIN_JOB_KIND.OrderRaw

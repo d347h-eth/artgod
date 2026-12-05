@@ -7,3 +7,5 @@ export type DeadLetterPayload = {
     error: string;
     failedAt: number;
 };
+
+export const DEAD_LETTER_ARCHIVE_KIND = "dead-letter.archive";
