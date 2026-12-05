@@ -1,6 +1,10 @@
 import { capturedOpenSeaNumericStreamOffer } from "@artgod/shared/testing/opensea-offers";
 import { TOKEN_SET_SCHEMA_KIND } from "@artgod/shared/types/token-sets";
-import { OPENSEA_STREAM_EVENT_TYPE } from "@artgod/shared/opensea/payload";
+import {
+    getOpenSeaEventIdentifiers,
+    OPENSEA_STREAM_EVENT_TYPE,
+} from "@artgod/shared/opensea/payload";
+import { logger } from "@artgod/shared/utils";
 import fs from "node:fs/promises";
 import {
     afterEach,
@@ -19,6 +23,10 @@ import {
     type TokenAttributeSourceKind,
 } from "@artgod/shared/types/token-attributes";
 import { dispatchOffchainPayload } from "../src/application/offchain/dispatch.js";
+import { getOpenSeaStreamDedupeKey } from "../src/application/offchain/opensea-stream-identity.js";
+import { SqliteCollectionRegistry } from "../src/infra/collections/sqlite.js";
+import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
+import { handleOpenSeaEvent } from "../src/runtime/opensea-stream-event.js";
 import {
     ACTIVITY_JOB_KIND,
     type ActivityUpsertPayload,
@@ -95,6 +103,117 @@ describe("offchain dispatch", () => {
         );
     });
     afterEach(() => vi.useRealTimers());
+
+    describe("OpenSea stream failure logging", () => {
+        afterEach(() => vi.restoreAllMocks());
+
+        async function streamFixture(eventType: string) {
+            const event = await readFixture(eventType + ".json");
+            const identifiers = getOpenSeaEventIdentifiers(event);
+            if (!identifiers.contract) throw new Error("Missing fixture NFT");
+            const slug = "stream-log-fixture";
+            const id = ensureCollection(1, identifiers.contract);
+            const collections = new SqliteCollectionRegistry();
+            collections.setOpenSeaSlug(1, id, slug);
+            const collection = collections.getCollection(1, id)!;
+            const book = new SqliteOrderbook();
+            const broker = new QueueCapture();
+            const receive = () =>
+                handleOpenSeaEvent(
+                    broker,
+                    book,
+                    collections,
+                    slug,
+                    [collection],
+                    event,
+                );
+            return { broker, book, receive, event, identifiers, id, slug };
+        }
+
+        it.each([
+            [
+                OPENSEA_STREAM_EVENT_TYPE.ItemListed,
+                QUEUE_NAMES.ActivityUpsert,
+                "indexer-domain-worker",
+            ],
+            [
+                OPENSEA_STREAM_EVENT_TYPE.ItemSold,
+                QUEUE_NAMES.OrdersUpdateByToken,
+                "indexer-domain-worker",
+            ],
+            [
+                OPENSEA_STREAM_EVENT_TYPE.ItemMetadataUpdated,
+                QUEUE_NAMES.OffchainOrdersRaw,
+                "indexer-offchain-ingest-worker",
+            ],
+        ])(
+            "identifies the event and the rejected %s publication",
+            async (eventType, queue, worker) => {
+                const { broker, receive, event, identifiers, id, slug } =
+                    await streamFixture(eventType);
+                const warn = vi
+                    .spyOn(logger, "warn")
+                    .mockImplementation(() => {});
+                const publish = vi
+                    .spyOn(broker, "publish")
+                    .mockRejectedValueOnce(new Error("broker unavailable"));
+                await receive();
+
+                const [destination, job] = publish.mock.calls[0]!;
+                expect(destination).toBe(queue);
+                expect(warn).toHaveBeenCalledExactlyOnceWith(
+                    "OpenSea stream event handling failed",
+                    expect.objectContaining({
+                        source: OFFCHAIN_ORDER_SOURCE.OpenSea,
+                        channel: OFFCHAIN_OBSERVATION_CHANNEL.Stream,
+                        sourceWorker: "indexer-opensea-stream-worker",
+                        slug,
+                        chainId: 1,
+                        collectionId: id,
+                        eventType,
+                        sourceEventKey: getOpenSeaStreamDedupeKey(
+                            event,
+                            Date.now(),
+                        ),
+                        ...identifiers,
+                        destinationQueue: queue,
+                        destinationWorker: worker,
+                        jobKind: job.kind,
+                        jobId: job.jobId,
+                        error: "Error: broker unavailable",
+                    }),
+                );
+                expect(warn.mock.calls[0]![1]).not.toHaveProperty("payload");
+                warn.mockClear();
+                await receive();
+                expect(warn).not.toHaveBeenCalled();
+            },
+        );
+
+        it("keeps a local orderbook failure distinct from a successful activity publication", async () => {
+            const { broker, book, receive } = await streamFixture(
+                OPENSEA_STREAM_EVENT_TYPE.ItemListed,
+            );
+            vi.spyOn(book, "observeStream").mockImplementation(() => {
+                throw new Error("storage unavailable");
+            });
+            const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+            await receive();
+            expect(broker.published.map((job) => job.queue)).toEqual([
+                QUEUE_NAMES.ActivityUpsert,
+            ]);
+            expect(warn).toHaveBeenCalledExactlyOnceWith(
+                "OpenSea stream event handling failed",
+                expect.objectContaining({
+                    eventType: OPENSEA_STREAM_EVENT_TYPE.ItemListed,
+                    error: "Error: storage unavailable",
+                }),
+            );
+            expect(warn.mock.calls[0]![1]).not.toHaveProperty(
+                "destinationQueue",
+            );
+        });
+    });
 
     it("persists captured numeric stream criteria as an attribute order even without local membership", async () => {
         const { event, expected } = capturedOpenSeaNumericStreamOffer;
