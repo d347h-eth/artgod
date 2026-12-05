@@ -325,6 +325,66 @@ it("selects a route per token before paging and falls back to the remaining venu
             listingPrice: "1000000000000000000",
             listingRoute: { venue: ORDERBOOK_VENUE.OpenSea, confirmedAt: at },
         });
+        const currency = env.WETH_ADDRESS!.toLowerCase();
+        seed(
+            "fee-free",
+            "1",
+            "91000000000000000",
+            currency,
+            ORDERBOOK_VENUE.OpenSea,
+        );
+        seed(
+            "with-fees",
+            "1",
+            "90590500000000000",
+            currency,
+            ORDERBOOK_VENUE.Vvv,
+        );
+        seed(
+            "restricted",
+            "1",
+            "120000000000000000",
+            currency,
+            ORDERBOOK_VENUE.Vvv,
+        );
+        db.raw
+            .prepare(
+                "UPDATE orders SET side='buy' WHERE id IN ('fee-free','with-fees','restricted')",
+            )
+            .run();
+        db.raw
+            .prepare(
+                "UPDATE orders SET price='91409500000000000' WHERE id='with-fees'",
+            )
+            .run();
+        db.raw
+            .prepare(
+                "UPDATE orders SET source_scope_kind='collection',token_id=NULL WHERE id='restricted'",
+            )
+            .run();
+        db.raw
+            .prepare(
+                "UPDATE orderbook_placements SET restricted=1 WHERE order_id='restricted'",
+            )
+            .run();
+        const seller = (await get(base + "/1/bidding/bids")).bidBook.bids;
+        expect(
+            seller.map((row: { orderId: string; price: { wei: string } }) => [
+                row.orderId,
+                row.price.wei,
+            ]),
+        ).toEqual([
+            ["fee-free", "91000000000000000"],
+            ["with-fees", "90590500000000000"],
+        ]);
+        const collectionOffers = await get(
+            base + "/bidding/bids?bid_scope=collection",
+        );
+        expect(
+            collectionOffers.bidBook.bids.some(
+                (row: { orderId: string }) => row.orderId === "restricted",
+            ),
+        ).toBe(true);
         const later = book.beginRead(vvv);
         later.observe({
             source: vvv.venue,

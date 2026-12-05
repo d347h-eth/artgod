@@ -1,3 +1,4 @@
+import { ceilWeiPerUnit } from "@artgod/shared/trading/open-sea-bidding-offers";
 import { OPENSEA_MAINNET_SECURITY_POLICY as openSeaPolicy } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import {
     getOpenSeaPayload,
@@ -91,12 +92,19 @@ function vvvOrder(
     )
         return null;
     if (sell && data.offer.length !== 1) return null;
-    const price = sell
+    let price = sell
         ? extractSeaportSellTerms(data)?.price
         : pay
               .reduce((sum, item) => sum + BigInt(item.startAmount), 0n)
               .toString();
     if (!price) return null;
+    const quantity = BigInt(nft[0]!.startAmount);
+    if (
+        !sell &&
+        quantity > 1n &&
+        (data.orderType === "1" || data.orderType === "3")
+    )
+        price = ceilWeiPerUnit(BigInt(price), quantity).toString();
     return {
         chainId: raw.chainId,
         collectionId: raw.collectionId,
@@ -168,15 +176,18 @@ export async function placementTerms(
     change: MarketChange,
     sets: TokenSetRegistryPort,
     weth: string,
+    recordRaw?: (raw: OffchainOrderRawPayload) => void,
 ): Promise<PlacementTerms> {
-    if (!change.raw_json || !change.present) return unpriced();
+    if (!change.raw_json) return unpriced();
     const raw = JSON.parse(change.raw_json) as OffchainOrderRawPayload;
+    recordRaw?.(raw);
+    if (!change.present) return unpriced();
     const vvv = change.venue === ORDERBOOK_VENUE.Vvv;
     if (change.venue === ORDERBOOK_VENUE.OpenSea && !hasCashTerms(raw))
         return unpriced();
     const order = vvv
         ? vvvOrder(raw, change.contract)
-        : normalizeOrderUpsert(sets, raw, change.observed_at);
+        : normalizeOrderUpsert(sets, raw, change.observed_at, weth);
     if (!order || order.contract.toLowerCase() !== change.contract)
         return unpriced();
     const data = order.seaportData;
@@ -202,7 +213,17 @@ export async function placementTerms(
     if (vvv && (!hash || body.fillable !== true || body.status !== "active"))
         price = null;
     if (data && order.side === "buy" && price) {
-        let net = BigInt(price);
+        const quoted = BigInt(price),
+            quantity = BigInt(order.quantity ?? "1");
+        const gross = data.offer.reduce(
+            (sum, item) => sum + BigInt(item.startAmount),
+            0n,
+        );
+        const unit =
+            quantity > 1n &&
+            quoted !== gross &&
+            ceilWeiPerUnit(gross, quantity) === quoted;
+        let net = gross;
         for (const item of data.consideration) {
             if (item.itemType !== "0" && item.itemType !== "1") continue;
             if (
@@ -222,7 +243,10 @@ export async function placementTerms(
             )
         )
             net = 0n;
-        price = net > 0n ? net.toString() : null;
+        price =
+            net > 0n
+                ? (unit ? ceilWeiPerUnit(net, quantity) : net).toString()
+                : null;
     }
     // The usual public OpenSea signed-zone offer is an optimistic quote.
     // Its order type alone supplies no adverse evidence about this seller.
@@ -252,6 +276,7 @@ export async function forwardPlacement(
     sets: TokenSetRegistryPort,
     queue: Pick<QueuePort, "publish">,
     weth: string,
+    recordRaw?: (raw: OffchainOrderRawPayload) => void,
 ) {
     const change = changes.delivery(job.payload, job.collectionId!);
     if (!change) return;
@@ -261,7 +286,7 @@ export async function forwardPlacement(
         if (part && part.settled_at === null && !part.terms_json) {
             let terms: PlacementTerms;
             try {
-                terms = await placementTerms(part, sets, weth);
+                terms = await placementTerms(part, sets, weth, recordRaw);
             } catch (error) {
                 if (String(error).includes("SQLITE_")) throw error;
                 const invalid = new Error(String(error));
@@ -276,6 +301,7 @@ export async function forwardPlacement(
             changes.change(change.replacement_id, change.collection_id),
         );
     await normalize(change);
+    if (!changes.delivery(job.payload, job.collectionId!)) return;
     const next = changeEnvelope(change, true);
     checkDeliveryDeadline();
     await queue.publish(next.queue, next);

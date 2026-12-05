@@ -15,7 +15,6 @@ import {
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { db, setDbPath } from "@artgod/shared/database";
 import { zeroAddress } from "viem";
-import { MARKET_DATA_STORAGE_POLICY } from "@artgod/shared/market-data/storage-policy";
 import { SqliteDailyListingPrices } from "../infra/storage/sqlite-daily-listing-prices.js";
 import { SqliteMarketDataMaintenance } from "../infra/storage/sqlite-market-data-maintenance.js";
 import { startMarketDataMaintenanceLoop } from "./market-data-maintenance-loop.js";
@@ -473,7 +472,10 @@ async function main() {
                         job as unknown as JobEnvelope<ChangeRef>,
                         book,
                     );
-                if (job.kind !== ORDER_JOB_KIND.Upsert) return;
+                if (job.kind !== ORDER_JOB_KIND.Upsert)
+                    throw new UnsupportedJob(
+                        "Unrecognized order upsert delivery",
+                    );
                 await ordersDomain.handleOrderUpsert({
                     ...job.payload,
                     observedAt:

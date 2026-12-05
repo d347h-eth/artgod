@@ -3,7 +3,10 @@ import {
     isMarketDelivery,
     withinDeliveryDeadline,
 } from "./market-delivery-deadline.js";
-import { ORDERBOOK_POLICY as marketPolicy } from "../domain/orderbook.js";
+import {
+    isMarketDeliveryQueue,
+    ORDERBOOK_POLICY as marketPolicy,
+} from "../domain/orderbook.js";
 import { AUTOMATIC_GAP_WORK_POLICY } from "../domain/sync-work.js";
 import type { JobEnvelope } from "../domain/jobs.js";
 import type { QueueName } from "../domain/queues.js";
@@ -182,7 +185,7 @@ export async function runWorker<TPayload>(
                         }
                         if (
                             err instanceof UnsupportedJob &&
-                            !isMarketDelivery(message.data)
+                            !isMarketDeliveryQueue(options.queue)
                         ) {
                             logger.error(UNSUPPORTED_JOB_LOG, {
                                 queue: options.queue,
@@ -207,10 +210,14 @@ export async function runWorker<TPayload>(
                                     marketPolicy.deadlineMs;
                         const maxAttempts = market
                             ? marketPolicy.attempts
-                            : options.maxAttempts;
-                        const deadLetterQueue = market
-                            ? QUEUE_NAMES.DeadLetter
-                            : options.deadLetterQueue;
+                            : (options.maxAttempts ??
+                              (isMarketDeliveryQueue(options.queue)
+                                  ? marketPolicy.attempts
+                                  : undefined));
+                        const deadLetterQueue =
+                            market || isMarketDeliveryQueue(options.queue)
+                                ? QUEUE_NAMES.DeadLetter
+                                : options.deadLetterQueue;
                         const attempt =
                             market && runtimeHooks?.marketFailures
                                 ? runtimeHooks.marketFailures.fail(message.data)
@@ -251,13 +258,26 @@ export async function runWorker<TPayload>(
                                     logger.error(
                                         "Dead-letter custody unavailable",
                                         {
+                                            origin: message.origin,
                                             queue: options.queue,
                                             jobId: message.data.jobId,
                                             error: String(storageError),
                                         },
                                     );
                                     await message.nack({
-                                        delayMs: options.retryDelayMs ?? 1000,
+                                        delayMs: Math.min(
+                                            UNSUPPORTED_JOB_POLICY.retryMs,
+                                            (options.retryDelayMs ?? 1000) *
+                                                2 **
+                                                    Math.min(
+                                                        Math.max(
+                                                            0,
+                                                            message.data
+                                                                .attempt - 1,
+                                                        ),
+                                                        8,
+                                                    ),
+                                        ),
                                     });
                                     return;
                                 }

@@ -3,7 +3,10 @@ import {
     DEAD_LETTER_KIND,
     type DeadLetterPayload,
 } from "../../domain/dead-letter.js";
-import { ORDERBOOK_POLICY } from "../../domain/orderbook.js";
+import {
+    isMarketDeliveryQueue,
+    ORDERBOOK_POLICY,
+} from "../../domain/orderbook.js";
 import { createHash } from "node:crypto";
 import { retainFailure } from "./sqlite-failure-reports.js";
 import { registerPublicationWake } from "../../application/queue-outbox/wake.js";
@@ -201,9 +204,7 @@ export class NatsJetStreamQueue implements QueuePort {
 
         const sub = await this.js.subscribe(subject, opts);
         const marketQueue =
-            queue === QUEUE_NAMES.OffchainOrdersRaw ||
-            queue === QUEUE_NAMES.OrdersUpsert ||
-            queue === QUEUE_NAMES.OrderLifecycle ||
+            isMarketDeliveryQueue(queue) ||
             queue === QUEUE_NAMES.OrdersUpdateById;
         const tasks = new Set<Promise<void>>();
         const limiter = createLimiter(options.maxInFlight ?? 1);

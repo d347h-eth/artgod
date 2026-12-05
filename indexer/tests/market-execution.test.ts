@@ -63,8 +63,9 @@ async function signed(
     exchange = SEAPORT_V16_ADDRESS,
     salt = "1",
     restricted = false,
+    quantity = "1",
 ) {
-    const nft = item("2", contract, "1", "42"),
+    const nft = item(quantity === "1" ? "2" : "3", contract, quantity, "42"),
         cash = item(
             "1",
             weth,
@@ -79,7 +80,14 @@ async function signed(
         conduitKey: zeroHash,
         counter: "0",
         salt,
-        orderType: restricted ? "2" : "0",
+        orderType:
+            quantity === "1"
+                ? restricted
+                    ? "2"
+                    : "0"
+                : restricted
+                  ? "3"
+                  : "1",
         startTime: "1700000000",
         endTime: "2100000000",
         totalOriginalConsiderationItems: side === "buy" ? "2" : "1",
@@ -300,4 +308,47 @@ it("settles a fillability revision with the same venue timestamp without reopeni
             .pluck()
             .get(),
     ).toBe(0);
+});
+
+it("merges provisional OpenSea hydration without stranding chain-triggered validation", async () => {
+    const order = await signed("sell");
+    await settle(ORDERBOOK_VENUE.OpenSea, order, "sell", true);
+    db.raw
+        .prepare(
+            "UPDATE order_validation_demand SET minimum_block=10,pending=1 WHERE order_id=?",
+        )
+        .run(order.hash);
+    await settle(ORDERBOOK_VENUE.Vvv, order, "sell");
+    expect(db.raw.prepare("SELECT count(*) FROM orders").pluck().get()).toBe(2);
+    await settle(ORDERBOOK_VENUE.OpenSea, order, "sell");
+    expect(db.raw.prepare("SELECT count(*) FROM orders").pluck().get()).toBe(1);
+    expect(
+        db.raw
+            .prepare(
+                "SELECT count(DISTINCT order_id) FROM orderbook_placements",
+            )
+            .pluck()
+            .get(),
+    ).toBe(1);
+    expect(
+        db.raw
+            .prepare(
+                "SELECT minimum_block FROM order_validation_demand WHERE pending=1",
+            )
+            .pluck()
+            .all(),
+    ).toEqual([10]);
+});
+
+it("compares the same per-NFT seller proceeds on both venues for a multi-unit cash offer", async () => {
+    const order = await signed("buy", SEAPORT_V16_ADDRESS, "3", false, "2");
+    await settle(ORDERBOOK_VENUE.Vvv, order, "buy");
+    await settle(ORDERBOOK_VENUE.OpenSea, order, "buy");
+    const rows = db.raw
+        .prepare("SELECT price,quantity FROM orderbook_routes ORDER BY venue")
+        .all();
+    expect(rows).toEqual([
+        { price: "45295250000000000", quantity: "2" },
+        { price: "45295250000000000", quantity: "2" },
+    ]);
 });

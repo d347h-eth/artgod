@@ -49,11 +49,17 @@ export async function dispatchOffchainPayload(
     queue: QueuePort,
     tokenSets: TokenSetRegistryPort,
     payload: OffchainOrderRawPayload,
+    wethAddress?: string,
 ): Promise<DispatchOffchainPayloadResult> {
     let handled = false;
     let upsertedOrderId: string | null = null;
     handled = await dispatchOffchainActivity(queue, payload);
-    const order = normalizeOrderUpsert(tokenSets, payload);
+    const order = normalizeOrderUpsert(
+        tokenSets,
+        payload,
+        Date.now(),
+        wethAddress,
+    );
     if (order) {
         const upsertJob: JobEnvelope<OrderUpsertPayload> = {
             jobId: `orders:upsert:${order.chainId}:${order.orderId}:${payload.receivedAt}`,
@@ -132,8 +138,9 @@ export function normalizeOrderUpsert(
     tokenSets: TokenSetRegistryPort,
     payload: OffchainOrderRawPayload,
     now = Date.now(),
+    wethAddress?: string,
 ): OrderUpsertPayload | null {
-    const normalized = normalizeOffchainOrder(payload);
+    const normalized = normalizeOffchainOrder(payload, wethAddress);
     const observedAt =
         normalized?.rawSourceKind === "rest"
             ? Math.floor(payload.receivedAt / 1000)

@@ -6,13 +6,13 @@ import {
     parseRequiredString,
 } from "@artgod/shared/utils/env";
 import {
+    parseOpenSeaOrderbookSettings,
     resolveOpenSeaIntegrationStatus,
     requireOpenSeaIntegrationEnabled,
 } from "@artgod/shared/config/opensea-integration";
 import { getSettingDefaultNumber } from "@artgod/shared/config/generated-settings-defaults";
 import { resolveNatsRuntimeConfig } from "@artgod/shared/config/nats";
 import {
-    parseOpenSeaHttpConfig,
     type OpenSeaHttpRateLimiterConfig,
     type OpenSeaHttpRetryPolicy,
 } from "@artgod/shared/config/opensea-http";
@@ -59,15 +59,6 @@ type OpenSeaRuntimeMetricsConfig = Omit<OpenSeaMetricsConfig, "ports"> & {
 dotenv.config({ path: resolveRuntimeEnvPath(process.env, ".env") });
 
 const DEFAULT_CHAIN_ID = getSettingDefaultNumber("CHAIN_ID");
-const DEFAULT_OPENSEA_RECONCILE_INTERVAL_MS = getSettingDefaultNumber(
-    "OPENSEA_RECONCILE_INTERVAL_MS",
-);
-const DEFAULT_OPENSEA_STALE_START_THRESHOLD_MS = getSettingDefaultNumber(
-    "OPENSEA_STALE_START_THRESHOLD_MS",
-);
-const DEFAULT_OPENSEA_STREAM_SUBSCRIPTION_POLL_MS = getSettingDefaultNumber(
-    "OPENSEA_STREAM_SUBSCRIPTION_POLL_MS",
-);
 export function loadOpenSeaConfig(
     env: Record<string, string | undefined> = process.env,
 ): OpenSeaRuntimeConfig {
@@ -75,7 +66,6 @@ export function loadOpenSeaConfig(
     const chainId = parseNumber(env.CHAIN_ID, "CHAIN_ID", DEFAULT_CHAIN_ID);
     requireOpenSeaIntegrationEnabled(env);
     const apiKey = parseRequiredString(env.OPENSEA_API_KEY, "OPENSEA_API_KEY");
-    const httpConfig = parseOpenSeaHttpConfig(env);
     const queue = resolveNatsRuntimeConfig(env);
 
     return {
@@ -87,28 +77,7 @@ export function loadOpenSeaConfig(
         queue,
         opensea: {
             apiKey,
-            snapshotPageSize: parseNumber(
-                env.OPENSEA_SNAPSHOT_PAGE_SIZE,
-                "OPENSEA_SNAPSHOT_PAGE_SIZE",
-                getSettingDefaultNumber("OPENSEA_SNAPSHOT_PAGE_SIZE"),
-            ),
-            reconcileIntervalMs: parseNumber(
-                env.OPENSEA_RECONCILE_INTERVAL_MS,
-                "OPENSEA_RECONCILE_INTERVAL_MS",
-                DEFAULT_OPENSEA_RECONCILE_INTERVAL_MS,
-            ),
-            staleStartThresholdMs: parseNumber(
-                env.OPENSEA_STALE_START_THRESHOLD_MS,
-                "OPENSEA_STALE_START_THRESHOLD_MS",
-                DEFAULT_OPENSEA_STALE_START_THRESHOLD_MS,
-            ),
-            subscriptionPollMs: parseNumber(
-                env.OPENSEA_STREAM_SUBSCRIPTION_POLL_MS,
-                "OPENSEA_STREAM_SUBSCRIPTION_POLL_MS",
-                DEFAULT_OPENSEA_STREAM_SUBSCRIPTION_POLL_MS,
-            ),
-            retryPolicy: httpConfig.retryPolicy,
-            rateLimiter: httpConfig.rateLimiter,
+            ...parseOpenSeaOrderbookSettings(env),
         },
         apm: parseIndexerApmConfig(env),
         metrics: parseOpenSeaRuntimeMetricsConfig(env),

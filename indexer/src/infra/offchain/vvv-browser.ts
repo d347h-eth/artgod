@@ -44,7 +44,7 @@ export class VvvBrowserReader {
         signal.addEventListener("abort", stop, { once: true });
         try {
             signal.throwIfAborted();
-            if(!current()) throw new Error("Orderbook fetch claim expired");
+            if (!current()) throw new Error("Orderbook fetch claim expired");
             if (!this.browser?.isConnected()) {
                 this.browser = await this.launch();
                 this.page = undefined;

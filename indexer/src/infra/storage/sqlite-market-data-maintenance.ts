@@ -1,3 +1,4 @@
+import { DEAD_LETTER_KIND } from "../../domain/dead-letter.js";
 import { observeSqliteAllocation } from "@artgod/shared/observability/sqlite-storage";
 import { ORDERBOOK_JOB } from "../../domain/orderbook.js";
 import type {
@@ -6,7 +7,6 @@ import type {
     BetterSqlite3Statement,
 } from "@artgod/shared/database";
 import { statfsSync, statSync } from "node:fs";
-import { stat, statfs } from "node:fs/promises";
 import { dirname } from "node:path";
 import { ACTIVITY_KIND, ACTIVITY_SOURCE_KIND } from "@artgod/shared/types";
 import {
@@ -89,9 +89,15 @@ export class SqliteMarketDataMaintenance
             );
             this.conn
                 .prepare(
-                    "DELETE FROM queue_outbox WHERE job_kind=? AND disposable=1",
+                    `DELETE FROM queue_outbox WHERE disposable=1 AND (job_kind=? OR
+                         (job_kind=? AND json_valid(job_json) AND json_extract(job_json,'$.payload.original.kind') IN (?,?)))`,
                 )
-                .run(ORDERBOOK_JOB.Raw);
+                .run(
+                    ORDERBOOK_JOB.Raw,
+                    DEAD_LETTER_KIND,
+                    ORDERBOOK_JOB.Raw,
+                    ORDERBOOK_JOB.Apply,
+                );
             this.conn
                 .prepare(
                     "UPDATE orderbook_markets SET position=position+1,cutoff=0,polled_at=0,successful_at=0,confirmed_at=0,next_fetch_at=0,reset_at=?",

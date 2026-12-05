@@ -14,6 +14,13 @@ export type MarketBinding = {
     contract: string;
 };
 export type Market = MarketBinding & { marketId: number };
+export function isMarketDeliveryQueue(queue: string) {
+    return (
+        queue === QUEUE_NAMES.OffchainOrdersRaw ||
+        queue === QUEUE_NAMES.OrdersUpsert ||
+        queue === QUEUE_NAMES.OrderLifecycle
+    );
+}
 export const ORDERBOOK_JOB = {
     Raw: "offchain.order.change",
     Apply: "orders.apply-placement",
