@@ -27,5 +27,5 @@ export const MARKET_ORDER_CLEANUP_QUERIES = [
     `SELECT ${fields} FROM orders WHERE valid_until<=@now ORDER BY valid_until LIMIT @limit`,
     `SELECT ${fields} FROM orders WHERE (${terminal}) AND updated_at<=datetime(@terminalBefore,'unixepoch') ORDER BY updated_at,id LIMIT @limit`,
     `SELECT ${fields} FROM orders WHERE ${inactive} AND updated_at<=datetime(@inactiveBefore,'unixepoch') ORDER BY updated_at,id LIMIT @limit`,
-    `SELECT ${fields} FROM orders WHERE valid_until IS NULL AND observed_at<=@unknownBefore AND NOT EXISTS(SELECT 1 FROM market_order_observations mo WHERE mo.chain_id=orders.chain_id AND mo.collection_id=orders.collection_id AND mo.observed_at>@unknownBefore) ORDER BY observed_at,id LIMIT @limit`,
+    `SELECT ${fields} FROM orders WHERE valid_until IS NULL AND observed_at<=@unknownBefore AND NOT EXISTS(SELECT 1 FROM orderbook_placements p JOIN orderbook_markets m USING(market_id) WHERE p.order_id=orders.id AND p.present=1 AND MAX(p.confirmed_at,m.confirmed_at)>@unknownBefore*1000) AND NOT EXISTS(SELECT 1 FROM market_order_observations mo WHERE orders.source='opensea' AND mo.chain_id=orders.chain_id AND mo.collection_id=orders.collection_id AND mo.observed_at>@unknownBefore) ORDER BY observed_at,id LIMIT @limit`,
 ] as const;

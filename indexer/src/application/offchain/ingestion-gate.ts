@@ -14,16 +14,14 @@ export function shouldProcessOffchainPayload(
     collections: OffchainIngestionCollectionLookupPort,
     payload: OffchainOrderRawPayload,
 ): boolean {
-    if (
-        payload.source !== OFFCHAIN_ORDER_SOURCE.OpenSea ||
-        payload.channel !== OFFCHAIN_OBSERVATION_CHANNEL.Stream
-    ) {
-        return true;
-    }
-
     const collection = collections.getCollection(
         payload.chainId,
         payload.collectionId,
     );
-    return collection?.allowsOpenSeaStreamIngestion() ?? true;
+    if (!collection) return false;
+    return (
+        payload.source !== OFFCHAIN_ORDER_SOURCE.OpenSea ||
+        payload.channel !== OFFCHAIN_OBSERVATION_CHANNEL.Stream ||
+        collection.allowsOpenSeaStreamIngestion()
+    );
 }

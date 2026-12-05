@@ -1,6 +1,7 @@
 import type { RawOrderPayload } from "./normalize.js";
 import {
     asObject,
+    asRecord,
     assertAddress,
     parseOptionalAddress,
     toBigInt,
@@ -156,15 +157,15 @@ function identifierToString(value: unknown, name: string): string {
 }
 
 function unixSecondsToNumber(value: unknown, name: string): number | null {
+    if (value == null) return null;
     return Number(toBigInt(value, name));
 }
 
 function extractListingPrice(
     payload: Record<string, unknown>,
     paymentItem: Record<string, unknown> | null,
-): string {
-    const price = asObject(payload.price, "price");
-    const current = asObject(price.current, "price.current");
+): string | null {
+    const current = asRecord(asRecord(payload.price).current);
     if (current.value !== undefined && current.value !== null) {
         return String(current.value);
     }
@@ -174,5 +175,5 @@ function extractListingPrice(
     ) {
         return String(paymentItem.startAmount);
     }
-    throw new Error("Missing listing price");
+    return null;
 }

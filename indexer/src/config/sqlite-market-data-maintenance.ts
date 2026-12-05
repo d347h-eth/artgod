@@ -13,15 +13,18 @@ export function loadSqliteMarketDataMaintenanceConfig(
     args = process.argv.slice(2),
 ): {
     databasePath: string;
+    resetPassive?: true;
     compactOnly: boolean;
     compact: boolean;
 } {
     const compactKey = runtime.cliArguments.compact.slice(2);
+    const resetKey = runtime.cliArguments.resetPassive.slice(2);
     const onlyKey = runtime.cliArguments.compactOnly.slice(2);
     const { values } = parseArgs({
         args,
         options: {
             [compactKey]: { type: "boolean" },
+            [resetKey]: { type: "boolean" },
             [onlyKey]: { type: "boolean" },
         },
     });
@@ -35,6 +38,7 @@ export function loadSqliteMarketDataMaintenanceConfig(
     );
     return {
         databasePath: resolveProjectPath(databasePath),
+        ...(values[resetKey] ? { resetPassive: true as const } : {}),
         compactOnly: values[onlyKey] === true,
         compact: values[compactKey] === true,
     };

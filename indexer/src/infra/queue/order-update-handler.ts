@@ -15,12 +15,19 @@ export function orderUpdateHandler(deps: {
     chainId: number;
     queueName: QueueName;
     apply: Pick<ApplyOrderUpdate, "execute">;
-    settlePlacement?: (job:JobEnvelope<ChangeRef>)=>void;
+    settlePlacement?: (job: JobEnvelope<ChangeRef>) => void;
     admission?: Pick<LegacyOrderAdmission, "enter">;
 }) {
     const admission = deps.admission ?? new LegacyOrderAdmission();
     return async (job: JobEnvelope<OrderUpdateByIdPayload>) => {
-        if (job.kind===ORDERBOOK_JOB.Apply && deps.queueName===QUEUE_NAMES.OrderLifecycle && deps.settlePlacement) return deps.settlePlacement(job as unknown as JobEnvelope<ChangeRef>);
+        if (
+            job.kind === ORDERBOOK_JOB.Apply &&
+            deps.queueName === QUEUE_NAMES.OrderLifecycle &&
+            deps.settlePlacement
+        )
+            return deps.settlePlacement(
+                job as unknown as JobEnvelope<ChangeRef>,
+            );
         if (deps.queueName === QUEUE_NAMES.OrdersUpdateById)
             await admission.enter();
         if (

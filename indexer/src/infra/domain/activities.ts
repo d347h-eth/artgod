@@ -303,12 +303,14 @@ export class SqliteActivityDomain implements ActivityDomainPort {
                   }
                 : payload,
             ACTIVITY_PROJECTION_STATE.Closed,
+            !!ask,
         );
     }
 
     private insertDirectActivity(
         payload: NormalizedActivityUpsert,
         projectionState: ActivityProjectionState,
+        currentWinner = false,
     ): number {
         const dedupeKey =
             payload.kind === ACTIVITY_KIND.ListingCreated
@@ -345,14 +347,17 @@ export class SqliteActivityDomain implements ActivityDomainPort {
                 (payload.listingPriceAt ?? 0) >=
                     (existing.listing_price_at ?? 0)
             ) {
-                this.prices.recordPrice({
-                    id: existing.id,
-                    orderId: payload.orderId,
-                    price: payload.price,
-                    currency: payload.currency,
-                    amount: payload.amount,
-                    observedAt: payload.listingPriceAt ?? 0,
-                });
+                this.prices.recordPrice(
+                    {
+                        id: existing.id,
+                        orderId: payload.orderId,
+                        price: payload.price,
+                        currency: payload.currency,
+                        amount: payload.amount,
+                        observedAt: payload.listingPriceAt ?? 0,
+                    },
+                    currentWinner,
+                );
             }
             return existing.id;
         }

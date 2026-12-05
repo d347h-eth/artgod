@@ -1,0 +1,303 @@
+import { beforeEach, afterEach, it, expect } from "vitest";
+import { zeroAddress, zeroHash, type Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { db, setDbPath } from "@artgod/shared/database";
+import { createMigrationRunner } from "@artgod/shared/migrations";
+import { createTempDbPath } from "./helpers/test-helpers.js";
+import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
+import { SqliteOrdersDomain } from "../src/infra/domain/orders.js";
+import { SqliteTokenSetRegistry } from "../src/infra/token-sets/sqlite.js";
+import { forwardPlacement } from "../src/application/offchain/placement-terms.js";
+import {
+    EIP_712_ORDER_TYPE,
+    SEAPORT_V16_ADDRESS,
+    buildSeaportOrderComponents,
+    buildSeaportTypedDataDomain,
+    computeSeaportOrderHash,
+} from "../src/application/offchain/seaport-protocol.js";
+import { ORDERBOOK_VENUE, changeEnvelope } from "../src/domain/orderbook.js";
+import type { SeaportOrderData } from "../src/domain/orders.js";
+import { ORDER_UPDATE_REASON } from "../src/domain/order-jobs.js";
+import {
+    OPENSEA_REST_EVENT_TYPE,
+    OFFCHAIN_OBSERVATION_CHANNEL,
+} from "../src/domain/offchain-jobs.js";
+const account = privateKeyToAccount(("0x" + "01".repeat(32)) as Hex),
+    contract = "0x" + "1".repeat(40),
+    weth = "0x" + "3".repeat(40),
+    fee = "0x" + "4".repeat(40);
+const secondExchange = "0x00000000006687982678b03100B9bDC8be440814",
+    collectionId = 99;
+const item = (itemType: string, token: string, amount: string, id = "0") => ({
+    itemType,
+    token,
+    identifierOrCriteria: id,
+    startAmount: amount,
+    endAmount: amount,
+});
+let book: SqliteOrderbook,
+    domain: SqliteOrdersDomain,
+    sets: SqliteTokenSetRegistry;
+beforeEach(async () => {
+    setDbPath(await createTempDbPath());
+    await createMigrationRunner().runMigrations();
+    db.raw
+        .prepare(
+            "INSERT INTO collections(collection_id,chain_id,slug,address,standard,status,token_scope_kind,opensea_slug,bootstrap_anchor_block) VALUES(99,1,'local',?,'erc721','live','contract_all_tokens','project',1)",
+        )
+        .run(contract);
+    db.raw
+        .prepare(
+            "INSERT INTO blocks(chain_id,block_number,block_hash,parent_hash,timestamp) VALUES(1,10,'block','parent',?)",
+        )
+        .run(Math.floor(Date.now() / 1000));
+    book = new SqliteOrderbook();
+    sets = new SqliteTokenSetRegistry();
+    domain = new SqliteOrdersDomain(weth, async () => {
+        throw Error("unexpected RPC");
+    });
+});
+afterEach(() => db.raw.close());
+async function signed(
+    side: "buy" | "sell",
+    exchange = SEAPORT_V16_ADDRESS,
+    salt = "1",
+    restricted = false,
+) {
+    const nft = item("2", contract, "1", "42"),
+        cash = item(
+            "1",
+            weth,
+            side === "sell" ? "950000000000000000" : "91409500000000000",
+        );
+    const data: SeaportOrderData = {
+        protocolAddress: exchange,
+        signature: null,
+        offerer: account.address.toLowerCase(),
+        zone: zeroAddress,
+        zoneHash: zeroHash,
+        conduitKey: zeroHash,
+        counter: "0",
+        salt,
+        orderType: restricted ? "2" : "0",
+        startTime: "1700000000",
+        endTime: "2100000000",
+        totalOriginalConsiderationItems: side === "buy" ? "2" : "1",
+        offer: [side === "sell" ? nft : cash],
+        consideration:
+            side === "sell"
+                ? [{ ...cash, recipient: account.address }]
+                : [
+                      { ...nft, recipient: account.address },
+                      { ...item("1", weth, "819000000000000"), recipient: fee },
+                  ],
+    };
+    data.signature = await account.signTypedData({
+        domain: buildSeaportTypedDataDomain(1, exchange),
+        types: EIP_712_ORDER_TYPE,
+        primaryType: "OrderComponents",
+        message: buildSeaportOrderComponents(data),
+    });
+    return { data, hash: computeSeaportOrderHash(data) };
+}
+async function settle(
+    venue: string,
+    order: Awaited<ReturnType<typeof signed>>,
+    side: "buy" | "sell",
+    weak = false,
+    available = true,
+) {
+    const { hash, data } = order,
+        protocol = {
+            parameters: data,
+            signature: weak ? null : data.signature,
+        };
+    const vvv = venue === ORDERBOOK_VENUE.Vvv;
+    const binding = {
+        chainId: 1,
+        collectionId,
+        venue,
+        slug: vvv ? "111k" : "project",
+        contract,
+    };
+    const read = book.beginRead(binding);
+    read.observe({
+        source: venue,
+        chainId: 1,
+        collectionId,
+        orderId: hash,
+        channel: OFFCHAIN_OBSERVATION_CHANNEL.Reconcile,
+        receivedAt: Date.now(),
+        dedupeKey: hash,
+        eventType: vvv
+            ? side === "sell"
+                ? "listing"
+                : "offer"
+            : side === "sell"
+              ? OPENSEA_REST_EVENT_TYPE.Listing
+              : OPENSEA_REST_EVENT_TYPE.ItemOffer,
+        payload: vvv
+            ? {
+                  hash,
+                  side: side === "sell" ? "listing" : "offer",
+                  status: "active",
+                  fillable: available,
+                  updatedAt: 1700000000000,
+                  counterparty: fee,
+                  order: protocol,
+              }
+            : {
+                  order_hash: hash,
+                  chain: "ethereum",
+                  protocol_data: protocol,
+                  protocol_address: weak ? fee : data.protocolAddress,
+                  remaining_quantity: 1,
+                  price: {
+                      currency: "WETH",
+                      decimals: 18,
+                      value: "950000000000000000",
+                  },
+              },
+    });
+    read.close();
+    const id = Number(
+        db.raw
+            .prepare("SELECT MAX(change_id) FROM orderbook_changes")
+            .pluck()
+            .get(),
+    );
+    const ref = changeEnvelope(book.change(id, collectionId)!, false);
+    await forwardPlacement(
+        ref,
+        book,
+        sets,
+        {
+            publish: async (_, next) =>
+                domain.settlePlacement(
+                    { ...ref, kind: next.kind, queue: next.queue },
+                    book,
+                ),
+        },
+        weth,
+    );
+}
+it("links verified copies, keeps exchanges separate and preserves a fill under weaker later evidence", async () => {
+    const first = await signed("sell");
+    await settle(ORDERBOOK_VENUE.OpenSea, first, "sell");
+    await settle(ORDERBOOK_VENUE.Vvv, first, "sell");
+    expect(
+        db.raw
+            .prepare(
+                "SELECT count(DISTINCT order_id) FROM orderbook_placements",
+            )
+            .pluck()
+            .get(),
+    ).toBe(1);
+    const second = await signed("sell", secondExchange);
+    expect(second.hash).toBe(first.hash);
+    await settle(ORDERBOOK_VENUE.OpenSea, second, "sell");
+    expect(
+        db.raw
+            .prepare(
+                "SELECT count(DISTINCT order_id) FROM orderbook_placements",
+            )
+            .pluck()
+            .get(),
+    ).toBe(2);
+    await domain.handleOrderUpdateById({
+        chainId: 1,
+        collectionId,
+        reason: ORDER_UPDATE_REASON.Fill,
+        orderId: first.hash,
+        protocolAddress: SEAPORT_V16_ADDRESS,
+        blockNumber: 10,
+        blockHash: "block",
+    });
+    await settle(ORDERBOOK_VENUE.Vvv, first, "sell", true);
+    expect(
+        db.raw
+            .prepare(
+                "SELECT venue FROM orderbook_routes WHERE fillability_status='fillable'",
+            )
+            .pluck()
+            .all(),
+    ).toEqual([ORDERBOOK_VENUE.OpenSea]);
+});
+it("retains a matching protocol cancellation observed before either venue lists", async () => {
+    const order = await signed("sell");
+    await domain.handleOrderUpdateById({
+        chainId: 1,
+        reason: ORDER_UPDATE_REASON.Cancel,
+        orderId: order.hash,
+        protocolAddress: SEAPORT_V16_ADDRESS,
+        blockNumber: 10,
+        blockHash: "block",
+    });
+    await settle(ORDERBOOK_VENUE.Vvv, order, "sell");
+    await settle(ORDERBOOK_VENUE.OpenSea, order, "sell");
+    expect(
+        db.raw
+            .prepare(
+                "SELECT count(*) FROM orderbook_routes WHERE fillability_status='fillable'",
+            )
+            .pluck()
+            .get(),
+    ).toBe(0);
+    expect(
+        db.raw
+            .prepare(
+                "SELECT count(*) FROM orders WHERE fillability_status='cancelled'",
+            )
+            .pluck()
+            .get(),
+    ).toBe(1);
+});
+it("prices cash by net seller proceeds, keeps gross funding and derives restrictions only from signed data", async () => {
+    const open = await signed("buy");
+    await settle(ORDERBOOK_VENUE.Vvv, open, "buy");
+    expect(
+        db.raw.prepare("SELECT price,restricted FROM orderbook_routes").get(),
+    ).toEqual({ price: "90590500000000000", restricted: 0 });
+    expect(db.raw.prepare("SELECT price FROM orders").pluck().get()).toBe(
+        "91409500000000000",
+    );
+    const restricted = await signed("buy", SEAPORT_V16_ADDRESS, "2", true);
+    await settle(ORDERBOOK_VENUE.Vvv, restricted, "buy");
+    await settle(ORDERBOOK_VENUE.Vvv, restricted, "buy", true);
+    expect(
+        db.raw
+            .prepare("SELECT count(*) FROM orderbook_routes WHERE restricted=1")
+            .pluck()
+            .get(),
+    ).toBe(1);
+});
+
+it("settles a fillability revision with the same venue timestamp without reopening a completed proof", async () => {
+    const order = await signed("sell");
+    await settle(ORDERBOOK_VENUE.Vvv, order, "sell");
+    db.raw.prepare("UPDATE orders SET validated_at=123").run();
+    db.raw.prepare("UPDATE order_validation_demand SET pending=0").run();
+    await settle(ORDERBOOK_VENUE.Vvv, order, "sell", false, false);
+    expect(
+        db.raw.prepare("SELECT present,price FROM orderbook_placements").get(),
+    ).toEqual({ present: 1, price: null });
+    expect(
+        db.raw.prepare("SELECT count(*) FROM orderbook_routes").pluck().get(),
+    ).toBe(0);
+    await settle(ORDERBOOK_VENUE.Vvv, order, "sell");
+    await settle(ORDERBOOK_VENUE.OpenSea, order, "sell");
+    expect(
+        db.raw.prepare("SELECT count(*) FROM orderbook_routes").pluck().get(),
+    ).toBe(2);
+    expect(
+        db.raw.prepare("SELECT validated_at FROM orders").pluck().all(),
+    ).toEqual([123]);
+    expect(
+        db.raw
+            .prepare(
+                "SELECT count(*) FROM order_validation_demand WHERE pending=1",
+            )
+            .pluck()
+            .get(),
+    ).toBe(0);
+});

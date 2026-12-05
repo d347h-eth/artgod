@@ -151,6 +151,7 @@ async function main() {
         };
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
+        const book = new SqliteOrderbook();
         const queue = await NatsJetStreamQueue.connect({
             natsUrl: config.queue.natsUrl,
             streamPrefix: config.queue.streamPrefix,
@@ -415,7 +416,6 @@ async function main() {
                 ),
         });
 
-        const book = new SqliteOrderbook();
         const stopIdConsumers: Array<() => Promise<void>> = [];
         for (const queueName of [
             QUEUE_NAMES.OrdersUpdateById,
@@ -437,12 +437,14 @@ async function main() {
                         chainId: config.chainId,
                         queueName,
                         apply: applyOrderUpdate,
-                        settlePlacement: job => ordersDomain.settlePlacement(job,book),
+                        settlePlacement: (job) =>
+                            ordersDomain.settlePlacement(job, book),
                     }),
                     {
                         workScope: rpcAllocation.workScope,
                         apm: runtimeApm.apm,
                         admission: syncJobAdmission,
+                        marketFailures: book,
                         spanName:
                             queueName === QUEUE_NAMES.OrdersUpdateById
                                 ? "worker.ordersUpdateById.consume"
@@ -466,7 +468,11 @@ async function main() {
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
             },
             async (job: JobEnvelope<OrderUpsertPayload>) => {
-                if (job.kind === ORDERBOOK_JOB.Apply) return ordersDomain.settlePlacement(job as unknown as JobEnvelope<ChangeRef>,book);
+                if (job.kind === ORDERBOOK_JOB.Apply)
+                    return ordersDomain.settlePlacement(
+                        job as unknown as JobEnvelope<ChangeRef>,
+                        book,
+                    );
                 if (job.kind !== ORDER_JOB_KIND.Upsert) return;
                 await ordersDomain.handleOrderUpsert({
                     ...job.payload,
@@ -480,6 +486,7 @@ async function main() {
                 apm: runtimeApm.apm,
                 admission: syncJobAdmission,
                 spanName: "worker.ordersUpsert.consume",
+                marketFailures: book,
             },
         );
 
@@ -723,10 +730,11 @@ async function main() {
         const storageObservability = new MarketDataObservability(
             runtimeMetrics.metrics,
         );
-        let maintenanceStopped = false;
+
         const stopMaintenance = startMarketDataMaintenanceLoop({
             removeObsoleteOrders: (now) =>
-                marketDataMaintenance.maintainBatch(now),
+                marketDataMaintenance.maintainBatch(now) +
+                book.maintain(now * 1000),
             refreshListingPrices: (now) => listingPrices.refreshBatch(now),
             onPass: (duration) =>
                 storageObservability.observeMaintenance(duration),
@@ -739,50 +747,11 @@ async function main() {
             },
         });
 
-        // Filesystem metadata only; no checkpoint or SQL on the worker event loop.
-        let walObservationRunning = false;
-        const walObservationTimer = setInterval(async () => {
-            if (maintenanceStopped || walObservationRunning) return;
-            walObservationRunning = true;
-            try {
-                const allocation = await marketDataMaintenance.observeWal();
-                if (maintenanceStopped) return;
-                if (
-                    storageObservability.observe(
-                        allocation,
-                        Math.floor(Date.now() / 1000),
-                    )
-                ) {
-                    logger.warn(
-                        "SQLite storage warning: low free disk space or large WAL allocation; inspect disk usage. WAL size alone does not establish a checkpoint failure.",
-                        {
-                            component: "IndexerDomainWorker",
-                            action: MARKET_DATA_MAINTENANCE_ACTION,
-                            ...allocation,
-                            diskFreeWarningBytes:
-                                MARKET_DATA_STORAGE_POLICY.diskFreeWarningBytes,
-                            walSizeWarningBytes:
-                                MARKET_DATA_STORAGE_POLICY.walSizeWarningBytes,
-                        },
-                    );
-                }
-            } catch (error) {
-                logger.warn("SQLite WAL observation failed", {
-                    component: "IndexerDomainWorker",
-                    action: MARKET_DATA_MAINTENANCE_ACTION,
-                    error: String(error),
-                });
-            } finally {
-                walObservationRunning = false;
-            }
-        }, MARKET_DATA_STORAGE_POLICY.maintenanceIntervalMs);
-        walObservationTimer.unref();
-
         const shutdown = async () => {
             rpcAllocation.budget.stopWaiting();
-            maintenanceStopped = true;
+
             stopMaintenance();
-            clearInterval(walObservationTimer);
+
             logger.info("Domain worker shutting down", {
                 component: "IndexerDomainWorker",
                 action: "shutdown",
