@@ -149,7 +149,9 @@ test("staging materializes isolated reviewed dependency trees", async (t) => {
             if (
                 packageName ===
                     NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES.BetterSqlite3 ||
-                packageName === NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES.Sharp || packageName === NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES.PlaywrightCore
+                packageName === NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES.Sharp ||
+                packageName ===
+                    NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES.PlaywrightCore
             ) {
                 directResolutionIssuers.push({
                     packageName,

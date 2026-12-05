@@ -1,5 +1,5 @@
-import {resolveNatsJobStreamName} from "@artgod/shared/queue/nats-job-stream";
-import {OPENSEA_STREAM_EVENT_TYPE} from "@artgod/shared/opensea/payload";
+import { resolveNatsJobStreamName } from "@artgod/shared/queue/nats-job-stream";
+import { OPENSEA_STREAM_EVENT_TYPE } from "@artgod/shared/opensea/payload";
 import { createHash } from "node:crypto";
 import { publishDueFetches } from "../src/application/offchain/market-fetch.js";
 import { SqliteOpenSeaOrderbookRuns } from "../src/infra/offchain/sqlite-orderbook-runs.js";
@@ -128,7 +128,7 @@ it(
             let epoch = Math.max(
                 ...orders.map((o: { createdAt: number }) => o.createdAt),
             );
-            const vvvEpoch=epoch;
+            const vvvEpoch = epoch;
             mock.method(Date, "now", () => epoch + wall() - start);
             let rawCount = 0,
                 applied = 0,
@@ -157,7 +157,8 @@ it(
                     },
                 ),
             );
-            let stalledCollection:number|undefined,held:Promise<void>|undefined;
+            let stalledCollection: number | undefined,
+                held: Promise<void> | undefined;
             const rawLane = await runWorker<ChangeRef>(
                 queue,
                 {
@@ -195,7 +196,8 @@ it(
                         async (job) => {
                             if (job.jobId === "large-inline")
                                 throw new Error("oversized failure envelope");
-                            if(job.collectionId===stalledCollection && held) await held;
+                            if (job.collectionId === stalledCollection && held)
+                                await held;
                             domain.settlePlacement(job, book);
                             applied++;
                         },
@@ -309,6 +311,13 @@ it(
             };
             const read = book.beginRead(binding);
             const burstStart = performance.now();
+            const firstCapturedPrice = waitForFixture(
+                async () =>
+                    (await publicPrice()).listingRoute?.venue ===
+                    ORDERBOOK_VENUE.Vvv,
+                "first captured VVV public price",
+                120000,
+            ).then(() => Math.round(performance.now() - burstStart));
             try {
                 for (const [index, o] of orders.entries()) {
                     await observeWithCapacity(read, {
@@ -356,6 +365,7 @@ it(
                     orders: orders.length,
                     firstOpenSeaMs: firstMs,
                     allVvvMs: allMs,
+                    firstVvvMs: await firstCapturedPrice,
                     rawCount,
                     applied,
                     peakPending,
@@ -423,7 +433,32 @@ it(
                 },
                 book,
             );
+            const firstOfferToken = String(
+                captured.classifications[0].nftItems[0].identifierOrCriteria,
+            );
+            db.raw
+                .prepare(
+                    "INSERT INTO tokens(chain_id,collection_id,contract_address,token_id) VALUES(1,?,?,?)",
+                )
+                .run(osCollection, osContract, firstOfferToken);
             const osStart = performance.now();
+            const publicOffer = async () => {
+                const result = await app.inject({
+                    url: `/api/ethereum/captured-opensea/${firstOfferToken}/bidding/bids`,
+                });
+                assert.equal(result.statusCode, 200, result.body);
+                return result
+                    .json()
+                    .bidBook.bids.some(
+                        (b: { route?: { venue: string } }) =>
+                            b.route?.venue === ORDERBOOK_VENUE.OpenSea,
+                    );
+            };
+            const firstCapturedOffer = waitForFixture(
+                publicOffer,
+                "first captured public OpenSea token offer",
+                120000,
+            ).then(() => Math.round(performance.now() - osStart));
             await osSync.syncCollection(
                 collectionRecord,
                 OPENSEA_ORDERBOOK_RUN_KIND.Reconcile,
@@ -438,6 +473,7 @@ it(
                 JSON.stringify({
                     deployment: "Linux local JetStream, captured OpenSea",
                     offers: captured.offers.length,
+                    firstOpenSeaOfferMs: await firstCapturedOffer,
                     ms: Math.round(performance.now() - osStart),
                     peakPending: osPeak,
                     retainedChanges: db.raw
@@ -450,43 +486,189 @@ it(
             );
             // Stop only the upsert applying the first order for this collection.
             // Raw ingest continues to normalize; unrelated lifecycle work stays live.
-            epoch=vvvEpoch+2000;
-            const stressId=Number(db.raw.prepare("INSERT INTO collections(chain_id,slug,address,standard,status,token_scope_kind,opensea_slug) VALUES(1,'stall',?,'erc721','live','contract_all_tokens','stall')").run(contract).lastInsertRowid);
-            const stress={chainId:1,collectionId:stressId,venue:ORDERBOOK_VENUE.OpenSea,contract,slug:"stall"};
-            const sample=(n:number,revision=0)=>{
-                const id="0x"+(100000+n).toString(16).padStart(64,"0"),amount=String(800+revision);
-                return {chainId:1,collectionId:stressId,source:stress.venue,orderId:id,receivedAt:Date.now(),dedupeKey:id,
-                    channel:OFFCHAIN_OBSERVATION_CHANNEL.Reconcile,eventType:OPENSEA_REST_EVENT_TYPE.Listing,payload:{
-                        order_hash:id,price:{current:{value:amount}},protocol_data:{parameters:{offerer:maker,startTime:"1",endTime:"2100000000",
-                        offer:[{itemType:2,token:contract,identifierOrCriteria:String(n)}],consideration:[{itemType:0,token:zeroAddress,startAmount:amount}]}}}};
+            epoch = vvvEpoch + 2000;
+            const stressId = Number(
+                db.raw
+                    .prepare(
+                        "INSERT INTO collections(chain_id,slug,address,standard,status,token_scope_kind,opensea_slug) VALUES(1,'stall',?,'erc721','live','contract_all_tokens','stall')",
+                    )
+                    .run(contract).lastInsertRowid,
+            );
+            const stress = {
+                chainId: 1,
+                collectionId: stressId,
+                venue: ORDERBOOK_VENUE.OpenSea,
+                contract,
+                slug: "stall",
             };
-            const pageLimit=Number(process.env.ORDERBOOK_MEASURE_LIMIT||128);
-            stalledCollection=stressId;let resume!:()=>void;held=new Promise(resolve=>{resume=resolve;});
-            const stalled=book.beginRead(stress);
+            const sample = (n: number, revision = 0) => {
+                const id = "0x" + (100000 + n).toString(16).padStart(64, "0"),
+                    amount = String(800 + revision);
+                return {
+                    chainId: 1,
+                    collectionId: stressId,
+                    source: stress.venue,
+                    orderId: id,
+                    receivedAt: Date.now(),
+                    dedupeKey: id,
+                    channel: OFFCHAIN_OBSERVATION_CHANNEL.Reconcile,
+                    eventType: OPENSEA_REST_EVENT_TYPE.Listing,
+                    payload: {
+                        order_hash: id,
+                        price: { current: { value: amount } },
+                        protocol_data: {
+                            parameters: {
+                                offerer: maker,
+                                startTime: "1",
+                                endTime: "2100000000",
+                                offer: [
+                                    {
+                                        itemType: 2,
+                                        token: contract,
+                                        identifierOrCriteria: String(n),
+                                    },
+                                ],
+                                consideration: [
+                                    {
+                                        itemType: 0,
+                                        token: zeroAddress,
+                                        startAmount: amount,
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                };
+            };
+            const pageLimit = Number(
+                process.env.ORDERBOOK_MEASURE_LIMIT || 128,
+            );
+            stalledCollection = stressId;
+            let resume!: () => void;
+            held = new Promise((resolve) => {
+                resume = resolve;
+            });
+            const stalled = book.beginRead(stress);
             try {
-                for(let n=0;n<pageLimit;n++) stalled.observe(sample(n));
-                assert.throws(()=>stalled.observe(sample(pageLimit)),/waiting for settlement/);
-                for(let revision=1;revision<=pageLimit;revision++) stalled.observe(sample(0,revision));
-                for(let duplicate=0;duplicate<4096;duplicate++) stalled.observe(sample(0,pageLimit));
-                assert.throws(()=>stalled.observe(sample(0,pageLimit+1)),/waiting for settlement/);
-                await waitForFixture(()=>Number(db.raw.prepare("SELECT count(*) FROM orderbook_changes WHERE settled_at IS NULL AND terms_json IS NOT NULL").pluck().get())===2*pageLimit,"normalized stalled book");
-                const counts=db.raw.prepare("SELECT COUNT(*) AS changes,COUNT(DISTINCT native_id) AS distinctIds,SUM(length(raw_json)) AS rawBytes,SUM(length(terms_json)) AS normalizedBytes FROM orderbook_changes WHERE settled_at IS NULL").get();
-                const brokerState=(await (await broker.connection.jetstreamManager()).streams.info(resolveNatsJobStreamName("market-qualification"))).state;
-                assert.equal(db.raw.prepare("SELECT cutoff FROM orderbook_markets WHERE collection_id=?").pluck().get(stressId),0);
-                book.observeStream({chainId:1,collectionId,venue:ORDERBOOK_VENUE.OpenSea,contract,slug:BLOCKSPACE_FIXTURE_SLUG},
-                    {chainId:1,collectionId,source:ORDERBOOK_VENUE.OpenSea,orderId:hash,dedupeKey:"withdraw",eventType:OPENSEA_STREAM_EVENT_TYPE.OrderInvalidation,
-                    channel:OFFCHAIN_OBSERVATION_CHANNEL.Stream,receivedAt:Date.now(),payload:{}});
-                await waitForFixture(()=>db.raw.prepare("SELECT present FROM orderbook_placements WHERE native_id=?").pluck().get(hash)===0,"independent withdrawal during upsert stall");
-                console.log(JSON.stringify({deployment:"JetStream stalled Orders upsert",counts,brokerMessages:brokerState.messages,brokerBytes:brokerState.bytes,
-                    pendingOutbox:db.raw.prepare("SELECT count(*) FROM queue_outbox WHERE status IN ('pending','failed_retry')").pluck().get()}));
-            } finally {stalled.close();stalledCollection=undefined;resume();}
-            const catchup=performance.now(),retry=book.beginRead(stress);
+                for (let n = 0; n < pageLimit; n++) stalled.observe(sample(n));
+                assert.throws(
+                    () => stalled.observe(sample(pageLimit)),
+                    /waiting for settlement/,
+                );
+                for (let revision = 1; revision <= pageLimit; revision++)
+                    stalled.observe(sample(0, revision));
+                for (let duplicate = 0; duplicate < 4096; duplicate++)
+                    stalled.observe(sample(0, pageLimit));
+                assert.throws(
+                    () => stalled.observe(sample(0, pageLimit + 1)),
+                    /waiting for settlement/,
+                );
+                await waitForFixture(
+                    () =>
+                        Number(
+                            db.raw
+                                .prepare(
+                                    "SELECT count(*) FROM orderbook_changes WHERE settled_at IS NULL AND terms_json IS NOT NULL",
+                                )
+                                .pluck()
+                                .get(),
+                        ) ===
+                        2 * pageLimit,
+                    "normalized stalled book",
+                );
+                const counts = db.raw
+                    .prepare(
+                        "SELECT COUNT(*) AS changes,COUNT(DISTINCT native_id) AS distinctIds,SUM(length(raw_json)) AS rawBytes,SUM(length(terms_json)) AS normalizedBytes FROM orderbook_changes WHERE settled_at IS NULL",
+                    )
+                    .get();
+                const brokerState = (
+                    await (
+                        await broker.connection.jetstreamManager()
+                    ).streams.info(
+                        resolveNatsJobStreamName("market-qualification"),
+                    )
+                ).state;
+                assert.equal(
+                    db.raw
+                        .prepare(
+                            "SELECT cutoff FROM orderbook_markets WHERE collection_id=?",
+                        )
+                        .pluck()
+                        .get(stressId),
+                    0,
+                );
+                book.observeStream(
+                    {
+                        chainId: 1,
+                        collectionId,
+                        venue: ORDERBOOK_VENUE.OpenSea,
+                        contract,
+                        slug: BLOCKSPACE_FIXTURE_SLUG,
+                    },
+                    {
+                        chainId: 1,
+                        collectionId,
+                        source: ORDERBOOK_VENUE.OpenSea,
+                        orderId: hash,
+                        dedupeKey: "withdraw",
+                        eventType: OPENSEA_STREAM_EVENT_TYPE.OrderInvalidation,
+                        channel: OFFCHAIN_OBSERVATION_CHANNEL.Stream,
+                        receivedAt: Date.now(),
+                        payload: {},
+                    },
+                );
+                await waitForFixture(
+                    () =>
+                        db.raw
+                            .prepare(
+                                "SELECT present FROM orderbook_placements WHERE native_id=?",
+                            )
+                            .pluck()
+                            .get(hash) === 0,
+                    "independent withdrawal during upsert stall",
+                );
+                console.log(
+                    JSON.stringify({
+                        deployment: "JetStream stalled Orders upsert",
+                        counts,
+                        brokerMessages: brokerState.messages,
+                        brokerBytes: brokerState.bytes,
+                        pendingOutbox: db.raw
+                            .prepare(
+                                "SELECT count(*) FROM queue_outbox WHERE status IN ('pending','failed_retry')",
+                            )
+                            .pluck()
+                            .get(),
+                    }),
+                );
+            } finally {
+                stalled.close();
+                stalledCollection = undefined;
+                resume();
+            }
+            const catchup = performance.now(),
+                retry = book.beginRead(stress);
             try {
-                for(let n=0;n<2*pageLimit;n++) await observeWithCapacity(retry,sample(n,n===0?pageLimit:0));
+                for (let n = 0; n < 2 * pageLimit; n++)
+                    await observeWithCapacity(
+                        retry,
+                        sample(n, n === 0 ? pageLimit : 0),
+                    );
                 await retry.complete();
-            } finally {retry.close();}
-            await waitForFixture(()=>backlog()===0,"catch up with continuing arrivals");
-            console.log(JSON.stringify({deployment:"JetStream resumed Orders",additionalOrders:pageLimit,catchupMs:Math.round(performance.now()-catchup)}));
+            } finally {
+                retry.close();
+            }
+            await waitForFixture(
+                () => backlog() === 0,
+                "catch up with continuing arrivals",
+            );
+            console.log(
+                JSON.stringify({
+                    deployment: "JetStream resumed Orders",
+                    additionalOrders: pageLimit,
+                    catchupMs: Math.round(performance.now() - catchup),
+                }),
+            );
             const max = broker.connection.info!.max_payload;
             const inline = {
                 jobId: "large-inline",
@@ -546,6 +728,114 @@ it(
             fixture.close();
             await queue.close();
             await broker.stop();
+        }
+    },
+);
+
+it(
+    "lets ready lifecycle work proceed while two unverifiable legacy originals remain in broker custody",
+    { timeout: 30000 },
+    async () => {
+        const binary = parseRequiredString(
+            process.env.OPENSEA_RECONCILE_TEST_NATS_BINARY,
+            "OPENSEA_RECONCILE_TEST_NATS_BINARY",
+        );
+        const dir = resolve("../tmp/market-queue");
+        await mkdir(dir, { recursive: true });
+        const artifacts = await mkdtemp(join(dir, "custody-"));
+        const fixture = await createBlockspaceFixture();
+        const broker = await IsolatedNats.start(
+            binary,
+            artifacts,
+            join(artifacts, "store"),
+        );
+        const prefix = "failed-custody",
+            queue = await NatsJetStreamQueue.connect({
+                natsUrl: broker.url,
+                streamPrefix: prefix,
+            });
+        const lane = QUEUE_NAMES.OrderLifecycle,
+            events: string[] = [];
+        const stop = await runWorker(
+            queue,
+            {
+                queue: lane,
+                consumerName: "one-handler",
+                maxInFlight: 1,
+                maxAttempts: 1,
+                deadLetterQueue: QUEUE_NAMES.DeadLetter,
+                retryDelayMs: 1800,
+            },
+            async (job) => {
+                events.push(job.jobId);
+                if (job.jobId !== "ready")
+                    throw new Error("terminal inline failure");
+            },
+        );
+        try {
+            db.raw.exec(
+                "CREATE TRIGGER broken_custody BEFORE INSERT ON queue_failure_archives BEGIN SELECT RAISE(ABORT,'storage unavailable'); END;",
+            );
+            const make = (id: string) => ({
+                jobId: id,
+                kind: "legacy-fixture",
+                queue: lane,
+                chainId: 1,
+                attempt: 0,
+                scheduledAt: Date.now(),
+                payload: "",
+            });
+            const origins = [];
+            for (const id of ["held-a", "held-b"]) {
+                const job = make(id);
+                job.payload = "x".repeat(
+                    broker.connection.info!.max_payload -
+                        Buffer.byteLength(JSON.stringify(job)) -
+                        96,
+                );
+                origins.push(await queue.publish(lane, job));
+            }
+            await queue.publish(lane, make("ready"));
+            await waitForFixture(() => events.length > 0, "first failure");
+            await new Promise((resolve) => setTimeout(resolve, 450));
+            const readyBeforeRepair = events.includes("ready");
+            const manager = await broker.connection.jetstreamManager();
+            for (const origin of origins)
+                assert.ok(
+                    (
+                        await manager.streams.getMessage(
+                            resolveNatsJobStreamName(prefix),
+                            { seq: origin.sequence },
+                        )
+                    ).data.length > 0,
+                );
+            db.raw.exec("DROP TRIGGER broken_custody");
+            await waitForFixture(
+                () =>
+                    events.includes("ready") &&
+                    db.raw
+                        .prepare("SELECT count(*) FROM queue_failure_archives")
+                        .pluck()
+                        .get() === 2,
+                "two durable repaired archives",
+                20000,
+            );
+            console.log(
+                JSON.stringify({
+                    deployment: "real JetStream retained legacy custody",
+                    readyBeforeRepair,
+                    originals: origins.map((o) => o.sequence),
+                }),
+            );
+            assert.ok(
+                readyBeforeRepair,
+                "unrelated lifecycle delivery waited for an unverifiable original",
+            );
+        } finally {
+            await stop();
+            await queue.close();
+            await broker.stop();
+            fixture.close();
         }
     },
 );

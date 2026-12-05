@@ -67,7 +67,38 @@ export function inspectOrderProcessing(
                     config.chainId,
                     config.limit,
                 ) as Array<{ wakeupOutboxId: number | null }>;
+            const hasMarkets = conn
+                .prepare(
+                    "SELECT 1 FROM sqlite_schema WHERE name='orderbook_changes' AND type='table'",
+                )
+                .get();
+            const markets = hasMarkets
+                ? conn
+                      .prepare(
+                          `SELECT m.market_id AS marketId,m.collection_id AS collectionId,m.venue,m.slug,m.successful_at AS lastCompleteMs,
+                count(c.change_id) AS pendingChanges,count(DISTINCT c.native_id) AS pendingIds,MIN(c.observed_at) AS oldestObservedMs,
+                sum(c.quarantined_at IS NOT NULL) AS quarantined
+                FROM orderbook_markets m LEFT JOIN orderbook_changes c ON c.market_id=m.market_id AND c.settled_at IS NULL
+                WHERE m.chain_id=? GROUP BY m.market_id ORDER BY m.market_id LIMIT ?`,
+                      )
+                      .all(config.chainId, config.limit)
+                : [];
             return {
+                markets,
+                ...(hasMarkets
+                    ? {
+                          quarantinedChanges: conn
+                              .prepare(
+                                  `SELECT c.change_id AS changeId,m.collection_id AS collectionId,c.native_id AS nativeId,c.position,c.generation,c.failed_attempts AS attempts,c.quarantined_at AS quarantinedMs,c.last_error AS error FROM orderbook_changes c JOIN orderbook_markets m USING(market_id) WHERE m.chain_id=? AND c.settled_at IS NULL AND c.quarantined_at IS NOT NULL ORDER BY c.observed_at LIMIT ?`,
+                              )
+                              .all(config.chainId, config.limit),
+                          archivedFailures: conn
+                              .prepare(
+                                  "SELECT archive_id AS archiveId,stream_id AS streamId,sequence,digest,length(original_bytes) AS bytes,failed_at AS failedAtMs FROM queue_failure_archives WHERE chain_id IN (?,0) ORDER BY failed_at LIMIT ?",
+                              )
+                              .all(config.chainId, config.limit),
+                      }
+                    : {}),
                 observedAt: now,
                 chainId: config.chainId,
                 sampleLimit: config.limit,
