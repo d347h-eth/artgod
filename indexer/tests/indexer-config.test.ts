@@ -38,12 +38,12 @@ const REQUIRED_ENV = {
 };
 
 describe("Indexer config", () => {
-    it("defaults both ownership pools to serial reads and configures them independently", () => {
+    it("defaults to five bootstrap reads and one rollback read and accepts independent overrides", () => {
         const defaults = loadConfig(REQUIRED_ENV);
         expect([
             defaults.bootstrap.ownershipConcurrency,
             defaults.sync.rollbackOwnershipConcurrency,
-        ]).toEqual([1, 1]);
+        ]).toEqual([5, 1]);
         const tuned = loadConfig({
             ...REQUIRED_ENV,
             [SETTINGS_KEY.BOOTSTRAP_OWNERSHIP_CONCURRENCY]: "4",

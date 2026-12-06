@@ -32,7 +32,7 @@ runs, scheduler entry points, or processes.
 
 | Setting                                                 | Current default | Main config surface                                              | Notes                                                                     |
 | ------------------------------------------------------- | --------------: | ---------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `BOOTSTRAP_OWNERSHIP_CONCURRENCY`                       |               1 | `IndexerConfig.bootstrap.ownershipConcurrency`                   | Parallel individual token reads within one enumeration or ownership step. |
+| `BOOTSTRAP_OWNERSHIP_CONCURRENCY`                       |               5 | `IndexerConfig.bootstrap.ownershipConcurrency`                   | Parallel individual token reads within one enumeration or ownership step. |
 | `BOOTSTRAP_METADATA_CONCURRENCY`                        |               8 | `IndexerConfig.bootstrap.metadataConcurrency`                    | Local worker-pool width inside the metadata step.                         |
 | `BOOTSTRAP_METADATA_BATCH_SIZE`                         |             200 | `IndexerConfig.bootstrap.metadataBatchSize`                      | Maximum enumeration page or metadata work batch.                          |
 | `BOOTSTRAP_SNAPSHOT_BATCH_SIZE`                         |             200 | `IndexerConfig.bootstrap.snapshotBatchSize`                      | Maximum ownership work batch.                                             |
@@ -178,8 +178,10 @@ Scaling boundary:
 
 One lease holder advances the configured scope in pages of up to
 `BOOTSTRAP_METADATA_BATCH_SIZE` tokens. `BOOTSTRAP_OWNERSHIP_CONCURRENCY`
-bounds simultaneous individual token reads. Its default is 1. All RPC requests
-use the existing bootstrap endpoint budget.
+bounds simultaneous individual token reads. The default is 5 per bootstrap.
+In Admin Config, open Advanced and set **parallel token reads per bootstrap**
+under **Indexer**. The worker applies the saved value on restart. All reads
+share the configured RPC endpoint budget.
 
 - **Enumerable.** Read `totalSupply` and `tokenByIndex` at the exact canonical
   anchor hash. Results may arrive out of order. Only a contiguous prefix in
