@@ -126,5 +126,10 @@ export interface SourceIntake {
         guard?: () => boolean,
         finish?: () => void,
     ): SourceRead;
-    observeStream(binding: MarketBinding, raw: OffchainOrderRawPayload): void;
+    /** Commit the optional event publication even if the price is unchanged or intake is paused. */
+    observeStream(
+        binding: MarketBinding,
+        raw: OffchainOrderRawPayload,
+        eventJob?: JobEnvelope,
+    ): void;
 }

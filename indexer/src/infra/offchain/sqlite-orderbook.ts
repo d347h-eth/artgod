@@ -28,6 +28,7 @@ import {
     isPlacementWithdrawal,
 } from "../../application/offchain/source-observation.js";
 import { SqliteQueueOutbox } from "../queue/sqlite-queue-outbox.js";
+import { QUEUE_OUTBOX_RETRY_POLICY } from "../../domain/queue-outbox.js";
 
 let nextRead = 0;
 type SourceState = {
@@ -182,23 +183,44 @@ export class SqliteOrderbook implements SourceIntake {
         })();
     }
 
-    observeStream(binding: MarketBinding, raw: OffchainOrderRawPayload) {
+    observeStream(
+        binding: MarketBinding,
+        raw: OffchainOrderRawPayload,
+        eventJob?: JobEnvelope,
+    ) {
         const withdrawal = isPlacementWithdrawal(raw);
         const description = withdrawal
             ? { fingerprint: "", sellerTarget: null }
             : describeSighting(raw);
+        // A paused price rolls back its position; an applicable stream event job
+        // can still commit in the enclosing transaction.
+        const acceptPrice = db.writeTransaction((market: Market) => {
+            this.accept(
+                market,
+                raw.orderId!.toLowerCase(),
+                this.advance(market.marketId),
+                raw.receivedAt,
+                raw,
+                description,
+                undefined,
+                withdrawal,
+            );
+        });
         db.writeTransaction(() => {
             const market = this.bind(binding);
-            if (market)
-                this.accept(
-                    market,
-                    raw.orderId!.toLowerCase(),
-                    this.advance(market.marketId),
-                    raw.receivedAt,
-                    raw,
-                    description,
-                    undefined,
-                    withdrawal,
+            if (!market) return;
+            try {
+                acceptPrice(market);
+            } catch (error) {
+                if (!(error instanceof MarketIntakePaused)) throw error;
+                this.refreshWhenReady(market.marketId);
+            }
+            // A snapshot can recover the price. It cannot reconstruct a stream-only
+            // activity or seller recheck. Keep its outgoing job until JetStream accepts it.
+            if (eventJob)
+                this.outbox.enqueueDisposable(
+                    eventJob,
+                    QUEUE_OUTBOX_RETRY_POLICY.Required,
                 );
         })();
     }

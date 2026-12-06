@@ -9,6 +9,7 @@ import {
 } from "vitest";
 import { db, setDbPath } from "@artgod/shared/database";
 import { SqliteCurrentAsks } from "@artgod/shared/database/current-asks";
+import { seedAppliedMarketOrder } from "@artgod/shared/testing/applied-market";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { logger } from "@artgod/shared/utils";
 import { dispatchOffchainPayload } from "../src/application/offchain/dispatch.js";
@@ -80,6 +81,9 @@ describe("hashless sale recovery", () => {
 
     async function setup() {
         const { sale, small } = seedHeavyMaker(1);
+        // This fixture inserts canonical orders directly. The passive ask needs
+        // the OpenSea placement that the stream or a completed read would apply.
+        seedAppliedMarketOrder(sale.id, HEAVY_MAKER.now * 1_000);
         const rpc = new SaleRpc();
         const domain = new SqliteOrdersDomain(HEAVY_MAKER.weth, async () => {
             throw new Error("Expected pinned batch validation");

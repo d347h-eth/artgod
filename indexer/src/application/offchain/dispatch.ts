@@ -1,4 +1,5 @@
 import { logger } from "@artgod/shared/utils";
+import { getOpenSeaEventIdentifiers } from "@artgod/shared/opensea/payload";
 import {
     getOpenSeaSaleDiagnosticContext,
     OPENSEA_SALE_LOG,
@@ -53,7 +54,11 @@ export async function dispatchOffchainPayload(
 ): Promise<DispatchOffchainPayloadResult> {
     let handled = false;
     let upsertedOrderId: string | null = null;
-    handled = await dispatchOffchainActivity(queue, payload);
+    const activity = buildOffchainActivityJob(payload);
+    if (activity) {
+        await queue.publish(activity.queue, activity);
+        handled = true;
+    }
     const order = normalizeOrderUpsert(
         tokenSets,
         payload,
@@ -101,8 +106,21 @@ export async function dispatchOffchainPayload(
         handled = true;
     }
 
-    if (await dispatchOffchainMakerUpdate(queue, payload, !!updateById))
+    const makerJob = buildOffchainMakerUpdateJob(payload);
+    if (makerJob) {
+        await queue.publish(makerJob.queue, makerJob);
         handled = true;
+        if (!updateById) {
+            const sale = getOpenSeaSaleDiagnosticContext(payload);
+            if (sale) {
+                logger.warn(OPENSEA_SALE_LOG.RevalidationQueued, {
+                    component: OPENSEA_SALE_LOG.Component,
+                    action: OPENSEA_SALE_LOG.Action,
+                    ...sale,
+                });
+            }
+        }
+    }
 
     const metadataRefresh = normalizeOffchainMetadataRefresh(payload);
     if (metadataRefresh) {
@@ -235,10 +253,9 @@ export function normalizeOrderUpsert(
     return null;
 }
 
-export async function dispatchOffchainActivity(
-    queue: Pick<QueuePort, "publish">,
+export function buildOffchainActivityJob(
     payload: OffchainOrderRawPayload,
-) {
+): JobEnvelope<ActivityUpsertPayload> | null {
     // Cancellation history no longer needs to read an existing canonical payload for enrichment.
     const activity = normalizeOffchainActivity(payload, null);
     if (
@@ -250,7 +267,7 @@ export async function dispatchOffchainActivity(
             Math.floor(Date.now() / 1000),
         )
     ) {
-        const activityJob: JobEnvelope<ActivityUpsertPayload> = {
+        return {
             jobId: `activities:upsert:${activity.chainId}:${activity.sourceName}:${payload.dedupeKey}`,
             kind: ACTIVITY_JOB_KIND.Upsert,
             queue: QUEUE_NAMES.ActivityUpsert,
@@ -261,22 +278,30 @@ export async function dispatchOffchainActivity(
             collectionId: activity.collectionId,
             traceId: payload.source ?? payload.receivedAt.toString(),
         };
-        await queue.publish(QUEUE_NAMES.ActivityUpsert, activityJob);
-        return true;
     }
-    return false;
+    return null;
 }
 
-export async function dispatchOffchainMakerUpdate(
-    queue: Pick<QueuePort, "publish">,
+// Older inline deliveries keep their receipt-time job ID. Newly captured stream
+// sales use their event key so repeated observations share one outgoing job.
+export function buildOffchainMakerUpdateJob(
     payload: OffchainOrderRawPayload,
-    hasOrderUpdate: boolean,
-) {
+    sourceEventKey?: string,
+): JobEnvelope<OrderUpdateByMakerPayload> | null {
     const updateByMaker = normalizeOffchainOrderUpdateByMaker(payload);
     if (updateByMaker) {
         const collectionId = payload.collectionId;
-        const makerJob: JobEnvelope<OrderUpdateByMakerPayload> = {
-            jobId: `orders:update:maker:offchain:${updateByMaker.chainId}:${updateByMaker.maker}:${collectionId}:${updateByMaker.tokenId}:${payload.receivedAt}`,
+        // The raw stream key for a hashed sale has second precision. Separate
+        // real transactions for that order while coalescing a repeated delivery.
+        const tx = sourceEventKey
+            ? getOpenSeaEventIdentifiers(payload.payload).transactionHash
+            : null;
+        const identity =
+            tx && payload.orderId
+                ? `${payload.orderId}:${tx}`
+                : (sourceEventKey ?? payload.receivedAt);
+        return {
+            jobId: `orders:update:maker:offchain:${updateByMaker.chainId}:${updateByMaker.maker}:${collectionId}:${updateByMaker.tokenId}:${identity}`,
             kind: ORDER_JOB_KIND.UpdateByMaker,
             queue: QUEUE_NAMES.OrdersUpdateByToken,
             payload: {
@@ -294,19 +319,6 @@ export async function dispatchOffchainMakerUpdate(
             collectionId: payload.collectionId,
             traceId: payload.source ?? payload.receivedAt.toString(),
         };
-        await queue.publish(makerJob.queue, makerJob);
-
-        if (!hasOrderUpdate) {
-            const sale = getOpenSeaSaleDiagnosticContext(payload);
-            if (sale) {
-                logger.warn(OPENSEA_SALE_LOG.RevalidationQueued, {
-                    component: OPENSEA_SALE_LOG.Component,
-                    action: OPENSEA_SALE_LOG.Action,
-                    ...sale,
-                });
-            }
-        }
-        return true;
     }
-    return false;
+    return null;
 }

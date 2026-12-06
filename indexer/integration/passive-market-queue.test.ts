@@ -1,5 +1,8 @@
 import { resolveNatsJobStreamName } from "@artgod/shared/queue/nats-job-stream";
-import { OPENSEA_STREAM_EVENT_TYPE } from "@artgod/shared/opensea/payload";
+import {
+    getOpenSeaEventIdentifiers,
+    OPENSEA_STREAM_EVENT_TYPE,
+} from "@artgod/shared/opensea/payload";
 import { createHash } from "node:crypto";
 import { publishDueFetches } from "../src/application/offchain/market-fetch.js";
 import { SqliteOpenSeaOrderbookRuns } from "../src/infra/offchain/sqlite-orderbook-runs.js";
@@ -9,7 +12,7 @@ import { readFile, mkdir, mkdtemp } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { zeroAddress } from "viem";
-import { db } from "@artgod/shared/database";
+import { db, setDbPath } from "@artgod/shared/database";
 import { parseRequiredString } from "@artgod/shared/utils/env";
 import { createBackendApp } from "../../backend/src/index.js";
 import { createBaseEnv } from "../../backend/src/config.test-fixture.js";
@@ -24,7 +27,10 @@ import {
 } from "../tests/helpers/isolated-nats.js";
 import { NatsJetStreamQueue } from "../src/infra/queue/nats.js";
 import { SqliteQueueOutbox } from "../src/infra/queue/sqlite-queue-outbox.js";
-import { startQueueOutboxDrainer } from "../src/application/queue-outbox/drainer.js";
+import {
+    drainQueueOutbox,
+    startQueueOutboxDrainer,
+} from "../src/application/queue-outbox/drainer.js";
 import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
 import { SqliteOrdersDomain } from "../src/infra/domain/orders.js";
 import { SqliteTokenSetRegistry } from "../src/infra/token-sets/sqlite.js";
@@ -46,6 +52,233 @@ import {
     OPENSEA_REST_EVENT_TYPE,
 } from "../src/domain/offchain-jobs.js";
 import { OPENSEA_ORDERBOOK_RUN_KIND } from "../src/domain/opensea-jobs.js";
+
+import { inspectOrderProcessing } from "../scripts/order-processing-inspection.js";
+import { handleOpenSeaEvent } from "../src/runtime/opensea-stream-event.js";
+import { SqliteActivityDomain } from "../src/infra/domain/activities.js";
+import type { ActivityUpsertPayload } from "../src/domain/activity-jobs.js";
+import type { OrderUpdateByMakerPayload } from "../src/domain/order-jobs.js";
+import { MAKER_REVALIDATION_STATUS } from "../src/domain/maker-revalidation.js";
+import { RevalidateMakerOrders } from "../src/application/orders/revalidate-maker.js";
+import { FairOrderValidationAdmission } from "../src/infra/orders/fair-validation-admission.js";
+import { SqliteMakerRevalidations } from "../src/infra/orders/sqlite-maker-revalidations.js";
+import { SqliteOrderValidationDemand } from "../src/infra/orders/sqlite-order-validation-demand.js";
+import { QUEUE_OUTBOX_STATUS } from "../src/domain/queue-outbox.js";
+
+it(
+    "recovers stream activity, seller recheck and both price changes through JetStream after a publisher restart",
+    { timeout: 30000 },
+    async () => {
+        const binary = parseRequiredString(
+            process.env.OPENSEA_RECONCILE_TEST_NATS_BINARY,
+            "OPENSEA_RECONCILE_TEST_NATS_BINARY",
+        );
+        const dir = resolve("../tmp/market-queue");
+        await mkdir(dir, { recursive: true });
+        const artifacts = await mkdtemp(join(dir, "stream-restart-"));
+        const broker = await IsolatedNats.start(
+            binary,
+            artifacts,
+            join(artifacts, "store"),
+        );
+        const fixture = await createBlockspaceFixture();
+        const settings = {
+            natsUrl: broker.url,
+            streamPrefix: "stream-restart",
+        };
+        const stops: Array<() => Promise<void>> = [];
+        let queue: NatsJetStreamQueue | undefined;
+        try {
+            const closed = await NatsJetStreamQueue.connect(settings);
+            await closed.close();
+            const events = await Promise.all(
+                [
+                    OPENSEA_STREAM_EVENT_TYPE.ItemListed,
+                    OPENSEA_STREAM_EVENT_TYPE.ItemSold,
+                ].map(async (name) =>
+                    JSON.parse(
+                        await readFile(
+                            resolve(
+                                "tests/fixtures/opensea-event-payloads",
+                                name + ".json",
+                            ),
+                            "utf8",
+                        ),
+                    ),
+                ),
+            );
+            const { contract, tokenId } = getOpenSeaEventIdentifiers(events[0]);
+            db.raw
+                .prepare(
+                    "UPDATE collections SET address=?,opensea_slug=? WHERE collection_id=?",
+                )
+                .run(contract, BLOCKSPACE_FIXTURE_SLUG, fixture.collectionId);
+            const registry = new SqliteCollectionRegistry();
+            const collection = registry.getCollection(1, fixture.collectionId)!;
+            const intake = new SqliteOrderbook();
+            for (const event of events)
+                for (let copy = 0; copy < 2; copy++)
+                    await handleOpenSeaEvent(
+                        closed,
+                        intake,
+                        registry,
+                        BLOCKSPACE_FIXTURE_SLUG,
+                        [collection],
+                        event,
+                    );
+            const outbox = new SqliteQueueOutbox();
+            const captured = outbox.listDue(Date.now(), 10);
+            assert.equal(captured.length, 4);
+            const outstanding = () =>
+                inspectOrderProcessing({
+                    databasePath: fixture.path,
+                    chainId: 1,
+                    limit: 10,
+                    counts: true,
+                }).counts?.requiredStreamPublications as Array<{
+                    destinationQueue: string;
+                    jobs: number;
+                    envelopeBytes: number;
+                    oldestAgeMs: number;
+                }>;
+            const required = outstanding();
+            assert.deepEqual(
+                required.map((row) => row.destinationQueue),
+                [QUEUE_NAMES.ActivityUpsert, QUEUE_NAMES.OrdersUpdateByToken],
+            );
+            assert.ok(
+                required.every(
+                    (row) =>
+                        row.jobs === 1 &&
+                        row.envelopeBytes > 0 &&
+                        row.oldestAgeMs >= 0,
+                ),
+            );
+
+            const seller = captured.find(
+                (row) => row.queueName === QUEUE_NAMES.OrdersUpdateByToken,
+            )!;
+            const sellerId = JSON.parse(seller.jobJson).jobId;
+            await drainQueueOutbox(outbox, closed, { retryBaseDelayMs: 5 });
+            assert.equal(
+                db.raw
+                    .prepare("SELECT COUNT(*) FROM queue_outbox WHERE status=?")
+                    .pluck()
+                    .get(QUEUE_OUTBOX_STATUS.FailedRetry),
+                4,
+            );
+
+            setDbPath(fixture.path);
+            queue = await NatsJetStreamQueue.connect(settings);
+            const liveQueue = queue;
+            const book = new SqliteOrderbook(),
+                sets = new SqliteTokenSetRegistry();
+            const weth = createBaseEnv().WETH_ADDRESS!;
+            const orders = new SqliteOrdersDomain(weth, async () => {
+                throw Error("unexpected validation RPC");
+            });
+            const activities = new SqliteActivityDomain([zeroAddress, weth]);
+            const maker = new RevalidateMakerOrders({
+                store: new SqliteMakerRevalidations(
+                    orders,
+                    new SqliteOrderValidationDemand(orders),
+                ),
+                admission: new FairOrderValidationAdmission(1),
+                createSnapshot: async () => {
+                    throw Error(
+                        "unexpected RPC for a seller with no remaining candidate",
+                    );
+                },
+            });
+            const worker = (
+                route: (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES],
+            ) => ({
+                queue: route,
+                consumerName: "fixture-" + route,
+                maxInFlight: 1,
+            });
+            stops.push(
+                await runWorker<ChangeRef>(
+                    queue,
+                    worker(QUEUE_NAMES.OffchainOrdersRaw),
+                    (job) => forwardPlacement(job, book, sets, liveQueue, weth),
+                ),
+            );
+            for (const route of [
+                QUEUE_NAMES.OrdersUpsert,
+                QUEUE_NAMES.OrderLifecycle,
+            ] as const)
+                stops.push(
+                    await runWorker<ChangeRef>(
+                        queue,
+                        worker(route),
+                        async (job) => {
+                            orders.settlePlacement(job, book);
+                        },
+                    ),
+                );
+            stops.push(
+                await runWorker<ActivityUpsertPayload>(
+                    queue,
+                    worker(QUEUE_NAMES.ActivityUpsert),
+                    (job) => activities.handleActivityUpsert(job.payload),
+                ),
+            );
+            stops.push(
+                await runWorker<OrderUpdateByMakerPayload>(
+                    queue,
+                    worker(QUEUE_NAMES.OrdersUpdateByToken),
+                    (job, origin) =>
+                        maker.execute({
+                            jobId: job.jobId,
+                            payload: job.payload,
+                            requiredAt: job.scheduledAt,
+                            origin,
+                        }),
+                ),
+            );
+            stops.push(startQueueOutboxDrainer(new SqliteQueueOutbox(), queue));
+            const applied = db.raw
+                .prepare(
+                    "SELECT COUNT(*) FROM orderbook_changes WHERE settled_at IS NOT NULL",
+                )
+                .pluck();
+            const history = db.raw
+                .prepare(
+                    "SELECT COUNT(*) FROM activities WHERE collection_id=? AND token_id=?",
+                )
+                .pluck();
+            const status = db.raw
+                .prepare(
+                    "SELECT status FROM maker_order_revalidation_runs WHERE source_job_id=?",
+                )
+                .pluck();
+            await waitForFixture(
+                () =>
+                    applied.get() === 2 &&
+                    history.get(collection.id, tokenId) === 1 &&
+                    status.get(sellerId) ===
+                        MAKER_REVALIDATION_STATUS.Completed,
+                "two settled prices, one listing activity and the seller recheck",
+            );
+            assert.deepEqual(outstanding(), []);
+            assert.equal(
+                db.raw
+                    .prepare(
+                        "SELECT COUNT(*) FROM queue_outbox WHERE disposable=1",
+                    )
+                    .pluck()
+                    .get(),
+                0,
+            );
+        } finally {
+            for (const stop of stops.reverse()) await stop();
+            await queue?.close();
+            await broker.stop();
+            fixture.close();
+        }
+    },
+);
 
 it(
     "replays captured VVV alongside a held OpenSea cursor through JetStream to public prices",

@@ -10,6 +10,7 @@ import {
     MAKER_REVALIDATION_STATUS as STATUS,
     MAKER_REVALIDATION_STEP_END as STEP_END,
     MakerRevalidationConflict,
+    UntrackedSaleCollection,
     canonicalMakerRequest,
     type MakerRevalidationRun,
     type MakerValidationCheckpointEntry,
@@ -101,13 +102,19 @@ export class RevalidateMakerOrders {
                             hooks?.observer?.makerReceiptsCleaned(cleaned),
                         );
                     }
-                    return continuation
-                        ? store.resume({
-                              chainId: payload.chainId,
-                              ...continuation,
-                              origin: input.origin,
-                          })
-                        : store.admit({ ...input, payload, now: now() });
+                    if (continuation)
+                        return store.resume({
+                            chainId: payload.chainId,
+                            ...continuation,
+                            origin: input.origin,
+                        });
+                    try {
+                        return store.admit({ ...input, payload, now: now() });
+                    } catch (error) {
+                        if (error instanceof UntrackedSaleCollection)
+                            return null;
+                        throw error;
+                    }
                 },
             );
         } catch (error) {

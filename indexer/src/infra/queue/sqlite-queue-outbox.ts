@@ -119,8 +119,17 @@ export class SqliteQueueOutbox {
         });
     }
 
-    enqueueDisposable(job: JobEnvelope): void {
-        const id = this.enqueueJob(job);
+    enqueueDisposable(
+        job: JobEnvelope,
+        retryPolicy: QueueOutboxRetryPolicy = QUEUE_OUTBOX_RETRY_POLICY.Bounded,
+    ): void {
+        const id = this.insertJob({
+            job,
+            nextAttemptAt: 0,
+            retryPolicy,
+            blockNumber: null,
+            blockHash: null,
+        });
         db.prepare<[number]>(
             "UPDATE queue_outbox SET disposable=1 WHERE outbox_id=?",
         ).run(id);

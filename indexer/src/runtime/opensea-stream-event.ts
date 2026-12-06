@@ -1,14 +1,16 @@
-import { logger } from "@artgod/shared/utils";
+import {
+    identifyStreamPublication,
+    warnStreamIntakeFailure,
+} from "../infra/observability/opensea-stream-publications.js";
 import {
     getOpenSeaEventContract,
-    getOpenSeaEventIdentifiers,
     getOpenSeaEventType,
     getOpenSeaOrderId,
     getOpenSeaSourceEventAt,
 } from "@artgod/shared/opensea/payload";
 import {
-    dispatchOffchainActivity,
-    dispatchOffchainMakerUpdate,
+    buildOffchainActivityJob,
+    buildOffchainMakerUpdateJob,
 } from "../application/offchain/dispatch.js";
 import { openSeaBinding } from "../application/offchain/opensea-orderbook-sync.js";
 import { getOpenSeaStreamDedupeKey } from "../application/offchain/opensea-stream-identity.js";
@@ -25,8 +27,7 @@ import {
     OFFCHAIN_ORDER_SOURCE,
     type OffchainOrderRawPayload,
 } from "../domain/offchain-jobs.js";
-import { MarketIntakePaused } from "../domain/orderbook.js";
-import { QUEUE_NAMES, type QueueName } from "../domain/queues.js";
+import { QUEUE_NAMES } from "../domain/queues.js";
 import type { SqliteCollectionRegistry } from "../infra/collections/sqlite.js";
 import type { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
 import type { QueuePort } from "../ports/queue.js";
@@ -35,13 +36,6 @@ type StreamOrderbook = Pick<
     SqliteOrderbook,
     "observeStream" | "bind" | "refreshWhenReady"
 >;
-const DOMAIN_WORKER = "indexer-domain-worker";
-const receivers: Partial<Record<QueueName, string>> = {
-    [QUEUE_NAMES.ActivityUpsert]: DOMAIN_WORKER,
-    [QUEUE_NAMES.OrdersUpdateByToken]: DOMAIN_WORKER,
-    [QUEUE_NAMES.OffchainOrdersRaw]: "indexer-offchain-ingest-worker",
-};
-
 export async function handleOpenSeaEvent(
     broker: Pick<QueuePort, "publish">,
     book: StreamOrderbook,
@@ -51,29 +45,7 @@ export async function handleOpenSeaEvent(
     rawEvent: unknown,
 ): Promise<void> {
     let observation: OffchainOrderRawPayload | undefined;
-    let failedPublication:
-        | {
-              destinationQueue: QueueName;
-              destinationWorker?: string;
-              jobKind: string;
-              jobId: string;
-          }
-        | undefined;
-    const publisher: Pick<QueuePort, "publish"> = {
-        async publish(queue, job) {
-            try {
-                return await broker.publish(queue, job);
-            } catch (error) {
-                failedPublication = {
-                    destinationQueue: queue,
-                    destinationWorker: receivers[queue],
-                    jobKind: job.kind,
-                    jobId: job.jobId,
-                };
-                throw error;
-            }
-        },
-    };
+    let publishingRaw: JobEnvelope<OffchainOrderRawPayload> | undefined;
     try {
         const eventType = getOpenSeaEventType(rawEvent);
         if (!eventType) return;
@@ -100,73 +72,66 @@ export async function handleOpenSeaEvent(
                 sourceEventAt: getOpenSeaSourceEventAt(rawEvent),
                 payload: rawEvent,
             };
-            await dispatchStreamObservation(
-                publisher,
-                book,
-                collection,
-                observation,
-            );
+            if (
+                !recordPlacementObservation(book, collection, observation, slug)
+            ) {
+                publishingRaw = {
+                    jobId: `offchain:raw:${observation.chainId}:${observation.collectionId}:${observation.dedupeKey}`,
+                    kind: OFFCHAIN_JOB_KIND.OrderRaw,
+                    queue: QUEUE_NAMES.OffchainOrdersRaw,
+                    payload: observation,
+                    attempt: 0,
+                    scheduledAt: receivedAt,
+                    traceId: orderId ?? observation.dedupeKey,
+                    chainId: collection.chainId,
+                    collectionId: collection.id,
+                };
+                await broker.publish(publishingRaw.queue, publishingRaw);
+                publishingRaw = undefined;
+            }
             collections.touchOpenSeaStreamEvent(
                 collection.chainId,
                 collection.id,
             );
         }
     } catch (error) {
-        const ids = getOpenSeaEventIdentifiers(rawEvent);
-        logger.warn("OpenSea stream event handling failed", {
-            component: "OpenSeaStreamWorker",
-            action: "handleEvent",
-            source: OFFCHAIN_ORDER_SOURCE.OpenSea,
-            channel: OFFCHAIN_OBSERVATION_CHANNEL.Stream,
-            sourceWorker: "indexer-opensea-stream-worker",
+        warnStreamIntakeFailure(
             slug,
-            chainId: observation?.chainId ?? scopedCollections[0]?.chainId,
-            collectionId: observation?.collectionId,
-            eventType: getOpenSeaEventType(rawEvent),
-            sourceEventKey: observation?.dedupeKey,
-            sourceEventAt: observation?.sourceEventAt,
-            ...ids,
-            contract: ids.contract ?? getOpenSeaEventContract(rawEvent),
-            ...failedPublication,
-            error: String(error),
-        });
+            rawEvent,
+            observation?.chainId ?? scopedCollections[0]?.chainId,
+            observation,
+            publishingRaw,
+            error,
+        );
     }
 }
 
-async function dispatchStreamObservation(
-    publisher: Pick<QueuePort, "publish">,
+function recordPlacementObservation(
     book: StreamOrderbook,
     collection: CollectionRecord,
     rawPayload: OffchainOrderRawPayload,
+    slug: string,
 ) {
-    if (isPlacementSighting(rawPayload) || isPlacementWithdrawal(rawPayload)) {
-        // Activities receives each stream event independently of price deduplication
-        // and backpressure. An overflowed live quote is recoverable from the next crawl.
+    const withdrawal = isPlacementWithdrawal(rawPayload);
+    if (isPlacementSighting(rawPayload) || withdrawal) {
+        const binding = openSeaBinding(collection);
+        let job: JobEnvelope | null;
         try {
-            book.observeStream(openSeaBinding(collection), rawPayload);
+            job = withdrawal
+                ? buildOffchainMakerUpdateJob(rawPayload, rawPayload.dedupeKey)
+                : buildOffchainActivityJob(rawPayload);
         } catch (error) {
-            if (!(error instanceof MarketIntakePaused)) throw error;
-            book.refreshWhenReady(error.marketId);
-        } finally {
-            await dispatchOffchainActivity(publisher, rawPayload);
-            if (isPlacementWithdrawal(rawPayload))
-                await dispatchOffchainMakerUpdate(publisher, rawPayload, true);
+            // A malformed seller hint, for example, cannot invalidate a known withdrawal.
+            book.observeStream(binding, rawPayload);
+            throw error;
         }
+        const eventJob = job
+            ? identifyStreamPublication(job, slug, rawPayload)
+            : undefined;
+        book.observeStream(binding, rawPayload, eventJob);
     } else if (isPlacementRevalidation(rawPayload)) {
         const market = book.bind(openSeaBinding(collection));
         if (market) book.refreshWhenReady(market.marketId);
-    } else {
-        const job: JobEnvelope<OffchainOrderRawPayload> = {
-            jobId: `offchain:raw:${rawPayload.chainId}:${rawPayload.collectionId}:${rawPayload.dedupeKey}`,
-            kind: OFFCHAIN_JOB_KIND.OrderRaw,
-            queue: QUEUE_NAMES.OffchainOrdersRaw,
-            payload: rawPayload,
-            attempt: 0,
-            scheduledAt: rawPayload.receivedAt,
-            traceId: rawPayload.orderId ?? rawPayload.dedupeKey,
-            chainId: rawPayload.chainId,
-            collectionId: rawPayload.collectionId,
-        };
-        await publisher.publish(QUEUE_NAMES.OffchainOrdersRaw, job);
-    }
+    } else return false;
+    return true;
 }
