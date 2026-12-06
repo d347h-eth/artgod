@@ -47,13 +47,13 @@ const anchor = {
 const replacementHash = `0x${"34".repeat(32)}` as const;
 const retry = { maxAttempts: 2, baseDelayMs: 0, maxDelayMs: 0 };
 
-function fixture(runId = 42) {
+function fixture(runId = 42, collectionId = runId) {
     let now = 1_000;
     db.prepare(
-        "INSERT INTO collections (collection_id,chain_id,slug,address,standard,status,token_scope_kind) VALUES (?,1,?,?,?,?,?)",
+        "INSERT INTO collections (collection_id,chain_id,slug,address,standard,status,token_scope_kind) VALUES (?,1,?,?,?,?,?) ON CONFLICT(collection_id) DO NOTHING",
     ).run(
-        runId,
-        "inventory-" + runId,
+        collectionId,
+        "inventory-" + collectionId,
         contract,
         COLLECTION_STANDARD.Erc721,
         COLLECTION_STATUS.Bootstrapping,
@@ -63,8 +63,8 @@ function fixture(runId = 42) {
         "INSERT INTO bootstrap_runs (run_id,chain_id,collection_id,request_slug,request_address,request_standard,metadata_mode,enumeration_mode,request_image_cache_mode,status) VALUES (?,1,?,?,?,?,?,?,?,?)",
     ).run(
         runId,
-        runId,
-        "inventory-" + runId,
+        collectionId,
+        "inventory-" + collectionId,
         contract,
         COLLECTION_STANDARD.Erc721,
         BOOTSTRAP_METADATA_MODE.BestEffort,
@@ -161,7 +161,7 @@ function fixture(runId = 42) {
             .prepare(
                 "SELECT token_id,owner,last_block_hash FROM nft_balances WHERE collection_id=? ORDER BY token_id",
             )
-            .all(runId);
+            .all(collectionId);
     return {
         runId,
         header,
@@ -268,6 +268,56 @@ describe("durable anchored inventory and ownership", () => {
         expect(
             db.prepare("SELECT 1 FROM bootstrap_enumeration_checkpoints").get(),
         ).toBeUndefined();
+    });
+    it("reclaims only the superseded collection run's unfinished enumeration", async () => {
+        const old = fixture(41),
+            sibling = fixture(42);
+        for (const f of [old, sibling]) {
+            f.claim(Step.Enumeration);
+            await expect(
+                f.enumerate("first", async ({ pages }) => {
+                    pages.saveCandidates(12, ["9"]);
+                    pages.saveTokens({
+                        checked: 1,
+                        total: 2,
+                        tokens: [{ tokenId: "9" }],
+                    });
+                    throw new Error("RPC unavailable");
+                }),
+            ).rejects.toThrow("RPC unavailable");
+            expect(f.storage.getMetadataTaskCounts(f.runId).pending).toBe(1);
+        }
+
+        const failedStep = old.steps.getStep(old.runId, Step.Enumeration);
+        const replacement = fixture(43, old.runId);
+        await replacement.seed([{ tokenId: "7" }]);
+
+        expect(
+            db
+                .prepare("SELECT run_id FROM bootstrap_enumeration_checkpoints")
+                .all(),
+        ).toEqual([{ run_id: sibling.runId }]);
+        expect(
+            db
+                .prepare("SELECT run_id FROM bootstrap_enumeration_candidates")
+                .all(),
+        ).toEqual([{ run_id: sibling.runId }]);
+        for (const [run, pending] of [
+            [old, 0],
+            [sibling, 1],
+            [replacement, 1],
+        ] as const) {
+            expect(run.storage.getMetadataTaskCounts(run.runId).pending).toBe(
+                pending,
+            );
+            expect(run.storage.getOwnershipTaskCounts(run.runId).pending).toBe(
+                pending,
+            );
+        }
+        expect(old.runs.getRun(old.runId)?.status).toBe(Run.Failed);
+        expect(old.steps.getStep(old.runId, Step.Enumeration)).toEqual(
+            failedStep,
+        );
     });
     it("restarts discovery on a new hash at the same height and discards contradictory inventory on retry", async () => {
         const f = fixture();

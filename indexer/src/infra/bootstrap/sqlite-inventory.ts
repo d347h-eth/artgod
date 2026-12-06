@@ -1,3 +1,7 @@
+import {
+    BOOTSTRAP_RUN_STATUS,
+    BOOTSTRAP_TASK_STATUS,
+} from "@artgod/shared/bootstrap/pipeline";
 import { normalizeErc721Owner } from "@artgod/shared/evm/erc721-ownership";
 import { db } from "@artgod/shared/database";
 import type { BootstrapSnapshotClaim } from "../../ports/bootstrap-steps.js";
@@ -38,6 +42,13 @@ export class SqliteBootstrapInventory implements BootstrapInventoryStore {
     private readonly update = db.prepare(
         "UPDATE bootstrap_enumeration_checkpoints SET revision=revision+1, checked=@checked,total=@total,present=@present,first_token_id=@firstTokenId,next_block=@nextBlock,after_token_id=@afterTokenId WHERE run_id=@runId AND revision=@revision",
     );
+    private readonly retireOlderCheckpoints = db.prepare(`
+        DELETE FROM bootstrap_enumeration_checkpoints WHERE run_id IN (
+            SELECT run_id FROM bootstrap_runs
+            WHERE chain_id=@chainId AND collection_id=@collectionId
+              AND run_id<@runId AND status=@failed
+        ) RETURNING run_id AS runId
+    `);
 
     open(claim: BootstrapSnapshotClaim): BootstrapInventoryPosition {
         const identity = bootstrapSnapshotIdentity(claim);
@@ -45,6 +56,20 @@ export class SqliteBootstrapInventory implements BootstrapInventoryStore {
             | BootstrapInventoryPosition
             | undefined;
         if (saved) return saved;
+        // A replacement makes older failed runs ineligible for retry. Removing
+        // an unfinished checkpoint also deletes its candidates by cascade.
+        const retired = this.retireOlderCheckpoints.all({
+            ...identity,
+            failed: BOOTSTRAP_RUN_STATUS.Failed,
+        }) as { runId: number }[];
+        for (const { runId } of retired) {
+            db.prepare(
+                "DELETE FROM bootstrap_metadata_snapshot_tasks WHERE run_id=? AND status=?",
+            ).run(runId, BOOTSTRAP_TASK_STATUS.Pending);
+            db.prepare(
+                "DELETE FROM bootstrap_ownership_snapshot_tasks WHERE run_id=? AND status=?",
+            ).run(runId, BOOTSTRAP_TASK_STATUS.Pending);
+        }
         // Also handles pre-journal partial seeds and a replaced anchor. No dependent
         // step may run until the enumeration owner seals this generation.
         this.discard(claim.run.runId);
