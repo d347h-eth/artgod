@@ -1,91 +1,61 @@
 import { logger } from "@artgod/shared/utils";
+import { getRpcBudgetDeferral } from "@artgod/shared/evm/rpc-budget";
 import {
     BOOTSTRAP_RUN_STATUS,
     BOOTSTRAP_STEP_KEY,
     type BootstrapStepKey,
-    type BootstrapTaskCounts,
 } from "@artgod/shared/bootstrap/pipeline";
 import {
     BOOTSTRAP_RUN_EVENT_CODE,
     serializeBootstrapEnumerationProgressEventPayload,
 } from "@artgod/shared/bootstrap/run-events";
-import { COLLECTION_STANDARD } from "../domain/collections.js";
-import type { BootstrapMetadataTaskSeed } from "../ports/bootstrap.js";
 import type { BootstrapRunDefinition } from "../ports/bootstrap-runs.js";
-import type { Hex } from "../ports/rpc.js";
+import type {
+    BootstrapSnapshotClaim,
+    BootstrapSnapshotLeasePort,
+} from "../ports/bootstrap-steps.js";
+import {
+    EMPTY_BOOTSTRAP_INVENTORY_MESSAGE,
+    BootstrapInventoryMismatch,
+    type BootstrapInventoryPages,
+    type BootstrapInventoryPosition,
+    type BootstrapInventoryStore,
+} from "./bootstrap-inventory.js";
 
-// Enumeration progress is persisted every N resolved ids to keep event volume bounded.
 export const BOOTSTRAP_ENUMERATION_PROGRESS_EVENT_STEP = 1_000;
-
-// Metadata seed progress logs are bounded so large collections do not spam logs.
-export const BOOTSTRAP_METADATA_TASK_SEED_LOG_STEP = 10_000;
-
-// Enumeration executor outcomes are returned to the runtime for diagnostics.
 export const BOOTSTRAP_ENUMERATION_EXECUTOR_OUTCOME = {
     MetadataQueued: "metadata_queued",
     LeaseLost: "lease_lost",
 } as const;
-
-// Enumeration failure codes are persisted on bootstrap_runs.error_code.
 export const BOOTSTRAP_ENUMERATION_FAILURE_CODE = {
     BootstrapStartFailed: "bootstrap_start_failed",
 } as const;
-
-// Log component/action names keep enumeration observability queryable.
 export const BOOTSTRAP_ENUMERATION_EXECUTOR_LOG = {
     Component: "BootstrapEnumerationExecutor",
     Action: "execute",
 } as const;
-
-export type BootstrapEnumerationExecutorOutcome =
-    (typeof BOOTSTRAP_ENUMERATION_EXECUTOR_OUTCOME)[keyof typeof BOOTSTRAP_ENUMERATION_EXECUTOR_OUTCOME];
-
-export type BootstrapEnumerationAnchor = {
-    anchorBlock: number;
-    anchorHash: Hex;
-    anchorTimestamp: number;
-};
-
-export type BootstrapEnumerationInput = {
-    run: BootstrapRunDefinition;
-    anchor: BootstrapEnumerationAnchor;
-    leaseOwner: string;
+export type BootstrapEnumerationInput = BootstrapSnapshotClaim & {
     metadataBatchSize: number;
     traceId: string;
 };
-
 export type BootstrapEnumerationExecutorResult = {
-    outcome: BootstrapEnumerationExecutorOutcome;
+    outcome: (typeof BOOTSTRAP_ENUMERATION_EXECUTOR_OUTCOME)[keyof typeof BOOTSTRAP_ENUMERATION_EXECUTOR_OUTCOME];
     tokenCount: number;
     elapsedMs: number;
 };
 
 export interface BootstrapEnumerationResolverPort {
-    // Return confirmed present IDs in enumeration order at this run's anchor.
-    resolveTokenIds(input: {
+    enumerate(input: {
         run: BootstrapRunDefinition;
         anchorBlock: number;
-        onProgress: (progress: {
-            resolved: number;
-            total: number | null;
-        }) => void;
-    }): Promise<string[]>;
+        pages: BootstrapInventoryPages;
+    }): Promise<void>;
 }
-
-export interface BootstrapEnumerationStoragePort {
-    resetSnapshot(runId: number): void;
-    resetMetadataTasks(runId: number): void;
-    resetImageCacheTasks(runId: number): void;
-    resetOwnershipTasks(runId: number): void;
-    insertMetadataTasks(rows: BootstrapMetadataTaskSeed[]): number;
-    getMetadataTaskCounts(runId: number): BootstrapTaskCounts;
-}
-
 export interface BootstrapEnumerationRunsPort {
     updateRunStatus(
         runId: number,
         status: typeof BOOTSTRAP_RUN_STATUS.Failed,
-        error?: { code: string; message: string } | null,
+        error: { code: string; message: string },
     ): void;
     appendRunEvent(input: {
         runId: number;
@@ -97,24 +67,14 @@ export interface BootstrapEnumerationRunsPort {
         payloadJson: string | null;
     }): void;
 }
-
-export interface BootstrapEnumerationStepsPort {
-    ownsEnumerationLease(input: BootstrapEnumerationClaim): boolean;
-    // Atomically retain the confirmed input and settle enumeration. A restart
-    // with existing tasks supplies no new token and preserves the retained input.
+export interface BootstrapEnumerationStepsPort extends BootstrapSnapshotLeasePort {
     completeEnumeration(
-        input: BootstrapEnumerationClaim & {
+        input: BootstrapSnapshotClaim & {
             tokenCount: number;
             elapsedMs: number;
             firstTokenId?: string;
         },
     ): boolean;
-    markStepRunning(
-        runId: number,
-        stepKey:
-            | typeof BOOTSTRAP_STEP_KEY.Enumeration
-            | typeof BOOTSTRAP_STEP_KEY.Metadata,
-    ): void;
     markStepFailedTerminal(input: {
         runId: number;
         stepKey: BootstrapStepKey;
@@ -123,414 +83,267 @@ export interface BootstrapEnumerationStepsPort {
     }): void;
     updateStepProgress(
         runId: number,
-        stepKey:
-            | typeof BOOTSTRAP_STEP_KEY.Enumeration
-            | typeof BOOTSTRAP_STEP_KEY.Metadata,
+        stepKey: BootstrapStepKey,
         progress: { completed: number; total: number | null },
+    ): void;
+    updateStepResult(
+        runId: number,
+        stepKey: BootstrapStepKey,
+        result: Record<string, unknown>,
     ): void;
 }
 
-export type BootstrapEnumerationClaim = Pick<
-    BootstrapEnumerationInput,
-    "run" | "anchor" | "leaseOwner"
->;
+class EnumerationLeaseLost extends Error {}
 
-// Executes token enumeration and durable metadata task seeding for a bootstrap run.
+// RPC runs outside a writer. Only an entire confirmed page can advance the restart cursor.
 export class BootstrapEnumerationExecutor {
     constructor(
-        private readonly resolverPort: BootstrapEnumerationResolverPort,
-        private readonly storagePort: BootstrapEnumerationStoragePort,
-        private readonly runsPort: BootstrapEnumerationRunsPort,
-        private readonly stepsPort: BootstrapEnumerationStepsPort,
+        private readonly resolver: BootstrapEnumerationResolverPort,
+        private readonly inventory: BootstrapInventoryStore,
+        private readonly runs: BootstrapEnumerationRunsPort,
+        private readonly steps: BootstrapEnumerationStepsPort,
         private readonly heartbeatMs: number,
+        private readonly concurrency = 1,
     ) {}
-
     async execute(
         input: BootstrapEnumerationInput,
     ): Promise<BootstrapEnumerationExecutorResult> {
         const { run, anchor } = input;
-        const leaseLost: BootstrapEnumerationExecutorResult = {
-            outcome: BOOTSTRAP_ENUMERATION_EXECUTOR_OUTCOME.LeaseLost,
-            tokenCount: 0,
-            elapsedMs: 0,
+        const startedAt = Date.now();
+        const logContext = {
+            component: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Component,
+            action: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Action,
+            traceId: input.traceId,
+            runId: run.runId,
+            chainId: run.chainId,
+            collectionId: run.collectionId,
+            anchorBlock: anchor.anchorBlock,
         };
-        if (!this.stepsPort.ownsEnumerationLease(input)) return leaseLost;
-        let activeStep: BootstrapStepKey = BOOTSTRAP_STEP_KEY.Enumeration;
-        try {
-            const existingMetadataTasks =
-                this.storagePort.getMetadataTaskCounts(run.runId);
-            if (existingMetadataTasks.total > 0) {
-                if (
-                    !this.completeEnumeration(
-                        input,
-                        existingMetadataTasks.total,
-                        0,
-                    )
-                )
-                    return leaseLost;
-                return {
-                    outcome:
-                        BOOTSTRAP_ENUMERATION_EXECUTOR_OUTCOME.MetadataQueued,
-                    tokenCount: existingMetadataTasks.total,
-                    elapsedMs: 0,
-                };
-            }
-
-            this.resetTemporaryWork(run.runId);
-            this.stepsPort.markStepRunning(
-                run.runId,
-                BOOTSTRAP_STEP_KEY.Enumeration,
-            );
-            this.runsPort.appendRunEvent({
-                runId: run.runId,
-                chainId: run.chainId,
-                collectionId: run.collectionId,
-                eventCode: BOOTSTRAP_RUN_EVENT_CODE.MetadataEnumerationStarted,
-                eventLevel: "info",
-                message: "Token enumeration started",
-                payloadJson: JSON.stringify({
-                    enumerationMode: run.enumerationMode,
-                    anchorBlock: anchor.anchorBlock,
-                }),
-            });
-
-            const enumerationStartedAt = Date.now();
-            const tokenIds = await this.enumerateTokenIds(
-                run,
-                anchor.anchorBlock,
-                enumerationStartedAt,
-            );
-            const elapsedMs = Date.now() - enumerationStartedAt;
-            if (tokenIds.length === 0)
-                throw new Error(
-                    "No tokens exist in the collection scope at the bootstrap anchor",
-                );
+        const write = (operation: () => void) => {
             if (
-                !this.completeEnumeration(
+                !this.steps.writeSnapshotStep(
                     input,
-                    tokenIds.length,
-                    elapsedMs,
-                    tokenIds[0],
+                    BOOTSTRAP_STEP_KEY.Enumeration,
+                    operation,
                 )
             )
-                return leaseLost;
-
-            activeStep = BOOTSTRAP_STEP_KEY.Metadata;
-            const seededTokenCount = this.seedMetadataTasks(
-                run,
-                anchor,
-                tokenIds,
-                input.metadataBatchSize,
+                throw new EnumerationLeaseLost();
+        };
+        const event = (
+            eventCode: string,
+            message: string,
+            payload: Record<string, unknown> | string,
+            eventLevel: "info" | "error" = "info",
+        ) =>
+            this.runs.appendRunEvent({
+                runId: run.runId,
+                chainId: run.chainId,
+                collectionId: run.collectionId,
+                eventCode,
+                eventLevel,
+                message,
+                payloadJson:
+                    typeof payload === "string"
+                        ? payload
+                        : JSON.stringify(payload),
+            });
+        const leaseLost = () => ({
+            outcome: BOOTSTRAP_ENUMERATION_EXECUTOR_OUTCOME.LeaseLost,
+            tokenCount: 0,
+            elapsedMs: Date.now() - startedAt,
+        });
+        let position: BootstrapInventoryPosition;
+        let timer: ReturnType<typeof setInterval> | undefined;
+        try {
+            write(() => {
+                position = this.inventory.open(input);
+                if (position.revision === 0) {
+                    this.steps.updateStepProgress(
+                        run.runId,
+                        BOOTSTRAP_STEP_KEY.Enumeration,
+                        { completed: 0, total: null },
+                    );
+                    event(
+                        BOOTSTRAP_RUN_EVENT_CODE.MetadataEnumerationStarted,
+                        "Token enumeration started",
+                        {
+                            enumerationMode: run.enumerationMode,
+                            anchorBlock: anchor.anchorBlock,
+                        },
+                    );
+                }
+            });
+            const pages: BootstrapInventoryPages = {
+                get position() {
+                    return position;
+                },
+                assertActive: () => {
+                    if (
+                        !this.steps.ownsSnapshotLease(
+                            input,
+                            BOOTSTRAP_STEP_KEY.Enumeration,
+                        )
+                    )
+                        throw new EnumerationLeaseLost();
+                },
+                pageSize: Math.max(1, input.metadataBatchSize),
+                concurrency: this.concurrency,
+                saveTokens: (page) => {
+                    let next!: BootstrapInventoryPosition;
+                    write(() => {
+                        next = this.inventory.saveTokens(input, position, page);
+                        this.steps.updateStepProgress(
+                            run.runId,
+                            BOOTSTRAP_STEP_KEY.Enumeration,
+                            { completed: next.checked, total: next.total },
+                        );
+                        const interval =
+                            BOOTSTRAP_ENUMERATION_PROGRESS_EVENT_STEP;
+                        for (
+                            let checkpoint =
+                                position.checked -
+                                (position.checked % interval) +
+                                interval;
+                            checkpoint <= next.checked &&
+                            checkpoint < page.total;
+                            checkpoint += interval
+                        )
+                            event(
+                                BOOTSTRAP_RUN_EVENT_CODE.MetadataEnumerationProgress,
+                                "Token enumeration progress",
+                                serializeBootstrapEnumerationProgressEventPayload(
+                                    { resolved: checkpoint, total: page.total },
+                                ),
+                            );
+                    });
+                    position = next;
+                },
+                saveCandidates: (nextBlock, ids) => {
+                    let next!: BootstrapInventoryPosition;
+                    write(() => {
+                        next = this.inventory.saveCandidates(
+                            run.runId,
+                            position,
+                            nextBlock,
+                            ids,
+                        );
+                        // Empty discovery pages are real progress for the lease watchdog.
+                        this.steps.updateStepResult(
+                            run.runId,
+                            BOOTSTRAP_STEP_KEY.Enumeration,
+                            { nextBlock },
+                        );
+                    });
+                    position = next;
+                },
+                listCandidates: (after, limit) =>
+                    this.inventory.listCandidates(run.runId, after, limit),
+                candidateCount: () => this.inventory.candidateCount(run.runId),
+            };
+            timer = setInterval(
+                () =>
+                    logger.info("Bootstrap token enumeration in progress", {
+                        ...logContext,
+                        resolvedTokenIds: pages.position.checked,
+                        totalTokenIds: pages.position.total,
+                        elapsedMs: Date.now() - startedAt,
+                    }),
+                this.heartbeatMs,
             );
-            this.runsPort.appendRunEvent({
-                runId: run.runId,
-                chainId: run.chainId,
-                collectionId: run.collectionId,
-                eventCode: BOOTSTRAP_RUN_EVENT_CODE.MetadataQueued,
-                eventLevel: "info",
-                message: "Bootstrap metadata phase queued",
-                payloadJson: JSON.stringify({
-                    anchorBlock: anchor.anchorBlock,
-                    metadataMode: run.metadataMode,
-                    tokenCount: seededTokenCount,
-                }),
-            });
-            logger.info("Bootstrap metadata phase queued", {
-                component: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Component,
-                action: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Action,
-                runId: run.runId,
-                chainId: run.chainId,
-                collectionId: run.collectionId,
-                address: run.requestAddress,
-                standard: run.requestStandard,
+            await this.resolver.enumerate({
+                run,
                 anchorBlock: anchor.anchorBlock,
-                metadataMode: run.metadataMode,
-                tokenCount: seededTokenCount,
+                pages,
             });
-
+            const { present: tokenCount, firstTokenId } = pages.position;
+            if (!tokenCount || firstTokenId === null)
+                throw new Error(EMPTY_BOOTSTRAP_INVENTORY_MESSAGE);
+            const elapsedMs = Date.now() - startedAt;
+            write(() => {
+                this.inventory.verifyComplete(input, pages.position);
+                if (
+                    !this.steps.completeEnumeration({
+                        ...input,
+                        tokenCount,
+                        firstTokenId,
+                        elapsedMs,
+                    })
+                )
+                    throw new EnumerationLeaseLost();
+                this.steps.updateStepProgress(
+                    run.runId,
+                    BOOTSTRAP_STEP_KEY.Metadata,
+                    { completed: 0, total: tokenCount },
+                );
+                event(
+                    BOOTSTRAP_RUN_EVENT_CODE.MetadataTasksSeeded,
+                    "Metadata tasks seeded",
+                    {
+                        tokenCount,
+                        writeBatchSize: pages.pageSize,
+                        insertedCount: tokenCount,
+                    },
+                );
+                event(
+                    BOOTSTRAP_RUN_EVENT_CODE.MetadataQueued,
+                    "Bootstrap metadata phase queued",
+                    {
+                        anchorBlock: anchor.anchorBlock,
+                        metadataMode: run.metadataMode,
+                        tokenCount,
+                    },
+                );
+            });
+            logger.info("Bootstrap token enumeration completed", {
+                ...logContext,
+                tokenCount,
+                elapsedMs,
+            });
             return {
                 outcome: BOOTSTRAP_ENUMERATION_EXECUTOR_OUTCOME.MetadataQueued,
-                tokenCount: seededTokenCount,
+                tokenCount,
                 elapsedMs,
             };
         } catch (error) {
-            // A late resolver reply belongs to the old owner, including errors.
-            if (
-                activeStep === BOOTSTRAP_STEP_KEY.Enumeration &&
-                !this.stepsPort.ownsEnumerationLease(input)
-            )
-                return leaseLost;
+            if (error instanceof EnumerationLeaseLost) return leaseLost();
+            if (getRpcBudgetDeferral(error)) throw error;
             const message = String(error);
-            logger.error("Bootstrap enumeration failed", {
-                component: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Component,
-                action: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Action,
-                runId: run.runId,
-                chainId: run.chainId,
-                collectionId: run.collectionId,
-                address: run.requestAddress,
-                standard: run.requestStandard,
-                anchorBlock: anchor.anchorBlock,
-                error: message,
-            });
-            this.stepsPort.markStepFailedTerminal({
-                runId: run.runId,
-                stepKey: activeStep,
-                attempts: 1,
-                error: message,
-            });
-            this.runsPort.updateRunStatus(
-                run.runId,
-                BOOTSTRAP_RUN_STATUS.Failed,
-                {
-                    code: BOOTSTRAP_ENUMERATION_FAILURE_CODE.BootstrapStartFailed,
-                    message,
+            const failed = this.steps.writeSnapshotStep(
+                input,
+                BOOTSTRAP_STEP_KEY.Enumeration,
+                () => {
+                    if (error instanceof BootstrapInventoryMismatch)
+                        this.inventory.discard(run.runId);
+                    this.steps.markStepFailedTerminal({
+                        runId: run.runId,
+                        stepKey: BOOTSTRAP_STEP_KEY.Enumeration,
+                        attempts: 1,
+                        error: message,
+                    });
+                    this.runs.updateRunStatus(
+                        run.runId,
+                        BOOTSTRAP_RUN_STATUS.Failed,
+                        {
+                            code: BOOTSTRAP_ENUMERATION_FAILURE_CODE.BootstrapStartFailed,
+                            message,
+                        },
+                    );
+                    event(
+                        BOOTSTRAP_RUN_EVENT_CODE.RunFailed,
+                        "Bootstrap start failed",
+                        { error: message },
+                        "error",
+                    );
                 },
             );
-            this.runsPort.appendRunEvent({
-                runId: run.runId,
-                chainId: run.chainId,
-                collectionId: run.collectionId,
-                eventCode: BOOTSTRAP_RUN_EVENT_CODE.RunFailed,
-                eventLevel: "error",
-                message: "Bootstrap start failed",
-                payloadJson: JSON.stringify({ error: message }),
+            if (!failed) return leaseLost();
+            logger.error("Bootstrap enumeration failed", {
+                ...logContext,
+                error: message,
             });
             throw error;
-        }
-    }
-
-    private resetTemporaryWork(runId: number): void {
-        this.storagePort.resetSnapshot(runId);
-        this.storagePort.resetMetadataTasks(runId);
-        this.storagePort.resetImageCacheTasks(runId);
-        this.storagePort.resetOwnershipTasks(runId);
-    }
-
-    private async enumerateTokenIds(
-        run: BootstrapRunDefinition,
-        anchorBlock: number,
-        startedAt: number,
-    ): Promise<string[]> {
-        logger.info("Bootstrap token enumeration starting", {
-            component: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Component,
-            action: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Action,
-            runId: run.runId,
-            chainId: run.chainId,
-            collectionId: run.collectionId,
-            enumerationMode: run.enumerationMode,
-            anchorBlock,
-        });
-
-        let resolvedCount = 0;
-        let totalCount: number | null = null;
-        const heartbeat = setInterval(
-            () => {
-                logger.info("Bootstrap token enumeration in progress", {
-                    component: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Component,
-                    action: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Action,
-                    runId: run.runId,
-                    chainId: run.chainId,
-                    collectionId: run.collectionId,
-                    enumerationMode: run.enumerationMode,
-                    resolvedTokenIds: resolvedCount,
-                    totalTokenIds: totalCount,
-                    elapsedMs: Date.now() - startedAt,
-                });
-            },
-            Math.max(1, this.heartbeatMs),
-        );
-
-        try {
-            return await this.resolverPort.resolveTokenIds({
-                run,
-                anchorBlock,
-                onProgress: (progress) => {
-                    resolvedCount = progress.resolved;
-                    totalCount = progress.total;
-                    this.recordEnumerationProgress(run, progress, startedAt);
-                },
-            });
         } finally {
-            clearInterval(heartbeat);
+            clearInterval(timer);
         }
-    }
-
-    private recordEnumerationProgress(
-        run: BootstrapRunDefinition,
-        progress: { resolved: number; total: number | null },
-        startedAt: number,
-    ): void {
-        this.stepsPort.updateStepProgress(
-            run.runId,
-            BOOTSTRAP_STEP_KEY.Enumeration,
-            {
-                completed: progress.resolved,
-                total: progress.total,
-            },
-        );
-        if (
-            progress.resolved !== progress.total &&
-            progress.resolved % BOOTSTRAP_ENUMERATION_PROGRESS_EVENT_STEP !== 0
-        ) {
-            return;
-        }
-
-        logger.info("Bootstrap token enumeration progress", {
-            component: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Component,
-            action: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Action,
-            runId: run.runId,
-            chainId: run.chainId,
-            collectionId: run.collectionId,
-            enumerationMode: run.enumerationMode,
-            resolvedTokenIds: progress.resolved,
-            totalTokenIds: progress.total,
-            elapsedMs: Date.now() - startedAt,
-        });
-        if (
-            progress.total !== null &&
-            progress.resolved > 0 &&
-            progress.resolved < progress.total
-        ) {
-            this.runsPort.appendRunEvent({
-                runId: run.runId,
-                chainId: run.chainId,
-                collectionId: run.collectionId,
-                eventCode: BOOTSTRAP_RUN_EVENT_CODE.MetadataEnumerationProgress,
-                eventLevel: "info",
-                message: "Token enumeration progress",
-                payloadJson: serializeBootstrapEnumerationProgressEventPayload({
-                    resolved: progress.resolved,
-                    total: progress.total,
-                }),
-            });
-        }
-    }
-
-    private completeEnumeration(
-        input: BootstrapEnumerationClaim,
-        tokenCount: number,
-        elapsedMs: number,
-        firstTokenId?: string,
-    ): boolean {
-        const { run } = input;
-        if (
-            !this.stepsPort.completeEnumeration({
-                ...input,
-                tokenCount,
-                elapsedMs,
-                firstTokenId,
-            })
-        )
-            return false;
-        logger.info("Bootstrap token enumeration completed", {
-            component: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Component,
-            action: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Action,
-            runId: run.runId,
-            chainId: run.chainId,
-            collectionId: run.collectionId,
-            enumerationMode: run.enumerationMode,
-            tokenCount,
-            elapsedMs,
-        });
-        return true;
-    }
-
-    private seedMetadataTasks(
-        run: BootstrapRunDefinition,
-        anchor: BootstrapEnumerationAnchor,
-        tokenIds: string[],
-        batchSize: number,
-    ): number {
-        const existingCounts = this.storagePort.getMetadataTaskCounts(
-            run.runId,
-        );
-        if (existingCounts.total > 0) {
-            logger.info("Bootstrap metadata task seeding skipped", {
-                component: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Component,
-                action: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Action,
-                runId: run.runId,
-                chainId: run.chainId,
-                collectionId: run.collectionId,
-                tokenCount: existingCounts.total,
-            });
-            return existingCounts.total;
-        }
-
-        const writeBatchSize = Math.max(1, batchSize);
-        const normalizedContract = run.requestAddress.toLowerCase();
-        logger.info("Bootstrap metadata task seeding started", {
-            component: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Component,
-            action: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Action,
-            runId: run.runId,
-            chainId: run.chainId,
-            collectionId: run.collectionId,
-            tokenCount: tokenIds.length,
-            writeBatchSize,
-        });
-
-        let seededCount = 0;
-        let insertedCount = 0;
-        // Split inserts so large collections avoid one huge SQLite transaction.
-        for (
-            let cursor = 0;
-            cursor < tokenIds.length;
-            cursor += writeBatchSize
-        ) {
-            const end = Math.min(tokenIds.length, cursor + writeBatchSize);
-            const rows: BootstrapMetadataTaskSeed[] = [];
-            for (let index = cursor; index < end; index += 1) {
-                rows.push({
-                    runId: run.runId,
-                    chainId: run.chainId,
-                    collectionId: run.collectionId,
-                    contract: normalizedContract,
-                    tokenId: tokenIds[index]!,
-                    standard: COLLECTION_STANDARD.Erc721,
-                    anchorBlock: anchor.anchorBlock,
-                    anchorHash: anchor.anchorHash,
-                    anchorTimestamp: anchor.anchorTimestamp,
-                });
-            }
-            insertedCount += this.storagePort.insertMetadataTasks(rows);
-            seededCount += rows.length;
-            if (insertedCount > 0) {
-                this.stepsPort.updateStepProgress(
-                    run.runId,
-                    BOOTSTRAP_STEP_KEY.Metadata,
-                    {
-                        completed: 0,
-                        total: tokenIds.length,
-                    },
-                );
-            }
-            if (
-                seededCount === tokenIds.length ||
-                seededCount % BOOTSTRAP_METADATA_TASK_SEED_LOG_STEP === 0
-            ) {
-                logger.info("Bootstrap metadata task seeding progress", {
-                    component: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Component,
-                    action: BOOTSTRAP_ENUMERATION_EXECUTOR_LOG.Action,
-                    runId: run.runId,
-                    chainId: run.chainId,
-                    collectionId: run.collectionId,
-                    seededCount,
-                    tokenCount: tokenIds.length,
-                });
-            }
-        }
-        this.runsPort.appendRunEvent({
-            runId: run.runId,
-            chainId: run.chainId,
-            collectionId: run.collectionId,
-            eventCode: BOOTSTRAP_RUN_EVENT_CODE.MetadataTasksSeeded,
-            eventLevel: "info",
-            message: "Metadata tasks seeded",
-            payloadJson: JSON.stringify({
-                tokenCount: tokenIds.length,
-                writeBatchSize,
-                insertedCount,
-            }),
-        });
-        return tokenIds.length;
     }
 }

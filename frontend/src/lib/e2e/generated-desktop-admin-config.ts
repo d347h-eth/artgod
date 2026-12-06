@@ -584,6 +584,16 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 					validation: 'positive_integer'
 				},
 				{
+					key: 'REORG_OWNERSHIP_CONCURRENCY',
+					label: 'parallel owner reads per rollback',
+					inputKind: 'text',
+					secret: false,
+					options: [],
+					help: 'Maximum simultaneous owner lookups while restoring balances after a chain reorganization.',
+					requiredForLaunch: false,
+					validation: 'positive_integer'
+				},
+				{
 					key: 'REORG_DEPTH',
 					label: 'reorg depth',
 					inputKind: 'text',
@@ -659,14 +669,24 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 					validation: null
 				},
 				{
+					key: 'BOOTSTRAP_OWNERSHIP_CONCURRENCY',
+					label: 'parallel token reads per bootstrap',
+					inputKind: 'text',
+					secret: false,
+					options: [],
+					help: 'Maximum simultaneous token ID or owner lookups for one collection bootstrap.',
+					requiredForLaunch: false,
+					validation: 'positive_integer'
+				},
+				{
 					key: 'BOOTSTRAP_SNAPSHOT_BATCH_SIZE',
 					label: 'bootstrap snapshot batch size',
 					inputKind: 'text',
 					secret: false,
 					options: [],
-					help: 'Token count per ownership snapshot task during collection bootstrap.',
+					help: 'Maximum tokens processed in one bootstrap ownership pass.',
 					requiredForLaunch: false,
-					validation: null,
+					validation: 'positive_integer',
 					view: 'basic'
 				},
 				{
@@ -675,9 +695,9 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 					inputKind: 'text',
 					secret: false,
 					options: [],
-					help: 'Token count per metadata snapshot task during collection bootstrap.',
+					help: 'Maximum tokens per enumeration page or metadata processing pass.',
 					requiredForLaunch: false,
-					validation: null,
+					validation: 'positive_integer',
 					view: 'basic'
 				},
 				{
@@ -1511,6 +1531,7 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 		COMMON_HTTP_FETCH_RETRY_MAX_DELAY_MS: '2000',
 		NATS_URL: 'nats://127.0.0.1:42720',
 		NATS_STREAM_PREFIX: 'artgod',
+		REORG_OWNERSHIP_CONCURRENCY: '1',
 		REORG_DEPTH: '32',
 		BACKFILL_BATCH_SIZE: '10',
 		BACKFILL_WORKER_COUNT: '1',
@@ -1518,6 +1539,7 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 		GAP_FILL_RPC_REQUESTS_PER_SECOND: '1.5',
 		GAP_FILL_RPC_MAX_IN_FLIGHT: '3',
 		LOG_CHUNK_SIZE: '2000',
+		BOOTSTRAP_OWNERSHIP_CONCURRENCY: '5',
 		BOOTSTRAP_SNAPSHOT_BATCH_SIZE: '200',
 		BOOTSTRAP_METADATA_BATCH_SIZE: '200',
 		BOOTSTRAP_METADATA_CONCURRENCY: '8',

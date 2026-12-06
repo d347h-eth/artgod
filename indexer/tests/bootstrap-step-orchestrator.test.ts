@@ -821,6 +821,10 @@ function stepsPort(
     }> = [],
 ): BootstrapStepOrchestratorStepsPort {
     return {
+        writeSnapshotStep: (_claim, _key, write) => {
+            write();
+            return true;
+        },
         listRunSteps: () => steps,
         markStepReady: (_runId, stepKey) => {
             const target = steps.find(

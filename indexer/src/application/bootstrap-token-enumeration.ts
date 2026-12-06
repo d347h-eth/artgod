@@ -1,3 +1,10 @@
+import { EVM_TOKEN_ID_MAX } from "@artgod/shared/evm/token-id";
+import { getRpcBudgetDeferral } from "@artgod/shared/evm/rpc-budget";
+import { mapWithConcurrency } from "./bounded-workers.js";
+import type {
+    BootstrapInventoryPages,
+    BootstrapInventoryToken,
+} from "./bootstrap-inventory.js";
 import {
     parseBootstrapScope,
     type BootstrapScope,
@@ -25,13 +32,12 @@ export interface BootstrapTokenOwnershipPort {
 export type BootstrapExtensionEnumerator = (input: {
     contract: string;
     anchor: ChainBlockReference;
-    onProgress(progress: { resolved: number; total: number | null }): void;
-}) => Promise<string[]>;
+    pages: BootstrapInventoryPages;
+}) => Promise<void>;
 
-// Both production composition and integration tests use this same anchored
-// resolution boundary; declared manual candidates are never confirmed inputs.
-export async function resolveTokenIdsForRun(
-    rpc: Pick<RpcProviderPort, "readContract">,
+/** Enumerate the original scope in order. Only this run's exact hash can supply reusable evidence. */
+export async function enumerateBootstrapTokens(
+    rpc: Pick<RpcProviderPort, "readContractAtBlock">,
     tokenOwnership: BootstrapTokenOwnershipPort,
     run: BootstrapManualTokenEnumerationInput & {
         chainId: number;
@@ -39,35 +45,9 @@ export async function resolveTokenIdsForRun(
         requestAddress: string;
     },
     anchorBlock: number,
-    onProgress?: (progress: { resolved: number; total: number | null }) => void,
+    pages: BootstrapInventoryPages,
     enumerateExtension?: BootstrapExtensionEnumerator,
-): Promise<string[]> {
-    if (run.enumerationMode === BOOTSTRAP_ENUMERATION_MODE.Enumerable) {
-        if (enumerateExtension) {
-            if (!run.anchorBlockHash)
-                throw new ChainSyncConflict("Missing bootstrap anchor hash");
-            return enumerateExtension({
-                contract: run.requestAddress,
-                anchor: {
-                    chainId: run.chainId,
-                    blockNumber: anchorBlock,
-                    blockHash: run.anchorBlockHash,
-                },
-                onProgress: onProgress ?? (() => {}),
-            });
-        }
-        return resolveEnumerableBootstrapTokenIds(
-            rpc,
-            run.requestAddress as Hex,
-            anchorBlock,
-            onProgress,
-        );
-    }
-    const tokenIds = resolveManualBootstrapTokenIds(run);
-    if (!tokenIds)
-        throw new Error(
-            `Unsupported enumeration mode: ${String(run.enumerationMode)}`,
-        );
+): Promise<void> {
     if (!run.anchorBlockHash)
         throw new ChainSyncConflict("Missing bootstrap anchor hash");
     const block = {
@@ -75,65 +55,134 @@ export async function resolveTokenIdsForRun(
         blockNumber: anchorBlock,
         blockHash: run.anchorBlockHash,
     };
-    return resolvePresentBootstrapTokenIds(
-        tokenIds,
-        (tokenId) =>
-            tokenOwnership.readOwner({
+    const scope = resolveBootstrapRunScope(run);
+    if (scope.mode === BOOTSTRAP_ENUMERATION_MODE.Enumerable) {
+        if (enumerateExtension)
+            return enumerateExtension({
                 contract: run.requestAddress,
-                tokenId,
+                anchor: block,
+                pages,
+            });
+        const read = (functionName: string, args?: readonly bigint[]) =>
+            rpc.readContractAtBlock<bigint>({
+                address: run.requestAddress as Hex,
+                abi: ERC721_ENUMERABLE_ABI,
+                functionName,
+                args,
                 block,
-            }),
-        onProgress,
-        run.manualRangeTotalSupply,
-    );
+            });
+        pages.assertActive();
+        const value = await read("totalSupply");
+        const supply = Number(value);
+        if (
+            typeof value !== "bigint" ||
+            !Number.isSafeInteger(supply) ||
+            supply < 0
+        )
+            throw new Error(`Invalid totalSupply: ${String(value)}`);
+        return enumerateIndices(supply, pages, async (index) => {
+            const value = await read("tokenByIndex", [BigInt(index)]);
+            if (
+                typeof value !== "bigint" ||
+                value < 0n ||
+                value > EVM_TOKEN_ID_MAX
+            )
+                throw new Error("Invalid anchored enumerable token ID");
+            return { tokenId: value.toString() };
+        });
+    }
+    const total =
+        scope.mode === BOOTSTRAP_ENUMERATION_MODE.ManualRange
+            ? scope.tokenCount
+            : scope.tokenIds.length;
+    const start =
+        scope.mode === BOOTSTRAP_ENUMERATION_MODE.ManualRange
+            ? BigInt(scope.startTokenId)
+            : 0n;
+    return enumerateIndices(total, pages, async (index) => {
+        const tokenId =
+            scope.mode === BOOTSTRAP_ENUMERATION_MODE.ManualRange
+                ? (start + BigInt(index)).toString()
+                : scope.tokenIds[index]!;
+        const owner = await tokenOwnership.readOwner({
+            contract: run.requestAddress,
+            tokenId,
+            block,
+        });
+        return owner === null ? null : { tokenId, owner };
+    });
 }
 
-// Enumerates the contract at one anchor while reporting at least each whole percent.
-export async function resolveEnumerableBootstrapTokenIds(
-    rpc: Pick<RpcProviderPort, "readContract">,
-    contract: Hex,
-    anchorBlock: number,
-    onProgress?: (progress: { resolved: number; total: number }) => void,
-): Promise<string[]> {
-    const totalSupply = await rpc.readContract<bigint>({
-        address: contract,
-        abi: ERC721_ENUMERABLE_ABI,
-        functionName: "totalSupply",
-        blockNumber: anchorBlock,
-    });
-    const supply = Number(totalSupply);
-    if (!Number.isSafeInteger(supply) || supply < 0) {
-        throw new Error(`Invalid totalSupply: ${String(totalSupply)}`);
-    }
-    // One token is the smallest increment; the cap preserves larger runs' cadence.
+async function enumerateIndices(
+    total: number,
+    pages: BootstrapInventoryPages,
+    read: (index: number) => Promise<BootstrapInventoryToken | null>,
+): Promise<void> {
+    if (pages.position.total !== total)
+        pages.saveTokens({
+            checked: pages.position.checked,
+            total,
+            tokens: [],
+        });
     const progressStep = Math.max(
         1,
         Math.min(
             BOOTSTRAP_ENUMERATION_PROGRESS_EVENT_STEP,
-            Math.floor(supply / 100),
+            Math.floor(total / 100),
         ),
     );
-    const tokenIds: string[] = [];
-    onProgress?.({ resolved: 0, total: supply });
-    for (let index = 0; index < supply; index += 1) {
-        const tokenId = await rpc.readContract<bigint>({
-            address: contract,
-            abi: ERC721_ENUMERABLE_ABI,
-            functionName: "tokenByIndex",
-            args: [BigInt(index)],
-            blockNumber: anchorBlock,
-        });
-        tokenIds.push(tokenId.toString());
-        const resolved = index + 1;
-        if (
-            resolved === supply ||
-            resolved % progressStep === 0 ||
-            resolved % BOOTSTRAP_ENUMERATION_PROGRESS_EVENT_STEP === 0
-        ) {
-            onProgress?.({ resolved, total: supply });
+    while (pages.position.checked < total) {
+        const start = pages.position.checked;
+        const size = Math.min(pages.pageSize, total - start);
+        const indices = Array.from(
+            { length: size },
+            (_, offset) => start + offset,
+        );
+        const rows = new Array<BootstrapInventoryToken | null | undefined>(
+            size,
+        );
+        let confirmed = start;
+        let saved = start;
+        const saveThrough = (end: number) => {
+            const tokens = rows
+                .slice(saved - start, end - start)
+                .filter((token) => token != null);
+            pages.saveTokens({ checked: end, total, tokens });
+            saved = end;
+        };
+        try {
+            await mapWithConcurrency(
+                indices,
+                pages.concurrency,
+                async (index, offset) => {
+                    pages.assertActive();
+                    rows[offset] = await read(index);
+                    // Responses may finish out of order. Only a contiguous prefix is
+                    // durable, with progress writes at 1%, 1,000 tokens or page end.
+                    while (
+                        confirmed < start + size &&
+                        rows[confirmed - start] !== undefined
+                    ) {
+                        confirmed++;
+                        if (
+                            confirmed % progressStep === 0 ||
+                            confirmed %
+                                BOOTSTRAP_ENUMERATION_PROGRESS_EVENT_STEP ===
+                                0 ||
+                            confirmed === start + size
+                        )
+                            saveThrough(confirmed);
+                    }
+                },
+            );
+        } catch (error) {
+            // A busy shared RPC budget can yield before a normal checkpoint.
+            // Preserve confirmed work so repeated short grants still advance.
+            if (getRpcBudgetDeferral(error) && confirmed > saved)
+                saveThrough(confirmed);
+            throw error;
         }
     }
-    return tokenIds;
 }
 
 export type BootstrapManualTokenEnumerationInput = {
@@ -164,47 +213,4 @@ export function resolveBootstrapRunScope(
                 }
               : { mode: input.enumerationMode },
     );
-}
-
-// Resolves local/manual token scopes; enumerable mode remains RPC-driven.
-export function resolveManualBootstrapTokenIds(
-    input: BootstrapManualTokenEnumerationInput,
-): Iterable<string> | null {
-    const scope = resolveBootstrapRunScope(input);
-    switch (scope.mode) {
-        case BOOTSTRAP_ENUMERATION_MODE.Enumerable:
-            return null;
-        case BOOTSTRAP_ENUMERATION_MODE.ManualTokenIds:
-            return scope.tokenIds;
-        case BOOTSTRAP_ENUMERATION_MODE.ManualRange:
-            return iterateRange(BigInt(scope.startTokenId), scope.tokenCount);
-    }
-}
-
-function* iterateRange(start: bigint, totalSupply: number): Generator<string> {
-    for (let index = 0; index < totalSupply; index += 1) {
-        yield (start + BigInt(index)).toString();
-    }
-}
-
-// Resolve a bounded scope at one anchor without backfilling events or querying a marketplace.
-export async function resolvePresentBootstrapTokenIds(
-    candidates: Iterable<string>,
-    readOwner: (tokenId: string) => Promise<string | null>,
-    onProgress?: (progress: { resolved: number; total: number | null }) => void,
-    total: number | null = null,
-): Promise<string[]> {
-    // The existing metadata seeding boundary consumes a list; retain only confirmed minted IDs.
-    const present: string[] = [];
-    let scanned = 0;
-    for (const tokenId of candidates) {
-        if (await readOwner(tokenId)) present.push(tokenId);
-        scanned += 1;
-        onProgress?.({ resolved: scanned, total });
-    }
-    if (present.length === 0)
-        throw new Error(
-            "No tokens exist in the collection scope at the bootstrap anchor",
-        );
-    return present;
 }

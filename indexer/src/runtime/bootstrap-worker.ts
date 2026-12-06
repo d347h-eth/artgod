@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from "../application/bounded-workers.js";
 import type { MetadataDomain } from "../application/metadata/domain.js";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import { connectIndexerRpcBudget } from "./rpc-budget.js";
@@ -80,13 +81,15 @@ import {
 } from "../application/bootstrap-enumeration-executor.js";
 import { BootstrapDeploymentExecutor } from "../application/bootstrap-deployment-executor.js";
 import { SqliteBootstrapDeployment } from "../infra/bootstrap/sqlite-deployment.js";
-import { resolveTokenIdsForRun } from "../application/bootstrap-token-enumeration.js";
+import {
+    BootstrapOwnershipExecutor,
+    OWNERSHIP_PASS,
+} from "../application/bootstrap-ownership-executor.js";
+import { SqliteBootstrapInventory } from "../infra/bootstrap/sqlite-inventory.js";
+import { enumerateBootstrapTokens } from "../application/bootstrap-token-enumeration.js";
 import { bindCollectionExtensionBootstrapEnumerator } from "../application/collection-extensions/bootstrap-enumeration.js";
 import { Erc721TokenOwnership } from "../infra/ownership/erc721-token-ownership.js";
-import {
-    ChainSyncConflict,
-    type ChainBlockReference,
-} from "../domain/chain-sync.js";
+import { bootstrapSnapshotClaim } from "../ports/bootstrap-steps.js";
 import { runWorker } from "../application/worker-runner.js";
 import {
     buildBootstrapFinalStatsFollowupRun,
@@ -131,8 +134,6 @@ import type {
     BootstrapMetadataTask,
     BootstrapSnapshotPort,
     BootstrapImageCacheTask,
-    BootstrapOwnershipTask,
-    BootstrapOwnershipTaskSeed,
 } from "../ports/bootstrap.js";
 import type {
     BootstrapRunDefinition,
@@ -212,20 +213,12 @@ const BOOTSTRAP_WORKER_ACTION = {
     AnchorStep: "processBootstrapAnchorStep",
     MetadataStep: "processBootstrapMetadataStep",
     ImageCacheStep: "processBootstrapImageCacheStep",
-    OwnershipStep: "processBootstrapOwnershipStep",
     BackfillStep: "processBootstrapBackfillStep",
     TemporaryDataCleanup: "cleanupBootstrapTemporaryData",
 } as const;
 const BOOTSTRAP_METADATA_SKIP_REASON = {
     CollectionAlreadyLive: "collection already live",
 } as const;
-const BOOTSTRAP_OWNERSHIP_FAILURE_CODE = {
-    SnapshotFailed: "ownership_snapshot_failed",
-} as const;
-const BOOTSTRAP_OWNERSHIP_SKIP_REASON = {
-    SnapshotAlreadyCurrent: "snapshot already current",
-} as const;
-
 async function main() {
     try {
         const config = loadConfig();
@@ -297,13 +290,13 @@ async function main() {
         const tokenOwnership = new Erc721TokenOwnership(rpc);
         const bootstrapEnumerationExecutor = new BootstrapEnumerationExecutor(
             {
-                resolveTokenIds: async ({ run, anchorBlock, onProgress }) =>
-                    resolveTokenIdsForRun(
+                enumerate: async ({ run, anchorBlock, pages }) =>
+                    enumerateBootstrapTokens(
                         rpc,
                         tokenOwnership,
                         run,
                         anchorBlock,
-                        onProgress,
+                        pages,
                         bindCollectionExtensionBootstrapEnumerator({
                             run,
                             installs: collectionExtensions,
@@ -311,10 +304,20 @@ async function main() {
                         }),
                     ),
             },
-            bootstrapStorage,
+            new SqliteBootstrapInventory(bootstrapStorage),
             bootstrapRuns,
             bootstrapSteps,
             TOKEN_ENUMERATION_HEARTBEAT_MS,
+            config.bootstrap.ownershipConcurrency,
+        );
+        const bootstrapOwnershipExecutor = new BootstrapOwnershipExecutor(
+            tokenOwnership,
+            rpc,
+            bootstrapStorage,
+            bootstrapSteps,
+            bootstrapRuns,
+            collections,
+            config.bootstrap.ownershipConcurrency,
         );
         const bootstrapBackfillExecutor = new BootstrapBackfillExecutor(
             rpc,
@@ -385,6 +388,7 @@ async function main() {
                 bootstrapStepProgressObserver,
                 bootstrapAnchorExecutor,
                 bootstrapEnumerationExecutor,
+                bootstrapOwnershipExecutor,
                 bootstrapBackfillExecutor,
                 bootstrapCollectionLiveExecutor,
                 bootstrapLiveRunCompletionReconciler,
@@ -1093,6 +1097,7 @@ type BootstrapMainStepLoopInput = {
     bootstrapStepProgressObserver: BootstrapStepProgressObserverPort;
     bootstrapAnchorExecutor: BootstrapAnchorExecutor;
     bootstrapEnumerationExecutor: BootstrapEnumerationExecutor;
+    bootstrapOwnershipExecutor: BootstrapOwnershipExecutor;
     bootstrapBackfillExecutor: BootstrapBackfillExecutor;
     bootstrapCollectionLiveExecutor: BootstrapCollectionLiveExecutor;
     bootstrapLiveRunCompletionReconciler: BootstrapLiveRunCompletionReconciler;
@@ -1290,21 +1295,15 @@ async function processBootstrapMainClaimedStep(
     }
 
     if (input.step.stepKey === BOOTSTRAP_STEP_KEY.Enumeration) {
-        const anchoredRun = getAnchoredBootstrapRun(input.run);
-        if (!anchoredRun) {
+        const claim = bootstrapSnapshotClaim(input.run, input.leaseOwner);
+        if (!claim) {
             logMissingAnchorForWake(input.run, input.step.stepKey);
             return readyStepResult(
                 Date.now() + BOOTSTRAP_BACKFILL_CHECK_DELAY_MS,
             );
         }
         const result = await input.bootstrapEnumerationExecutor.execute({
-            run: input.run,
-            leaseOwner: input.leaseOwner,
-            anchor: {
-                anchorBlock: anchoredRun.anchorBlock,
-                anchorHash: anchoredRun.anchorBlockHash as Hex,
-                anchorTimestamp: anchoredRun.anchorBlockTimestamp,
-            },
+            ...claim,
             metadataBatchSize: input.metadataBatchSize,
             traceId: input.traceId,
         });
@@ -1340,23 +1339,26 @@ async function processBootstrapMainClaimedStep(
     }
 
     if (input.step.stepKey === BOOTSTRAP_STEP_KEY.Ownership) {
-        const anchoredRun = getAnchoredBootstrapRun(input.run);
-        if (!anchoredRun) {
+        const claim = bootstrapSnapshotClaim(input.run, input.leaseOwner);
+        if (!claim) {
             logMissingAnchorForWake(input.run, input.step.stepKey);
             return readyStepResult(
                 Date.now() + BOOTSTRAP_BACKFILL_CHECK_DELAY_MS,
             );
         }
-        return processBootstrapOwnershipStep({
-            rpc: input.rpc,
-            collections: input.collections,
-            bootstrapStorage: input.bootstrapStorage,
-            bootstrapRuns: input.bootstrapRuns,
-            bootstrapSteps: input.bootstrapSteps,
-            ownershipBatchSize: input.snapshotBatchSize,
-            ownershipRetryPolicy: input.metadataRetryPolicy,
-            payload: buildOwnershipProcessPayload(anchoredRun),
-        });
+        const outcome = await input.bootstrapOwnershipExecutor.process(
+            claim,
+            input.snapshotBatchSize,
+            input.metadataRetryPolicy,
+        );
+        return outcome === OWNERSHIP_PASS.Settled
+            ? terminalStepResult()
+            : readyStepResult(
+                  Date.now() +
+                      (outcome === OWNERSHIP_PASS.More
+                          ? 0
+                          : BOOTSTRAP_BACKFILL_CHECK_DELAY_MS),
+              );
     }
 
     if (input.step.stepKey === BOOTSTRAP_STEP_KEY.Backfill) {
@@ -2359,25 +2361,6 @@ function markImageCacheTaskFailed(
     });
 }
 
-function markOwnershipTaskFailed(
-    bootstrapStorage: BootstrapSnapshotPort,
-    task: BootstrapOwnershipTask,
-    attempts: number,
-    retryPolicy: RetryPolicy,
-    error: string,
-): void {
-    const failedTerminal = attempts >= Math.max(1, retryPolicy.maxAttempts);
-    const retryDelay = getRetryDelayMs(attempts, retryPolicy);
-    bootstrapStorage.markOwnershipTaskRetry({
-        runId: task.runId,
-        tokenId: task.tokenId,
-        attempts,
-        nextAttemptAt: failedTerminal ? 0 : Date.now() + retryDelay,
-        lastError: error,
-        failedTerminal,
-    });
-}
-
 function isMetadataSnapshotComplete(
     counts: {
         pending: number;
@@ -2394,291 +2377,6 @@ function isMetadataSnapshotComplete(
         );
     }
     return counts.pending === 0 && counts.retry === 0;
-}
-
-function ensureOwnershipTasksSeeded(
-    bootstrapStorage: BootstrapSnapshotPort,
-    payload: BootstrapMetadataProcessPayload | BootstrapOwnershipProcessPayload,
-    snapshotBatchSize: number,
-): BootstrapTaskCounts {
-    const existingCounts = bootstrapStorage.getOwnershipTaskCounts(
-        payload.runId,
-    );
-    if (existingCounts.total > 0) {
-        return existingCounts;
-    }
-
-    const tokenIds = bootstrapStorage.listMetadataTaskTokenIds(payload.runId);
-    const writeBatchSize = Math.max(1, snapshotBatchSize);
-    for (let cursor = 0; cursor < tokenIds.length; cursor += writeBatchSize) {
-        const end = Math.min(tokenIds.length, cursor + writeBatchSize);
-        const rows: BootstrapOwnershipTaskSeed[] = [];
-        for (let index = cursor; index < end; index += 1) {
-            rows.push({
-                runId: payload.runId,
-                chainId: payload.chainId,
-                collectionId: payload.collectionId,
-                contract: payload.address,
-                standard: payload.standard,
-                anchorBlock: payload.anchorBlock,
-                anchorHash: payload.anchorHash as Hex,
-                anchorTimestamp: payload.anchorTimestamp,
-                tokenId: tokenIds[index]!,
-            });
-        }
-        bootstrapStorage.insertOwnershipTasks(rows);
-    }
-
-    return bootstrapStorage.getOwnershipTaskCounts(payload.runId);
-}
-
-async function processBootstrapOwnershipStep(input: {
-    rpc: RpcProviderPort;
-    collections: CollectionRegistryPort;
-    bootstrapStorage: BootstrapSnapshotPort;
-    bootstrapRuns: BootstrapRunsPort;
-    bootstrapSteps: BootstrapStepsPort;
-    ownershipBatchSize: number;
-    ownershipRetryPolicy: RetryPolicy;
-    payload: BootstrapOwnershipProcessPayload;
-}): Promise<BootstrapClaimedStepProcessorResult> {
-    const {
-        rpc,
-        collections,
-        bootstrapStorage,
-        bootstrapRuns,
-        bootstrapSteps,
-        ownershipBatchSize,
-        ownershipRetryPolicy,
-        payload,
-    } = input;
-    const collection = collections.getCollection(
-        payload.chainId,
-        payload.collectionId,
-    );
-    if (!collection) {
-        logger.warn("Ownership process skipped (collection missing)", {
-            component: BOOTSTRAP_WORKER_COMPONENT,
-            action: BOOTSTRAP_WORKER_ACTION.OwnershipStep,
-            runId: payload.runId,
-            chainId: payload.chainId,
-            collectionId: payload.collectionId,
-        });
-        return readyStepResult(Date.now() + BOOTSTRAP_BACKFILL_CHECK_DELAY_MS);
-    }
-
-    const ownershipStep = bootstrapSteps.getStep(
-        payload.runId,
-        BOOTSTRAP_STEP_KEY.Ownership,
-    );
-    if (ownershipStep && isBootstrapStepTerminalStatus(ownershipStep.status)) {
-        logger.debug("Ownership process skipped (step already terminal)", {
-            component: BOOTSTRAP_WORKER_COMPONENT,
-            action: BOOTSTRAP_WORKER_ACTION.OwnershipStep,
-            runId: payload.runId,
-            chainId: payload.chainId,
-            collectionId: payload.collectionId,
-            stepStatus: ownershipStep.status,
-        });
-        return terminalStepResult();
-    }
-
-    if (
-        collection.bootstrapLastSyncedBlock !== null &&
-        collection.bootstrapLastSyncedBlock >= payload.anchorBlock
-    ) {
-        bootstrapSteps.markStepSkipped(
-            payload.runId,
-            BOOTSTRAP_STEP_KEY.Ownership,
-            BOOTSTRAP_OWNERSHIP_SKIP_REASON.SnapshotAlreadyCurrent,
-        );
-        return terminalStepResult();
-    }
-
-    const seededOwnershipCounts = ensureOwnershipTasksSeeded(
-        bootstrapStorage,
-        payload,
-        ownershipBatchSize,
-    );
-    bootstrapSteps.updateStepProgress(
-        payload.runId,
-        BOOTSTRAP_STEP_KEY.Ownership,
-        {
-            completed:
-                seededOwnershipCounts.succeeded +
-                seededOwnershipCounts.failedTerminal,
-            total: seededOwnershipCounts.total,
-        },
-    );
-    const processed = await processDueOwnershipTasks(
-        rpc,
-        bootstrapStorage,
-        payload.runId,
-        Math.max(1, ownershipBatchSize),
-        ownershipRetryPolicy,
-        {
-            chainId: payload.chainId,
-            blockNumber: payload.anchorBlock,
-            blockHash: payload.anchorHash,
-        },
-    );
-
-    const counts = bootstrapStorage.getOwnershipTaskCounts(payload.runId);
-    bootstrapSteps.updateStepProgress(
-        payload.runId,
-        BOOTSTRAP_STEP_KEY.Ownership,
-        {
-            completed: counts.succeeded + counts.failedTerminal,
-            total: counts.total,
-        },
-    );
-    if (counts.pending > 0 || counts.retry > 0) {
-        const hasDueNow =
-            bootstrapStorage.listOwnershipTasksDueNow(
-                payload.runId,
-                Date.now(),
-                1,
-            ).length > 0;
-        const nextDelayMs = hasDueNow ? 0 : BOOTSTRAP_BACKFILL_CHECK_DELAY_MS;
-        logger.debug("Bootstrap ownership process progress", {
-            component: BOOTSTRAP_WORKER_COMPONENT,
-            action: BOOTSTRAP_WORKER_ACTION.OwnershipStep,
-            runId: payload.runId,
-            chainId: payload.chainId,
-            collectionId: payload.collectionId,
-            processed,
-            counts,
-            nextDelayMs,
-        });
-        return readyStepResult(Date.now() + nextDelayMs);
-    }
-
-    if (counts.failedTerminal > 0) {
-        const message = "Bootstrap ownership snapshot has terminal failures";
-        bootstrapSteps.markStepFailedTerminal({
-            runId: payload.runId,
-            stepKey: BOOTSTRAP_STEP_KEY.Ownership,
-            attempts: Math.max(1, counts.failedTerminal),
-            error: message,
-        });
-        bootstrapRuns.updateRunStatus(
-            payload.runId,
-            BOOTSTRAP_RUN_STATUS.Failed,
-            {
-                code: BOOTSTRAP_OWNERSHIP_FAILURE_CODE.SnapshotFailed,
-                message,
-            },
-        );
-        bootstrapRuns.appendRunEvent({
-            runId: payload.runId,
-            chainId: payload.chainId,
-            collectionId: payload.collectionId,
-            eventCode: BOOTSTRAP_RUN_EVENT_CODE.RunFailed,
-            eventLevel: "error",
-            message,
-            payloadJson: JSON.stringify(counts),
-        });
-        return terminalStepResult();
-    }
-
-    bootstrapStorage.finalizeSnapshot({
-        runId: payload.runId,
-        chainId: payload.chainId,
-        collectionId: payload.collectionId,
-        contract: payload.address,
-        anchorBlock: payload.anchorBlock,
-        anchorHash: payload.anchorHash as Hex,
-        anchorTimestamp: payload.anchorTimestamp,
-    });
-    collections.markBootstrapSnapshotProgress(
-        payload.chainId,
-        payload.collectionId,
-        payload.anchorBlock,
-    );
-    bootstrapSteps.markStepSucceeded(
-        payload.runId,
-        BOOTSTRAP_STEP_KEY.Ownership,
-        {
-            completed: counts.total,
-            total: counts.total,
-        },
-    );
-
-    logger.info("Bootstrap ownership snapshot completed", {
-        component: BOOTSTRAP_WORKER_COMPONENT,
-        action: BOOTSTRAP_WORKER_ACTION.OwnershipStep,
-        runId: payload.runId,
-        chainId: payload.chainId,
-        collectionId: payload.collectionId,
-        anchorBlock: payload.anchorBlock,
-        tokenCount: counts.total,
-    });
-
-    return terminalStepResult();
-}
-
-async function processDueOwnershipTasks(
-    rpc: RpcProviderPort,
-    bootstrapStorage: BootstrapSnapshotPort,
-    runId: number,
-    ownershipBatchSize: number,
-    retryPolicy: RetryPolicy,
-    block: ChainBlockReference,
-): Promise<number> {
-    const dueTasks = bootstrapStorage.listOwnershipTasksDueNow(
-        runId,
-        Date.now(),
-        Math.max(1, ownershipBatchSize),
-    );
-    if (dueTasks.length === 0) {
-        return 0;
-    }
-
-    for (const task of dueTasks) {
-        await processSingleOwnershipTask(
-            new Erc721TokenOwnership(rpc),
-            bootstrapStorage,
-            task,
-            retryPolicy,
-            block,
-        );
-    }
-    return dueTasks.length;
-}
-
-async function processSingleOwnershipTask(
-    ownership: Erc721TokenOwnership,
-    bootstrapStorage: BootstrapSnapshotPort,
-    task: BootstrapOwnershipTask,
-    retryPolicy: RetryPolicy,
-    block: ChainBlockReference,
-): Promise<void> {
-    const attempts = task.attempts + 1;
-    try {
-        const owner = await ownership.readOwner({
-            contract: task.contract,
-            tokenId: task.tokenId,
-            block,
-        });
-        if (owner === null)
-            throw new ChainSyncConflict(
-                "Enumerated token is absent at the bootstrap anchor",
-            );
-        bootstrapStorage.markOwnershipTaskSucceeded({
-            runId: task.runId,
-            tokenId: task.tokenId,
-            attempts,
-            owner: owner.toLowerCase(),
-        });
-    } catch (error) {
-        markOwnershipTaskFailed(
-            bootstrapStorage,
-            task,
-            attempts,
-            retryPolicy,
-            String(error),
-        );
-    }
 }
 
 async function processBootstrapBackfillStep(input: {
@@ -2970,23 +2668,4 @@ async function scheduleOpenSeaBootstrap(
         collectionId: payload.collectionId,
     };
     await queue.publish(QUEUE_NAMES.OpenSeaBootstrap, job);
-}
-
-async function mapWithConcurrency<T>(
-    items: T[],
-    limit: number,
-    handler: (item: T) => Promise<void>,
-): Promise<void> {
-    let cursor = 0;
-    const workers = Array.from({ length: Math.max(1, limit) }, async () => {
-        for (;;) {
-            const index = cursor;
-            cursor += 1;
-            if (index >= items.length) {
-                return;
-            }
-            await handler(items[index]);
-        }
-    });
-    await Promise.all(workers);
 }

@@ -1,3 +1,8 @@
+import {
+    BootstrapOwnershipExecutor,
+    OWNERSHIP_PASS,
+} from "../src/application/bootstrap-ownership-executor.js";
+import { SqliteBootstrapInventory } from "../src/infra/bootstrap/sqlite-inventory.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { zeroAddress } from "viem";
 import { db, setDbPath } from "@artgod/shared/database";
@@ -44,7 +49,7 @@ import {
     NFT111K_READ_FUNCTION as Read,
     NFT111K_ITEM_KIND as Kind,
 } from "../src/application/collection-extensions/111k.js";
-import { resolveTokenIdsForRun } from "../src/application/bootstrap-token-enumeration.js";
+import { enumerateBootstrapTokens } from "../src/application/bootstrap-token-enumeration.js";
 import {
     NFT_TRANSFER_EVENTS,
     decodeNftTransferLog,
@@ -259,13 +264,13 @@ describe("111K bootstrap and continuous transfer projection", () => {
         const ownership = new Erc721TokenOwnership(rpc);
         const enumerator = new BootstrapEnumerationExecutor(
             {
-                resolveTokenIds: ({ run, anchorBlock, onProgress }) =>
-                    resolveTokenIdsForRun(
+                enumerate: ({ run, anchorBlock, pages }) =>
+                    enumerateBootstrapTokens(
                         rpc,
                         ownership,
                         run,
                         anchorBlock,
-                        onProgress,
+                        pages,
                         bindCollectionExtensionBootstrapEnumerator({
                             rpc,
                             run,
@@ -273,7 +278,7 @@ describe("111K bootstrap and continuous transfer projection", () => {
                         }),
                     ),
             },
-            snapshots,
+            new SqliteBootstrapInventory(snapshots),
             runs,
             steps,
             1_000,
@@ -313,42 +318,54 @@ describe("111K bootstrap and continuous transfer projection", () => {
                 100,
             );
             if (tasks.length === 0) break;
-            snapshots.insertOwnershipTasks(tasks);
-            for (const task of tasks) {
-                // Metadata completion is controlled; production ownership still reads ownerOf.
+            for (const task of tasks)
                 snapshots.markMetadataTaskSucceeded(runId, task.tokenId, 1);
-                const owner = await ownership.readOwner({
-                    contract: CONTRACT,
-                    tokenId: task.tokenId,
-                    block: anchor,
-                });
-                snapshots.markOwnershipTaskSucceeded({
-                    runId,
-                    tokenId: task.tokenId,
-                    attempts: 1,
-                    owner: owner!,
-                });
-            }
         }
+        steps.markStepSucceeded(runId, Step.Metadata, {
+            completed: 272,
+            total: 272,
+        });
+        steps.markStepReady(runId, Step.Ownership);
+        const ownershipExecutor = new BootstrapOwnershipExecutor(
+            ownership,
+            rpc,
+            snapshots,
+            steps,
+            runs,
+            collections,
+            4,
+        );
+        expect(
+            steps.claimReadySteps({
+                runId,
+                stepKeys: [Step.Ownership],
+                leaseOwner: "111k-owner",
+                nowMs: Date.now(),
+                leaseUntil: Date.now() + 60_000,
+                limit: 1,
+            }),
+        ).toHaveLength(1);
+        let outcome;
+        do {
+            outcome = await ownershipExecutor.process(
+                {
+                    run: runs.getRun(runId)!,
+                    anchor: anchorResult.anchor!,
+                    leaseOwner: "111k-owner",
+                },
+                100,
+                { maxAttempts: 2, baseDelayMs: 0, maxDelayMs: 0 },
+            );
+        } while (outcome === OWNERSHIP_PASS.More);
+        expect(outcome).toBe(OWNERSHIP_PASS.Settled);
+        expect(steps.getStep(runId, Step.Ownership)?.status).toBe(
+            BOOTSTRAP_STEP_STATUS.Succeeded,
+        );
         expect(
             readContractAtBlock.mock.calls.filter(
                 ([p]) => p.functionName === ERC721_OWNER_OF_FUNCTION,
             ),
-        ).toHaveLength(272);
-        snapshots.finalizeSnapshot({
-            runId,
-            chainId: CHAIN_ID,
-            collectionId,
-            contract: CONTRACT,
-            anchorBlock,
-            anchorHash: opening.parentHash,
-            anchorTimestamp: anchorHeader.timestamp,
-        });
-        for (const step of [Step.Metadata, Step.Ownership])
-            steps.markStepSucceeded(runId, step, {
-                completed: 272,
-                total: 272,
-            });
+        ).toHaveLength(0);
         expect(count("nft_balances", collectionId)).toBe(272);
 
         const queue = {

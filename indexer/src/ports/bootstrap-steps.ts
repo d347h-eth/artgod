@@ -1,7 +1,58 @@
 import type {
+    BOOTSTRAP_STEP_KEY,
     BootstrapStepKey,
     BootstrapStepStatus,
 } from "@artgod/shared/bootstrap/pipeline";
+
+import type { BootstrapRunDefinition } from "./bootstrap-runs.js";
+import type { Hex } from "./rpc.js";
+
+export type BootstrapSnapshotAnchor = {
+    anchorBlock: number;
+    anchorHash: Hex;
+    anchorTimestamp: number;
+};
+export type BootstrapSnapshotClaim = {
+    run: BootstrapRunDefinition;
+    anchor: BootstrapSnapshotAnchor;
+    leaseOwner: string;
+};
+export function bootstrapSnapshotClaim(
+    run: BootstrapRunDefinition,
+    leaseOwner: string,
+): BootstrapSnapshotClaim | null {
+    if (
+        run.anchorBlock === null ||
+        !run.anchorBlockHash ||
+        run.anchorBlockTimestamp === null
+    )
+        return null;
+    return {
+        run,
+        leaseOwner,
+        anchor: {
+            anchorBlock: run.anchorBlock,
+            anchorHash: run.anchorBlockHash as Hex,
+            anchorTimestamp: run.anchorBlockTimestamp,
+        },
+    };
+}
+export interface BootstrapSnapshotLeasePort {
+    ownsSnapshotLease(
+        claim: BootstrapSnapshotClaim,
+        stepKey:
+            | typeof BOOTSTRAP_STEP_KEY.Enumeration
+            | typeof BOOTSTRAP_STEP_KEY.Ownership,
+    ): boolean;
+    /** Check run, anchor, current lease owner and expiry inside the writer that performs these synchronous effects. */
+    writeSnapshotStep(
+        claim: BootstrapSnapshotClaim,
+        stepKey:
+            | typeof BOOTSTRAP_STEP_KEY.Enumeration
+            | typeof BOOTSTRAP_STEP_KEY.Ownership,
+        write: () => void,
+    ): boolean;
+}
 
 // Durable bootstrap step row exposed to the runtime orchestrator.
 export type BootstrapStepRecord = {
@@ -50,7 +101,7 @@ export type BootstrapNextDueStepQuery = {
 };
 
 // Port for mutating durable bootstrap step state without coupling executors to SQLite.
-export interface BootstrapStepsPort {
+export interface BootstrapStepsPort extends BootstrapSnapshotLeasePort {
     getStep(
         runId: number,
         stepKey: BootstrapStepKey,

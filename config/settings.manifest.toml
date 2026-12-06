@@ -851,6 +851,14 @@ default = "42752"
 help = "Prometheus metrics port for the collection-extension worker."
 
 [[settings]]
+key = "REORG_OWNERSHIP_CONCURRENCY"
+group = "indexer"
+label = "parallel owner reads per rollback"
+default = "1"
+help = "Maximum simultaneous owner lookups while restoring balances after a chain reorganization."
+validation = "positive_integer"
+
+[[settings]]
 key = "REORG_DEPTH"
 group = "indexer"
 label = "reorg depth"
@@ -909,11 +917,20 @@ default = "2000"
 help = "Maximum block span fetched per getLogs chunk during sync."
 
 [[settings]]
+key = "BOOTSTRAP_OWNERSHIP_CONCURRENCY"
+group = "indexer"
+label = "parallel token reads per bootstrap"
+default = "5"
+help = "Maximum simultaneous token ID or owner lookups for one collection bootstrap."
+validation = "positive_integer"
+
+[[settings]]
 key = "BOOTSTRAP_SNAPSHOT_BATCH_SIZE"
 group = "indexer"
 label = "bootstrap snapshot batch size"
 default = "200"
-help = "Token count per ownership snapshot task during collection bootstrap."
+help = "Maximum tokens processed in one bootstrap ownership pass."
+validation = "positive_integer"
 view = "basic"
 
 [[settings]]
@@ -921,7 +938,8 @@ key = "BOOTSTRAP_METADATA_BATCH_SIZE"
 group = "indexer"
 label = "bootstrap metadata batch size"
 default = "200"
-help = "Token count per metadata snapshot task during collection bootstrap."
+help = "Maximum tokens per enumeration page or metadata processing pass."
+validation = "positive_integer"
 view = "basic"
 
 [[settings]]

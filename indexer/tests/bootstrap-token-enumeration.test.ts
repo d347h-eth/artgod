@@ -1,11 +1,11 @@
+import { RpcBudgetDeferred } from "@artgod/shared/evm/rpc-budget";
 import { describe, expect, it, vi } from "vitest";
 import { BOOTSTRAP_ENUMERATION_MODE } from "@artgod/shared/bootstrap/pipeline";
 import {
-    resolveEnumerableBootstrapTokenIds,
-    resolveManualBootstrapTokenIds,
-    resolvePresentBootstrapTokenIds,
-    resolveTokenIdsForRun,
+    enumerateBootstrapTokens,
+    resolveBootstrapRunScope,
 } from "../src/application/bootstrap-token-enumeration.js";
+import { MemoryInventoryPages } from "./helpers/bootstrap-inventory.js";
 import { bindCollectionExtensionBootstrapEnumerator } from "../src/application/collection-extensions/bootstrap-enumeration.js";
 import {
     NFT111K_EXTENSION_KEY,
@@ -21,6 +21,26 @@ import {
 import type { RpcProviderPort } from "../src/ports/rpc.js";
 import { BOOTSTRAP_ENUMERATION_PROGRESS_EVENT_STEP } from "../src/application/bootstrap-enumeration-executor.js";
 
+const genericRun = {
+    chainId: 1,
+    requestAddress: "0x0000000000000000000000000000000000000001",
+    anchorBlockHash: NFT111K_TEST_ANCHOR.blockHash,
+    enumerationMode: BOOTSTRAP_ENUMERATION_MODE.Enumerable,
+    manualRangeStartTokenId: null,
+    manualRangeTotalSupply: null,
+    manualTokenIdsJson: null,
+};
+async function collect(
+    rpc: Parameters<typeof enumerateBootstrapTokens>[0],
+    owner: Parameters<typeof enumerateBootstrapTokens>[1],
+    run: Parameters<typeof enumerateBootstrapTokens>[2],
+    block: number,
+    pages = new MemoryInventoryPages(),
+    extension?: Parameters<typeof enumerateBootstrapTokens>[5],
+) {
+    await enumerateBootstrapTokens(rpc, owner, run, block, pages, extension);
+    return pages.tokens.map((row) => row.tokenId);
+}
 describe("extension bootstrap dispatch", () => {
     function fixture() {
         const run = {
@@ -36,10 +56,13 @@ describe("extension bootstrap dispatch", () => {
         };
         const install = nft111kTestInstall();
         const installs = { getInstall: vi.fn(() => install) };
-        const readContractAtBlock = vi.fn(async () => 0n);
-        const readContract = vi.fn(
-            async (input: Parameters<RpcProviderPort["readContract"]>[0]) =>
-                input.functionName === "totalSupply" ? 1n : 42n,
+        const readContract = vi.fn(async () => {
+            throw new Error("Height-only read");
+        });
+        const readContractAtBlock = vi.fn(
+            async (
+                input: Parameters<RpcProviderPort["readContractAtBlock"]>[0],
+            ) => (input.functionName === "totalSupply" ? 1n : 42n),
         );
         const rpc = {
             getBlock: vi.fn(async () => {
@@ -48,10 +71,10 @@ describe("extension bootstrap dispatch", () => {
             getLogs: vi.fn(async () => []),
             readContractAtBlock: <T>(
                 input: Parameters<RpcProviderPort["readContractAtBlock"]>[0],
-            ): Promise<T> => readContractAtBlock() as Promise<T>,
+            ): Promise<T> => readContractAtBlock(input) as Promise<T>,
             readContract: <T>(
                 input: Parameters<RpcProviderPort["readContract"]>[0],
-            ): Promise<T> => readContract(input) as Promise<T>,
+            ): Promise<T> => readContract() as Promise<T>,
         };
         const ownership = { readOwner: vi.fn(async () => NFT111K_TEST_OWNER) };
         return {
@@ -68,7 +91,7 @@ describe("extension bootstrap dispatch", () => {
         const f = fixture();
         const hook = bindCollectionExtensionBootstrapEnumerator(f);
         await expect(
-            resolveTokenIdsForRun(
+            collect(
                 f.rpc,
                 f.ownership,
                 f.run,
@@ -88,7 +111,7 @@ describe("extension bootstrap dispatch", () => {
         const f = fixture();
         f.run.anchorBlockHash = null;
         await expect(
-            resolveTokenIdsForRun(
+            collect(
                 f.rpc,
                 f.ownership,
                 f.run,
@@ -131,7 +154,7 @@ describe("extension bootstrap dispatch", () => {
             TERRAFORMS_EXTENSION_KEY;
         expect(bindCollectionExtensionBootstrapEnumerator(f)).toBeUndefined();
         expect(
-            await resolveTokenIdsForRun(
+            await collect(
                 f.rpc,
                 f.ownership,
                 f.run,
@@ -142,11 +165,10 @@ describe("extension bootstrap dispatch", () => {
         ).toEqual(["42"]);
         f.run.requestExtensionKey = null;
         expect(bindCollectionExtensionBootstrapEnumerator(f)).toBeUndefined();
-        expect(f.readContract.mock.calls.map(([p]) => p.functionName)).toEqual([
-            "totalSupply",
-            "tokenByIndex",
-        ]);
-        expect(f.readContractAtBlock).not.toHaveBeenCalled();
+        expect(
+            f.readContractAtBlock.mock.calls.map(([p]) => p.functionName),
+        ).toEqual(["totalSupply", "tokenByIndex"]);
+        expect(f.readContract).not.toHaveBeenCalled();
     });
     it("ignores extensions on manual paths and keeps the supplied anchor ownership checks", async () => {
         const f = fixture();
@@ -160,7 +182,7 @@ describe("extension bootstrap dispatch", () => {
         expect(hook).toBeUndefined();
         expect(f.installs.getInstall).not.toHaveBeenCalled();
         expect(
-            await resolveTokenIdsForRun(
+            await collect(
                 f.rpc,
                 f.ownership,
                 run,
@@ -185,12 +207,18 @@ describe("enumerable bootstrap progress", () => {
         async (supply) => {
             const progress: Array<{ resolved: number; total: number }> = [];
             let reads = 0;
-            const rpc: Pick<RpcProviderPort, "readContract"> = {
-                readContract: async <T>(
-                    input: Parameters<RpcProviderPort["readContract"]>[0],
+            const rpc: Pick<RpcProviderPort, "readContractAtBlock"> = {
+                readContractAtBlock: async <T>(
+                    input: Parameters<
+                        RpcProviderPort["readContractAtBlock"]
+                    >[0],
                 ) => {
                     reads += 1;
-                    expect(input.blockNumber).toBe(100);
+                    expect(input.block).toEqual({
+                        chainId: 1,
+                        blockNumber: 100,
+                        blockHash: genericRun.anchorBlockHash,
+                    });
                     return (
                         input.functionName === "totalSupply"
                             ? BigInt(supply)
@@ -199,13 +227,17 @@ describe("enumerable bootstrap progress", () => {
                 },
             };
 
-            const tokenIds = await resolveEnumerableBootstrapTokenIds(
+            const pages = new MemoryInventoryPages();
+            const tokenIds = await collect(
                 rpc,
-                "0x0000000000000000000000000000000000000001",
+                { readOwner: vi.fn() },
+                genericRun,
                 100,
-                (value) => progress.push(value),
+                pages,
             );
-
+            progress.push(
+                ...pages.progress.map((p) => ({ ...p, total: p.total! })),
+            );
             expect(reads).toBe(supply + 1);
             expect(tokenIds).toHaveLength(supply);
             expect(tokenIds[0]).toBe("1");
@@ -236,71 +268,67 @@ describe("enumerable bootstrap progress", () => {
         },
     );
 
+    it("retains a positive prefix on a short budget grant and never commits out-of-order IDs across an unknown candidate", async () => {
+        const pages = new MemoryInventoryPages(8, 3);
+        const reads: string[] = [];
+        let first = true;
+        const owner = {
+            readOwner: async ({ tokenId }: { tokenId: string }) => {
+                reads.push(tokenId);
+                if (first && tokenId === "2") {
+                    await new Promise((resolve) => setTimeout(resolve, 5));
+                    throw new RpcBudgetDeferred(10);
+                }
+                return tokenId === "3" ? null : NFT111K_TEST_OWNER;
+            },
+        };
+        const range = {
+            ...genericRun,
+            enumerationMode: BOOTSTRAP_ENUMERATION_MODE.ManualRange,
+            manualRangeStartTokenId: "1",
+            manualRangeTotalSupply: 1000,
+        };
+        const rpc = { readContractAtBlock: vi.fn() };
+        await expect(
+            collect(rpc, owner, range, 100, pages),
+        ).rejects.toBeInstanceOf(RpcBudgetDeferred);
+        expect(pages.position.checked).toBe(1);
+        expect(pages.tokens).toEqual([
+            { tokenId: "1", owner: NFT111K_TEST_OWNER },
+        ]);
+        first = false;
+        const ids = await collect(rpc, owner, range, 100, pages);
+        expect(ids).toHaveLength(999);
+        expect(ids.slice(0, 3)).toEqual(["1", "2", "4"]);
+        expect(reads.filter((id) => id === "1")).toHaveLength(1);
+        expect(pages.position.checked).toBe(1000);
+    });
+
     it("reports an empty supply without token reads", async () => {
         const progress: unknown[] = [];
         const reads: string[] = [];
-        const rpc: Pick<RpcProviderPort, "readContract"> = {
-            readContract: async <T>(
-                input: Parameters<RpcProviderPort["readContract"]>[0],
+        const rpc: Pick<RpcProviderPort, "readContractAtBlock"> = {
+            readContractAtBlock: async <T>(
+                input: Parameters<RpcProviderPort["readContractAtBlock"]>[0],
             ) => {
                 reads.push(input.functionName);
                 return 0n as T;
             },
         };
+        const pages = new MemoryInventoryPages();
         expect(
-            await resolveEnumerableBootstrapTokenIds(
-                rpc,
-                "0x0000000000000000000000000000000000000001",
-                100,
-                (value) => progress.push(value),
-            ),
+            await collect(rpc, { readOwner: vi.fn() }, genericRun, 100, pages),
         ).toEqual([]);
+        progress.push(...pages.progress);
         expect(progress).toEqual([{ resolved: 0, total: 0 }]);
         expect(reads).toEqual(["totalSupply"]);
     });
 });
 
 describe("bootstrap token enumeration", () => {
-    it("leaves enumerable collections for the RPC-backed path", () => {
-        expect(
-            resolveManualBootstrapTokenIds({
-                enumerationMode: BOOTSTRAP_ENUMERATION_MODE.Enumerable,
-                manualTokenIdsJson: null,
-                manualRangeStartTokenId: null,
-                manualRangeTotalSupply: null,
-            }),
-        ).toBeNull();
-    });
-
-    it("parses explicit manual token ids", () => {
-        expect(
-            Array.from(
-                resolveManualBootstrapTokenIds({
-                    enumerationMode: BOOTSTRAP_ENUMERATION_MODE.ManualTokenIds,
-                    manualTokenIdsJson: JSON.stringify([" 1 ", "42", "9000"]),
-                    manualRangeStartTokenId: null,
-                    manualRangeTotalSupply: null,
-                })!,
-            ),
-        ).toEqual(["1", "42", "9000"]);
-    });
-
-    it("expands manual token ranges from the configured start token", () => {
-        expect(
-            Array.from(
-                resolveManualBootstrapTokenIds({
-                    enumerationMode: BOOTSTRAP_ENUMERATION_MODE.ManualRange,
-                    manualTokenIdsJson: null,
-                    manualRangeStartTokenId: "100",
-                    manualRangeTotalSupply: 3,
-                })!,
-            ),
-        ).toEqual(["100", "101", "102"]);
-    });
-
     it("rejects empty or non-numeric manual token ids", () => {
         expect(() =>
-            resolveManualBootstrapTokenIds({
+            resolveBootstrapRunScope({
                 enumerationMode: BOOTSTRAP_ENUMERATION_MODE.ManualTokenIds,
                 manualTokenIdsJson: JSON.stringify([]),
                 manualRangeStartTokenId: null,
@@ -309,7 +337,7 @@ describe("bootstrap token enumeration", () => {
         ).toThrow();
 
         expect(() =>
-            resolveManualBootstrapTokenIds({
+            resolveBootstrapRunScope({
                 enumerationMode: BOOTSTRAP_ENUMERATION_MODE.ManualTokenIds,
                 manualTokenIdsJson: JSON.stringify(["1", "abc"]),
                 manualRangeStartTokenId: null,
@@ -320,7 +348,7 @@ describe("bootstrap token enumeration", () => {
 
     it("rejects incomplete manual token ranges", () => {
         expect(() =>
-            resolveManualBootstrapTokenIds({
+            resolveBootstrapRunScope({
                 enumerationMode: BOOTSTRAP_ENUMERATION_MODE.ManualRange,
                 manualTokenIdsJson: null,
                 manualRangeStartTokenId: "100",
@@ -328,30 +356,21 @@ describe("bootstrap token enumeration", () => {
             }),
         ).toThrow();
     });
-    it("only seeds minted tokens within the user range", async () => {
-        const calls: string[] = [];
-        const result = await resolvePresentBootstrapTokenIds(
-            ["1", "2", "3"],
-            async (tokenId) => {
-                calls.push(tokenId);
-                return tokenId === "2" ? "owner" : null;
-            },
-        );
-        expect(result).toEqual(["2"]);
-        expect(calls).toEqual(["1", "2", "3"]);
-    });
-    it("does not silently skip uncertain ownership failures", async () => {
+    it("keeps unknown RPC errors distinct from absent IDs", async () => {
         const failure = new Error("provider timeout");
         await expect(
-            resolvePresentBootstrapTokenIds(["1", "2"], async () => {
-                throw failure;
-            }),
+            collect(
+                { readContractAtBlock: vi.fn() },
+                { readOwner: vi.fn().mockRejectedValue(failure) },
+                {
+                    ...genericRun,
+                    enumerationMode: BOOTSTRAP_ENUMERATION_MODE.ManualRange,
+                    manualRangeStartTokenId: "1",
+                    manualRangeTotalSupply: 3,
+                },
+                100,
+            ),
         ).rejects.toBe(failure);
-    });
-    it("rejects an entirely unminted scope", async () => {
-        await expect(
-            resolvePresentBootstrapTokenIds(["1"], async () => null),
-        ).rejects.toThrow("No tokens exist");
     });
 });
 
@@ -369,13 +388,22 @@ it("preserves a synthetic Grailers 0-999 declaration while materializing 704 min
             .map(String),
     );
     const requested: string[] = [];
-    const present = await resolvePresentBootstrapTokenIds(
-        resolveManualBootstrapTokenIds(declaration)!,
-        async (id) => {
-            requested.push(id);
-            return minted.has(id) ? "owner" : null;
+    const pages = new MemoryInventoryPages(32, 4);
+    const present = await collect(
+        { readContractAtBlock: vi.fn() },
+        {
+            readOwner: async ({ tokenId: id }) => {
+                requested.push(id);
+                return minted.has(id) ? NFT111K_TEST_OWNER : null;
+            },
         },
+        { ...genericRun, ...declaration },
+        100,
+        pages,
     );
+    expect(
+        pages.tokens.every((token) => token.owner === NFT111K_TEST_OWNER),
+    ).toBe(true);
     expect(present).toEqual([...minted]);
     expect(present).toHaveLength(704);
     expect(requested).toHaveLength(1000);

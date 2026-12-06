@@ -1,11 +1,10 @@
+import { readMatchingBlock } from "../../application/sync-blocks.js";
+import { mapWithConcurrency } from "../../application/bounded-workers.js";
 import type {
     Erc721RollbackSnapshot,
     Erc721RollbackSnapshotPort,
 } from "../../application/reorg-rollback.js";
-import {
-    ChainSyncConflict,
-    type VerifiedChainBlock,
-} from "../../domain/chain-sync.js";
+import { type VerifiedChainBlock } from "../../domain/chain-sync.js";
 import type { Erc721TokenReference } from "../../domain/ownership.js";
 import type { RpcProviderPort } from "../../ports/rpc.js";
 import { Erc721TokenOwnership } from "./erc721-token-ownership.js";
@@ -18,6 +17,7 @@ export class RpcRollbackOwnershipSnapshot implements Erc721RollbackSnapshotPort 
             RpcProviderPort,
             "getBlock" | "readContractAtBlock"
         >,
+        private readonly concurrency = 1,
     ) {
         this.ownership = new Erc721TokenOwnership(rpc);
     }
@@ -27,37 +27,37 @@ export class RpcRollbackOwnershipSnapshot implements Erc721RollbackSnapshotPort 
         tokens: readonly Erc721TokenReference[];
     }): Promise<Erc721RollbackSnapshot> {
         const { fork } = input;
-        const before = await this.rpc.getBlock(fork.number, {
-            fresh: true,
-        });
-        if (before.number !== fork.number || before.hash !== fork.hash)
-            throw new ChainSyncConflict(
-                "Rollback ownership RPC returned the wrong block",
-            );
+        const before = await readMatchingBlock(
+            this.rpc,
+            fork,
+            "Rollback ownership RPC returned the wrong block",
+        );
         const owners: Erc721RollbackSnapshot["owners"] = [];
         // Materialize only affected tokens to commit the rollback atomically,
         // without holding a SQLite cursor or writer while awaiting RPC.
-        for (const token of input.tokens) {
-            owners.push({
-                ...token,
-                owner: await this.ownership.readOwner({
-                    contract: token.contract,
-                    tokenId: token.tokenId,
-                    block: {
-                        chainId: fork.chainId,
-                        blockNumber: fork.number,
-                        blockHash: fork.hash,
-                    },
-                }),
-            });
-        }
-        const after = await this.rpc.getBlock(fork.number, {
-            fresh: true,
-        });
-        if (after.number !== fork.number || after.hash !== fork.hash)
-            throw new ChainSyncConflict(
-                "Rollback ownership block changed during RPC reads",
-            );
+        await mapWithConcurrency(
+            input.tokens,
+            this.concurrency,
+            async (token, index) => {
+                owners[index] = {
+                    ...token,
+                    owner: await this.ownership.readOwner({
+                        contract: token.contract,
+                        tokenId: token.tokenId,
+                        block: {
+                            chainId: fork.chainId,
+                            blockNumber: fork.number,
+                            blockHash: fork.hash,
+                        },
+                    }),
+                };
+            },
+        );
+        await readMatchingBlock(
+            this.rpc,
+            fork,
+            "Rollback ownership block changed during RPC reads",
+        );
         return {
             block: {
                 blockNumber: before.number,

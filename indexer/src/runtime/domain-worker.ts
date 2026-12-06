@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from "../application/bounded-workers.js";
 import { OrderMutationProgress } from "../infra/domain/orders-reporting.js";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import {
@@ -974,26 +975,4 @@ function shouldProcessImageCachePayload(
         policy.imageCacheMode === payload.imageCacheMode &&
         policy.maxDimension === payload.requestedMaxDimension
     );
-}
-
-async function mapWithConcurrency<T>(
-    items: T[],
-    concurrency: number,
-    fn: (item: T) => Promise<void>,
-): Promise<void> {
-    const limit = Math.max(1, concurrency);
-    let nextIndex = 0;
-    const workers = Array.from(
-        { length: Math.min(limit, items.length) },
-        async () => {
-            while (nextIndex < items.length) {
-                const item = items[nextIndex];
-                nextIndex += 1;
-                if (item !== undefined) {
-                    await fn(item);
-                }
-            }
-        },
-    );
-    await Promise.all(workers);
 }

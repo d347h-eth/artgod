@@ -2,6 +2,7 @@ import { RPC_RATE_LIMIT_MODE } from "@artgod/shared/evm/rpc-resilience";
 import { GAP_FILL_MODE } from "@artgod/shared/evm/rpc-budget";
 import { describe, expect, it } from "vitest";
 import {
+    SETTINGS_KEY,
     getSettingDefault,
     getSettingDefaultBoolean,
     getSettingDefaultNumber,
@@ -37,6 +38,32 @@ const REQUIRED_ENV = {
 };
 
 describe("Indexer config", () => {
+    it("defaults to five bootstrap reads and one rollback read and accepts independent overrides", () => {
+        const defaults = loadConfig(REQUIRED_ENV);
+        expect([
+            defaults.bootstrap.ownershipConcurrency,
+            defaults.sync.rollbackOwnershipConcurrency,
+        ]).toEqual([5, 1]);
+        const tuned = loadConfig({
+            ...REQUIRED_ENV,
+            [SETTINGS_KEY.BOOTSTRAP_OWNERSHIP_CONCURRENCY]: "4",
+            [SETTINGS_KEY.REORG_OWNERSHIP_CONCURRENCY]: "2",
+        });
+        expect([
+            tuned.bootstrap.ownershipConcurrency,
+            tuned.sync.rollbackOwnershipConcurrency,
+        ]).toEqual([4, 2]);
+    });
+    it.each([
+        SETTINGS_KEY.BOOTSTRAP_OWNERSHIP_CONCURRENCY,
+        SETTINGS_KEY.REORG_OWNERSHIP_CONCURRENCY,
+    ])("requires a positive integer for %s", (key) => {
+        for (const value of ["0", "-1", "1.5", "Infinity"])
+            expect(() => loadConfig({ ...REQUIRED_ENV, [key]: value })).toThrow(
+                key,
+            );
+    });
+
     it("loads manifest gap allocation defaults", () => {
         expect(loadConfig(REQUIRED_ENV).rpc.gapAllocation).toEqual({
             mode: GAP_FILL_MODE.Limited,
@@ -217,6 +244,9 @@ describe("Indexer config", () => {
             streamPrefix: getSettingDefault("NATS_STREAM_PREFIX"),
         });
         expect(config.sync).toEqual({
+            rollbackOwnershipConcurrency: getSettingDefaultNumber(
+                SETTINGS_KEY.REORG_OWNERSHIP_CONCURRENCY,
+            ),
             reorgDepth: getSettingDefaultNumber("REORG_DEPTH"),
             backfillBatchSize: getSettingDefaultNumber("BACKFILL_BATCH_SIZE"),
             backfillWorkerCount: getSettingDefaultNumber(
@@ -230,6 +260,9 @@ describe("Indexer config", () => {
         });
         expect(config.httpFetch).toEqual(getDefaultHttpFetchResilienceConfig());
         expect(config.bootstrap).toEqual({
+            ownershipConcurrency: getSettingDefaultNumber(
+                SETTINGS_KEY.BOOTSTRAP_OWNERSHIP_CONCURRENCY,
+            ),
             snapshotBatchSize: getSettingDefaultNumber(
                 "BOOTSTRAP_SNAPSHOT_BATCH_SIZE",
             ),

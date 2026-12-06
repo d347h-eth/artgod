@@ -1,3 +1,9 @@
+import { readMatchingBlock } from "../sync-blocks.js";
+import {
+    EMPTY_BOOTSTRAP_INVENTORY_MESSAGE,
+    BootstrapInventoryMismatch,
+    type BootstrapInventoryToken,
+} from "../bootstrap-inventory.js";
 import { parseAbi, zeroAddress } from "viem";
 import {
     NFT111K_METADATA,
@@ -137,8 +143,8 @@ export const nft111kIndexerExtension: IndexerCollectionExtension = {
 
 async function enumerateBootstrapTokenIds(
     context: CollectionExtensionBootstrapEnumerationContext,
-): Promise<string[]> {
-    const { rpc, anchor, install, onProgress } = context;
+): Promise<void> {
+    const { rpc, anchor, install, pages } = context;
     const config: unknown = JSON.parse(install.configJson);
     if (
         !install.enabled ||
@@ -167,14 +173,15 @@ async function enumerateBootstrapTokenIds(
         throw new ChainSyncConflict("Invalid 111K bootstrap anchor");
     const contract = NFT111K_MAINNET_CONTRACT_ADDRESS as Hex;
     const verifyHeader = async () => {
-        const header = await rpc.getBlock(anchor.blockNumber, { fresh: true });
-        if (
-            header.number !== anchor.blockNumber ||
-            header.hash.toLowerCase() !== anchor.blockHash.toLowerCase()
-        )
-            throw new ChainSyncConflict("111K bootstrap anchor changed");
+        pages.assertActive();
+        await readMatchingBlock(
+            rpc,
+            { number: anchor.blockNumber, hash: anchor.blockHash },
+            "111K bootstrap anchor changed",
+        );
     };
     const readSupply = async () => {
+        pages.assertActive();
         const supply = await rpc.readContractAtBlock({
             address: contract,
             abi: NFT111K_BOOTSTRAP_ABI,
@@ -185,12 +192,11 @@ async function enumerateBootstrapTokenIds(
             throw new Error("Invalid 111K anchored totalSupply");
         return supply;
     };
-    onProgress({ resolved: 0, total: null });
     await verifyHeader();
     const supply = await readSupply();
-    const issued = new Set<string>();
     for (
-        let fromBlock = NFT111K_MAINNET_DEPLOYMENT_BLOCK;
+        let fromBlock =
+            pages.position.nextBlock ?? NFT111K_MAINNET_DEPLOYMENT_BLOCK;
         fromBlock <= anchor.blockNumber;
         fromBlock += NFT111K_MINT_LOG_PAGE_BLOCKS
     ) {
@@ -198,6 +204,7 @@ async function enumerateBootstrapTokenIds(
             anchor.blockNumber,
             fromBlock + NFT111K_MINT_LOG_PAGE_BLOCKS - 1,
         );
+        pages.assertActive();
         const logs = await rpc.getLogs({
             address: contract,
             event: ERC721_ABI[0],
@@ -205,6 +212,7 @@ async function enumerateBootstrapTokenIds(
             fromBlock,
             toBlock,
         });
+        const issued = new Set<string>();
         for (const log of logs) {
             const events = decodeNftTransferLog(log);
             const event = events[0];
@@ -221,25 +229,26 @@ async function enumerateBootstrapTokenIds(
                 throw new Error("Invalid selected 111K mint Transfer log");
             issued.add(event.decoded.tokenId);
         }
+        pages.saveCandidates(toBlock + 1, [...issued]);
     }
-    const candidates = [...issued].sort((left, right) =>
-        BigInt(left) < BigInt(right)
-            ? -1
-            : BigInt(left) > BigInt(right)
-              ? 1
-              : 0,
-    );
-    const present: string[] = [];
-    onProgress({ resolved: 0, total: candidates.length });
-    for (
-        let offset = 0;
-        offset < candidates.length;
-        offset += NFT111K_TOKEN_INFO_BATCH_LIMIT
-    ) {
-        const batch = candidates.slice(
-            offset,
-            offset + NFT111K_TOKEN_INFO_BATCH_LIMIT,
+    const total = pages.candidateCount();
+    if (pages.position.total !== total)
+        pages.saveTokens({
+            checked: pages.position.checked,
+            total,
+            tokens: [],
+        });
+    while (pages.position.checked < total) {
+        const batch = pages.listCandidates(
+            pages.position.afterTokenId,
+            Math.min(pages.pageSize, NFT111K_TOKEN_INFO_BATCH_LIMIT),
         );
+        if (!batch.length)
+            throw new BootstrapInventoryMismatch(
+                "111K inventory cursor is incomplete",
+            );
+        const present: BootstrapInventoryToken[] = [];
+        pages.assertActive();
         const infos = await rpc.readContractAtBlock({
             address: contract,
             abi: NFT111K_BOOTSTRAP_ABI,
@@ -272,22 +281,28 @@ async function enumerateBootstrapTokenIds(
             } else {
                 if (info.displayId <= 0n)
                     throw new Error("Invalid 111K token display ID");
-                normalizeErc721Owner(info.holder);
-                present.push(batch[index]);
+                present.push({
+                    tokenId: batch[index]!,
+                    owner: normalizeErc721Owner(info.holder),
+                });
             }
         }
-        onProgress({
-            resolved: offset + batch.length,
-            total: candidates.length,
+        pages.saveTokens({
+            checked: pages.position.checked + batch.length,
+            total,
+            tokens: present,
+            afterTokenId: batch[batch.length - 1],
         });
     }
-    // A full-contract checksum detects missing history instead of narrowing the scope.
-    if (BigInt(present.length) !== supply || (await readSupply()) !== supply)
-        throw new Error("111K anchored inventory does not match totalSupply");
-    await verifyHeader();
-    if (present.length === 0)
-        throw new Error(
-            "No tokens exist in the collection scope at the bootstrap anchor",
+    // The unique, anchor-present subset must account for the entire contract.
+    if (
+        BigInt(pages.position.present) !== supply ||
+        (await readSupply()) !== supply
+    )
+        throw new BootstrapInventoryMismatch(
+            "111K anchored inventory does not match totalSupply",
         );
-    return present;
+    await verifyHeader();
+    if (pages.position.present === 0)
+        throw new Error(EMPTY_BOOTSTRAP_INVENTORY_MESSAGE);
 }

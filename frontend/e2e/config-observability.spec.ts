@@ -87,6 +87,42 @@ test('RPC modes keep positive numeric settings and save explicit unlimited or di
 	await attachSurface(page, testInfo, 'rpc-policy-unlimited');
 });
 
+test('Advanced ownership read limits validate and save independent bootstrap and rollback widths', async ({
+	page
+}, testInfo) => {
+	const widths = [
+		[SETTINGS_KEY.BOOTSTRAP_OWNERSHIP_CONCURRENCY, '4'],
+		[SETTINGS_KEY.REORG_OWNERSHIP_CONCURRENCY, '2']
+	] as const;
+	const fields = createAdminConfigObservabilityFixture(false, true).groups.flatMap(
+		(group) => group.fields
+	);
+	await page.goto(`${CONFIG_OBSERVABILITY_HARNESS.routePath}?${ADMIN_CONFIG_RPC_QUERY}`, {
+		waitUntil: 'networkidle'
+	});
+	await page.getByRole('button', { name: 'advanced' }).click();
+	const save = page.getByRole('button', { name: 'save' });
+	for (const [key, width] of widths) {
+		const field = fields.find((entry) => entry.key === key);
+		if (!field) throw new Error(`Missing ownership setting ${key}`);
+		const control = page.getByLabel(field.label);
+		await expect(control).toHaveValue(getSettingDefault(key));
+		await control.fill('0');
+		await expect(save).toBeDisabled();
+		await expect(control).toHaveAttribute('aria-invalid', 'true');
+		await control.fill(width);
+		await expect(save).toBeEnabled();
+		await assertNoHorizontalOverflow(page);
+		await control.evaluate((input) => input.scrollIntoView({ block: 'center' }));
+		await page.screenshot({ path: testInfo.outputPath(`${key}.png`) });
+	}
+	await save.click();
+	const saved = JSON.parse(
+		(await page.getByTestId(ADMIN_CONFIG_OBSERVABILITY_TEST_ID.SavedConfig).textContent()) ?? ''
+	);
+	for (const [key, width] of widths) expect(saved.values[key]).toBe(width);
+});
+
 test('Advanced RPC response limit validates byte counts and saves an override', async ({
 	page
 }, testInfo) => {

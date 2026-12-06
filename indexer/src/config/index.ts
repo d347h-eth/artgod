@@ -6,6 +6,7 @@ import {
     type OpenSeaIntegrationStatus,
 } from "@artgod/shared/config/opensea-integration";
 import {
+    SETTINGS_KEY,
     getSettingDefault,
     getSettingDefaultBoolean,
     getSettingDefaultNumber,
@@ -188,6 +189,7 @@ export type IndexerConfig = {
     };
     sync: {
         reorgDepth: number;
+        rollbackOwnershipConcurrency: number;
         backfillBatchSize: number;
         backfillWorkerCount: number;
         logChunkSize: number;
@@ -198,6 +200,7 @@ export type IndexerConfig = {
     };
     bootstrap: {
         snapshotBatchSize: number;
+        ownershipConcurrency: number;
         metadataBatchSize: number;
         metadataConcurrency: number;
         metadataProcessPollMs: number;
@@ -294,6 +297,13 @@ export function loadConfig(
         },
         queue,
         sync: {
+            rollbackOwnershipConcurrency: parsePositiveInteger(
+                env[SETTINGS_KEY.REORG_OWNERSHIP_CONCURRENCY],
+                SETTINGS_KEY.REORG_OWNERSHIP_CONCURRENCY,
+                getSettingDefaultNumber(
+                    SETTINGS_KEY.REORG_OWNERSHIP_CONCURRENCY,
+                ),
+            ),
             reorgDepth: parseNumber(
                 env.REORG_DEPTH,
                 "REORG_DEPTH",
@@ -328,12 +338,19 @@ export function loadConfig(
             ),
         },
         bootstrap: {
-            snapshotBatchSize: parseNumber(
+            ownershipConcurrency: parsePositiveInteger(
+                env[SETTINGS_KEY.BOOTSTRAP_OWNERSHIP_CONCURRENCY],
+                SETTINGS_KEY.BOOTSTRAP_OWNERSHIP_CONCURRENCY,
+                getSettingDefaultNumber(
+                    SETTINGS_KEY.BOOTSTRAP_OWNERSHIP_CONCURRENCY,
+                ),
+            ),
+            snapshotBatchSize: parsePositiveInteger(
                 env.BOOTSTRAP_SNAPSHOT_BATCH_SIZE,
                 "BOOTSTRAP_SNAPSHOT_BATCH_SIZE",
                 DEFAULT_BOOTSTRAP_SNAPSHOT_BATCH_SIZE,
             ),
-            metadataBatchSize: parseNumber(
+            metadataBatchSize: parsePositiveInteger(
                 env.BOOTSTRAP_METADATA_BATCH_SIZE,
                 "BOOTSTRAP_METADATA_BATCH_SIZE",
                 DEFAULT_BOOTSTRAP_METADATA_BATCH_SIZE,

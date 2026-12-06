@@ -2,6 +2,21 @@ import { ChainSyncConflict } from "../domain/chain-sync.js";
 import { assertSyncBlockHeaders } from "../domain/sync-result.js";
 import type { RpcBlock, RpcProviderPort } from "../ports/rpc.js";
 
+/** Verify a previously selected block against a fresh canonical header. */
+export async function readMatchingBlock(
+    rpc: Pick<RpcProviderPort, "getBlock">,
+    expected: { number: number; hash: string },
+    conflictMessage: string,
+): Promise<RpcBlock> {
+    const block = await rpc.getBlock(expected.number, { fresh: true });
+    if (
+        block.number !== expected.number ||
+        block.hash.toLowerCase() !== expected.hash.toLowerCase()
+    )
+        throw new ChainSyncConflict(conflictMessage);
+    return block;
+}
+
 // Read after all logs, bypass the block cache, and recheck the range tip. Parent
 // links prove a consistent range; the tip check catches a reorg during the reads.
 export async function fetchCanonicalSyncBlocks(input: {
@@ -20,12 +35,11 @@ export async function fetchCanonicalSyncBlocks(input: {
     assertSyncBlockHeaders(blocks);
     const tip = blocks.at(-1);
     if (tip) {
-        const current = await input.rpc.getBlock(tip.number, { fresh: true });
-        if (current.number !== tip.number || current.hash !== tip.hash) {
-            throw new ChainSyncConflict(
-                "Sync range changed during header reads",
-            );
-        }
+        await readMatchingBlock(
+            input.rpc,
+            tip,
+            "Sync range changed during header reads",
+        );
     }
     return blocks;
 }

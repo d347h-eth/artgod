@@ -8,7 +8,8 @@ import {
     type CollectionStandard,
 } from "../domain/collections.js";
 import type { BootstrapRunDefinition } from "../ports/bootstrap-runs.js";
-import type { Hex, RpcBlock } from "../ports/rpc.js";
+import type { BootstrapSnapshotAnchor } from "../ports/bootstrap-steps.js";
+import type { RpcBlock } from "../ports/rpc.js";
 import { resolveBootstrapAnchorBlock } from "./bootstrap-anchor-plan.js";
 
 // Anchor executor outcomes are returned to the runtime for structured logging.
@@ -34,11 +35,7 @@ export type BootstrapAnchorInput = {
     reorgDepth: number;
 };
 
-export type BootstrapAnchorSelection = {
-    anchorBlock: number;
-    anchorHash: Hex;
-    anchorTimestamp: number;
-};
+export type BootstrapAnchorSelection = BootstrapSnapshotAnchor;
 
 export type BootstrapAnchorExecutorResult =
     | {
@@ -63,7 +60,9 @@ export interface BootstrapAnchorRpcPort {
 export interface BootstrapAnchorRunsPort {
     updateRunStatus(
         runId: number,
-        status: typeof BOOTSTRAP_RUN_STATUS.Failed | typeof BOOTSTRAP_RUN_STATUS.Metadata,
+        status:
+            | typeof BOOTSTRAP_RUN_STATUS.Failed
+            | typeof BOOTSTRAP_RUN_STATUS.Metadata,
         error?: { code: string; message: string } | null,
     ): void;
     updateRunAnchor(input: {
@@ -84,7 +83,10 @@ export interface BootstrapAnchorRunsPort {
 }
 
 export interface BootstrapAnchorStepsPort {
-    markStepRunning(runId: number, stepKey: typeof BOOTSTRAP_STEP_KEY.Anchor): void;
+    markStepRunning(
+        runId: number,
+        stepKey: typeof BOOTSTRAP_STEP_KEY.Anchor,
+    ): void;
     markStepSucceeded(
         runId: number,
         stepKey: typeof BOOTSTRAP_STEP_KEY.Anchor,
@@ -114,7 +116,9 @@ export class BootstrapAnchorExecutor {
         private readonly collectionPort: BootstrapAnchorCollectionPort,
     ) {}
 
-    async anchor(input: BootstrapAnchorInput): Promise<BootstrapAnchorExecutorResult> {
+    async anchor(
+        input: BootstrapAnchorInput,
+    ): Promise<BootstrapAnchorExecutorResult> {
         const { run } = input;
         if (!isBootstrapAnchorSupportedStandard(run.requestStandard)) {
             const message = `Unsupported standard: ${run.requestStandard}`;
@@ -124,10 +128,14 @@ export class BootstrapAnchorExecutor {
                 attempts: 1,
                 error: message,
             });
-            this.runsPort.updateRunStatus(run.runId, BOOTSTRAP_RUN_STATUS.Failed, {
-                code: BOOTSTRAP_ANCHOR_FAILURE_CODE.UnsupportedStandard,
-                message,
-            });
+            this.runsPort.updateRunStatus(
+                run.runId,
+                BOOTSTRAP_RUN_STATUS.Failed,
+                {
+                    code: BOOTSTRAP_ANCHOR_FAILURE_CODE.UnsupportedStandard,
+                    message,
+                },
+            );
             this.runsPort.appendRunEvent({
                 runId: run.runId,
                 chainId: run.chainId,
@@ -157,10 +165,14 @@ export class BootstrapAnchorExecutor {
                 attempts: 1,
                 error: message,
             });
-            this.runsPort.updateRunStatus(run.runId, BOOTSTRAP_RUN_STATUS.Failed, {
-                code: BOOTSTRAP_ANCHOR_FAILURE_CODE.InvalidAnchor,
-                message,
-            });
+            this.runsPort.updateRunStatus(
+                run.runId,
+                BOOTSTRAP_RUN_STATUS.Failed,
+                {
+                    code: BOOTSTRAP_ANCHOR_FAILURE_CODE.InvalidAnchor,
+                    message,
+                },
+            );
             return {
                 outcome: BOOTSTRAP_ANCHOR_EXECUTOR_OUTCOME.InvalidAnchor,
                 run,
@@ -202,10 +214,14 @@ export class BootstrapAnchorExecutor {
             anchorBlock,
         );
         if (!updated) {
-            this.runsPort.updateRunStatus(run.runId, BOOTSTRAP_RUN_STATUS.Failed, {
-                code: BOOTSTRAP_ANCHOR_FAILURE_CODE.MissingCollection,
-                message: "Collection row is missing",
-            });
+            this.runsPort.updateRunStatus(
+                run.runId,
+                BOOTSTRAP_RUN_STATUS.Failed,
+                {
+                    code: BOOTSTRAP_ANCHOR_FAILURE_CODE.MissingCollection,
+                    message: "Collection row is missing",
+                },
+            );
             return {
                 outcome: BOOTSTRAP_ANCHOR_EXECUTOR_OUTCOME.CollectionMissing,
                 run,

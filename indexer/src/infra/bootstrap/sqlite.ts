@@ -65,6 +65,7 @@ type BootstrapImageCacheTaskDbRow = {
 };
 
 type BootstrapOwnershipTaskDbRow = {
+    anchor_owner: string | null;
     run_id: number;
     chain_id: number;
     collection_id: number;
@@ -324,13 +325,9 @@ export class SqliteBootstrapStorage implements BootstrapSnapshotPort {
         }
     >(
         "INSERT INTO bootstrap_ownership_snapshot_tasks " +
-            "(run_id, chain_id, collection_id, contract_address, token_id, standard, anchor_block, anchor_block_hash, anchor_block_timestamp, status, attempts, next_attempt_at) " +
-            "VALUES (@runId, @chainId, @collectionId, lower(@contract), @tokenId, @standard, @anchorBlock, @anchorHash, @anchorTimestamp, @pendingStatus, 0, 0) " +
-            "ON CONFLICT(run_id, token_id) DO UPDATE SET " +
-            "chain_id = excluded.chain_id, collection_id = excluded.collection_id, contract_address = excluded.contract_address, " +
-            "standard = excluded.standard, anchor_block = excluded.anchor_block, anchor_block_hash = excluded.anchor_block_hash, " +
-            "anchor_block_timestamp = excluded.anchor_block_timestamp, status = @pendingStatus, attempts = 0, next_attempt_at = 0, " +
-            "last_error = NULL, last_error_at = NULL, updated_at = CURRENT_TIMESTAMP",
+            "(run_id, chain_id, collection_id, contract_address, token_id, standard, anchor_block, anchor_block_hash, anchor_block_timestamp, anchor_owner, status, attempts, next_attempt_at) " +
+            "VALUES (@runId, @chainId, @collectionId, lower(@contract), @tokenId, @standard, @anchorBlock, @anchorHash, @anchorTimestamp, @anchorOwner, @pendingStatus, 0, 0) " +
+            "ON CONFLICT(run_id, token_id) DO NOTHING",
     );
     private selectOwnershipTasksDueStmt = db.prepare<{
         runId: number;
@@ -339,7 +336,7 @@ export class SqliteBootstrapStorage implements BootstrapSnapshotPort {
         pendingStatus: BootstrapOwnershipTask["status"];
         retryStatus: BootstrapOwnershipTask["status"];
     }>(
-        "SELECT run_id, chain_id, collection_id, contract_address, token_id, standard, anchor_block, anchor_block_hash, anchor_block_timestamp, status, attempts, next_attempt_at " +
+        "SELECT run_id, chain_id, collection_id, contract_address, token_id, standard, anchor_block, anchor_block_hash, anchor_block_timestamp, anchor_owner, status, attempts, next_attempt_at " +
             "FROM bootstrap_ownership_snapshot_tasks " +
             "WHERE run_id = @runId " +
             "AND status IN (@pendingStatus, @retryStatus) AND next_attempt_at <= @nowMs " +
@@ -585,6 +582,9 @@ export class SqliteBootstrapStorage implements BootstrapSnapshotPort {
 
     deleteRunTemporaryData(runId: number): void {
         const cleanup = db.writeTransaction((targetRunId: number) => {
+            db.prepare(
+                "DELETE FROM bootstrap_enumeration_checkpoints WHERE run_id = ?",
+            ).run(targetRunId);
             this.resetMetadataTasksStmt.run({ runId: targetRunId });
             this.resetImageCacheTasksStmt.run({ runId: targetRunId });
             this.resetOwnershipTasksStmt.run({ runId: targetRunId });
@@ -798,12 +798,89 @@ export class SqliteBootstrapStorage implements BootstrapSnapshotPort {
                 for (const row of batch) {
                     this.insertOwnershipTaskStmt.run({
                         ...row,
+                        anchorOwner: row.anchorOwner ?? null,
                         pendingStatus: BOOTSTRAP_TASK_STATUS.Pending,
                     });
                 }
             },
         );
         insertMany(rows);
+    }
+
+    seedMissingOwnershipPage(
+        runId: number,
+        after: string,
+        limit: number,
+    ): string | null {
+        const rows = db
+            .prepare(
+                `
+            SELECT m.run_id AS runId, m.chain_id AS chainId, m.collection_id AS collectionId,
+                m.contract_address AS contract, m.standard, m.anchor_block AS anchorBlock,
+                m.anchor_block_hash AS anchorHash, m.anchor_block_timestamp AS anchorTimestamp, m.token_id AS tokenId
+            FROM bootstrap_metadata_snapshot_tasks m
+            WHERE m.run_id=? AND m.token_id>? AND NOT EXISTS (
+                SELECT 1 FROM bootstrap_ownership_snapshot_tasks o
+                WHERE o.run_id=m.run_id AND o.token_id=m.token_id
+            )
+            ORDER BY m.token_id LIMIT ?
+        `,
+            )
+            .all(runId, after, limit) as BootstrapOwnershipTaskSeed[];
+        this.insertOwnershipTasks(rows);
+        return rows.at(-1)?.tokenId ?? null;
+    }
+
+    hasCompleteInventory(
+        identity: SnapshotFinalizeInput,
+        expected: number,
+    ): boolean {
+        // Count both full task sets as well as the exact-anchor intersection.
+        // Substituting one ID for another cannot satisfy the barrier.
+        const result = db
+            .prepare(
+                `
+            SELECT (SELECT count(*) FROM bootstrap_metadata_snapshot_tasks WHERE run_id=@runId) = @expected
+                AND (SELECT count(*) FROM bootstrap_ownership_snapshot_tasks WHERE run_id=@runId) = @expected
+                AND count(*) = @expected AS complete
+            FROM bootstrap_metadata_snapshot_tasks m
+            JOIN bootstrap_ownership_snapshot_tasks o USING (run_id, token_id, chain_id, collection_id,
+                contract_address, anchor_block, anchor_block_hash, anchor_block_timestamp)
+            WHERE m.run_id=@runId AND m.chain_id=@chainId AND m.collection_id=@collectionId
+              AND m.contract_address=@contract AND m.anchor_block=@anchorBlock
+              AND m.anchor_block_hash=@anchorHash AND m.anchor_block_timestamp=@anchorTimestamp
+        `,
+            )
+            .get({ ...identity, expected }) as { complete: number };
+        return result.complete === 1;
+    }
+
+    hasCompleteOwnershipSnapshot(
+        identity: SnapshotFinalizeInput,
+        expected: number,
+    ): boolean {
+        if (!this.hasCompleteInventory(identity, expected)) return false;
+        const result = db
+            .prepare(
+                `
+            SELECT (SELECT count(*) FROM nft_balance_snapshots WHERE run_id=@runId) = @expected
+                AND NOT EXISTS (
+                    SELECT 1 FROM bootstrap_ownership_snapshot_tasks o
+                    WHERE o.run_id=@runId AND (o.status<>@succeeded OR NOT EXISTS (
+                        SELECT 1 FROM nft_balance_snapshots s
+                        WHERE s.run_id=o.run_id AND s.collection_id=o.collection_id AND s.token_id=o.token_id
+                          AND s.chain_id=o.chain_id AND s.contract_address=o.contract_address AND s.anchor_block=o.anchor_block
+                          AND (o.anchor_owner IS NULL OR s.owner=o.anchor_owner)
+                    ))
+                ) AS complete
+        `,
+            )
+            .get({
+                runId: identity.runId,
+                expected,
+                succeeded: BOOTSTRAP_TASK_STATUS.Succeeded,
+            }) as { complete: number };
+        return result.complete === 1;
     }
 
     listOwnershipTasksDueNow(
@@ -1070,6 +1147,7 @@ function mapBootstrapOwnershipTaskDbRow(
 ): BootstrapOwnershipTask {
     return {
         runId: row.run_id,
+        anchorOwner: row.anchor_owner,
         chainId: row.chain_id,
         collectionId: row.collection_id,
         contract: row.contract_address,

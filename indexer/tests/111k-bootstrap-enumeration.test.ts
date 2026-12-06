@@ -1,3 +1,4 @@
+import { MemoryInventoryPages } from "./helpers/bootstrap-inventory.js";
 import { describe, expect, it, vi } from "vitest";
 import { zeroAddress } from "viem";
 import {
@@ -74,20 +75,24 @@ function fixture(
             input: Parameters<RpcProviderPort["readContractAtBlock"]>[0],
         ): Promise<T> => readContractAtBlock(input) as Promise<T>,
     };
+    const pages = new MemoryInventoryPages();
     const context: Context = {
         rpc,
         install: nft111kTestInstall(),
         contract: NFT111K_MAINNET_CONTRACT_ADDRESS,
         anchor: { ...NFT111K_TEST_ANCHOR },
-        onProgress: vi.fn(),
+        pages,
     };
     return {
         rpc,
         readContractAtBlock,
         context,
+        pages,
         logs,
-        enumerate: () =>
-            nft111kIndexerExtension.enumerateBootstrapTokenIds!(context),
+        enumerate: async () => {
+            await nft111kIndexerExtension.enumerateBootstrapTokenIds!(context);
+            return pages.tokens.map((row) => row.tokenId);
+        },
     };
 }
 
@@ -119,13 +124,56 @@ describe("111K anchored bootstrap inventory", () => {
             f.context.anchor.blockNumber,
             { fresh: true },
         );
-        expect(
-            vi.mocked(f.context.onProgress).mock.calls.map(([p]) => p),
-        ).toEqual([
-            { resolved: 0, total: null },
+        expect(f.pages.progress).toEqual([
             { resolved: 0, total: 4 },
             { resolved: 4, total: 4 },
         ]);
+    });
+
+    it("retries from the failed mint page and then from the failed holder batch", async () => {
+        const f = fixture(
+            Array.from({ length: 151 }, (_, i) => String(i + 1)),
+            new Set(),
+        );
+        f.context.anchor.blockNumber =
+            NFT111K_MAINNET_DEPLOYMENT_BLOCK + NFT111K_MINT_LOG_PAGE_BLOCKS;
+        const logs = f.rpc.getLogs.getMockImplementation()!;
+        f.rpc.getLogs
+            .mockImplementationOnce(logs)
+            .mockRejectedValueOnce(new Error("interrupted mint page"));
+        await expect(f.enumerate()).rejects.toThrow("interrupted mint page");
+        const infos = f.readContractAtBlock.getMockImplementation()!;
+        let deferLast = true;
+        f.readContractAtBlock.mockImplementation(async (input) => {
+            if (
+                deferLast &&
+                input.functionName === Read.GetTokenInfos &&
+                (input.args![0] as bigint[])[0] === 151n
+            ) {
+                deferLast = false;
+                throw new Error("interrupted holder batch");
+            }
+            return infos(input);
+        });
+        await expect(f.enumerate()).rejects.toThrow("interrupted holder batch");
+        expect(f.pages.position).toMatchObject({
+            checked: 150,
+            present: 150,
+            afterTokenId: "150",
+        });
+        expect(await f.enumerate()).toHaveLength(151);
+        expect(
+            f.rpc.getLogs.mock.calls.map(([filter]) => filter.fromBlock),
+        ).toEqual([
+            NFT111K_MAINNET_DEPLOYMENT_BLOCK,
+            f.context.anchor.blockNumber,
+            f.context.anchor.blockNumber,
+        ]);
+        expect(
+            f.readContractAtBlock.mock.calls
+                .filter(([input]) => input.functionName === Read.GetTokenInfos)
+                .map(([input]) => (input.args![0] as bigint[])[0]),
+        ).toEqual([1n, 151n, 151n]);
     });
 
     it("includes deployment and anchor boundaries in bounded pages, with no request for post-anchor mints", async () => {
@@ -175,7 +223,7 @@ describe("111K anchored bootstrap inventory", () => {
                 .filter(([p]) => p.functionName === Read.GetTokenInfos)
                 .map(([p]) => (p.args![0] as bigint[]).length),
         ).toEqual([150, 1]);
-        expect(f.context.onProgress).toHaveBeenLastCalledWith({
+        expect(f.pages.progress.at(-1)).toEqual({
             resolved: count,
             total: count,
         });
