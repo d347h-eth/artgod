@@ -128,9 +128,6 @@ function parseOpenSeaIntegrationMode(
     );
 }
 
-const DEFAULT_OPENSEA_RECONCILE_INTERVAL_MS = getSettingDefaultNumber(
-    "OPENSEA_RECONCILE_INTERVAL_MS",
-);
 const DEFAULT_OPENSEA_STALE_START_THRESHOLD_MS = getSettingDefaultNumber(
     "OPENSEA_STALE_START_THRESHOLD_MS",
 );
@@ -146,11 +143,6 @@ export function parseOpenSeaOrderbookSettings(
             env.OPENSEA_SNAPSHOT_PAGE_SIZE,
             "OPENSEA_SNAPSHOT_PAGE_SIZE",
             getSettingDefaultNumber("OPENSEA_SNAPSHOT_PAGE_SIZE"),
-        ),
-        reconcileIntervalMs: parseNumber(
-            env.OPENSEA_RECONCILE_INTERVAL_MS,
-            "OPENSEA_RECONCILE_INTERVAL_MS",
-            DEFAULT_OPENSEA_RECONCILE_INTERVAL_MS,
         ),
         staleStartThresholdMs: parseNumber(
             env.OPENSEA_STALE_START_THRESHOLD_MS,
