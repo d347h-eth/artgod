@@ -920,7 +920,7 @@ help = "Maximum block span fetched per getLogs chunk during sync."
 key = "BOOTSTRAP_OWNERSHIP_CONCURRENCY"
 group = "indexer"
 label = "parallel token reads per bootstrap"
-default = "1"
+default = "5"
 help = "Maximum simultaneous token ID or owner lookups for one collection bootstrap."
 validation = "positive_integer"
 

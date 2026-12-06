@@ -579,7 +579,7 @@ The first embedded extension, Terraforms, uses this shadow path to cache version
 - process the ownership tasks staged during enumeration after metadata settles
 - reuse a verified anchor holder from a manual scope or extension. Generic
   Enumerable and older tasks use exact-hash `ownerOf` through the existing RPC
-  budget, bounded by `BOOTSTRAP_OWNERSHIP_CONCURRENCY` (default 1)
+  budget, bounded by `BOOTSTRAP_OWNERSHIP_CONCURRENCY` (default 5)
 - each success commits the temporary balance and task result under the active
   lease. Uncertain reads use the bootstrap retry policy
 - terminal ownership failures block backfill and collection liveness
