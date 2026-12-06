@@ -61,13 +61,14 @@ import { loadTestEnv } from "../tests/helpers/test-env.js";
 
 // Migration filenames and ABI event names are asserted at their storage/wire boundaries.
 const RESET = "067_reset_collection_sale_coverage.sql";
-const AUTOMATIC_SYNC_SCHEMA = new Set([
+const REQUIRED_ADAPTER_SCHEMA = new Set([
     "068_recent_gap_checks.sql",
     "069_newest_gap_priority.sql",
     "070_sync_work_allocation.sql",
     "071_order_validation_chain_revision.sql",
     "072_pending_canonical_checks.sql",
     "073_reconcile_legacy_block_headers.sql",
+    "080_bootstrap_inventory_pages.sql",
 ]);
 const CONTRACT = "0x1111111111111111111111111111111111111111";
 const OWNER = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -100,7 +101,7 @@ describe("bootstrap catch-up recovery across a coverage-reset upgrade", () => {
             // by today's production adapters before constructing those adapters.
             if (
                 name.endsWith(".sql") &&
-                (name < RESET || AUTOMATIC_SYNC_SCHEMA.has(name))
+                (name < RESET || REQUIRED_ADAPTER_SCHEMA.has(name))
             )
                 await copyFile(
                     path.join(source, name),
