@@ -394,6 +394,16 @@ describe("loadBackendConfig", () => {
         );
     });
 
+    it("keeps the collection lookup available when the OpenSea polling interval is invalid", () => {
+        const config = loadBackendConfig({
+            ...createBaseEnv(),
+            [OPENSEA_API_KEY_ENV]: "fixture",
+            OPENSEA_RECONCILE_INTERVAL_MS: "invalid",
+        });
+        expect(config.integrations.opensea.enabled).toBe(true);
+        expect(config.openseaApi?.apiKey).toBe("fixture");
+    });
+
     it("isolates malformed authenticated marketplace settings from core startup", () => {
         const config = loadBackendConfig({
             ...createBaseEnv(),

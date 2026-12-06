@@ -37,7 +37,6 @@ export type OpenSeaRuntimeConfig = {
     opensea: {
         apiKey: string;
         snapshotPageSize: number;
-        reconcileIntervalMs: number;
         staleStartThresholdMs: number;
         subscriptionPollMs: number;
         retryPolicy: OpenSeaHttpRetryPolicy;
@@ -84,16 +83,33 @@ export function loadOpenSeaConfig(
     };
 }
 
+// Only the periodic OpenSea scheduler and reader need a refresh interval.
+function loadOpenSeaPollingConfig(env: Record<string, string | undefined>) {
+    const config = loadOpenSeaConfig(env);
+    const intervalKey = "OPENSEA_RECONCILE_INTERVAL_MS";
+    return {
+        ...config,
+        opensea: {
+            ...config.opensea,
+            reconcileIntervalMs: parseNumber(
+                env[intervalKey],
+                intervalKey,
+                getSettingDefaultNumber(intervalKey),
+            ),
+        },
+    };
+}
+
 /** Scheduler and reconciler can start with just shared process settings. A bad
  * venue configuration disables that venue independently of all other readers. */
 export function loadOrderbookConfig(
     env: Record<string, string | undefined> = process.env,
 ) {
-    let openSea: OpenSeaRuntimeConfig | undefined;
+    let openSea: ReturnType<typeof loadOpenSeaPollingConfig> | undefined;
     let openSeaError: string | undefined;
     try {
         const availability = resolveOpenSeaIntegrationStatus(env);
-        if (availability.enabled) openSea = loadOpenSeaConfig(env);
+        if (availability.enabled) openSea = loadOpenSeaPollingConfig(env);
         else if (
             availability.mode === "enabled" ||
             availability.reason?.startsWith("Invalid ")
