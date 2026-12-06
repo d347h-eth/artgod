@@ -10,8 +10,7 @@ export const QUEUE_OUTBOX_STATUS = {
 export type QueueOutboxStatus =
     (typeof QUEUE_OUTBOX_STATUS)[keyof typeof QUEUE_OUTBOX_STATUS];
 
-// Required sync follow-ups retry publication until accepted or superseded by
-// rollback/purge. Other owners retain their existing finite retry policy.
+// Required publications retry until broker acceptance or their owner's purge/rollback.
 export const QUEUE_OUTBOX_RETRY_POLICY = {
     Bounded: "bounded",
     Required: "required",

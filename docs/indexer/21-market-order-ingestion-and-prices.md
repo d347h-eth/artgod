@@ -40,6 +40,24 @@ placements and settles each group with its seller price update. Activities
 creates permanent daily rows. Publication receipts can be removed after
 broker acceptance, including when a consumer has already acknowledged.
 
+For an identified OpenSea stream listing or sale, the stream worker commits
+the applicable listing activity or seller recheck to the SQLite outbox in the
+same transaction as price intake. An unchanged price still permits the event
+job. If price intake is full, the stream worker queues the event job and makes
+a new price read due. The domain worker publishes the queued envelopes to
+JetStream. The offchain ingest worker normalizes the price reference, and the
+domain worker handles the activity, seller recheck, and final price separately.
+
+The outbox keeps one compact event envelope per source event and destination
+until JetStream accepts it. The publisher retries with backoff across restarts
+and then removes its row. Collection purge removes that collection's pending
+publications. A prolonged broker outage with ongoing live events can grow
+this backlog without a hard count limit. The first publication failure names
+the event, both workers and the queue. In `inspect:orders --counts`, compare
+`requiredStreamPublications` samples for outstanding jobs, envelope bytes
+and oldest age by destination.
+Check the domain worker and JetStream if that age keeps increasing.
+
 A chain, exchange address, signed order hash and recovered signer establish
 shared execution identity. Ordinary venue withdrawals remain scoped to one
 placement. Full fills and protocol cancellations apply to the matching

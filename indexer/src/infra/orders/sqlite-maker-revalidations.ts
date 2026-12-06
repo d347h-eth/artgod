@@ -3,9 +3,14 @@ import { randomUUID } from "node:crypto";
 import { db } from "@artgod/shared/database";
 import { makerWorkClass } from "../../domain/maker-revalidation.js";
 import {
+    MAKER_TRIGGER_SCOPE,
+    TOKEN_SCOPED_MAKER_TRIGGER_REASON,
+} from "../../domain/maker-triggers.js";
+import {
     MAKER_REVALIDATION_POLICY as POLICY,
     MAKER_REVALIDATION_STATUS as STATUS,
     MakerRevalidationConflict,
+    UntrackedSaleCollection,
     canonicalMakerRequest,
     makerContinuationJob,
     makerValidationScopeKey,
@@ -102,6 +107,21 @@ export class SqliteMakerRevalidations implements MakerRevalidationStore {
         if (input.requiredAt !== undefined && input.payload.blockNumber != null)
             input = { ...input, requiredAt: 0 };
         return db.writeTransaction(() => {
+            // JetStream may deliver an OpenSea sale after its original local
+            // collection was purged. Fence it in the transaction that creates work.
+            if (
+                input.payload.scope === MAKER_TRIGGER_SCOPE.Token &&
+                input.payload.reason ===
+                    TOKEN_SCOPED_MAKER_TRIGGER_REASON.ItemSold &&
+                !db.raw
+                    .prepare(
+                        "SELECT 1 FROM collections WHERE collection_id=? AND chain_id=?",
+                    )
+                    .get(input.payload.collectionId, input.payload.chainId)
+            )
+                throw new UntrackedSaleCollection(
+                    "The sold NFT collection is no longer tracked",
+                );
             if (
                 input.requiredAt !== undefined &&
                 (!Number.isSafeInteger(input.requiredAt) ||

@@ -26,7 +26,18 @@ import { dispatchOffchainPayload } from "../src/application/offchain/dispatch.js
 import { getOpenSeaStreamDedupeKey } from "../src/application/offchain/opensea-stream-identity.js";
 import { SqliteCollectionRegistry } from "../src/infra/collections/sqlite.js";
 import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
+import { RevalidateMakerOrders } from "../src/application/orders/revalidate-maker.js";
+import { FairOrderValidationAdmission } from "../src/infra/orders/fair-validation-admission.js";
+import { SqliteMakerRevalidations } from "../src/infra/orders/sqlite-maker-revalidations.js";
+import { SqliteOrderValidationDemand } from "../src/infra/orders/sqlite-order-validation-demand.js";
 import { handleOpenSeaEvent } from "../src/runtime/opensea-stream-event.js";
+import { warnStreamOutboxFailure } from "../src/infra/observability/opensea-stream-publications.js";
+import { SqliteQueueOutbox } from "../src/infra/queue/sqlite-queue-outbox.js";
+import { drainQueueOutbox } from "../src/application/queue-outbox/drainer.js";
+import {
+    QUEUE_OUTBOX_STATUS,
+    QUEUE_OUTBOX_RETRY_POLICY,
+} from "../src/domain/queue-outbox.js";
 import {
     ACTIVITY_JOB_KIND,
     type ActivityUpsertPayload,
@@ -42,6 +53,7 @@ import {
     ORDER_JOB_KIND,
     type OrderUpsertPayload,
     type OrderUpdateByIdPayload,
+    type OrderUpdateByMakerPayload,
 } from "../src/domain/order-jobs.js";
 import {
     ORDER_LOCAL_TOKEN_SET_STATUS,
@@ -104,10 +116,14 @@ describe("offchain dispatch", () => {
     });
     afterEach(() => vi.useRealTimers());
 
-    describe("OpenSea stream failure logging", () => {
+    describe("OpenSea stream intake and publication", () => {
+        beforeEach(() => db.exec("DELETE FROM queue_outbox"));
         afterEach(() => vi.restoreAllMocks());
 
-        async function streamFixture(eventType: string) {
+        async function streamFixture(
+            eventType: string,
+            limits?: { newOrders: number; total: number },
+        ) {
             const event = await readFixture(eventType + ".json");
             const identifiers = getOpenSeaEventIdentifiers(event);
             if (!identifiers.contract) throw new Error("Missing fixture NFT");
@@ -116,57 +132,82 @@ describe("offchain dispatch", () => {
             const collections = new SqliteCollectionRegistry();
             collections.setOpenSeaSlug(1, id, slug);
             const collection = collections.getCollection(1, id)!;
-            const book = new SqliteOrderbook();
+            const book = new SqliteOrderbook(Date.now, limits);
             const broker = new QueueCapture();
-            const receive = () =>
+            const receive = (next = event) =>
                 handleOpenSeaEvent(
                     broker,
                     book,
                     collections,
                     slug,
                     [collection],
-                    event,
+                    next,
                 );
             return { broker, book, receive, event, identifiers, id, slug };
         }
 
         it.each([
-            [
-                OPENSEA_STREAM_EVENT_TYPE.ItemListed,
-                QUEUE_NAMES.ActivityUpsert,
-                "indexer-domain-worker",
-            ],
+            [OPENSEA_STREAM_EVENT_TYPE.ItemListed, QUEUE_NAMES.ActivityUpsert],
             [
                 OPENSEA_STREAM_EVENT_TYPE.ItemSold,
                 QUEUE_NAMES.OrdersUpdateByToken,
-                "indexer-domain-worker",
-            ],
-            [
-                OPENSEA_STREAM_EVENT_TYPE.ItemMetadataUpdated,
-                QUEUE_NAMES.OffchainOrdersRaw,
-                "indexer-offchain-ingest-worker",
             ],
         ])(
-            "identifies the event and the rejected %s publication",
-            async (eventType, queue, worker) => {
+            "recovers the %s follow-up after repeated broker rejection and restart",
+            async (eventType, destination) => {
                 const { broker, receive, event, identifiers, id, slug } =
                     await streamFixture(eventType);
                 const warn = vi
                     .spyOn(logger, "warn")
                     .mockImplementation(() => {});
-                const publish = vi
-                    .spyOn(broker, "publish")
-                    .mockRejectedValueOnce(new Error("broker unavailable"));
                 await receive();
-
-                const [destination, job] = publish.mock.calls[0]!;
-                expect(destination).toBe(queue);
-                expect(warn).toHaveBeenCalledExactlyOnceWith(
+                vi.setSystemTime(Date.now() + 1000);
+                await receive();
+                expect(broker.published).toHaveLength(0);
+                const outbox = new SqliteQueueOutbox();
+                const pending = outbox.listDue(Date.now(), 10);
+                expect(pending.map((r) => r.queueName).sort()).toEqual(
+                    [destination, QUEUE_NAMES.OffchainOrdersRaw].sort(),
+                );
+                const side = pending.find((r) => r.queueName === destination)!;
+                expect(side.retryPolicy).toBe(
+                    QUEUE_OUTBOX_RETRY_POLICY.Required,
+                );
+                const job = JSON.parse(side.jobJson);
+                const failing = {
+                    publish: async (queue: QueueName, message: JobEnvelope) => {
+                        if (queue === destination)
+                            throw new Error("broker unavailable");
+                        await broker.publish(queue, message);
+                    },
+                };
+                for (let attempt = 1; attempt <= 6; ++attempt) {
+                    await drainQueueOutbox(outbox, failing, {
+                        onPublishFailure: warnStreamOutboxFailure,
+                    });
+                    const row = db.raw
+                        .prepare(
+                            "SELECT status,attempts,next_attempt_at FROM queue_outbox WHERE job_id=?",
+                        )
+                        .get(job.jobId);
+                    expect(row).toMatchObject({
+                        status: QUEUE_OUTBOX_STATUS.FailedRetry,
+                        attempts: attempt,
+                    });
+                    vi.setSystemTime(
+                        (row as { next_attempt_at: number }).next_attempt_at,
+                    );
+                }
+                expect(broker.published.map((x) => x.queue)).toEqual([
+                    QUEUE_NAMES.OffchainOrdersRaw,
+                ]);
+                expect(warn).toHaveBeenCalledWith(
                     "OpenSea stream event handling failed",
                     expect.objectContaining({
                         source: OFFCHAIN_ORDER_SOURCE.OpenSea,
                         channel: OFFCHAIN_OBSERVATION_CHANNEL.Stream,
                         sourceWorker: "indexer-opensea-stream-worker",
+                        publishingWorker: "indexer-domain-worker",
                         slug,
                         chainId: 1,
                         collectionId: id,
@@ -176,42 +217,192 @@ describe("offchain dispatch", () => {
                             Date.now(),
                         ),
                         ...identifiers,
-                        destinationQueue: queue,
-                        destinationWorker: worker,
+                        destinationQueue: destination,
+                        destinationWorker: "indexer-domain-worker",
                         jobKind: job.kind,
                         jobId: job.jobId,
                         error: "Error: broker unavailable",
                     }),
                 );
                 expect(warn.mock.calls[0]![1]).not.toHaveProperty("payload");
-                warn.mockClear();
-                await receive();
-                expect(warn).not.toHaveBeenCalled();
+                setDbPath(db.raw.name);
+                await drainQueueOutbox(new SqliteQueueOutbox(), broker);
+                expect(
+                    broker.published.filter((x) => x.queue === destination),
+                ).toEqual([job]);
+                expect(
+                    db.raw
+                        .prepare("SELECT COUNT(*) FROM queue_outbox")
+                        .pluck()
+                        .get(),
+                ).toBe(0);
             },
         );
 
-        it("keeps a local orderbook failure distinct from a successful activity publication", async () => {
-            const { broker, book, receive } = await streamFixture(
-                OPENSEA_STREAM_EVENT_TYPE.ItemListed,
+        it("keeps the existing raw JetStream route and its warning for metadata", async () => {
+            const { broker, receive, identifiers } = await streamFixture(
+                OPENSEA_STREAM_EVENT_TYPE.ItemMetadataUpdated,
             );
-            vi.spyOn(book, "observeStream").mockImplementation(() => {
-                throw new Error("storage unavailable");
-            });
             const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+            vi.spyOn(broker, "publish").mockRejectedValueOnce(
+                new Error("broker unavailable"),
+            );
             await receive();
-            expect(broker.published.map((job) => job.queue)).toEqual([
-                QUEUE_NAMES.ActivityUpsert,
-            ]);
             expect(warn).toHaveBeenCalledExactlyOnceWith(
                 "OpenSea stream event handling failed",
                 expect.objectContaining({
-                    eventType: OPENSEA_STREAM_EVENT_TYPE.ItemListed,
-                    error: "Error: storage unavailable",
+                    ...identifiers,
+                    destinationQueue: QUEUE_NAMES.OffchainOrdersRaw,
+                    destinationWorker: "indexer-offchain-ingest-worker",
+                    error: "Error: broker unavailable",
                 }),
             );
+        });
+
+        it("rolls back a price if its activity cannot be queued in the same commit", async () => {
+            const { broker, receive } = await streamFixture(
+                OPENSEA_STREAM_EVENT_TYPE.ItemListed,
+            );
+            const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+            db.raw.exec(
+                `CREATE TRIGGER reject_activity BEFORE INSERT ON queue_outbox WHEN NEW.queue_name='${QUEUE_NAMES.ActivityUpsert}' BEGIN SELECT RAISE(ABORT,'storage unavailable'); END`,
+            );
+            await receive();
+            expect(broker.published).toHaveLength(0);
+            expect(
+                db.raw
+                    .prepare("SELECT COUNT(*) FROM queue_outbox")
+                    .pluck()
+                    .get(),
+            ).toBe(0);
+            expect(
+                db.raw
+                    .prepare("SELECT COUNT(*) FROM orderbook_changes")
+                    .pluck()
+                    .get(),
+            ).toBe(0);
             expect(warn.mock.calls[0]![1]).not.toHaveProperty(
                 "destinationQueue",
             );
+            db.raw.exec("DROP TRIGGER reject_activity");
+            await receive();
+            expect(
+                new SqliteQueueOutbox().listDue(Date.now(), 10),
+            ).toHaveLength(2);
+        });
+
+        it("retains distinct listing activities through a stall, coalesces duplicates, and drains successive pages", async () => {
+            const { receive, event, id, broker } = await streamFixture(
+                OPENSEA_STREAM_EVENT_TYPE.ItemListed,
+                { newOrders: 1, total: 1 },
+            );
+            for (let i = 1; i <= 128; i++) {
+                const listing = structuredClone(event);
+                asRecord(listing.payload).order_hash =
+                    "0x" + i.toString(16).padStart(64, "0");
+                await receive(listing);
+                await receive(listing);
+            }
+            expect(
+                db.raw
+                    .prepare("SELECT COUNT(*) FROM orderbook_changes")
+                    .pluck()
+                    .get(),
+            ).toBe(1);
+            const outbox = new SqliteQueueOutbox();
+            const pending = outbox.listDue(Date.now(), 130);
+            expect(
+                pending.filter(
+                    (row) => row.queueName === QUEUE_NAMES.ActivityUpsert,
+                ),
+            ).toHaveLength(128);
+            expect(await drainQueueOutbox(outbox, broker)).toBe(100);
+            expect(await drainQueueOutbox(outbox, broker)).toBe(29);
+            expect(outbox.listDue(Date.now(), 10)).toHaveLength(0);
+            db.raw
+                .prepare("DELETE FROM collections WHERE collection_id=?")
+                .run(id);
+            await receive();
+            expect(outbox.listDue(Date.now(), 10)).toHaveLength(0);
+        });
+
+        it("retains two distinct sales on the same order in the same second", async () => {
+            const { receive, event } = await streamFixture(
+                OPENSEA_STREAM_EVENT_TYPE.ItemSold,
+            );
+            await receive();
+            const second = structuredClone(event);
+            asRecord(asRecord(second.payload).transaction).hash =
+                "0x" + "9".repeat(64);
+            await receive(second);
+            asRecord(second.payload).event_timestamp = new Date(
+                Date.now() + 1000,
+            ).toISOString();
+            await receive(second);
+            const jobs = new SqliteQueueOutbox()
+                .listDue(Date.now(), 10)
+                .filter(
+                    (row) => row.queueName === QUEUE_NAMES.OrdersUpdateByToken,
+                );
+            expect(jobs).toHaveLength(2);
+        });
+
+        it("does not start a seller recheck from an accepted broker job after its local collection is purged", async () => {
+            const { receive, id, broker } = await streamFixture(
+                OPENSEA_STREAM_EVENT_TYPE.ItemSold,
+            );
+            await receive();
+            await drainQueueOutbox(new SqliteQueueOutbox(), broker);
+            const job = broker.published.find(
+                (job) => job.queue === QUEUE_NAMES.OrdersUpdateByToken,
+            )!;
+            db.raw
+                .prepare("DELETE FROM collections WHERE collection_id=?")
+                .run(id);
+            const orders = new SqliteOrdersDomain(WETH, async () => {
+                throw Error("unexpected RPC");
+            });
+            const store = new SqliteMakerRevalidations(
+                orders,
+                new SqliteOrderValidationDemand(orders),
+            );
+            const consumer = new RevalidateMakerOrders({
+                store,
+                admission: new FairOrderValidationAdmission(1),
+                createSnapshot: async () => {
+                    throw Error("unexpected validation after purge");
+                },
+            });
+            await consumer.execute({
+                jobId: job.jobId,
+                payload: job.payload as OrderUpdateByMakerPayload,
+                requiredAt: job.scheduledAt,
+            });
+            expect(
+                db.raw
+                    .prepare(
+                        "SELECT count(*) FROM maker_order_revalidation_runs WHERE source_job_id=?",
+                    )
+                    .pluck()
+                    .get(job.jobId),
+            ).toBe(0);
+        });
+
+        it("keeps an identified withdrawal if the source cannot identify the seller to recheck", async () => {
+            const { receive, event } = await streamFixture(
+                OPENSEA_STREAM_EVENT_TYPE.ItemSold,
+            );
+            delete asRecord(event.payload).maker;
+            const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+            await receive();
+            expect(
+                new SqliteQueueOutbox()
+                    .listDue(Date.now(), 10)
+                    .map((row) => row.queueName),
+            ).toEqual([QUEUE_NAMES.OffchainOrdersRaw]);
+            expect(warn.mock.calls[0]?.[1]).toMatchObject({
+                eventType: OPENSEA_STREAM_EVENT_TYPE.ItemSold,
+            });
         });
     });
 

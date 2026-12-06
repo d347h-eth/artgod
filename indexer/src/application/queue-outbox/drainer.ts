@@ -58,12 +58,17 @@ export type QueueOutboxDrainerOptions = {
     retryMaxDelayMs?: number;
     onPage?: (count: number) => void;
     onRetryDue?: (at: number) => void;
+    onPublishFailure?: (
+        job: JobEnvelope,
+        error: unknown,
+        attempt: number,
+    ) => void;
     observability?: ProcessingObservability & {
         observer?: QueueOutboxObserver;
     };
 };
 
-// Ordinary jobs have bounded attempts; required sync intent keeps retrying with
+// Ordinary jobs have bounded attempts; required publications keep retrying with
 // the same capped delays until the broker accepts it.
 export const QUEUE_OUTBOX_DRAINER_DEFAULTS = {
     PollMs: 1_000,
@@ -200,10 +205,22 @@ export async function drainQueueOutbox(
                             const job = JSON.parse(
                                 row.jobJson,
                             ) as JobEnvelope<unknown>;
-                            const publication = await queue.publish(
-                                row.queueName,
-                                job,
-                            );
+                            let publication: void | QueuePublication;
+                            try {
+                                publication = await queue.publish(
+                                    row.queueName,
+                                    job,
+                                );
+                            } catch (error) {
+                                observeBestEffort(() =>
+                                    options.onPublishFailure?.(
+                                        job,
+                                        error,
+                                        attempts,
+                                    ),
+                                );
+                                throw error;
+                            }
                             if (
                                 row.disposable ||
                                 row.retryPolicy ===

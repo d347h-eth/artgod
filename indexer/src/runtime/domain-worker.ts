@@ -1,6 +1,7 @@
 import { mapWithConcurrency } from "../application/bounded-workers.js";
 import { ORDERBOOK_JOB, type ChangeRef } from "../domain/orderbook.js";
 import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
+import { warnStreamOutboxFailure } from "../infra/observability/opensea-stream-publications.js";
 import { OrderMutationProgress } from "../infra/domain/orders-reporting.js";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import {
@@ -274,7 +275,10 @@ async function main() {
         const stopQueueOutboxDrainer = startQueueOutboxDrainer(
             queueOutbox,
             queue,
-            { observability: processingObservability },
+            {
+                observability: processingObservability,
+                onPublishFailure: warnStreamOutboxFailure,
+            },
         );
         const imageCachePolicyResolver = new SqliteImageCachePolicyResolver(
             collectionExtensions,

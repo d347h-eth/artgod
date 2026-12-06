@@ -6,6 +6,8 @@ import {
     parseRequiredString,
 } from "@artgod/shared/utils/env";
 import { MAKER_REVALIDATION_STATUS } from "../src/domain/maker-revalidation.js";
+import { QUEUE_NAMES } from "../src/domain/queues.js";
+import { QUEUE_OUTBOX_RETRY_POLICY } from "../src/domain/queue-outbox.js";
 
 export function parseOrderInspectionArgs(args: string[]) {
     const { values } = parseArgs({
@@ -120,6 +122,23 @@ export function inspectOrderProcessing(
                 })),
                 counts: config.counts
                     ? {
+                          ...(hasMarkets && {
+                              requiredStreamPublications: conn
+                                  .prepare(
+                                      `SELECT queue_name AS destinationQueue, COUNT(*) AS jobs,
+                                      SUM(octet_length(job_json)) AS envelopeBytes,
+                                      MAX(0, ? - unixepoch(MIN(created_at))*1000) AS oldestAgeMs
+                                   FROM queue_outbox WHERE chain_id=? AND disposable=1 AND retry_policy=?
+                                   AND queue_name IN (?,?) GROUP BY queue_name ORDER BY queue_name`,
+                                  )
+                                  .all(
+                                      now,
+                                      config.chainId,
+                                      QUEUE_OUTBOX_RETRY_POLICY.Required,
+                                      QUEUE_NAMES.ActivityUpsert,
+                                      QUEUE_NAMES.OrdersUpdateByToken,
+                                  ),
+                          }),
                           demands: conn
                               .prepare(
                                   "SELECT pending,COUNT(*) AS count FROM order_validation_demand WHERE chain_id=? GROUP BY pending",
