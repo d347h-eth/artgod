@@ -182,7 +182,7 @@ deterministic RPC/broker test doubles. They do not use a live chain, broker, or 
   burns, ERC1155 delta convergence, duplicate processing, anchor guards, and
   collection coverage rollback.
 - `tests/bootstrap-ownership-pages.test.ts` exercises checkpoint recovery, anchor
-  replacement, legacy handoffs, late RPC replies, task-set completeness and
+  replacement, late RPC replies, task-set completeness and
   atomic publication using migrated SQLite databases. The 111K bootstrap sync
   fixture settles 272 holders with zero individual ownership reads before catch-up.
 - `tests/rollback-ownership-concurrency.test.ts` checks the bounded pool, result

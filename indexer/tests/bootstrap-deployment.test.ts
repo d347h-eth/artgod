@@ -338,39 +338,23 @@ function claimEnumeration(
 
 function recordEnumeration(
     runId: number,
-    firstTokenId?: string,
+    firstTokenId: string,
     anchor?: BootstrapSnapshotAnchor,
 ) {
-    if (firstTokenId !== undefined) {
-        // Model the original enumeration before a completed run retained its confirmation.
-        const runs = new SqliteBootstrapRuns();
-        const completed =
-            runs.getRun(runId)?.status === BOOTSTRAP_RUN_STATUS.Completed;
-        if (completed)
-            runs.updateRunStatus(runId, BOOTSTRAP_RUN_STATUS.Metadata);
-        const input = claimEnumeration(runId, anchor);
-        expect(
-            new SqliteBootstrapSteps(() => NOW).completeEnumeration({
-                ...input,
-                tokenCount: 2,
-                elapsedMs: 0,
-                firstTokenId,
-            }),
-        ).toBe(true);
-        if (completed)
-            runs.updateRunStatus(runId, BOOTSTRAP_RUN_STATUS.Completed);
-    } else {
-        const run = new SqliteBootstrapRuns().getRun(runId)!;
-        new SqliteBootstrapRuns().appendRunEvent({
-            runId,
-            chainId: run.chainId,
-            collectionId: run.collectionId,
-            eventCode: BOOTSTRAP_RUN_EVENT_CODE.MetadataEnumerationCompleted,
-            eventLevel: "info",
-            message: "Enumeration complete",
-            payloadJson: JSON.stringify({ tokenCount: 2 }),
-        });
-    }
+    const runs = new SqliteBootstrapRuns();
+    const completed =
+        runs.getRun(runId)?.status === BOOTSTRAP_RUN_STATUS.Completed;
+    if (completed) runs.updateRunStatus(runId, BOOTSTRAP_RUN_STATUS.Metadata);
+    const input = claimEnumeration(runId, anchor);
+    expect(
+        new SqliteBootstrapSteps(() => NOW).completeEnumeration({
+            ...input,
+            tokenCount: 2,
+            elapsedMs: 0,
+            firstTokenId,
+        }),
+    ).toBe(true);
+    if (completed) runs.updateRunStatus(runId, BOOTSTRAP_RUN_STATUS.Completed);
 }
 
 function seedOwnedToken(runId: number, tokenId: string, synthetic = false) {
@@ -1404,12 +1388,11 @@ describe("durable optional deployment lookup", () => {
         );
     });
 
-    it("stays pending when a count-only event and current balances have no run confirmation", async () => {
+    it("stays pending when current balances exist without an enumeration confirmation", async () => {
         seed(101, BOOTSTRAP_RUN_STATUS.Completed);
         db.prepare(
             "UPDATE bootstrap_runs SET enumeration_mode = ?, manual_range_start_token_id = ?, manual_range_total_supply = ? WHERE run_id = 101",
         ).run(BOOTSTRAP_ENUMERATION_MODE.ManualRange, "1", 1_000);
-        recordEnumeration(101);
         seedOwnedToken(101, "0"); // Outside this run's universe.
         seedOwnedToken(101, "1", true);
         seedOwnedToken(101, "2");
@@ -1493,24 +1476,6 @@ describe("durable optional deployment lookup", () => {
         await harness(client).poll();
         expect(client.getBytecode).not.toHaveBeenCalled();
         expect(client.findFirstLogPage).not.toHaveBeenCalled();
-    });
-
-    it("retains the confirmed token when restart appends a count-only enumeration record", async () => {
-        seed(101);
-        db.prepare(
-            "UPDATE bootstrap_runs SET enumeration_mode = ?, manual_range_start_token_id = ?, manual_range_total_supply = ? WHERE run_id = 101",
-        ).run(BOOTSTRAP_ENUMERATION_MODE.ManualRange, "1", 1_000);
-        recordEnumeration(101, "200");
-        recordEnumeration(101);
-        const client = rpc();
-        await harness(client).poll();
-        expect(collectionBlock(101)).toBe(75);
-        expect(client.findFirstLogPage).toHaveBeenCalledWith(
-            expect.objectContaining({
-                args: expect.objectContaining({ tokenId: 200n }),
-            }),
-            expect.any(Object),
-        );
     });
 
     it("waits for the first runtime token and recovers it from enumeration after a restart", async () => {

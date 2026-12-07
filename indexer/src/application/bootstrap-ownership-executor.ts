@@ -1,7 +1,6 @@
 import { readMatchingBlock } from "./sync-blocks.js";
 import { ChainSyncConflict } from "../domain/chain-sync.js";
 import type { RpcProviderPort } from "../ports/rpc.js";
-import { setImmediate } from "node:timers/promises";
 import {
     BOOTSTRAP_STEP_KEY,
     BOOTSTRAP_RUN_STATUS,
@@ -44,8 +43,6 @@ export class BootstrapOwnershipExecutor {
         private readonly snapshots: Pick<
             BootstrapSnapshotPort,
             | "getOwnershipTaskCounts"
-            | "getMetadataTaskCounts"
-            | "seedMissingOwnershipPage"
             | "listOwnershipTasksDueNow"
             | "markOwnershipTaskSucceeded"
             | "markOwnershipTaskRetry"
@@ -83,42 +80,6 @@ export class BootstrapOwnershipExecutor {
                 throw new OwnershipLeaseLost();
         };
         try {
-            const metadataCount = this.snapshots.getMetadataTaskCounts(
-                run.runId,
-            ).total;
-            const expected =
-                this.steps.getStep(run.runId, BOOTSTRAP_STEP_KEY.Enumeration)
-                    ?.progressTotal ?? metadataCount;
-            if (expected < 1 || expected !== metadataCount) {
-                write(() =>
-                    this.fail(
-                        claim,
-                        "The retained snapshot is incomplete. Start a new bootstrap for this collection.",
-                    ),
-                );
-                return OWNERSHIP_PASS.Settled;
-            }
-            // New enumerations seed both task sets per page. Older runs can already
-            // have a partially completed ownership queue; preserve its successful rows.
-            if (
-                this.snapshots.getOwnershipTaskCounts(run.runId).total <
-                expected
-            ) {
-                let after = "";
-                for (;;) {
-                    let last: string | null = null;
-                    write(() => {
-                        last = this.snapshots.seedMissingOwnershipPage(
-                            run.runId,
-                            after,
-                            batchSize,
-                        );
-                    });
-                    if (last === null) break;
-                    after = last;
-                    await setImmediate();
-                }
-            }
             const tasks = this.snapshots.listOwnershipTasksDueNow(
                 run.runId,
                 Date.now(),
@@ -145,7 +106,15 @@ export class BootstrapOwnershipExecutor {
                 ).length
                     ? OWNERSHIP_PASS.More
                     : OWNERSHIP_PASS.Waiting;
-            if (counts.failedTerminal || counts.succeeded !== expected) {
+            const expected = this.steps.getStep(
+                run.runId,
+                BOOTSTRAP_STEP_KEY.Enumeration,
+            )?.progressTotal;
+            if (
+                !expected ||
+                counts.failedTerminal ||
+                counts.succeeded !== expected
+            ) {
                 write(() =>
                     this.fail(
                         claim,

@@ -541,10 +541,6 @@ export class SqliteBootstrapStorage implements BootstrapSnapshotPort {
             "WHERE run_id = @runId AND status = @succeededStatus",
     );
 
-    resetSnapshot(runId: number): void {
-        this.resetSnapshotStmt.run({ runId });
-    }
-
     insertSnapshotRows(rows: BootstrapSnapshotRow[]): void {
         if (rows.length === 0) return;
         const insertMany = db.writeTransaction(
@@ -798,37 +794,12 @@ export class SqliteBootstrapStorage implements BootstrapSnapshotPort {
                 for (const row of batch) {
                     this.insertOwnershipTaskStmt.run({
                         ...row,
-                        anchorOwner: row.anchorOwner ?? null,
                         pendingStatus: BOOTSTRAP_TASK_STATUS.Pending,
                     });
                 }
             },
         );
         insertMany(rows);
-    }
-
-    seedMissingOwnershipPage(
-        runId: number,
-        after: string,
-        limit: number,
-    ): string | null {
-        const rows = db
-            .prepare(
-                `
-            SELECT m.run_id AS runId, m.chain_id AS chainId, m.collection_id AS collectionId,
-                m.contract_address AS contract, m.standard, m.anchor_block AS anchorBlock,
-                m.anchor_block_hash AS anchorHash, m.anchor_block_timestamp AS anchorTimestamp, m.token_id AS tokenId
-            FROM bootstrap_metadata_snapshot_tasks m
-            WHERE m.run_id=? AND m.token_id>? AND NOT EXISTS (
-                SELECT 1 FROM bootstrap_ownership_snapshot_tasks o
-                WHERE o.run_id=m.run_id AND o.token_id=m.token_id
-            )
-            ORDER BY m.token_id LIMIT ?
-        `,
-            )
-            .all(runId, after, limit) as BootstrapOwnershipTaskSeed[];
-        this.insertOwnershipTasks(rows);
-        return rows.at(-1)?.tokenId ?? null;
     }
 
     hasCompleteInventory(

@@ -72,7 +72,7 @@ export interface BootstrapEnumerationStepsPort extends BootstrapSnapshotLeasePor
         input: BootstrapSnapshotClaim & {
             tokenCount: number;
             elapsedMs: number;
-            firstTokenId?: string;
+            firstTokenId: string;
         },
     ): boolean;
     markStepFailedTerminal(input: {

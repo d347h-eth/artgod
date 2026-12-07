@@ -99,9 +99,10 @@ describe("bootstrap storage", () => {
         ).toEqual(TEST_NUMERIC_TOKEN_ORDER);
 
         storage.insertOwnershipTasks(
-            TEST_UNSORTED_TOKEN_IDS.map((tokenId) =>
-                buildMetadataTaskSeed({ runId: 903, tokenId }),
-            ),
+            TEST_UNSORTED_TOKEN_IDS.map((tokenId) => ({
+                ...buildMetadataTaskSeed({ runId: 903, tokenId }),
+                anchorOwner: null,
+            })),
         );
         expect(
             storage
@@ -524,6 +525,7 @@ describe("bootstrap storage", () => {
                 contract: "0xAbCd000000000000000000000000000000000000",
                 tokenId: "1074",
                 standard: COLLECTION_STANDARD.Erc721,
+                anchorOwner: null,
                 anchorBlock: 200,
                 anchorHash: `0x${"22".repeat(32)}`,
                 anchorTimestamp: 1_726_000_123,

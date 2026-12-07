@@ -16,7 +16,6 @@ import type {
     BootstrapStepProgress,
     BootstrapStepRecord,
     BootstrapStepsPort,
-    BootstrapEnumerationConfirmation,
 } from "../../ports/bootstrap-steps.js";
 import type { BootstrapEnumerationStepsPort } from "../../application/bootstrap-enumeration-executor.js";
 
@@ -113,19 +112,13 @@ export class SqliteBootstrapSteps
             if (!this.ownsSnapshotLease(input, BOOTSTRAP_STEP_KEY.Enumeration))
                 return false;
             const { run, anchor, tokenCount, firstTokenId } = input;
-            // This small run-owned output outlives snapshot/task cleanup. Task
-            // counts on resume cannot reconstruct or replace a confirmed token.
             const result = {
                 nextBlock: null,
                 completed: tokenCount,
                 total: tokenCount,
-                ...(firstTokenId === undefined
-                    ? {}
-                    : ({
-                          firstTokenId,
-                          anchorBlock: anchor.anchorBlock,
-                          anchorHash: anchor.anchorHash,
-                      } satisfies BootstrapEnumerationConfirmation)),
+                firstTokenId,
+                anchorBlock: anchor.anchorBlock,
+                anchorHash: anchor.anchorHash,
             };
             db.prepare(
                 "INSERT INTO bootstrap_run_events (run_id, chain_id, collection_id, event_code, event_level, message, payload_json) " +
@@ -147,8 +140,7 @@ export class SqliteBootstrapSteps
                 db
                     .prepare(
                         "UPDATE bootstrap_run_steps SET status = @succeeded, progress_completed = @count, progress_total = @count, " +
-                            "result_json = json_patch(CASE WHEN json_valid(result_json) AND json_type(result_json) = 'object' " +
-                            "THEN result_json ELSE '{}' END, @resultJson), " +
+                            "result_json = @resultJson, " +
                             "lease_owner = NULL, lease_until = NULL, next_attempt_at = 0, last_error = NULL, last_error_at = NULL, " +
                             "finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP " +
                             "WHERE run_id = @runId AND step_key = @stepKey",

@@ -89,7 +89,7 @@ export type BootstrapImageCacheTask = {
 export type BootstrapImageCacheTaskCounts = BootstrapTaskCounts;
 
 export type BootstrapOwnershipTaskSeed = {
-    anchorOwner?: string | null;
+    anchorOwner: string | null;
     runId: number;
     chainId: number;
     collectionId: number;
@@ -137,7 +137,6 @@ export type BootstrapCollectionExtensionArtifactTaskCounts =
     BootstrapTaskCounts;
 
 export interface BootstrapSnapshotPort {
-    resetSnapshot(runId: number): void;
     insertSnapshotRows(rows: BootstrapSnapshotRow[]): void;
     finalizeSnapshot(input: SnapshotFinalizeInput): void;
     deleteRunTemporaryData(runId: number): void;
@@ -201,11 +200,6 @@ export interface BootstrapSnapshotPort {
     resetOwnershipTasks(runId: number): void;
     deleteSucceededOwnershipTasks(runId: number): number;
     insertOwnershipTasks(rows: BootstrapOwnershipTaskSeed[]): void;
-    seedMissingOwnershipPage(
-        runId: number,
-        after: string,
-        limit: number,
-    ): string | null;
     hasCompleteInventory(
         identity: SnapshotFinalizeInput,
         expected: number,

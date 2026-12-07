@@ -578,7 +578,7 @@ The first embedded extension, Terraforms, uses this shadow path to cache version
 
 - process the ownership tasks staged during enumeration after metadata settles
 - reuse a verified anchor holder from a manual scope or extension. Generic
-  Enumerable and older tasks use exact-hash `ownerOf` through the existing RPC
+  Enumerable tasks use exact-hash `ownerOf` through the existing RPC
   budget, bounded by `BOOTSTRAP_OWNERSHIP_CONCURRENCY` (default 5)
 - each success commits the temporary balance and task result under the active
   lease. Uncertain reads use the bootstrap retry policy
@@ -811,7 +811,7 @@ unexpired enumeration lease and the same nonfailed run identity and anchor.
 
 The deployment lane waits while that input is absent. Declared candidates,
 completion-event counts, metadata membership, and current balances cannot
-supply it. Count-only restart paths preserve an existing confirmation.
+supply it.
 Successful task cleanup and operational task
 resets retain the small step result, so optional deployment can continue after
 mandatory work completes without retaining the full inventory. A changed anchor
