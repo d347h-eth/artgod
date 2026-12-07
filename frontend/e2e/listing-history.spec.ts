@@ -137,7 +137,7 @@ test('shows the winning currency and venue through a withdrawal on the grid and 
 		const query = LISTING_HISTORY_HARNESS.venueKey + '=' + venue;
 		const href =
 			venue === 'vvv'
-				? 'https://www.vvv.so/111k/floor'
+				? 'https://www.vvv.so/111k/floor?item=101'
 				: openseaItemHref({
 						chainSlug: BIDDING_E2E_CHAIN.slug,
 						collectionAddress: BIDDING_E2E_COLLECTION.address,

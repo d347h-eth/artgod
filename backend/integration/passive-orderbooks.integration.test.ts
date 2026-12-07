@@ -297,7 +297,7 @@ it("selects a route per token before paging and falls back to the remaining venu
             listingRoute: {
                 venue: ORDERBOOK_VENUE.Vvv,
                 confirmedAt: at + 1000,
-                href: "https://www.vvv.so/111k/floor",
+                href: "https://www.vvv.so/111k/floor?item=1",
             },
         });
         expect(next.tokens.items[0].listingRoute).toEqual(first.listingRoute);
@@ -347,9 +347,16 @@ it("selects a route per token before paging and falls back to the remaining venu
             currency,
             ORDERBOOK_VENUE.Vvv,
         );
+        seed(
+            "collection-wide",
+            "1",
+            "70000000000000000",
+            currency,
+            ORDERBOOK_VENUE.Vvv,
+        );
         db.raw
             .prepare(
-                "UPDATE orders SET side='buy' WHERE id IN ('fee-free','with-fees','restricted')",
+                "UPDATE orders SET side='buy' WHERE id IN ('fee-free','with-fees','restricted','collection-wide')",
             )
             .run();
         db.raw
@@ -359,7 +366,7 @@ it("selects a route per token before paging and falls back to the remaining venu
             .run();
         db.raw
             .prepare(
-                "UPDATE orders SET source_scope_kind='collection',token_id=NULL WHERE id='restricted'",
+                "UPDATE orders SET source_scope_kind='collection',token_id=NULL WHERE id IN ('restricted','collection-wide')",
             )
             .run();
         db.raw
@@ -376,15 +383,35 @@ it("selects a route per token before paging and falls back to the remaining venu
         ).toEqual([
             ["fee-free", "91000000000000000"],
             ["with-fees", "90590500000000000"],
+            ["collection-wide", "70000000000000000"],
+        ]);
+        expect(
+            seller.find(
+                (row: { orderId: string }) => row.orderId === "with-fees",
+            ),
+        ).toMatchObject({
+            route: { href: "https://www.vvv.so/111k/floor?item=1" },
+        });
+        const secondToken = await get(base + "/2/bidding/bids");
+        expect(secondToken.bidBook.bids).toMatchObject([
+            {
+                orderId: "collection-wide",
+                route: { href: "https://www.vvv.so/111k/floor?item=2" },
+            },
         ]);
         const collectionOffers = await get(
             base + "/bidding/bids?bid_scope=collection",
         );
-        expect(
-            collectionOffers.bidBook.bids.some(
-                (row: { orderId: string }) => row.orderId === "restricted",
-            ),
-        ).toBe(true);
+        expect(collectionOffers.bidBook.bids).toMatchObject([
+            {
+                orderId: "restricted",
+                route: { href: "https://www.vvv.so/111k/floor" },
+            },
+            {
+                orderId: "collection-wide",
+                route: { href: "https://www.vvv.so/111k/floor" },
+            },
+        ]);
         const later = book.beginRead(vvv);
         later.observe({
             source: vvv.venue,

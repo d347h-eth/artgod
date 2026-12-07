@@ -854,7 +854,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
                       params.collectionId,
                       biddingBotStatus,
                       biddingAuthorization,
-                      true,
+                      params.tokenId,
                   );
         const markedBidBook = this.apm.withSyncSpan(
             "backend.bidding.repository.mark_own",
@@ -1202,9 +1202,9 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
         collectionId: number,
         biddingBotStatus: TradingBotLifecycleStatus,
         biddingAuthorization: TradingBiddingAuthorization | null,
-        sellerQuote = false,
+        viewedTokenId: string | null = null,
     ): PersistedBiddingBidBook {
-        // Load active indexed OpenSea buy orders as the passive bid-book source.
+        // A token's seller quote excludes restricted offers across venues.
         const attributes = {
             ...baseCollectionSpanAttributes({ chainId, collectionId }),
             [BIDDING_SPAN_ATTRIBUTE.Source]:
@@ -1216,7 +1216,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
             () =>
                 this.selectActiveIndexedOrders.all({
                     chainId,
-                    sellerQuote: Number(sellerQuote),
+                    sellerQuote: Number(viewedTokenId !== null),
                     collectionId,
                     nowSeconds: Math.floor(Date.now() / 1000),
                 }) as IndexedOrderRow[],
@@ -1227,7 +1227,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
                 ...attributes,
                 ...indexedOrderRowSummarySpanAttributes(rows),
             },
-            () => rows.flatMap((row) => mapIndexedOrderRow(row)),
+            () => rows.flatMap((row) => mapIndexedOrderRow(row, viewedTokenId)),
         );
         const updatedAt = this.apm.withSyncSpan(
             "backend.bidding.repository.orders_updated_at",
@@ -2449,6 +2449,7 @@ function mapProjectedRow(
 
 function mapIndexedOrderRow(
     row: IndexedOrderRow,
+    viewedTokenId: string | null,
 ): PersistedBiddingBidBookRow[] {
     if (!row.price) {
         return [];
@@ -2459,16 +2460,17 @@ function mapIndexedOrderRow(
         return [
             {
                 orderId: row.id,
-                route: passiveMarketRoute(
-                    row.venue,
-                    row.slug,
-                    row.chain_id,
-                    row.contract,
-                    row.confirmed_at,
-                    row.chain_slug,
-                    row.token_id,
-                    row.native_id,
-                ),
+                route: passiveMarketRoute({
+                    venue: row.venue,
+                    slug: row.slug,
+                    chainId: row.chain_id,
+                    contract: row.contract,
+                    confirmedAt: row.confirmed_at,
+                    chainSlug: row.chain_slug,
+                    tokenId: row.token_id,
+                    nativeId: row.native_id,
+                    viewedTokenId,
+                }),
                 sellerRestricted: !!row.restricted,
                 source: TRADING_BIDDING_BID_BOOK_SOURCE.Orders,
                 materialization: marketBidMaterialization(),

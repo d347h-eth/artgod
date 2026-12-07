@@ -3243,7 +3243,7 @@ function decodeListingRoute(
             string | null,
             string,
         ];
-    return passiveMarketRoute(
+    return passiveMarketRoute({
         venue,
         slug,
         chainId,
@@ -3252,7 +3252,7 @@ function decodeListingRoute(
         chainSlug,
         tokenId,
         nativeId,
-    );
+    });
 }
 
 function buildCheapestListingSql(

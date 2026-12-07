@@ -3,6 +3,12 @@ import {
 	biddingTraitScopeMatchesFilters
 } from '@artgod/shared/trading/offer-trait-criteria';
 import { formatTradingBiddingBidScopeLabel } from '@artgod/shared/types';
+import {
+	NFT111K_EXTENSION_KEY,
+	NFT111K_MAINNET_CONTRACT_ADDRESS
+} from '@artgod/shared/extensions/111k';
+import { ORDERBOOK_VENUE } from '@artgod/shared/market-data/orders';
+import { passiveMarketRoute } from '@artgod/shared/market-data/route';
 import { LISTING_HISTORY_HARNESS } from './listing-history-contract';
 import {
 	TERRAFORMS_BIOME_ATTRIBUTE_KEY,
@@ -861,21 +867,23 @@ function withFixtureMarket<T extends { tokenId: string }>(token: T, query: URLSe
 	const venue = query.get(LISTING_HISTORY_HARNESS.venueKey);
 	if (
 		token.tokenId !== LISTING_HISTORY_HARNESS.soldTokenId ||
-		(venue !== 'opensea' && venue !== 'vvv')
+		(venue !== ORDERBOOK_VENUE.OpenSea && venue !== ORDERBOOK_VENUE.Vvv)
 	)
 		return token;
-	const vvv = venue === 'vvv';
+	const vvv = venue === ORDERBOOK_VENUE.Vvv;
 	return {
 		...token,
 		listingPrice: vvv ? '950000000000000000' : '1000000000000000000',
-		listingCurrency: vvv ? WETH_ADDRESS : '0x' + '0'.repeat(40),
-		listingRoute: {
+		listingCurrency: vvv ? WETH_ADDRESS : ETH_ADDRESS,
+		listingRoute: passiveMarketRoute({
 			venue,
-			href: vvv
-				? 'https://www.vvv.so/111k/floor'
-				: `https://opensea.io/item/${BIDDING_E2E_CHAIN.slug}/${BIDDING_E2E_COLLECTION.address}/${token.tokenId}`,
+			slug: vvv ? NFT111K_EXTENSION_KEY : BIDDING_E2E_COLLECTION.slug,
+			chainId: BIDDING_E2E_CHAIN.publicChainId,
+			chainSlug: BIDDING_E2E_CHAIN.slug,
+			contract: vvv ? NFT111K_MAINNET_CONTRACT_ADDRESS : BIDDING_E2E_COLLECTION.address,
+			tokenId: token.tokenId,
 			confirmedAt: 1796436000000
-		}
+		})
 	};
 }
 export function buildBiddingE2eCollectionDetailData(searchParams: URLSearchParams) {
