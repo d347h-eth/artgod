@@ -2,6 +2,7 @@ import { TEST_IDS } from '$lib/test-ids';
 import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
 import { COLLECTION_MEDIA_MODES } from '@artgod/shared/extensions';
+import { ORDERBOOK_VENUE } from '@artgod/shared/market-data/orders';
 import {
 	TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE,
 	TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND,
@@ -110,7 +111,10 @@ describe('BidBookPanel', () => {
 			}));
 			const { body } = render(BidBookPanel, {
 				props: {
-					bidBook: singleOfferBook(BASE_BID),
+					bidBook: singleOfferBook({
+						...BASE_BID,
+						route: { venue: ORDERBOOK_VENUE.Vvv, href: '/legacy-offer-url', confirmedAt: null }
+					}),
 					view,
 					showScope: true,
 					traitBindings: [
@@ -125,6 +129,8 @@ describe('BidBookPanel', () => {
 				}
 			});
 			expect(body).toContain('>Landscape</span>');
+			expect(body).toContain('<span class="bid-book-price-amount">0.30</span>');
+			expect(body).not.toContain('href="/legacy-offer-url"');
 			expect(body).toContain('href="/browse/Landscape/Ground"');
 			expect(body).toContain('>Biome</span>');
 			expect(body).toContain('>42</span>');

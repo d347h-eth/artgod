@@ -375,28 +375,33 @@ it("selects a route per token before paging and falls back to the remaining venu
             )
             .run();
         const seller = (await get(base + "/1/bidding/bids")).bidBook.bids;
-        expect(
-            seller.map((row: { orderId: string; price: { wei: string } }) => [
-                row.orderId,
-                row.price.wei,
-            ]),
-        ).toEqual([
-            ["fee-free", "91000000000000000"],
-            ["with-fees", "90590500000000000"],
-            ["collection-wide", "70000000000000000"],
+        expect(seller).toMatchObject([
+            {
+                orderId: "fee-free",
+                price: { wei: "91000000000000000" },
+                route: { venue: ORDERBOOK_VENUE.OpenSea, href: null },
+            },
+            {
+                orderId: "with-fees",
+                price: { wei: "90590500000000000" },
+                route: {
+                    venue: ORDERBOOK_VENUE.Vvv,
+                    nativeId: "with-fees",
+                    confirmedAt: at + 1000,
+                    href: null,
+                },
+            },
+            {
+                orderId: "collection-wide",
+                price: { wei: "70000000000000000" },
+                route: { href: null },
+            },
         ]);
-        expect(
-            seller.find(
-                (row: { orderId: string }) => row.orderId === "with-fees",
-            ),
-        ).toMatchObject({
-            route: { href: "https://www.vvv.so/111k/floor?item=1" },
-        });
         const secondToken = await get(base + "/2/bidding/bids");
         expect(secondToken.bidBook.bids).toMatchObject([
             {
                 orderId: "collection-wide",
-                route: { href: "https://www.vvv.so/111k/floor?item=2" },
+                route: { href: null },
             },
         ]);
         const collectionOffers = await get(
@@ -405,11 +410,11 @@ it("selects a route per token before paging and falls back to the remaining venu
         expect(collectionOffers.bidBook.bids).toMatchObject([
             {
                 orderId: "restricted",
-                route: { href: "https://www.vvv.so/111k/floor" },
+                route: { href: null },
             },
             {
                 orderId: "collection-wide",
-                route: { href: "https://www.vvv.so/111k/floor" },
+                route: { href: null },
             },
         ]);
         const later = book.beginRead(vvv);

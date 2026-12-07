@@ -829,9 +829,7 @@
 			const bid = buildBidMarketPrice({
 				rawPrice: bidBookPriceEffectiveWei(topOffer.price),
 				currencyAddress: topOffer.currencyAddress,
-				currencySymbol: topOffer.currencySymbol,
-				title: marketRouteTitle(topOffer.route,'offer'),
-				href:topOffer.route?.href
+				currencySymbol: topOffer.currencySymbol
 			});
 			if (bid) prices.push(bid);
 		}

@@ -146,7 +146,7 @@
 					{#each marketPrices as price}
 						<span class={`token-grid-market-price ${price.kind}-price`} title={price.title ?? undefined}>
 							<MarketPriceIcon kind={price.kind} />
-							{#if price.href}
+							{#if price.kind === 'ask' && price.href}
 								<a
 									class="token-price-link"
 									href={price.href}
