@@ -227,11 +227,6 @@ completion and the first confirmed token, updates metadata progress, emits the
 handoff events and removes temporary discovery rows. A worker exit leaves
 either a resumable cursor or a complete handoff.
 
-Migration 079 reopens an identifiable partial handoff from an older worker
-when dependent work is still pending. If an older run already advanced with
-incomplete coverage, finalization fails with a request to start a new bootstrap.
-Completed runs can have cleaned their task rows.
-
 ### 6. Metadata Fetch / Store
 
 Current concurrency setting: `BOOTSTRAP_METADATA_CONCURRENCY=8`.
@@ -326,9 +321,7 @@ Scaling boundary:
 After metadata settles, the lease holder processes up to
 `BOOTSTRAP_SNAPSHOT_BATCH_SIZE` due tokens per pass. It reuses an owner
 verified for this exact run and anchor. Remaining tokens use exact-hash
-`ownerOf` with up to `BOOTSTRAP_OWNERSHIP_CONCURRENCY` in flight. Older runs
-recover missing tasks from metadata in bounded batches and retain prior
-successful ownership reads.
+`ownerOf` with up to `BOOTSTRAP_OWNERSHIP_CONCURRENCY` in flight.
 
 A successful task and its temporary balance commit together. A late result or
 error after pause, expiry or claim replacement cannot change tasks or balances.

@@ -182,7 +182,7 @@ deterministic RPC/broker test doubles. They do not use a live chain, broker, or 
   burns, ERC1155 delta convergence, duplicate processing, anchor guards, and
   collection coverage rollback.
 - `tests/bootstrap-ownership-pages.test.ts` exercises checkpoint recovery, anchor
-  replacement, legacy handoffs, late RPC replies, task-set completeness and
+  replacement, late RPC replies, task-set completeness and
   atomic publication using migrated SQLite databases. The 111K bootstrap sync
   fixture settles 272 holders with zero individual ownership reads before catch-up.
 - `tests/rollback-ownership-concurrency.test.ts` checks the bounded pool, result
@@ -297,7 +297,6 @@ does not download tools or use configured live services. The shared isolated-NAT
 helper and child-worker bundler retain disposable SQLite/JetStream stores,
 worker/broker logs and reports under `tmp/reorg-recovery-nats/`. Metadata range
 broker fixtures retain their private stores and logs under `tmp/metadata-range-nats/`.
-Bootstrap coverage-upgrade fixtures use `tmp/bootstrap-coverage-recovery-nats/`.
 RPC allocation fixtures use `tmp/rpc-allocation-nats/`.
 
 `integration/reorg-recovery.test.ts` exercises production recovery, worker,
@@ -323,16 +322,6 @@ handler, worker admission, sync outbox, metadata SQLite adapter and JetStream. I
 verifies that a tail first delivered after rollback is ACKed without further URI
 reads, and that a replacement root refreshes the full range after old root/tail
 ACKs within the broker dedupe window. Token URI and HTTP responses are fixtures.
-
-`integration/bootstrap-coverage-recovery.test.ts` uses this same runner and
-isolated broker. It upgrades disposable databases with fully and partially
-acknowledged catch-up jobs through migration 067, reopens them, and resumes the
-retained steps through the startup reconciler, scheduler and backfill executor.
-It checks that old IDs remain deduplicated while fresh recovery deliveries
-restore coverage and allow collection-live completion. Real transfer decoding,
-the current-state gate and SQLite persistence prove ERC1155 deltas apply once,
-including when an old queued tail overlaps a recovery batch. Executor unit tests
-also cover bounded pending work, retry timing and uncertain publication.
 
 `integration/rpc-work-allocation.test.ts` uses independent budget clients on the
 isolated broker. It covers shared rates/in-flight limits under main load, failed

@@ -589,7 +589,7 @@ Important semantics:
 
 ### `bootstrap_enumeration_checkpoints` and `bootstrap_enumeration_candidates`
 
-Migration 080 stores one checkpoint per unfinished enumeration. It identifies
+Migration 079 stores one checkpoint per unfinished enumeration. It identifies
 the contract and exact anchor, counts checked and present tokens, and retains
 the first present ID. For mint-log discovery it also tracks the next block and
 last checked candidate. Candidate IDs are unique per run and indexed by
@@ -598,7 +598,7 @@ removes these rows. The enumeration step retains its count and first token.
 
 ### `bootstrap_ownership_snapshot_tasks`
 
-Defined in `037_bootstrap_ownership_snapshot_tasks.sql` and extended by `080_bootstrap_inventory_pages.sql`.
+Defined in `037_bootstrap_ownership_snapshot_tasks.sql` and extended by `079_bootstrap_inventory_pages.sql`.
 
 Purpose:
 

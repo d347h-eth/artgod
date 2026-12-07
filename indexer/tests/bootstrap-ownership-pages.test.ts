@@ -1,5 +1,4 @@
 import { deferred } from "./helpers/deferred.js";
-import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db, setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
@@ -457,7 +456,7 @@ describe("durable anchored inventory and ownership", () => {
             expect(f.balance()).toEqual([]);
         },
     );
-    it("recovers a legacy partial queue and retries uncertain RPC without rereading successful owners", async () => {
+    it("retries uncertain RPC without rereading successful owners", async () => {
         const f = fixture();
         const claim = await f.seed(
             ["1", "2", "3"].map((tokenId) => ({ tokenId })),
@@ -468,9 +467,6 @@ describe("durable anchored inventory and ownership", () => {
             attempts: 1,
             owner: holder,
         });
-        db.prepare(
-            "DELETE FROM bootstrap_ownership_snapshot_tasks WHERE run_id=? AND token_id<>?",
-        ).run(f.runId, "1");
         const reads = vi
             .fn<BootstrapTokenOwnershipPort["readOwner"]>()
             .mockRejectedValueOnce(new Error("history temporarily unavailable"))
@@ -611,48 +607,6 @@ describe("durable anchored inventory and ownership", () => {
                 Status.Pending,
             );
             expect(f.balance()).toEqual([]);
-        },
-    );
-    it.each(["interrupted", "complete", "advanced", "paused", "finished"])(
-        "repairs only an interrupted legacy metadata handoff at migration (%s)",
-        async (kind) => {
-            const f = fixture();
-            f.steps.markStepSucceeded(f.runId, Step.Enumeration, {
-                completed: 2,
-                total: 2,
-            });
-            const row = {
-                runId: f.runId,
-                chainId: 1,
-                collectionId: f.runId,
-                contract,
-                standard: COLLECTION_STANDARD.Erc721,
-                ...anchor,
-                tokenId: "1",
-            };
-            f.storage.insertMetadataTasks(
-                kind === "complete" ? [row, { ...row, tokenId: "2" }] : [row],
-            );
-            if (kind === "advanced")
-                f.steps.markStepSucceeded(f.runId, Step.Metadata);
-            if (kind === "paused")
-                db.prepare(
-                    "UPDATE bootstrap_run_steps SET status=? WHERE run_id=? AND step_key=?",
-                ).run(Status.Paused, f.runId, Step.Metadata);
-            if (kind === "finished")
-                f.runs.updateRunStatus(f.runId, Run.Completed);
-            db.exec(
-                readFileSync(
-                    new URL(
-                        "../../database/migrations/079_bootstrap_metadata_handoff.sql",
-                        import.meta.url,
-                    ),
-                    "utf8",
-                ),
-            );
-            expect(f.steps.getStep(f.runId, Step.Enumeration)?.status).toBe(
-                kind === "interrupted" ? Status.Ready : Status.Succeeded,
-            );
         },
     );
 });

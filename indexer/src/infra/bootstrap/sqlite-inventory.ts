@@ -20,10 +20,8 @@ import {
 type InventoryTasks = Pick<
     BootstrapSnapshotPort,
     | "hasCompleteInventory"
-    | "resetSnapshot"
     | "resetMetadataTasks"
     | "resetOwnershipTasks"
-    | "resetImageCacheTasks"
     | "insertMetadataTasks"
     | "insertOwnershipTasks"
 >;
@@ -70,8 +68,6 @@ export class SqliteBootstrapInventory implements BootstrapInventoryStore {
                 "DELETE FROM bootstrap_ownership_snapshot_tasks WHERE run_id=? AND status=?",
             ).run(runId, BOOTSTRAP_TASK_STATUS.Pending);
         }
-        // Also handles pre-journal partial seeds and a replaced anchor. No dependent
-        // step may run until the enumeration owner seals this generation.
         this.discard(claim.run.runId);
         db.prepare(
             "INSERT INTO bootstrap_enumeration_checkpoints (run_id,chain_id,collection_id,contract_address,anchor_block,anchor_hash,anchor_timestamp) VALUES (@runId,@chainId,@collectionId,lower(@contract),@anchorBlock,@anchorHash,@anchorTimestamp)",
@@ -84,8 +80,6 @@ export class SqliteBootstrapInventory implements BootstrapInventoryStore {
         ).run(runId);
         this.tasks.resetMetadataTasks(runId);
         this.tasks.resetOwnershipTasks(runId);
-        this.tasks.resetImageCacheTasks(runId);
-        this.tasks.resetSnapshot(runId);
     }
     saveTokens(
         claim: BootstrapSnapshotClaim,
