@@ -182,6 +182,10 @@ ArtGod applies that contract to its complete executable runtime:
   every staged `better-sqlite3` add-on are fat `x86_64` + `arm64` Mach-O files
 - backend and indexer each carry the official Sharp and libvips packages for
   both macOS architectures; Sharp selects the pair matching `process.arch`
+- the indexer carries Playwright’s pinned Chromium headless shell for each CPU.
+  The DMG verifier checks both shell executables and the architecture of each
+  paired Mach-O companion, then starts the host’s packaged browser and runs
+  JavaScript in a local page
 - the same DMG is mounted and exercised by required `macos-15` arm64 and
   `macos-15-intel` x64 release gates
 
@@ -345,7 +349,7 @@ What each command does:
 
 - `node scripts/build/macos-code-signing.mjs verify-dmg <dmg-directory> <cargo-target-root>`
   : Mounts the signed DMG before notarization, requires both concrete-architecture snapshots to declare the same protected roots/files/hashes, and requires the packaged `runtime/node` and `runtime/trading` bytes to match that contract.
-  : Verifies signatures, entitlements, fat Mach-O slices, and deployment targets, then starts the final Node and NATS executables, the native secret prompt through silent stdin owner loss, and the SQLite/Sharp smoke operations without opening app UI.
+  : Verifies signatures, entitlements, Mach-O architecture coverage, and deployment targets, then exercises Node, NATS, the native secret prompt, SQLite, Sharp and the packaged headless Chromium renderer.
 
 - `yarn prepare:tauri-linux-tools`
   : Runs `scripts/build/prepare-tauri-linux-bundler-tools.mjs`.
@@ -1364,11 +1368,11 @@ Current state:
   reach staging. The only exporter exception is the narrow trading Prometheus
   facade used by the opt-in loopback bidding endpoint. The full
   `yarn build:runtime` profile remains available to local and deploy runtimes.
-- Desktop staging contains only reviewed package-local SQLite/Sharp dependency
+- Desktop staging contains the reviewed package-local SQLite, Sharp and Playwright dependency
   closures; project PnP hooks, the workspace Yarn cache/install state, and
   unrelated production/development packages are absent. Universal macOS
   staging includes the fat SQLite binding and the two official Darwin
-  Sharp/libvips package pairs.
+  Sharp/libvips package pairs, alongside the pinned browser for each architecture.
 - The existing single no-bundle/build invocation is followed by staged native
   dependency verification and a complete comparison of its actual adjacent
   runtime output. Linux release builds additionally extract the finished
@@ -1380,7 +1384,7 @@ Current state:
   `better-sqlite3` add-ons are fat `x86_64` + `arm64` binaries. Backend and
   indexer stage both official Darwin Sharp/libvips pairs. Release gates mount
   the same DMG and execute Node, the numeric-loopback NATS readiness path, the
-  native prompt's non-GUI owner-loss path, and SQLite/Sharp smoke operations on
+  native prompt's non-GUI owner-loss path, SQLite/Sharp operations and a Chromium page on
   `macos-15` arm64 and `macos-15-intel` x64. Before notarization, the build lane
   also binds the mounted `runtime/node` and `runtime/trading` files to both
   concrete-architecture copies of Rust's embedded integrity authority.

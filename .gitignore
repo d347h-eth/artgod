@@ -10,6 +10,7 @@ node_modules/
 !.yarn/versions
 .cache/desktop-node-runtime/
 .cache/desktop-nats-runtime/
+.cache/orderbook-browser/
 
 # TypeScript build artifacts
 *.tsbuildinfo
