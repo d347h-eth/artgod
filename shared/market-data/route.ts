@@ -7,17 +7,18 @@ import {
     type PassiveMarketRoute,
 } from "./orders.js";
 
-type MarketRouteInput = {
+type MarketSource = {
     venue: string;
+    confirmedAt: number;
+    nativeId?: string;
+};
+
+type MarketRouteInput = MarketSource & {
     slug: string | null;
     chainId: number;
     contract: string;
-    confirmedAt: number;
     chainSlug: string | null;
     tokenId: string | null;
-    nativeId?: string;
-    /** The NFT whose offers are being viewed, including broader qualifying offers. */
-    viewedTokenId?: string | null;
 };
 
 // Only locally verified marketplace bindings can supply navigation targets.
@@ -36,21 +37,27 @@ function marketHref(input: MarketRouteInput): string | null {
         (m) => m.venue === venue && m.slug === slug && m.contract === contract,
     );
     if (!market) return null;
-    const item = normalizeEvmTokenId(tokenId ?? input.viewedTokenId);
+    const item = normalizeEvmTokenId(tokenId);
     if (!market.tokenQueryParam || item === null) return market.publicUrl;
     const url = new URL(market.publicUrl);
     url.searchParams.set(market.tokenQueryParam, item);
     return url.href;
 }
 
-export function passiveMarketRoute(
-    input: MarketRouteInput,
-): PassiveMarketRoute {
-    const { venue, confirmedAt, nativeId } = input;
+export function passiveMarketAttribution({
+    venue,
+    confirmedAt,
+    nativeId,
+}: MarketSource) {
     return {
         venue,
         confirmedAt: confirmedAt > 0 ? confirmedAt : null,
-        href: marketHref(input),
         ...(nativeId ? { nativeId } : {}),
     };
+}
+
+export function passiveMarketRoute(
+    input: MarketRouteInput,
+): PassiveMarketRoute {
+    return { ...passiveMarketAttribution(input), href: marketHref(input) };
 }

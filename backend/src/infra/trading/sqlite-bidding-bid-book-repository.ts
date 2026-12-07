@@ -1,4 +1,4 @@
-import { passiveMarketRoute } from "@artgod/shared/market-data/route";
+import { passiveMarketAttribution } from "@artgod/shared/market-data/route";
 import { MARKET_DATA_STORAGE_POLICY as POLICY } from "@artgod/shared/market-data/storage-policy";
 import type { TraitReadContext } from "@artgod/shared/types/trait-catalog";
 import {
@@ -245,10 +245,6 @@ type IndexedOrderSourceScopeKind =
 type IndexedOrderRow = {
     native_id: string;
     venue: string;
-    slug: string;
-    chain_id: number;
-    chain_slug: string | null;
-    contract: string;
     confirmed_at: number;
     restricted: number;
     id: string;
@@ -547,7 +543,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
             sellerQuote: number;
         }>(
             `SELECT * FROM (
-                SELECT id,native_id,venue,slug,chain_id,(SELECT slug FROM chains WHERE public_chain_id=orderbook_routes.chain_id LIMIT 1) AS chain_slug,contract,confirmed_at,restricted,source_scope_kind,token_id,source_encoded_token_ids,source_schema_json,
+                SELECT id,native_id,venue,confirmed_at,restricted,source_scope_kind,token_id,source_encoded_token_ids,source_schema_json,
                     maker,price_norm AS price,quantity,currency,valid_from,valid_until,seaport_data_json IS NOT NULL AS has_seaport_data,
                     protocol_address,created_at,strftime('%Y-%m-%dT%H:%M:%SZ',NULLIF(confirmed_at,0)/1000,'unixepoch') AS updated_at,
                     ROW_NUMBER() OVER (PARTITION BY id ORDER BY LENGTH(price_norm) DESC,price_norm DESC,venue,native_id) AS rank
@@ -854,7 +850,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
                       params.collectionId,
                       biddingBotStatus,
                       biddingAuthorization,
-                      params.tokenId,
+                      true,
                   );
         const markedBidBook = this.apm.withSyncSpan(
             "backend.bidding.repository.mark_own",
@@ -1202,7 +1198,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
         collectionId: number,
         biddingBotStatus: TradingBotLifecycleStatus,
         biddingAuthorization: TradingBiddingAuthorization | null,
-        viewedTokenId: string | null = null,
+        sellerQuote = false,
     ): PersistedBiddingBidBook {
         // A token's seller quote excludes restricted offers across venues.
         const attributes = {
@@ -1216,7 +1212,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
             () =>
                 this.selectActiveIndexedOrders.all({
                     chainId,
-                    sellerQuote: Number(viewedTokenId !== null),
+                    sellerQuote: Number(sellerQuote),
                     collectionId,
                     nowSeconds: Math.floor(Date.now() / 1000),
                 }) as IndexedOrderRow[],
@@ -1227,7 +1223,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
                 ...attributes,
                 ...indexedOrderRowSummarySpanAttributes(rows),
             },
-            () => rows.flatMap((row) => mapIndexedOrderRow(row, viewedTokenId)),
+            () => rows.flatMap(mapIndexedOrderRow),
         );
         const updatedAt = this.apm.withSyncSpan(
             "backend.bidding.repository.orders_updated_at",
@@ -2449,7 +2445,6 @@ function mapProjectedRow(
 
 function mapIndexedOrderRow(
     row: IndexedOrderRow,
-    viewedTokenId: string | null,
 ): PersistedBiddingBidBookRow[] {
     if (!row.price) {
         return [];
@@ -2460,17 +2455,14 @@ function mapIndexedOrderRow(
         return [
             {
                 orderId: row.id,
-                route: passiveMarketRoute({
-                    venue: row.venue,
-                    slug: row.slug,
-                    chainId: row.chain_id,
-                    contract: row.contract,
-                    confirmedAt: row.confirmed_at,
-                    chainSlug: row.chain_slug,
-                    tokenId: row.token_id,
-                    nativeId: row.native_id,
-                    viewedTokenId,
-                }),
+                route: {
+                    ...passiveMarketAttribution({
+                        venue: row.venue,
+                        confirmedAt: row.confirmed_at,
+                        nativeId: row.native_id,
+                    }),
+                    href: null,
+                },
                 sellerRestricted: !!row.restricted,
                 source: TRADING_BIDDING_BID_BOOK_SOURCE.Orders,
                 materialization: marketBidMaterialization(),

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ORDERBOOK_VENUE } from '@artgod/shared/market-data/orders';
 import { render } from 'svelte/server';
 import { COLLECTION_MEDIA_MODE_OPTIONS, COLLECTION_MEDIA_MODES } from '@artgod/shared/extensions';
 import {
@@ -250,6 +251,11 @@ describe('CollectionBiddingView', () => {
 							offers: [
 								{
 									orderId: '0xtoken-bid-1',
+									route: {
+										venue: ORDERBOOK_VENUE.OpenSea,
+										href: '/legacy-offer-url',
+										confirmedAt: null
+									},
 									source: 'orders',
 									materialization: marketMaterialization(),
 									scope: {
@@ -349,7 +355,8 @@ describe('CollectionBiddingView', () => {
 		expect(body).toContain('ask-price');
 		expect(body).toContain('0.5 ETH');
 		expect(body).toContain('bid-price');
-		expect(body).toContain('0.42 WETH');
+		expect(body).toContain('<span>0.42 WETH</span>');
+		expect(body).not.toContain('href="/legacy-offer-url"');
 		expect(body).toContain('2 offers');
 		expect(body).toContain('bidding authorization');
 		expect(body).toContain('>not included</span>');

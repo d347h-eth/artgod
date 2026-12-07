@@ -1,6 +1,6 @@
 import { ORDERBOOK_VENUE, type PassiveMarketRoute } from '@artgod/shared/market-data/orders';
-export function marketRouteTitle(route?: PassiveMarketRoute | null, fallback = 'ask'): string {
-	if (!route) return fallback;
+export function marketRouteTitle(route?: PassiveMarketRoute | null): string {
+	if (!route) return 'ask';
 	const venue =
 		route.venue === ORDERBOOK_VENUE.OpenSea
 			? 'OpenSea'
@@ -11,14 +11,12 @@ export function marketRouteTitle(route?: PassiveMarketRoute | null, fallback = '
 		? venue
 		: `${venue} · confirmed ${new Date(route.confirmedAt).toISOString()}`;
 }
-export type MarketPriceKind = 'ask' | 'bid';
-
 export type MarketPriceItem = {
-	kind: MarketPriceKind;
 	label: string;
-	href?: string | null;
 	title?: string | null;
-};
+} & ({ kind: 'ask'; href?: string | null } | { kind: 'bid' });
+
+export type MarketPriceKind = MarketPriceItem['kind'];
 
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const WEI_BASE = 10n ** 18n;
@@ -31,7 +29,8 @@ export function formatMarketPriceLabel(params: {
 }): string | null {
 	const amount = formatWeiAmount(params.rawPrice);
 	if (!amount) return null;
-	const currency = params.currencySymbol ?? currencyLabelFromAddress(params.currencyAddress ?? null);
+	const currency =
+		params.currencySymbol ?? currencyLabelFromAddress(params.currencyAddress ?? null);
 	return currency ? `${amount} ${currency}` : amount;
 }
 
@@ -61,7 +60,6 @@ export function buildBidMarketPrice(params: {
 	currencyAddress?: string | null;
 	currencySymbol?: string | null;
 	title?: string | null;
-	href?: string | null;
 }): MarketPriceItem | null {
 	const label = formatMarketPriceLabel({
 		rawPrice: params.rawPrice,
@@ -71,7 +69,6 @@ export function buildBidMarketPrice(params: {
 	if (!label) return null;
 	return {
 		kind: 'bid',
-		href: params.href ?? null,
 		label,
 		title: params.title ?? 'offer'
 	};

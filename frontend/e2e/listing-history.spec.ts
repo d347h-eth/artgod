@@ -151,6 +151,8 @@ test('shows the winning currency and venue through a withdrawal on the grid and 
 		const detail = page.getByRole('link', { name: label + ' [' + tag + ']', exact: true });
 		await expect(detail).toHaveAttribute('href', href);
 		await expect(detail).toHaveAttribute('title', /confirmed /);
+		await expect(page.locator('span.bid-book-price-amount').first()).toBeVisible();
+		await expect(page.locator('.bid-book-price a')).toHaveCount(0);
 		await surface(page, info, venue + '-detail');
 	}
 });

@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { marketRouteTitle } from '$lib/market-price';
 	import { ORDERBOOK_VENUE } from '@artgod/shared/market-data/orders';
 	import type { ApiBiddingBidBookRow } from '$lib/api-types';
 	import { TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND } from '@artgod/shared/types';
@@ -48,17 +47,7 @@
 		>
 			{quantityPrefix ?? ''}
 		</span>
-		{#if bid.route?.href}
-			<a
-				class="bid-book-price-amount"
-				href={bid.route.href}
-				title={marketRouteTitle(bid.route, 'offer')}
-				target="_blank"
-				rel="noreferrer noopener"
-			>{price}</a>
-		{:else}
-			<span class="bid-book-price-amount">{price}</span>
-		{/if}
+		<span class="bid-book-price-amount">{price}</span>
 	</span>
 	{#if canShowAction}
 		<button
