@@ -25,25 +25,13 @@
 		traitHref: (trait: ApiTokenAttribute) => string | null;
 		customizationHref: string | null;
 		onCycle: () => void;
-		onNavigate: () => void;
+		onNavigate: (event: MouseEvent) => void;
 		hovered: boolean;
 		onpointerenter: (event: PointerEvent) => void;
 		onpointerleave: () => void;
 	} = $props();
 
 	const rows = $derived(tokenPreviewTraitPage(state.attributes, state.traitDisplay));
-
-	function onLinkClick(event: MouseEvent): void {
-		if (
-			event.defaultPrevented ||
-			event.button !== 0 ||
-			event.ctrlKey ||
-			event.metaKey ||
-			event.shiftKey ||
-			event.altKey
-		) return;
-		onNavigate();
-	}
 </script>
 
 <div class="token-preview-traits">
@@ -53,7 +41,7 @@
 				{#if state.traitSummary}
 					{state.traitSummary}
 				{:else if customizationHref}
-					<a href={customizationHref} onclick={onLinkClick}>customize</a>
+					<a href={customizationHref} onclick={onNavigate}>customize</a>
 				{/if}
 			</div>
 		{:else if state.traitDisplay.mode === TOKEN_PREVIEW_TRAITS_MODE.Page && rows.length > 0}
@@ -66,7 +54,7 @@
 						</dt>
 						<dd>
 							{#if href}
-								<a href={href} aria-label={`${trait.key}: ${trait.value}`} onclick={onLinkClick}>
+								<a href={href} aria-label={`${trait.key}: ${trait.value}`} onclick={onNavigate}>
 									{clipTokenPreviewTraitText(trait.value, TOKEN_PREVIEW_TRAITS_LIMITS.ValueCharacters)}
 								</a>
 							{:else}

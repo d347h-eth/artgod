@@ -1,4 +1,9 @@
-import { ORDERBOOK_VENUE, type PassiveMarketRoute } from '@artgod/shared/market-data/orders';
+import {
+	openseaItemHref,
+	ORDERBOOK_VENUE,
+	type PassiveMarketRoute
+} from '@artgod/shared/market-data/orders';
+import type { ApiTokenCard } from '$lib/api-types';
 export function marketRouteTitle(route?: PassiveMarketRoute | null): string {
 	if (!route) return 'ask';
 	const venue =
@@ -17,6 +22,7 @@ export type MarketPriceItem = {
 } & ({ kind: 'ask'; href?: string | null } | { kind: 'bid' });
 
 export type MarketPriceKind = MarketPriceItem['kind'];
+export type AskMarketPrice = Extract<MarketPriceItem, { kind: 'ask' }>;
 
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const WEI_BASE = 10n ** 18n;
@@ -35,22 +41,23 @@ export function formatMarketPriceLabel(params: {
 }
 
 // Builds the shared token-card ask-price presentation item.
-export function buildAskMarketPrice(params: {
-	rawPrice: string | null;
-	currencyAddress: string | null;
-	href?: string | null;
-	title?: string | null;
-}): MarketPriceItem | null {
+export function buildAskMarketPrice(
+	token: Pick<ApiTokenCard, 'tokenId' | 'listingPrice' | 'listingCurrency' | 'listingRoute'>,
+	chainSlug: string | null = null,
+	collectionAddress: string | null = null
+): AskMarketPrice | null {
 	const label = formatMarketPriceLabel({
-		rawPrice: params.rawPrice,
-		currencyAddress: params.currencyAddress
+		rawPrice: token.listingPrice,
+		currencyAddress: token.listingCurrency
 	});
 	if (!label) return null;
 	return {
 		kind: 'ask',
 		label,
-		href: params.href ?? null,
-		title: params.title ?? 'ask'
+		href: token.listingRoute
+			? token.listingRoute.href
+			: openseaItemHref({ chainSlug, collectionAddress, tokenId: token.tokenId }),
+		title: marketRouteTitle(token.listingRoute)
 	};
 }
 

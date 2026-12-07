@@ -1,5 +1,4 @@
 <script lang="ts">
-	import {marketRouteTitle} from '$lib/market-price';
 	import { useCollectionView } from '$lib/collection-view-context';
 	import { appendCatalogScope, selectedCollectionScope } from '$lib/collection-view';
 	import { page } from '$app/state';
@@ -147,7 +146,6 @@
 	import { getTokenPreviewController } from '$lib/components/token-preview-controller';
 	import TraitFacetPanel from '$lib/components/TraitFacetPanel.svelte';
 	import TraitFacetPanelControls from '$lib/components/TraitFacetPanelControls.svelte';
-	import { openseaItemHref as buildOpenseaItemHref } from '$lib/marketplace-links';
 	import {
 		runTraitFacetPanelControlAction,
 		type TraitFacetFilterModeOption
@@ -812,14 +810,18 @@
 		return visibleTokenOfferCards[currentIndex + step]?.tokenId ?? null;
 	}
 
+	function tokenOfferCardAsk(card: ApiBiddingTokenOfferCard) {
+		return buildAskMarketPrice(card, chain?.slug, collection?.address);
+	}
+
+	function previewLinks(tokenId: string) {
+		const card = visibleTokenOfferCards.find((item) => item.tokenId === tokenId);
+		return { detailHref: tokenOfferCardHref(tokenId), listing: card ? tokenOfferCardAsk(card) : undefined };
+	}
+
 	function tokenOfferMarketPrices(card: ApiBiddingTokenOfferCard): MarketPriceItem[] {
 		const prices: MarketPriceItem[] = [];
-		const ask = buildAskMarketPrice({
-			rawPrice: card.listingPrice,
-			currencyAddress: card.listingCurrency,
-			href: listingHref(card),
-			title: marketRouteTitle(card.listingRoute)
-		});
+		const ask = tokenOfferCardAsk(card);
 		if (ask) {
 			prices.push(ask);
 		}
@@ -834,15 +836,6 @@
 			if (bid) prices.push(bid);
 		}
 		return prices;
-	}
-
-	function listingHref(token: ApiBiddingTokenOfferCard): string | null {
-		if (token.listingRoute) return token.listingRoute.href;
-		return buildOpenseaItemHref({
-			chainSlug: chain?.slug ?? null,
-			collectionAddress: collection?.address ?? null,
-			tokenId: token.tokenId
-		});
 	}
 
 	function tokenOfferMetaLabel(card: ApiBiddingTokenOfferCard): string {
@@ -1394,6 +1387,7 @@
 												mediaPreference={media.preference}
 													{tokenPreview}
 													adjacentTokenResolver={resolveAdjacentOfferTokenId}
+													resolveLinks={previewLinks}
 													marketPrices={tokenOfferMarketPrices(token)}
 													metaLabel={tokenOfferMetaLabel(token)}
 													ownStatusBadges={tokenOfferOwnStatusBadges(token)}

@@ -12,6 +12,7 @@
 	import type { MarketPriceItem } from '$lib/market-price';
 	import type {
 		TokenPreviewAdjacentResolver,
+		TokenPreviewLinksResolver,
 		TokenPreviewController
 	} from '$lib/components/token-preview-controller';
 	import { modifierKeyState } from '$lib/components/modifier-key-state';
@@ -32,6 +33,7 @@
 		mediaPreference = null,
 		tokenPreview,
 		adjacentTokenResolver = null,
+		resolveLinks,
 		priceLabel = null,
 		priceHref = null,
 		priceTitle = null,
@@ -50,6 +52,7 @@
 		mediaPreference?: ApiCollectionMediaPreference | null;
 		tokenPreview: TokenPreviewController;
 		adjacentTokenResolver?: TokenPreviewAdjacentResolver | null;
+		resolveLinks?: TokenPreviewLinksResolver;
 		priceLabel?: string | null;
 		priceHref?: string | null;
 		priceTitle?: string | null;
@@ -63,6 +66,12 @@
 	const selectionShortcutActive = $derived(
 		!!selection && !selection.state.disabled && $modifierKeyState.control
 	);
+
+	function cardPreviewLinks(id: string) {
+		if (resolveLinks) return resolveLinks(id);
+		if (id !== token.tokenId) return null;
+		return { detailHref: href, listing: marketPrices.find((price) => price.kind === 'ask') ?? null };
+	}
 
 	function cardClasses(): string {
 		return [
@@ -120,6 +129,7 @@
 		{mediaPreference}
 		{tokenPreview}
 		{adjacentTokenResolver}
+		resolveLinks={cardPreviewLinks}
 		mode="grid"
 		containerClass="token-grid-media"
 		imageClass="token-grid-thumb"

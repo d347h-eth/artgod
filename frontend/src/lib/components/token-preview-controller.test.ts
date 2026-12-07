@@ -7,6 +7,7 @@ import {
 } from '@artgod/shared/extensions';
 import { ACTIVITY_EVENT_PREVIEW_QUERY_PARAMS } from '@artgod/shared/types';
 import { TRAIT_CATALOG_QUERY } from '@artgod/shared/types/trait-catalog';
+import { ORDERBOOK_VENUE } from '@artgod/shared/market-data/orders';
 import { get } from 'svelte/store';
 import * as tokenMedia from '$lib/token-media';
 import type {
@@ -15,14 +16,16 @@ import type {
 	TokenPreviewApiResponse
 } from '$lib/api-types';
 
-const { getActivityEventPreviewMock, getTokenPreviewMock } = vi.hoisted(() => ({
+const { getActivityEventPreviewMock, getTokenPreviewMock, getTokenCardMock } = vi.hoisted(() => ({
 	getActivityEventPreviewMock: vi.fn(),
-	getTokenPreviewMock: vi.fn()
+	getTokenPreviewMock: vi.fn(),
+	getTokenCardMock: vi.fn()
 }));
 
 vi.mock('$lib/backend-api', () => ({
 	getActivityEventPreview: getActivityEventPreviewMock,
-	getTokenPreview: getTokenPreviewMock
+	getTokenPreview: getTokenPreviewMock,
+	getTokenCard: getTokenCardMock
 }));
 
 import {
@@ -78,6 +81,52 @@ describe('token-preview-controller', () => {
 	beforeEach(() => {
 		getActivityEventPreviewMock.mockReset();
 		getTokenPreviewMock.mockReset();
+		getTokenCardMock.mockReset();
+	});
+
+	it('reads only a displayed token’s missing ask and discards late results after navigation', async () => {
+		const route = { venue: ORDERBOOK_VENUE.Vvv, href: '/market/item/1', confirmedAt: null };
+		const card = {
+			token: {
+				tokenId: '1',
+				listingPrice: '2000000000000000000',
+				listingCurrency: null,
+				listingRoute: route
+			}
+		};
+		const delayed = createDeferred<typeof card>();
+		getTokenCardMock.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce(card);
+		getTokenPreviewMock.mockImplementation(async (_fetch, _chain, _collection, tokenId: string) =>
+			tokenResponse({ tokenId, media: snapshotMedia() })
+		);
+		const controller = createTokenPreviewController();
+		await controller.openTokenPreview({
+			chainRef: 'ethereum',
+			collectionRef: 'collection',
+			tokenId: '1',
+			selectedMediaMode: COLLECTION_MEDIA_MODES.Snapshot,
+			availableMediaModes: SOURCE_OPTIONS,
+			adjacentTokenResolver: adjacentPair,
+			resolveLinks: (id) => ({
+				detailHref: '/collection/' + id,
+				listing: id === '2' ? null : undefined
+			})
+		});
+		expect(get(controller.state).links?.detailHref).toBe('/collection/1');
+		const signal = getTokenCardMock.mock.calls[0][5] as AbortSignal;
+		await controller.navigateNextTokenPreview();
+		expect(signal.aborted).toBe(true);
+		delayed.resolve(card);
+		await flush();
+		expect(get(controller.state).links).toEqual({ detailHref: '/collection/2', listing: null });
+		expect(getTokenCardMock).toHaveBeenCalledTimes(1);
+		await controller.navigatePreviousTokenPreview();
+		await flush();
+		expect(getTokenCardMock).toHaveBeenCalledTimes(2);
+		expect(get(controller.state).links).toMatchObject({
+			detailHref: '/collection/1',
+			listing: { href: route.href, label: '2' }
+		});
 	});
 
 	it('retains trait mode while loading, clamps its page on the next token, and preserves hidden output', async () => {
