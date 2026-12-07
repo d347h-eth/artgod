@@ -46,6 +46,20 @@ if (includeSharp) {
         throw new Error("sharp returned an empty smoke image.");
     }
 }
+const browserCache = process.argv[3];
+if (browserCache) {
+    process.env.PLAYWRIGHT_BROWSERS_PATH = browserCache;
+    delete process.env.PLAYWRIGHT_HOST_PLATFORM_OVERRIDE;
+    const { chromium } = require(${JSON.stringify(NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES.PlaywrightCore)});
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await browser.newPage();
+        if (await page.evaluate(() => 21 * 2) !== 42)
+            throw new Error("Packaged Chromium did not initialize its renderer.");
+    } finally {
+        await browser.close();
+    }
+}
 `;
 
 // Loads and executes each staged native package through its production issuer tree.
@@ -53,6 +67,7 @@ export async function verifyStagedDesktopRuntimeDependencies({
     resourcesRootDir,
     nodeBinaryPath,
     environment = process.env,
+    orderbookBrowserCache,
 }) {
     await assertRegularFile(nodeBinaryPath, "bundled Node binary");
 
@@ -70,6 +85,10 @@ export async function verifyStagedDesktopRuntimeDependencies({
             nodeBinaryPath,
             issuerPath,
             includeSharp: runtime.includeSharp,
+            orderbookBrowserCache:
+                runtime === DESKTOP_RUNTIME_DEPENDENCY_ROOTS.Indexer
+                    ? orderbookBrowserCache
+                    : undefined,
             environment,
             runtimeName: runtime.directoryName,
             resourcesRootDir,
@@ -93,6 +112,7 @@ async function runNativeDependencySmoke({
     nodeBinaryPath,
     issuerPath,
     includeSharp,
+    orderbookBrowserCache,
     environment,
     runtimeName,
     resourcesRootDir,
@@ -111,6 +131,7 @@ async function runNativeDependencySmoke({
                 smokeSource,
                 issuerPath,
                 includeSharp ? NATIVE_SMOKE_INCLUDE_SHARP_ARGUMENT : "",
+                ...(orderbookBrowserCache ? [orderbookBrowserCache] : []),
             ],
             {
                 cwd: resourcesRootDir,

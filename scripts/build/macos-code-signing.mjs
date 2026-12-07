@@ -23,6 +23,7 @@ import {
     resolveDesktopRustTargetFromEnvironment,
 } from "./native-runtime-dependencies.mjs";
 import { verifyStagedDesktopRuntimeDependencies } from "./verify-staged-desktop-runtime-dependencies.mjs";
+import { readPackagedMacOrderbookBrowsers } from "./stage-orderbook-browser.mjs";
 import { verifyStagedDesktopNatsLoopbackBinding } from "./verify-staged-desktop-nats-loopback.mjs";
 import {
     readWalletRecipientIntegritySnapshot,
@@ -245,9 +246,11 @@ export async function verifyMacOSAppBundleAtPath(inputPath, options = {}) {
     const secretPromptPath = resolveSecretPromptRuntime(machOFiles);
     const runtimeRoot = path.dirname(path.dirname(nodeRuntimePath));
 
+    const orderbookBrowsers =
+        await readPackagedMacOrderbookBrowsers(runtimeRoot);
     const architectureCoverage = await verifyMacOSUniversalMachOFiles(
         machOFiles,
-        { commandRunner },
+        { commandRunner, orderbookBrowsers },
     );
     const minimumSystemVersion = await readMacOSMinimumSystemVersion();
     const appInfo = await readPropertyList(
@@ -297,13 +300,21 @@ export async function verifyMacOSAppBundleAtPath(inputPath, options = {}) {
     });
     const dependencyVerifier =
         options.dependencyVerifier ?? verifyStagedDesktopRuntimeDependencies;
+    const hostBrowser = orderbookBrowsers.find(
+        ({ nodeArchitecture }) => nodeArchitecture === process.arch,
+    );
+    if (!hostBrowser)
+        throw new Error(
+            `Unsupported macOS browser smoke architecture: ${process.arch}`,
+        );
     await dependencyVerifier({
         resourcesRootDir: runtimeRoot,
         nodeBinaryPath: nodeRuntimePath,
+        orderbookBrowserCache: hostBrowser.cacheDirectory,
     });
 
     logger(
-        `Verified ${machOFiles.length} ${requireCodeSignatures ? "signed " : ""}Mach-O file(s), ${architectureCoverage.universalFileCount} fat file(s), ${deploymentTargetCoverage.architectureSliceCount} deployment-target slice(s) at or below macOS ${minimumSystemVersion}, and final Node, NATS, secret-prompt, SQLite, and Sharp runtime entry points inside ${path.relative(rootDir, appPath)}.`,
+        `Verified ${machOFiles.length} ${requireCodeSignatures ? "signed " : ""}Mach-O file(s), ${architectureCoverage.universalFileCount} fat file(s), ${deploymentTargetCoverage.architectureSliceCount} deployment-target slice(s) at or below macOS ${minimumSystemVersion}, and final Node, NATS, secret-prompt, SQLite, Sharp and Chromium runtime entry points inside ${path.relative(rootDir, appPath)}.`,
     );
 }
 

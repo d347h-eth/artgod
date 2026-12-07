@@ -4,19 +4,84 @@ import { cp, mkdir, readFile, access } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { createRequire } from "node:module";
+import {
+    DESKTOP_NODE_DIST_TARGET,
+    DESKTOP_RUNTIME_DEPENDENCY_ROOTS,
+    DESKTOP_RUNTIME_NODE_MODULES_DIRECTORY_NAME,
+    MACOS_UNIVERSAL_NATIVE_ARCHITECTURES,
+    NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES,
+} from "./native-runtime-dependencies.mjs";
+
+const shellName = "chromium-headless-shell";
+
+function browserCacheDirectory(resourcesRoot, platform) {
+    return path.join(
+        resourcesRoot,
+        DESKTOP_RUNTIME_DEPENDENCY_ROOTS.Indexer.directoryName,
+        "orderbook-browser",
+        platform,
+    );
+}
+
+async function lockedShellDirectory(driver) {
+    const manifest = JSON.parse(
+        await readFile(path.join(driver, "browsers.json"), "utf8"),
+    );
+    const revision = manifest.browsers.find(
+        (browser) => browser.name === shellName,
+    )?.revision;
+    if (typeof revision !== "string" || !/^\d+$/.test(revision))
+        throw new Error("Missing locked Chromium headless shell revision");
+    return `chromium_headless_shell-${revision}`;
+}
+
+/** The mounted app's Playwright driver selects the revision; each CPU has its own vendor tree. */
+export async function readPackagedMacOrderbookBrowsers(resourcesRoot) {
+    const driver = path.join(
+        resourcesRoot,
+        DESKTOP_RUNTIME_DEPENDENCY_ROOTS.Indexer.directoryName,
+        DESKTOP_RUNTIME_NODE_MODULES_DIRECTORY_NAME,
+        NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES.PlaywrightCore,
+    );
+    const shell = await lockedShellDirectory(driver);
+    return MACOS_UNIVERSAL_NATIVE_ARCHITECTURES.map(
+        ({ nodeTarget, nodeArchitecture, machOArchitecture }) => {
+            const cacheDirectory = browserCacheDirectory(
+                resourcesRoot,
+                nodeTarget,
+            );
+            const directory = path.join(
+                cacheDirectory,
+                shell,
+                `chrome-headless-shell-mac-${nodeArchitecture}`,
+            );
+            return {
+                directory,
+                cacheDirectory,
+                nodeArchitecture,
+                machOArchitecture,
+                executable: path.join(directory, "chrome-headless-shell"),
+            };
+        },
+    );
+}
 
 // Only the headless shell selected by the locked driver enters runtime resources.
 // Each target uses the matching Playwright distribution and its own build cache.
 export async function stageOrderbookBrowser(root, destination, target) {
-    const require = createRequire(path.join(root, "indexer/package.json"));
-    const driver = path.dirname(
-        require.resolve("playwright-core/package.json"),
+    const require = createRequire(
+        path.join(
+            root,
+            DESKTOP_RUNTIME_DEPENDENCY_ROOTS.Indexer.directoryName,
+            "package.json",
+        ),
     );
-    const manifest = path.join(driver, "browsers.json");
-    const { browsers } = JSON.parse(await readFile(manifest, "utf8"));
-    const shell = browsers.find((b) => b.name === "chromium-headless-shell");
-    if (!shell)
-        throw new Error("Missing locked Chromium headless shell revision");
+    const driver = path.dirname(
+        require.resolve(
+            `${NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES.PlaywrightCore}/package.json`,
+        ),
+    );
+    const dir = await lockedShellDirectory(driver);
     const hostCache =
         process.env.PLAYWRIGHT_BROWSERS_PATH ||
         (process.platform === "darwin"
@@ -28,11 +93,12 @@ export async function stageOrderbookBrowser(root, destination, target) {
                         path.join(os.homedir(), ".cache"),
                     "ms-playwright",
                 ));
-    const dir = "chromium_headless_shell-" + shell.revision;
     const targets =
-        target === "darwin-universal"
-            ? ["darwin-x64", "darwin-arm64"]
-            : [target.replace("win-", "win32-")];
+        target === DESKTOP_NODE_DIST_TARGET.DarwinUniversal
+            ? MACOS_UNIVERSAL_NATIVE_ARCHITECTURES.map(
+                  ({ nodeTarget }) => nodeTarget,
+              )
+            : [target.replace(/^win-/, "win32-")];
     for (const platform of targets) {
         const cache =
             process.platform + "-" + process.arch === platform
@@ -58,11 +124,7 @@ export async function stageOrderbookBrowser(root, destination, target) {
                 throw Error(`Unsupported Chromium package target ${platform}`);
             await promisify(execFile)(
                 process.execPath,
-                [
-                    path.join(driver, "cli.js"),
-                    "install",
-                    "chromium-headless-shell",
-                ],
+                [path.join(driver, "cli.js"), "install", shellName],
                 {
                     cwd: root,
                     env: {
@@ -79,12 +141,7 @@ export async function stageOrderbookBrowser(root, destination, target) {
             );
             await access(path.join(source, "INSTALLATION_COMPLETE"));
         }
-        const parent = path.join(
-            destination,
-            "indexer",
-            "orderbook-browser",
-            platform,
-        );
+        const parent = browserCacheDirectory(destination, platform);
         await mkdir(parent, { recursive: true });
         await cp(source, path.join(parent, dir), {
             recursive: true,
