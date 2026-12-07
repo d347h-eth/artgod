@@ -1,4 +1,5 @@
 import type { OrderRecord } from "../../domain/orders.js";
+import { ERC721_OWNER_OF_FUNCTION } from "@artgod/shared/evm/erc721-ownership";
 import { ORDER_VALIDATION_BATCH_POLICY as POLICY } from "../../domain/order-validation-policy.js";
 import type { ConduitRegistryPort } from "../../ports/conduits.js";
 import type {
@@ -6,7 +7,10 @@ import type {
     OrderValidationSnapshotFactory,
 } from "../../ports/order-validation.js";
 import type { RpcProviderPort } from "../../ports/rpc.js";
-import { validateSeaportOrder } from "./seaport-validate.js";
+import {
+    isListedErc721Absent,
+    validateSeaportOrder,
+} from "./seaport-validate.js";
 import { createSeaportStatusReader } from "./seaport-status-reader.js";
 import {
     OrderValidationSnapshotUnavailable,
@@ -14,9 +18,12 @@ import {
 } from "../../domain/order-validation-failure.js";
 
 const SHARED_READS = new Set(["getCounter", "allowance", "balanceOf"]);
-// These Seaport/ERC721 calls depend on one order/token. This classifies the read,
-// not the provider's health or the order's validity; failed work remains retryable.
-const ORDER_READS = new Set(["getOrderStatus", "ownerOf", "getApproved"]);
+// Uncertain results from these calls are scoped to an individual order.
+const ORDER_READS = new Set([
+    "getOrderStatus",
+    ERC721_OWNER_OF_FUNCTION,
+    "getApproved",
+]);
 
 type SnapshotDependencies = {
     chainId: number;
@@ -92,7 +99,6 @@ function createValidationSnapshotFactory(
             counts,
         });
         let failure: unknown;
-        let currentOrderId: string | undefined;
         let orders = 0;
         let closed = false;
         // The validator also catches conduit-registry errors. Preserve their infrastructure
@@ -118,7 +124,8 @@ function createValidationSnapshotFactory(
             replaceChannels: (...args) =>
                 registryCall(() => input.conduits.replaceChannels(...args)),
         };
-        const pinnedRpc: RpcProviderPort = {
+        // Share the snapshot cache while tying each ownership read to that order's offered asset.
+        const rpcForOrder = (order: OrderRecord): RpcProviderPort => ({
             getBlockNumber: () => rpc.getBlockNumber(),
             getBlock: (n, options) => rpc.getBlock(n, options),
             getLogs: (filter) => rpc.getLogs(filter),
@@ -193,23 +200,30 @@ function createValidationSnapshotFactory(
                         throw new Error("Empty contract response");
                     return result as T;
                 } catch (error) {
-                    failure =
-                        error instanceof OrderValidationSnapshotUnavailable
-                            ? error
-                            : currentOrderId &&
-                                ORDER_READS.has(params.functionName)
-                              ? new OrderValidationReadUnavailable(
-                                    currentOrderId,
-                                    error,
-                                )
-                              : new OrderValidationSnapshotUnavailable(
-                                    "Validation snapshot read failed",
-                                    error,
-                                );
+                    if (error instanceof OrderValidationSnapshotUnavailable) {
+                        failure = error;
+                    } else if (
+                        params.functionName === ERC721_OWNER_OF_FUNCTION &&
+                        isListedErc721Absent(order, error)
+                    ) {
+                        // The sell validator handles this ownership result. finish()
+                        // still verifies the canonical block before it can be committed.
+                        throw error;
+                    } else if (ORDER_READS.has(params.functionName)) {
+                        failure = new OrderValidationReadUnavailable(
+                            order.id,
+                            error,
+                        );
+                    } else {
+                        failure = new OrderValidationSnapshotUnavailable(
+                            "Validation snapshot read failed",
+                            error,
+                        );
+                    }
                     throw failure;
                 }
             },
-        };
+        });
         const canAccept = () =>
             !closed &&
             !failure &&
@@ -231,21 +245,16 @@ function createValidationSnapshotFactory(
                 }
                 checkLifetime();
                 orders++;
-                currentOrderId = order.id;
-                try {
-                    const result = await validateSeaportOrder(
-                        pinnedRpc,
-                        conduits,
-                        { conduitController: input.conduitController },
-                        order,
-                    );
-                    // A failed dependency poisons this snapshot, even if the validator
-                    // translated the infrastructure error into a protocol result.
-                    if (failure) throw failure;
-                    return result;
-                } finally {
-                    currentOrderId = undefined;
-                }
+                const result = await validateSeaportOrder(
+                    rpcForOrder(order),
+                    conduits,
+                    { conduitController: input.conduitController },
+                    order,
+                );
+                // A failed dependency poisons this snapshot, even if the validator
+                // translated the infrastructure error into a protocol result.
+                if (failure) throw failure;
+                return result;
             },
             async finish() {
                 if (closed)

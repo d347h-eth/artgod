@@ -1,4 +1,9 @@
 import { zeroAddress } from "viem";
+import {
+    ERC721_OWNER_OF_FUNCTION,
+    isErc721TokenAbsentError,
+} from "@artgod/shared/evm/erc721-ownership";
+import { FILL_ITEM_TYPE } from "@artgod/shared/market-data/fills";
 import { logger } from "@artgod/shared/utils";
 import { ERC20_ABI, ERC721_APPROVAL_ABI } from "../../abi/index.js";
 import { SEAPORT_VALIDATION_ABI as SEAPORT_ABI } from "../../abi/seaport-validation.js";
@@ -332,6 +337,23 @@ export async function validateSeaportOrder(
     return invalidValidationResult(reason);
 }
 
+/** A missing ERC721 proves lack of balance only for the matching NFT in the offer. */
+export function isListedErc721Absent(
+    order: OrderRecord,
+    error: unknown,
+): boolean {
+    const tokenId = order.tokenId;
+    if (!tokenId || !isErc721TokenAbsentError(error, tokenId)) return false;
+    return (
+        order.seaportData?.offer.some(
+            (item) =>
+                item.itemType === String(FILL_ITEM_TYPE.Erc721) &&
+                item.token.toLowerCase() === order.contract.toLowerCase() &&
+                BigInt(item.identifierOrCriteria) === BigInt(tokenId),
+        ) === true
+    );
+}
+
 async function validateSellOrder(
     rpc: RpcProviderPort,
     order: OrderRecord,
@@ -349,10 +371,13 @@ async function validateSellOrder(
         owner = await rpc.readContract<string>({
             address: order.contract as Hex,
             abi: ERC721_APPROVAL_ABI,
-            functionName: "ownerOf",
+            functionName: ERC721_OWNER_OF_FUNCTION,
             args: [BigInt(order.tokenId)],
         });
     } catch (error) {
+        if (isListedErc721Absent(order, error)) {
+            return { status: ORDER_STATUS.NoBalance, reason: "token-absent" };
+        }
         const reason = `protocol-error:${String(error)}`;
         logger.error("Seaport sell order owner lookup failed", {
             component: "SeaportOrderValidation",
@@ -360,10 +385,10 @@ async function validateSellOrder(
             chainId: order.chainId,
             orderId: order.id,
             error: String(error),
-            phase: "ownerOf",
+            phase: ERC721_OWNER_OF_FUNCTION,
         });
         logInvalidValidation(order, reason, {
-            phase: "ownerOf",
+            phase: ERC721_OWNER_OF_FUNCTION,
         });
         return invalidValidationResult(reason);
     }

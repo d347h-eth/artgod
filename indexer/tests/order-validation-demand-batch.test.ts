@@ -8,6 +8,18 @@ import {
     vi,
 } from "vitest";
 import { db, setDbPath } from "@artgod/shared/database";
+import { FILL_ITEM_TYPE } from "@artgod/shared/market-data/fills";
+import {
+    ERC721_ABSENT_TOKEN_ERROR,
+    ERC721_OWNERSHIP_ABI,
+    ERC721_OWNER_OF_FUNCTION,
+} from "@artgod/shared/evm/erc721-ownership";
+import {
+    ContractFunctionRevertedError,
+    encodeErrorResult,
+    type Abi,
+    type Hex,
+} from "viem";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { logger } from "@artgod/shared/utils";
 import {
@@ -17,6 +29,7 @@ import {
 } from "../src/application/orders/validate-order-demand.js";
 import type { RpcProviderPort } from "../src/ports/rpc.js";
 import { createSeaportOrderValidationFactory } from "../src/application/offchain/seaport-validation-batch.js";
+import { computeSeaportOrderHash } from "../src/application/offchain/seaport-protocol.js";
 import { ORDER_VALIDATION_DEMAND_POLICY as POLICY } from "../src/domain/order-validation-demand.js";
 import { ORDER_VALIDATION_BATCH_POLICY } from "../src/domain/order-validation-policy.js";
 import { ORDER_SOURCE_STATUS, ORDER_STATUS } from "../src/domain/orders.js";
@@ -99,6 +112,18 @@ function workflow(
         other,
         createSnapshot,
         admission,
+    };
+}
+
+function rejectOwnerRead(rpc: BatchedHeavyMakerRpc, data: Hex) {
+    rpc.onRead = ({ abi, functionName }) => {
+        if (functionName === ERC721_OWNER_OF_FUNCTION) {
+            throw new ContractFunctionRevertedError({
+                abi: abi as Abi,
+                functionName,
+                data,
+            });
+        }
     };
 }
 
@@ -244,6 +269,83 @@ describe("bounded demand validation batches", () => {
         expect(status(work.other.sale.id)).toBe(ORDER_STATUS.NoBalance);
         expect(work.rpc.reads.balanceOf).toBe(2);
         expect(work.rpc.reads.ownerOf).toBe(1);
+    });
+
+    it("resolves an existing sell-order retry only for absence of the requested NFT", async () => {
+        const work = workflow(0);
+        const { sale } = work.other;
+        work.store.admit(request(sale.id), now);
+        rejectOwnerRead(
+            work.rpc,
+            encodeErrorResult({
+                abi: ERC721_OWNERSHIP_ABI,
+                errorName: ERC721_ABSENT_TOKEN_ERROR.NonexistentToken,
+                args: [BigInt(sale.tokenId!) + 1n],
+            }),
+        );
+        const state = db.raw.prepare(
+            "SELECT o.fillability_status AS status, o.source_status AS source, d.pending, d.failures, d.proof_block AS block FROM orders o JOIN order_validation_demand d ON d.order_id=o.id WHERE o.id=?",
+        );
+        expect(await work.processor.executeBatch()).toMatchObject({
+            covered: 0,
+            retried: 1,
+        });
+        expect(state.get(sale.id)).toMatchObject({
+            status: ORDER_STATUS.Fillable,
+            pending: 1,
+            failures: 1,
+            block: null,
+        });
+
+        // The raw ownerOf revert returned by 111K for an opened crate.
+        rejectOwnerRead(work.rpc, "0xdf2d9b42");
+        vi.mocked(Date.now).mockReturnValue(now + POLICY.retryBaseMs);
+        expect(await work.processor.executeBatch()).toMatchObject({
+            validated: 1,
+            covered: 1,
+            retried: 0,
+        });
+        expect(state.get(sale.id)).toEqual({
+            status: ORDER_STATUS.NoBalance,
+            source: ORDER_SOURCE_STATUS.Active,
+            pending: 0,
+            failures: 0,
+            block: HEAVY_MAKER.blockNumber,
+        });
+        vi.mocked(Date.now).mockReturnValue(
+            now + POLICY.retryBaseMs + POLICY.retryMaxMs,
+        );
+        expect(await work.processor.executeBatch()).toBeUndefined();
+        expect(work.rpc.reads.ownerOf).toBe(2);
+        expect(work.rpc.reads.isApprovedForAll).toBeUndefined();
+    });
+
+    it("keeps ERC1155 demand pending when the contract reports ERC721 absence for the same ID", async () => {
+        const work = workflow(0);
+        const { sale } = work.other;
+        const data = sale.seaportData!;
+        data.offer[0]!.itemType = String(FILL_ITEM_TYPE.Erc1155);
+        const id = computeSeaportOrderHash(data);
+        db.raw
+            .prepare("UPDATE orders SET id=?,seaport_data_json=? WHERE id=?")
+            .run(id, JSON.stringify(data), sale.id);
+        work.store.admit(request(id), now);
+        rejectOwnerRead(
+            work.rpc,
+            encodeErrorResult({
+                abi: ERC721_OWNERSHIP_ABI,
+                errorName: ERC721_ABSENT_TOKEN_ERROR.NonexistentToken,
+                args: [BigInt(sale.tokenId!)],
+            }),
+        );
+        expect(await work.processor.executeBatch()).toMatchObject({
+            covered: 0,
+            retried: 1,
+        });
+        expect(work.store.get(sale.chainId, id)).toMatchObject({
+            pending: true,
+            failures: 1,
+        });
     });
 
     it("isolates retries so one persistently failing order cannot hold healthy demand pending", async () => {
