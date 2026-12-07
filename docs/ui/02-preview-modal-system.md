@@ -122,9 +122,11 @@ Meaning:
 This applies to the media box and to the iframe viewport.
 
 Opening a preview uses the thumbnail’s aspect ratio as an initial size hint.
-During adjacent navigation the displayed artwork keeps its size while the next
-request loads. The new frame then fits the new token’s image dimensions within
-the viewport at the selected scale.
+During adjacent navigation the displayed artwork, its size and its token links
+stay together while the next sandboxed frame loads. At most one replacement
+loads out of sight. Its browser load event switches the visible frame and
+links together. A superseded or closed preview cannot reveal a late frame.
+The new frame fits the new token’s image dimensions at the selected scale.
 
 ## Iframe Content Contract
 
@@ -214,10 +216,10 @@ choices.
 
 Token previews show `traits` in the bottom-right control corner, including
 when a token has no source or version choices. A single muted line below
-`traits` and above the navigation arrows links to the token detail page and
-its current listing. It uses the grid card’s destinations, currency and price
-format. Unlisted tokens show only the token link. Long prices clip inside the
-line. Previews opened without card data read the displayed token’s current ask
+`traits` and above the navigation arrows shows the current listing price
+followed by the linked token number. It uses the grid card’s destinations,
+currency and price format. Unlisted tokens show only the token link. Long
+prices clip inside the line. Previews opened without card data read the current ask
 separately from cached media. On touch screens the corner sits above the
 centered controls when the two would overlap. Activity-event previews retain
 their media-only controls.

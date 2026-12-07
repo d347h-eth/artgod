@@ -15,6 +15,9 @@
 
 	const tokenPreview = getTokenPreviewController();
 	const tokenPreviewState = tokenPreview.state;
+	const frames = $derived(
+		[$tokenPreviewState.frame, $tokenPreviewState.pendingFrame].filter((frame) => frame !== null)
+	);
 
 	let overlayElement = $state<HTMLDivElement | null>(null);
 	let previewBoxElement = $state<HTMLDivElement | null>(null);
@@ -483,14 +486,14 @@
 					<div class="token-preview-links mono">
 						{#if $tokenPreviewState.links}
 							{@const listing = $tokenPreviewState.links.listing}
-							<a href={$tokenPreviewState.links.detailHref} onclick={onInternalLinkClick}
-								>token #{$tokenPreviewState.tokenId}</a>
 							{#if listing?.href}
 								<a href={listing.href} target="_blank" rel="noreferrer noopener" title={listing.title ?? undefined}
 									>{listing.label}</a>
 							{:else if listing}
 								<span>{listing.label}</span>
 							{/if}
+							<a href={$tokenPreviewState.links.detailHref} onclick={onInternalLinkClick}
+								>#{$tokenPreviewState.tokenId}</a>
 						{/if}
 					</div>
 				{/if}
@@ -640,8 +643,18 @@
 			</div>
 		{/if}
 
-		{#if $tokenPreviewState.status === TOKEN_PREVIEW_STATUS.Error}
-			<div bind:this={previewBoxElement} class="token-preview-box">
+		<div bind:this={previewBoxElement} class="token-preview-box">
+			{#each frames as frame (frame.id)}
+				<TokenMediaFrame
+					className={frame.id === $tokenPreviewState.pendingFrame?.id
+						? 'token-preview-frame token-preview-frame-pending'
+						: 'token-preview-frame'}
+					iframeSource={frame.source}
+					title={`token ${frame.tokenId}`}
+					onload={() => tokenPreview.frameLoaded(frame.id)}
+				/>
+			{/each}
+			{#if $tokenPreviewState.status === TOKEN_PREVIEW_STATUS.Error}
 				<div class="token-preview-state token-preview-error">
 					<span>{$tokenPreviewState.errorMessage ?? 'Unable to load preview'}</span>
 					<button
@@ -652,24 +665,14 @@
 						retry
 					</button>
 				</div>
-			</div>
-			{:else if $tokenPreviewState.iframeSource}
-				<div bind:this={previewBoxElement} class="token-preview-box">
-					<TokenMediaFrame
-						className="token-preview-frame"
-						iframeSource={$tokenPreviewState.iframeSource}
-						title={$tokenPreviewState.tokenId ? `token ${$tokenPreviewState.tokenId}` : 'token preview'}
-					/>
-				</div>
-			{:else if $tokenPreviewState.status === TOKEN_PREVIEW_STATUS.Loading}
-				<div bind:this={previewBoxElement} class="token-preview-box">
-					<div class="token-preview-state">
-						<LoadingBladeBar ariaLabel="loading preview" barLength={1} />
-					</div>
+			{:else if !$tokenPreviewState.frame}
+				<div class="token-preview-state">
+					<LoadingBladeBar ariaLabel="loading preview" barLength={1} />
 				</div>
 			{/if}
+		</div>
 
-		{#if $tokenPreviewState.status === TOKEN_PREVIEW_STATUS.Loading && $tokenPreviewState.iframeSource}
+		{#if $tokenPreviewState.status === TOKEN_PREVIEW_STATUS.Loading && $tokenPreviewState.frame}
 			<div class="token-preview-network-spinner">
 				<LoadingBladeBar ariaLabel="loading preview" barLength={1} />
 			</div>

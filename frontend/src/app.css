@@ -3297,7 +3297,7 @@ a.bid-book-own-status:focus-visible {
 	overflow: hidden;
 }
 
-.token-preview-links > :first-child:not(:last-child) {
+.token-preview-links > :last-child:not(:only-child) {
 	flex: none;
 	max-width: 65%;
 }
@@ -3383,6 +3383,7 @@ a.bid-book-own-status:focus-visible {
 }
 
 .token-preview-frame {
+	grid-area: 1 / 1;
 	width: 100%;
 	height: 100%;
 	border: 0;
@@ -3390,7 +3391,13 @@ a.bid-book-own-status:focus-visible {
 	background: var(--c-bg);
 }
 
+.token-preview-frame-pending {
+	visibility: hidden;
+	pointer-events: none;
+}
+
 .token-preview-state {
+	grid-area: 1 / 1;
 	width: 100%;
 	height: 100%;
 	display: grid;

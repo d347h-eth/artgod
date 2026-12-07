@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from 'playwright/test';
+import { expect, test, type Frame, type Page, type TestInfo } from 'playwright/test';
 import { DEFAULT_BIDDING_BID_BOOK_LIVE_REFRESH_CONFIG } from '@artgod/shared/config/bidding';
 import { PAGINATION_QUERY_PARAMS } from '@artgod/shared/config/pagination';
 import { getDefaultBlockExplorerConfig } from '@artgod/shared/config/block-explorer';
@@ -72,6 +72,84 @@ test.beforeEach(async ({ page }, info) => {
 
 test.afterEach(async ({}, info) => attachDiagnosticsForTestFailure(diagnosticsByTest, info));
 
+for (const mediaKind of ['image', 'document'] as const) {
+	test(`keeps the landscape and its size until the requested portrait loads (${mediaKind})`, async ({
+		page,
+		context
+	}, info) => {
+		const origin = 'https://preview-images.test';
+		let release!: () => void;
+		const delayed = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await context.route(origin + '/*.svg', async (route) => {
+			const portrait = route
+				.request()
+				.url()
+				.endsWith(TOKEN.Few + '.svg');
+			if (portrait) await delayed;
+			const [w, h, color] = portrait ? [120, 240, 'teal'] : [240, 120, 'purple'];
+			await route.fulfill({
+				contentType: 'image/svg+xml',
+				body: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="${color}"/></svg>`
+			});
+		});
+		if (mediaKind === 'document') {
+			await context.route(origin + '/*.html', (route) =>
+				route.fulfill({
+					contentType: 'text/html',
+					body: `<style>html,body,img{margin:0;width:100%;height:100%}img{object-fit:contain}</style><img src="${route.request().url().replace('.html', '.svg')}">`
+				})
+			);
+		}
+		await installPreviewMock(page, {
+			media: (id) => ({
+				image: `${origin}/${id}.svg`,
+				animationUrl: mediaKind === 'document' ? `${origin}/${id}.html` : null
+			})
+		});
+		const frame = dialog(page).locator('iframe.token-preview-frame:visible');
+		const pending = dialog(page).locator('iframe.token-preview-frame-pending');
+		const box = dialog(page).locator('.token-preview-box');
+		let incomingContext: Frame | null = null;
+		try {
+			await openPreview(page, TOKEN.Many);
+			await expect(frame.contentFrame().locator('img')).toHaveJSProperty('naturalWidth', 240);
+			const landscape = await box.boundingBox();
+			expect(landscape!.width / landscape!.height).toBeCloseTo(2);
+			await surface(page, info, 'landscape');
+			await page.keyboard.press('ArrowRight');
+			await expect(pending).toHaveAttribute('title', 'token ' + TOKEN.Few);
+			await expect(frame).toHaveAttribute('title', 'token ' + TOKEN.Many);
+			await expect(
+				dialog(page).getByRole('link', { name: '#' + TOKEN.Many, exact: true })
+			).toBeVisible();
+			expect(await box.boundingBox()).toEqual(landscape);
+			await surface(page, info, 'portrait-pending');
+			await page.keyboard.press('ArrowLeft');
+			await expect(pending).toHaveCount(0);
+			await expect(frame).toHaveAttribute('title', 'token ' + TOKEN.Many);
+			await page.keyboard.press('ArrowRight');
+			await expect(pending).toHaveAttribute('title', 'token ' + TOKEN.Few);
+			expect(await box.boundingBox()).toEqual(landscape);
+			incomingContext = await (await pending.elementHandle())!.contentFrame();
+		} finally {
+			release();
+		}
+		await expect(frame).toHaveAttribute('title', 'token ' + TOKEN.Few);
+		await expect(dialog(page).locator('iframe')).toHaveCount(1);
+		expect(await (await frame.elementHandle())!.contentFrame()).toBe(incomingContext);
+		await expect(frame.contentFrame().locator('img')).toHaveJSProperty('naturalWidth', 120);
+		await expect
+			.poll(async () => {
+				const size = await box.boundingBox();
+				return size!.width / size!.height;
+			})
+			.toBeCloseTo(0.5);
+		await surface(page, info, 'portrait-loaded');
+	});
+}
+
 test('matches the grid links and clips a large ask without moving preview controls', async ({
 	page,
 	context,
@@ -96,10 +174,12 @@ test('matches the grid links and clips a large ask without moving preview contro
 		.getByRole('button', { name: `preview token ${TOKEN.Many}` })
 		.click();
 	const links = dialog(page).locator('.token-preview-links');
-	const token = links.getByRole('link', { name: `token #${TOKEN.Many}`, exact: true });
+	const token = links.getByRole('link', { name: `#${TOKEN.Many}`, exact: true });
 	const price = links.getByRole('link', { name: label, exact: true });
 	await expect(token).toHaveAttribute('href', tokenHref);
 	await expect(price).toHaveAttribute('href', href);
+	await expect(links.getByRole('link')).toHaveText([label, `#${TOKEN.Many}`]);
+	expect(await token.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 	expect(await price.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
 	const row = (await links.boundingBox())!;
 	const traits = (await traitsButton(page).boundingBox())!;
@@ -122,7 +202,7 @@ test('matches the grid links and clips a large ask without moving preview contro
 	await expect(market).toHaveURL(href);
 	await market.close();
 	await page.keyboard.press('ArrowLeft');
-	const neighbor = links.getByRole('link', { name: `token #${TOKEN.Few}`, exact: true });
+	const neighbor = links.getByRole('link', { name: `#${TOKEN.Few}`, exact: true });
 	await expect(neighbor).toHaveAttribute('href', neighborHref);
 	await expect(links.getByRole('link', { name: '0.85 ETH' })).toHaveAttribute(
 		'href',
@@ -231,10 +311,9 @@ test('opens the template editor from an empty summary and uses its saved templat
 }, info) => {
 	await installCollectionMock(page);
 	const customization = await installCustomizationMock(page);
-	await installPreviewMock(
-		page,
-		() => customization.tokenCardTraitSummaryTemplate.effectiveConfig.template
-	);
+	await installPreviewMock(page, {
+		summaryTemplate: () => customization.tokenCardTraitSummaryTemplate.effectiveConfig.template
+	});
 	await openPreview(page, TOKEN.Few);
 	const customize = output(page).getByRole('link', { name: 'customize', exact: true });
 	await expect(customize).toBeVisible();
@@ -414,7 +493,18 @@ async function readPreference(page: Page) {
 	);
 }
 
-async function installPreviewMock(page: Page, summaryTemplate?: () => string): Promise<void> {
+async function installPreviewMock(
+	page: Page,
+	{
+		summaryTemplate,
+		media
+	}: {
+		summaryTemplate?: () => string;
+		media?: (
+			tokenId: string
+		) => Partial<Pick<TokenPreviewApiResponse['token'], 'image' | 'animationUrl'>>;
+	} = {}
+): Promise<void> {
 	await page.route(`**${apiPath}/*/preview?*`, async (route) => {
 		const url = new URL(route.request().url());
 		const tokenId = url.pathname.split('/').at(-2)!;
@@ -425,6 +515,7 @@ async function installPreviewMock(page: Page, summaryTemplate?: () => string): P
 				tokenId,
 				image: card.image,
 				animationUrl: null,
+				...media?.(tokenId),
 				traitSummary: summaryTemplate
 					? renderTraitSummaryTemplate(summaryTemplate(), card.attributes)
 					: tokenId === TOKEN.None

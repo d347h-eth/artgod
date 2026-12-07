@@ -45,7 +45,7 @@ describe('TokenPreviewOverlay', () => {
 			previewController(
 				previewState({
 					status: TOKEN_PREVIEW_STATUS.Loading,
-					iframeSource: null
+					frame: null
 				})
 			)
 		);
@@ -148,7 +148,7 @@ describe('TokenPreviewOverlay', () => {
 			previewController(previewState({ links: { detailHref, listing: null } }))
 		);
 		const { body } = render(TokenPreviewOverlay);
-		expect(body).toContain(`href="${detailHref}">token #1</a>`);
+		expect(body).toContain(`href="${detailHref}">#1</a>`);
 		expect(body).not.toContain('target="_blank"');
 	});
 
@@ -174,7 +174,12 @@ function previewState(overrides: Partial<TokenPreviewState>): TokenPreviewState 
 	return {
 		open: true,
 		status: TOKEN_PREVIEW_STATUS.Ready,
-		iframeSource: { kind: 'src', value: 'https://example.com/token.html' },
+		frame: {
+			id: 1,
+			tokenId: '1',
+			source: { kind: 'src', value: 'https://example.com/token.html' }
+		},
+		pendingFrame: null,
 		tokenId: '1',
 		links: null,
 		chainRef: 'ethereum',
@@ -203,6 +208,7 @@ function previewController(state: TokenPreviewState): TokenPreviewController {
 	return {
 		state: readable(state),
 		openTokenPreview: vi.fn(),
+		frameLoaded: vi.fn(),
 		setTokenPreviewMediaMode: vi.fn(),
 		setTokenPreviewMediaVariant: vi.fn(),
 		cycleTokenPreviewMediaMode: vi.fn(),
