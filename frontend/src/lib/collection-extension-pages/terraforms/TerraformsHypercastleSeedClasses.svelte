@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { buildAskMarketPrice } from '$lib/market-price';
 	import { onMount } from 'svelte';
 	import type {
 		ApiChain,
@@ -232,6 +233,11 @@
 		return adjacentSampleTokenId(originSampleState.visible, step, currentTokenId);
 	}
 
+	function samplePreviewLinks(tokenId: string, sample: readonly ApiTokenCard[]) {
+		const token = sample.find((item) => item.tokenId === tokenId);
+		return { detailHref: tokenHref(tokenId), listing: token ? buildAskMarketPrice(token, chain.slug, collection.address) : undefined };
+	}
+
 	function adjacentSampleTokenId(
 		sample: readonly ApiTokenCard[],
 		step: -1 | 1,
@@ -314,6 +320,7 @@
 									mediaPreference={media.preference}
 								{tokenPreview}
 								adjacentTokenResolver={sampleAdjacentOriginTokenId}
+								resolveLinks={(id) => samplePreviewLinks(id, originSampleState.visible)}
 							/>
 						{/each}
 					</div>
@@ -404,6 +411,7 @@
 										{tokenPreview}
 										adjacentTokenResolver={(step, currentTokenId) =>
 											sampleAdjacentTokenId(row, step, currentTokenId)}
+										resolveLinks={(id) => samplePreviewLinks(id, state.visible)}
 									/>
 								{/each}
 							</div>

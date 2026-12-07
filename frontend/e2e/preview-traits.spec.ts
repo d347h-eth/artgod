@@ -25,6 +25,8 @@ import {
 	resolveBiddingE2eTokenMedia
 } from '../src/lib/e2e/bidding-automation-fixtures';
 import { LOCAL_STORAGE_BOOLEAN_VALUES, LOCAL_STORAGE_KEYS } from '../src/lib/local-storage-keys';
+import { LISTING_HISTORY_HARNESS } from '../src/lib/e2e/listing-history-contract';
+import { ORDERBOOK_VENUE } from '@artgod/shared/market-data/orders';
 import { COLLECTION_CUSTOMIZATION_SECTION } from '../src/lib/customization-query';
 import {
 	TOKEN_PREVIEW_TRAITS_LIMITS,
@@ -69,6 +71,71 @@ test.beforeEach(async ({ page }, info) => {
 });
 
 test.afterEach(async ({}, info) => attachDiagnosticsForTestFailure(diagnosticsByTest, info));
+
+test('matches the grid links and clips a large ask without moving preview controls', async ({
+	page,
+	context,
+	isMobile
+}, info) => {
+	const query = new URLSearchParams({
+		[LISTING_HISTORY_HARNESS.venueKey]: ORDERBOOK_VENUE.Vvv,
+		[LISTING_HISTORY_HARNESS.longAskKey]: '1'
+	});
+	await page.goto(`${BIDDING_AUTOMATION_E2E_COLLECTION_BASE_PATH}?${query}`);
+	const card = (id: string) => page.locator(`[data-token-id="${id}"]`);
+	const detailHref = async (id: string) =>
+		(await card(id).getByRole('link', { name: id, exact: true }).getAttribute('href'))!;
+	const ask = card(TOKEN.Many).locator('.ask-price a');
+	const label = (await ask.innerText()).trim();
+	const href = (await ask.getAttribute('href'))!;
+	expect(label.length).toBeGreaterThan(40);
+	expect(href).toBe('https://www.vvv.so/111k/floor?item=101');
+	const tokenHref = await detailHref(TOKEN.Many);
+	const neighborHref = await detailHref(TOKEN.Few);
+	await card(TOKEN.Many)
+		.getByRole('button', { name: `preview token ${TOKEN.Many}` })
+		.click();
+	const links = dialog(page).locator('.token-preview-links');
+	const token = links.getByRole('link', { name: `token #${TOKEN.Many}`, exact: true });
+	const price = links.getByRole('link', { name: label, exact: true });
+	await expect(token).toHaveAttribute('href', tokenHref);
+	await expect(price).toHaveAttribute('href', href);
+	expect(await price.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+	const row = (await links.boundingBox())!;
+	const traits = (await traitsButton(page).boundingBox())!;
+	const mediaBox = await dialog(page).locator('.token-preview-box').boundingBox();
+	expect(row.y).toBeGreaterThanOrEqual(traits.y + traits.height);
+	if (!isMobile) {
+		const arrows = (await dialog(page).getByLabel('Preview navigation').boundingBox())!;
+		expect(row.y + row.height).toBeLessThanOrEqual(arrows.y);
+	} else {
+		const center = (await dialog(page)
+			.locator('.token-preview-touch-controls:visible')
+			.boundingBox())!;
+		expect(row.x >= center.x + center.width || row.y + row.height <= center.y).toBe(true);
+	}
+	await surface(page, info, 'long-listing');
+	await context.route(href, (route) =>
+		route.fulfill({ contentType: 'text/plain', body: 'fixture' })
+	);
+	const [market] = await Promise.all([page.waitForEvent('popup'), price.click()]);
+	await expect(market).toHaveURL(href);
+	await market.close();
+	await page.keyboard.press('ArrowLeft');
+	const neighbor = links.getByRole('link', { name: `token #${TOKEN.Few}`, exact: true });
+	await expect(neighbor).toHaveAttribute('href', neighborHref);
+	await expect(links.getByRole('link', { name: '0.85 ETH' })).toHaveAttribute(
+		'href',
+		(await card(TOKEN.Few).locator('.ask-price a').getAttribute('href'))!
+	);
+	expect(await links.boundingBox()).toEqual(row);
+	expect(await traitsButton(page).boundingBox()).toEqual(traits);
+	expect(await dialog(page).locator('.token-preview-box').boundingBox()).toEqual(mediaBox);
+	await surface(page, info, 'token-and-listing');
+	await neighbor.click();
+	await expect(page).toHaveURL(new URL(neighborHref, page.url()).href);
+	await expect(dialog(page)).toHaveCount(0);
+});
 
 test('cycles summary, three bounded pages, empty and summary without moving media', async ({
 	page,

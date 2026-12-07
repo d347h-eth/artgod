@@ -212,10 +212,15 @@ choices.
 
 ## Trait Controls
 
-Token previews show `traits` above the navigation arrows in the bottom-right
-control corner, including when a token has no source or version choices. Touch
-previews keep this trait control at the right edge alongside their existing
-centered media controls. Activity-event previews retain their media-only controls.
+Token previews show `traits` in the bottom-right control corner, including
+when a token has no source or version choices. A single muted line below
+`traits` and above the navigation arrows links to the token detail page and
+its current listing. It uses the grid card’s destinations, currency and price
+format. Unlisted tokens show only the token link. Long prices clip inside the
+line. Previews opened without card data read the displayed token’s current ask
+separately from cached media. On touch screens the corner sits above the
+centered controls when the two would overlap. Activity-event previews retain
+their media-only controls.
 
 The initial output uses the effective token-card trait summary template, including
 its line breaks. When that summary has no text, local deployments show a muted

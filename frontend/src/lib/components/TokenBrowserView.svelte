@@ -1,5 +1,4 @@
 <script lang="ts">
-	import {marketRouteTitle} from '$lib/market-price';
 	import { useCollectionView } from '$lib/collection-view-context';
 	import { appendCatalogScope, selectedCollectionScope } from '$lib/collection-view';
 	import { browser } from '$app/env';
@@ -25,8 +24,6 @@
 	import type { TraitFacetPanelController } from '$lib/components/trait-facet-panel-controller';
 	import CursorPaginationControls from '$lib/components/CursorPaginationControls.svelte';
 	import TokenCardTile from '$lib/components/TokenCardTile.svelte';
-	import { formatListingPrice } from '$lib/listing-price';
-	import { openseaItemHref as buildOpenseaItemHref } from '$lib/marketplace-links';
 	import { buildTokenBrowserHref, buildTokenDetailHref } from '$lib/token-browser-query';
 	import type {
 		TokenCardSelectionState,
@@ -48,7 +45,7 @@
 		traitFilterPaginationSignatureParts,
 		writePaginationWindow
 	} from '$lib/components/pagination-window';
-	import { buildAskMarketPrice, type MarketPriceItem } from '$lib/market-price';
+	import { buildAskMarketPrice } from '$lib/market-price';
 	import { appendCollectionMediaParams, nextMediaMode } from '$lib/media-mode';
 
 	const collectionViewPage = useCollectionView();
@@ -247,27 +244,13 @@
 		return `${tokens.totalItems} total`;
 	}
 
-	function tokenListingLabel(token: ApiTokenCard): string | null {
-		return formatListingPrice(token.listingPrice, token.listingCurrency);
+	function tokenAsk(token: ApiTokenCard) {
+		return buildAskMarketPrice(token, chain?.slug, collection?.address);
 	}
 
-	function listingHref(token: ApiTokenCard): string | null {
-		if (token.listingRoute) return token.listingRoute.href;
-		return buildOpenseaItemHref({
-			chainSlug: chain?.slug ?? null,
-			collectionAddress: collection?.address ?? null,
-			tokenId: token.tokenId
-		});
-	}
-
-	function tokenMarketPrices(token: ApiTokenCard): MarketPriceItem[] {
-		const ask = buildAskMarketPrice({
-			rawPrice: token.listingPrice,
-			currencyAddress: token.listingCurrency,
-			href: listingHref(token),
-			title: marketRouteTitle(token.listingRoute)
-		});
-		return ask ? [ask] : [];
+	function previewLinks(tokenId: string) {
+		const token = visibleTokens.find((item) => item.tokenId === tokenId);
+		return { detailHref: tokenDetailHref(tokenId), listing: token ? tokenAsk(token) : undefined };
 	}
 
 	function buildFiltersHref(
@@ -605,6 +588,7 @@
 					{:else}
 						<div class="token-grid">
 							{#each visibleTokens as token}
+								{@const ask = tokenAsk(token)}
 								<TokenCardTile
 									{chain}
 									{collection}
@@ -615,7 +599,8 @@
 								mediaPreference={media.preference}
 									{tokenPreview}
 									adjacentTokenResolver={resolveAdjacentPreviewTokenId}
-									marketPrices={tokenMarketPrices(token)}
+									resolveLinks={previewLinks}
+									marketPrices={ask ? [ask] : []}
 									selection={selection
 										? {
 												state: selection.state(token, selection.stateKey),
@@ -658,6 +643,7 @@
 								</tr>
 							{:else}
 								{#each visibleTokens as token}
+									{@const ask = tokenAsk(token)}
 									<tr>
 										<td class="mono token-id-cell">
 											<a class="token-table-id-link" href={tokenDetailHref(token.tokenId)}
@@ -675,25 +661,26 @@
 										mediaPreference={media.preference}
 												{tokenPreview}
 												adjacentTokenResolver={resolveAdjacentPreviewTokenId}
+												resolveLinks={previewLinks}
 												mode="inline"
 												imageClass="token-thumb"
 												emptyClass="token-thumb token-thumb-empty"
 											/>
 										</td>
 										<td class="mono token-price-cell">
-											{#if tokenListingLabel(token)}
-												{#if listingHref(token)}
+											{#if ask}
+												{#if ask.href}
 													<a
 														class="token-price-link"
-														href={listingHref(token)}
-                                                        title={marketRouteTitle(token.listingRoute)}
+														href={ask.href}
+														title={ask.title}
 														target="_blank"
 														rel="noreferrer noopener"
 													>
-														{tokenListingLabel(token)}
+														{ask.label}
 													</a>
 												{:else}
-													{tokenListingLabel(token)}
+													{ask.label}
 												{/if}
 											{:else}
 												<span class="muted">-</span>

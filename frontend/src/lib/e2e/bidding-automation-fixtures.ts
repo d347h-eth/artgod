@@ -873,7 +873,11 @@ function withFixtureMarket<T extends { tokenId: string }>(token: T, query: URLSe
 	const vvv = venue === ORDERBOOK_VENUE.Vvv;
 	return {
 		...token,
-		listingPrice: vvv ? '950000000000000000' : '1000000000000000000',
+		listingPrice: query.has(LISTING_HISTORY_HARNESS.longAskKey)
+			? ((1n << 256n) - 1n).toString()
+			: vvv
+				? '950000000000000000'
+				: '1000000000000000000',
 		listingCurrency: vvv ? WETH_ADDRESS : ETH_ADDRESS,
 		listingRoute: passiveMarketRoute({
 			venue,

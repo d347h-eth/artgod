@@ -3,6 +3,7 @@ export const LISTING_HISTORY_HARNESS = {
 	unavailableKey: 'unavailable',
 	updatedKey: 'updated',
 	venueKey: 'passive_venue',
+	longAskKey: 'long_ask',
 	soldKey: 'sold',
 	soldTokenId: '101',
 	pageTwoCursor: 'daily-page-2',

@@ -3,6 +3,7 @@
 	import type {
 		TokenPreviewAdjacentResolver,
 		TokenPreviewContext,
+		TokenPreviewLinksResolver,
 		TokenPreviewController
 	} from '$lib/components/token-preview-controller';
 
@@ -15,6 +16,7 @@
 		availableMediaModes,
 		mediaPreference = null,
 		tokenPreview,
+		resolveLinks,
 		previewContext = null,
 		adjacentTokenResolver = null,
 		mode = 'grid',
@@ -30,6 +32,7 @@
 		availableMediaModes: ApiCollectionMediaMode[];
 		mediaPreference?: ApiCollectionMediaPreference | null;
 		tokenPreview: TokenPreviewController;
+		resolveLinks: TokenPreviewLinksResolver;
 		previewContext?: TokenPreviewContext | null;
 		adjacentTokenResolver?: TokenPreviewAdjacentResolver | null;
 		mode?: 'grid' | 'inline';
@@ -49,6 +52,7 @@
 			selectedMediaMode,
 			availableMediaModes,
 			mediaPreference,
+			resolveLinks,
 			previewContext,
 			previewAspectRatio: tokenAspectRatio,
 			adjacentTokenResolver
