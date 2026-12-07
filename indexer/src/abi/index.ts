@@ -1,4 +1,5 @@
 import { parseAbi } from "viem";
+import { ERC721_OWNERSHIP_ABI } from "@artgod/shared/evm/erc721-ownership";
 
 // Protocol event names keep log filters and decoders aligned.
 export const ERC721_EVENT_NAME = {
@@ -107,13 +108,7 @@ export const ERC1155_ABI = [
 ] as const;
 
 export const ERC721_APPROVAL_ABI = [
-    {
-        type: "function",
-        name: "ownerOf",
-        inputs: [{ name: "tokenId", type: "uint256" }],
-        outputs: [{ name: "owner", type: "address" }],
-        stateMutability: "view",
-    },
+    ...ERC721_OWNERSHIP_ABI,
     {
         type: "function",
         name: "getApproved",

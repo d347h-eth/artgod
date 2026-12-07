@@ -168,6 +168,11 @@ state using their explicit trigger block and enqueue time, without parsing job
 IDs. Missing, expired, source-terminal, protocol-terminal and pre-anchor work is
 resolved before RPC. An old `validated_at` value alone never establishes coverage.
 
+When `ownerOf` reports that an explicitly listed ERC-721 does not exist, the
+domain worker records `no-balance` for the seller after verifying the block.
+This completes the current validation request. An unknown revert, an error
+naming a different token, or an unavailable RPC read leaves the request pending.
+
 Demand records canonical revision, generation and required observation/block
 coverage. A full validator snapshot pins contract and native-balance reads to a
 fresh block at least as recent as the trigger, then rechecks canonicality before
