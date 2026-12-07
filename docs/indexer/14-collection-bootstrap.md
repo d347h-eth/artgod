@@ -596,8 +596,7 @@ The first embedded extension, Terraforms, uses this shadow path to cache version
 On restart, the backfill executor resumes the retained range instead of
 extending it to a newer head. If collection coverage is missing, it reuses the
 indexed gap query to enqueue one missing batch through the same bootstrap
-catch-up path. This also recovers active bootstraps after migration 067 clears
-coverage whose original acquisition jobs were already acknowledged.
+catch-up path.
 
 The step result retains the recovery range, delivery identity and retry time.
 The identity is written before publication and reused after an uncertain broker
