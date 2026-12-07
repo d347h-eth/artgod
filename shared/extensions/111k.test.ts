@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { ORDERBOOK_VENUE } from "../market-data/orders.js";
+import { passiveMarketRoute } from "../market-data/route.js";
 import { BOOTSTRAP_ENUMERATION_MODE as Mode } from "../bootstrap/pipeline.js";
 import { EMBEDDED_COLLECTION_EXTENSION_SCOPE_KIND as ScopeKind } from "./index.js";
 import {
@@ -23,6 +25,40 @@ const identity = {
 };
 
 describe("111K embedded definition", () => {
+    it("opens a token only on the verified VVV market", () => {
+        const market = {
+            venue: ORDERBOOK_VENUE.Vvv,
+            slug: NFT111K_EXTENSION_KEY,
+            chainId: identity.chainId,
+            contract: identity.contractAddress,
+            chainSlug: "ethereum",
+            confirmedAt: 1,
+        };
+        expect(passiveMarketRoute({ ...market, tokenId: "16113" }).href).toBe(
+            "https://www.vvv.so/111k/floor?item=16113",
+        );
+        for (const tokenId of ["0", "9007199254740993"]) {
+            const route = passiveMarketRoute({ ...market, tokenId });
+            expect(new URL(route.href!).searchParams.get("item")).toBe(tokenId);
+        }
+        for (const tokenId of [null, "16113&item=12"]) {
+            expect(passiveMarketRoute({ ...market, tokenId }).href).toBe(
+                "https://www.vvv.so/111k/floor",
+            );
+        }
+        for (const mismatch of [
+            { chainId: 10 },
+            { contract: TERRAFORMS_MAINNET_CONTRACT_ADDRESS },
+            { slug: "other" },
+        ]) {
+            const route = passiveMarketRoute({
+                ...market,
+                ...mismatch,
+                tokenId: "16113",
+            });
+            expect(route.href).toBeNull();
+        }
+    });
     it.each([identity.contractAddress, identity.contractAddress.toUpperCase()])(
         "recommends full scope before installation for %s",
         (contractAddress) => {

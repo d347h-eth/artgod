@@ -74,7 +74,8 @@ bootstrapping the same contract creates a new local identity.
 Each token selects its own lowest eligible buyer cost before listed counts,
 sorting and pagination. Native ETH and the configured WETH are comparable at
 1:1. The winning route supplies the currency, venue, confirmation time and
-marketplace link. The VVV link opens the verified 111K floor.
+marketplace link. VVV opens the selected NFT on the verified 111K floor using
+`?item=<token ID>`. A collection-wide offer viewed at collection level opens the floor.
 
 Cash offers use seller proceeds after required fees. The canonical order keeps
 the gross funding requirement. One verified execution counts once. Public

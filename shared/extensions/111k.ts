@@ -26,6 +26,7 @@ export const NFT111K_EMBEDDED_EXTENSION_MATCHES: readonly EmbeddedCollectionExte
                 venue: ORDERBOOK_VENUE.Vvv,
                 slug: NFT111K_EXTENSION_KEY,
                 publicUrl: "https://www.vvv.so/111k/floor",
+                tokenQueryParam: "item",
             },
             bootstrapPreset: {
                 scope: { mode: BOOTSTRAP_ENUMERATION_MODE.Enumerable },

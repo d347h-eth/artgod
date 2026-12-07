@@ -113,7 +113,13 @@ export type EmbeddedCollectionExtensionMatch = {
     install: EmbeddedCollectionExtensionInstall;
     /** Identity-based setup recommendation; installation still requires exact scope. */
     bootstrapPreset?: { scope: BootstrapScope };
-    passiveMarket?: { venue: string; slug: string; publicUrl: string };
+    passiveMarket?: {
+        venue: string;
+        slug: string;
+        publicUrl: string;
+        /** The marketplace's query parameter for opening a specific NFT. */
+        tokenQueryParam?: string;
+    };
 };
 
 export type EmbeddedCollectionBootstrapPreset = {
