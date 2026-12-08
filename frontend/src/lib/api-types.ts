@@ -635,6 +635,8 @@ type ApiBiddingBidBookRowBase = {
 
 export type ApiBiddingMarketBidBookRow = ApiBiddingBidBookRowBase & {
 	materialization: ApiBiddingMarketBidMaterialization;
+	/** Indexed seller payout in wei. The displayed price is the maker's original bid. */
+	sellerProceedsWei?: string;
 	maker: {
 		address: string;
 		label: string;

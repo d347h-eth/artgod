@@ -7,6 +7,7 @@ import {
 import { expect, test, type Page } from 'playwright/test';
 import { DEFAULT_BIDDING_BID_BOOK_LIVE_REFRESH_CONFIG } from '@artgod/shared/config/bidding';
 import { PRICE_HISTORY_QUERY } from '@artgod/shared/http/collection-routes';
+import type { ApiBiddingMarketBidBookRow } from '../src/lib/api-types';
 import { emptyBiddingBidBook } from '../src/lib/bidding-empty-state';
 import { BIDDING_SELECTION_ACTION_LABEL } from '../src/lib/bidding-selection-actions';
 import { TEST_IDS } from '../src/lib/test-ids';
@@ -15,7 +16,8 @@ import {
 	COLLECTION_BIDDING_BID_BOOK_OWN_STATE_FILTER,
 	COLLECTION_BIDDING_BID_BOOK_OWNERSHIP_FILTER,
 	COLLECTION_BIDDING_BID_BOOK_QUERY_PARAMS,
-	COLLECTION_BIDDING_BID_SCOPE_FILTER
+	COLLECTION_BIDDING_BID_SCOPE_FILTER,
+	TRADING_BIDDING_BID_BOOK_PRICE_KIND
 } from '@artgod/shared/types';
 import { LOCAL_STORAGE_KEYS } from '../src/lib/local-storage-keys';
 import {
@@ -337,12 +339,37 @@ test('public collection entry opens All and preserves read-only browsing in a se
 		page.getByRole('button', { name: BIDDING_SELECTION_ACTION_LABEL.BidOnToken })
 	).toHaveCount(0);
 	await expect(page.getByText('no bids', { exact: true })).toBeVisible();
-	bidBook.bids = detail.tokenBiddingBidBook.bids.filter(
-		(bid) => !bid.maker.isOwn && bid.scope.tokenId === tokenId
-	);
+	const marketBid = detail.tokenBiddingBidBook.bids.find(
+		(bid): bid is ApiBiddingMarketBidBookRow => !bid.maker.isOwn && bid.scope.tokenId === tokenId
+	)!;
+	// The token API returns the better seller payout first. The panel ranks the maker's bid.
+	bidBook.bids = [
+		{
+			...marketBid,
+			orderId: 'fee-free',
+			price: {
+				kind: TRADING_BIDDING_BID_BOOK_PRICE_KIND.Exact,
+				wei: '184000000000000000',
+				eth: '0.184'
+			},
+			sellerProceedsWei: '184000000000000000'
+		},
+		{
+			...marketBid,
+			price: {
+				kind: TRADING_BIDDING_BID_BOOK_PRICE_KIND.Exact,
+				wei: '185000000000000000',
+				eth: '0.185'
+			},
+			sellerProceedsWei: '183150000000000000'
+		}
+	];
 	bidBook.state.rowCount = bidBook.bids.length;
 	await page.clock.fastForward(DEFAULT_BIDDING_BID_BOOK_LIVE_REFRESH_CONFIG.normalPollMs);
-	await expect(page.locator('.bid-book-price-amount')).toContainText(['0.8']);
+	await expect(page.locator('.bid-book-price-amount')).toHaveText(['0.185']);
+	await page.getByRole('button', { name: 'expand 1', exact: true }).click();
+	await expect(page.locator('.bid-book-price-amount')).toHaveText(['0.185', '0.184']);
+	await expect(page.locator('a .bid-book-price-amount')).toHaveCount(0);
 	expect(privateJobReads).toBe(0);
 	await page.getByRole('heading', { level: 1 }).scrollIntoViewIfNeeded();
 	await page.screenshot({

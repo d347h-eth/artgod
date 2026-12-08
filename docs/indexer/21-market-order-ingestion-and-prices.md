@@ -98,9 +98,14 @@ sorting and pagination. Native ETH and the configured WETH are comparable at
 marketplace link. VVV listing links open the selected NFT on the verified 111K
 floor using `?item=<token ID>`. The bid book displays offer prices as plain text.
 
-Cash offers use seller proceeds after required fees. The canonical order keeps
-the gross funding requirement. One verified execution counts once. Public
-OpenSea offers using its pinned mainnet signed zone and a zero zone hash retain
+For cash offers, Orders settles the maker's original bid in `orders.price` and
+the seller's proceeds after required fees in `orderbook_placements.price`.
+The `orderbook_routes` view exposes both as `gross_price` and `price` respectively.
+The bid book displays and sorts by the maker's bid. Both indexed offers and bot
+snapshots return it in `price`. Indexed offers also return `sellerProceedsWei`
+at the same unit scale. The token endpoint ranks indexed seller quotes by those proceeds.
+One verified execution counts once. Public OpenSea offers using its pinned
+mainnet signed zone and a zero zone hash retain
 their optimistic quote. An open
 offer with usable terms remains visible during validation. An uncertain signed
 seller restriction stays identifiable in the collection book and is excluded

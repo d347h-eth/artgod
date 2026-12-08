@@ -253,7 +253,8 @@ type IndexedOrderRow = {
     source_encoded_token_ids: string | null;
     source_schema_json: string | null;
     maker: string;
-    price: string | null;
+    gross_price: string;
+    seller_proceeds: string;
     quantity: string;
     currency: string | null;
     valid_from: number | null;
@@ -544,12 +545,13 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
         }>(
             `SELECT * FROM (
                 SELECT id,native_id,venue,confirmed_at,restricted,source_scope_kind,token_id,source_encoded_token_ids,source_schema_json,
-                    maker,price_norm AS price,quantity,currency,valid_from,valid_until,seaport_data_json IS NOT NULL AS has_seaport_data,
+                    maker,gross_price,price_norm AS seller_proceeds,quantity,currency,valid_from,valid_until,seaport_data_json IS NOT NULL AS has_seaport_data,
                     protocol_address,created_at,strftime('%Y-%m-%dT%H:%M:%SZ',NULLIF(confirmed_at,0)/1000,'unixepoch') AS updated_at,
                     ROW_NUMBER() OVER (PARTITION BY id ORDER BY LENGTH(price_norm) DESC,price_norm DESC,venue,native_id) AS rank
                 FROM orderbook_routes WHERE chain_id=@chainId AND collection_id=@collectionId
                     AND side='buy' AND source_status='active' AND fillability_status='fillable'
                     AND price<>'' AND price NOT GLOB '*[^0-9]*'
+                    AND gross_price<>'' AND gross_price NOT GLOB '*[^0-9]*'
                     AND (valid_from IS NULL OR valid_from<=@nowSeconds) AND (valid_until>@nowSeconds OR
                         (valid_until IS NULL AND confirmed_at>(@nowSeconds-${POLICY.unknownOrderLifetimeSeconds})*1000))
                     AND (@sellerQuote=0 OR restricted=0)
@@ -913,6 +915,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
                             params.tokenTraits,
                         ),
                     ),
+                    sellerQuoteWei,
                 ),
         );
         return {
@@ -2446,10 +2449,6 @@ function mapProjectedRow(
 function mapIndexedOrderRow(
     row: IndexedOrderRow,
 ): PersistedBiddingBidBookRow[] {
-    if (!row.price) {
-        return [];
-    }
-
     const scope = resolveIndexedOrderBidScope(row);
     if (scope) {
         return [
@@ -2473,7 +2472,8 @@ function mapIndexedOrderRow(
                 encodedTokenIds: scope.encodedTokenIds,
                 maker: row.maker.toLowerCase(),
                 isOwn: false,
-                price: exactBidBookRowPrice(row.price),
+                price: exactBidBookRowPrice(row.gross_price),
+                sellerProceedsWei: row.seller_proceeds,
                 bidLimits: null,
                 quantity: row.quantity,
                 currencyAddress: row.currency,
@@ -2682,12 +2682,25 @@ function tokenBidApplies(
     return false;
 }
 
+// The token endpoint ranks seller quotes by the amount received when it is known.
+function sellerQuoteWei(row: PersistedBiddingBidBookRow): string {
+    if (
+        !isPersistedOwnJobIntentRow(row) &&
+        row.sellerProceedsWei !== undefined
+    ) {
+        return row.sellerProceedsWei;
+    }
+    return persistedBidBookRowEffectiveWei(row);
+}
+
 function sortBidsDesc(
     bids: PersistedBiddingBidBookRow[],
+    priceOf: (bid: PersistedBiddingBidBookRow) => string =
+        persistedBidBookRowEffectiveWei,
 ): PersistedBiddingBidBookRow[] {
     return [...bids].sort((left, right) => {
-        const leftPrice = BigInt(persistedBidBookRowEffectiveWei(left));
-        const rightPrice = BigInt(persistedBidBookRowEffectiveWei(right));
+        const leftPrice = BigInt(priceOf(left));
+        const rightPrice = BigInt(priceOf(right));
         if (leftPrice === rightPrice) {
             return left.orderId.localeCompare(right.orderId);
         }

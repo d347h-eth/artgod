@@ -358,7 +358,7 @@ it(
     },
 );
 
-it("quotes the captured unsigned OpenSea bid net on inline and fresh reads, then honors its exchange cancellation", async () => {
+it("quotes the captured gross bid and ranks its seller proceeds on inline and fresh reads, then honors its exchange cancellation", async () => {
     const parsed = JSON.parse(
         await readFile(
             parseRequiredString(
@@ -471,15 +471,16 @@ it("quotes the captured unsigned OpenSea bid net on inline and fresh reads, then
             return res
                 .json()
                 .bidBook.bids.map(
-                    (b: { orderId: string; price: { wei: string } }) => [
-                        b.orderId,
-                        b.price.wei,
-                    ],
+                    (b: {
+                        orderId: string;
+                        price: { wei: string };
+                        sellerProceedsWei: string;
+                    }) => [b.orderId, b.price.wei, b.sellerProceedsWei],
                 );
         }
         const expected = [
-            [alternateId, competitor.toString()],
-            [offer.order_hash, net.toString()],
+            [alternateId, competitor.toString(), competitor.toString()],
+            [offer.order_hash, gross.toString(), net.toString()],
         ];
         const signer = privateKeyToAccount(("0x" + "35".repeat(32)) as Hex);
         const maker = signer.address.toLowerCase();
