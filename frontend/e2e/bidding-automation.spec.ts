@@ -777,14 +777,18 @@ test.describe('bidding automation fixture harness', () => {
 					else await expect(matchedOpponent).toHaveCount(0);
 					await expect(otherOpponent).toHaveCount(0);
 				} else {
-					const card = tokenCard(page, '101');
+					const card = page.getByTestId(TEST_IDS.TokenCard);
+					await expect(card).toHaveCount(1);
+					await expect(
+						card.locator(ownStatusSelector(TRADING_BIDDING_JOB_RUNTIME_BID_POSITION.Losing))
+					).toBeVisible();
 					await expect(card.locator('.token-grid-secondary-meta')).toHaveText(
 						present ? '2 offers' : '1 offer'
 					);
-					await expect(card.locator('.bid-price')).toContainText(
+					await expect(card.locator('.bid-price > span')).toHaveText(
 						present ? '0.35 WETH' : '0.3 WETH'
 					);
-					await expect(tokenCard(page, '103')).toHaveCount(0);
+					await expect(card.locator('.bid-price').getByRole('link')).toHaveCount(0);
 				}
 			};
 			const assertSelection = (state: string, ownership: string | null) => {

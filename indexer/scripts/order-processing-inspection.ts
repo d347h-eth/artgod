@@ -6,6 +6,8 @@ import {
     parseRequiredString,
 } from "@artgod/shared/utils/env";
 import { MAKER_REVALIDATION_STATUS } from "../src/domain/maker-revalidation.js";
+import { QUEUE_NAMES } from "../src/domain/queues.js";
+import { QUEUE_OUTBOX_RETRY_POLICY } from "../src/domain/queue-outbox.js";
 
 export function parseOrderInspectionArgs(args: string[]) {
     const { values } = parseArgs({
@@ -67,7 +69,40 @@ export function inspectOrderProcessing(
                     config.chainId,
                     config.limit,
                 ) as Array<{ wakeupOutboxId: number | null }>;
+            const hasMarkets = conn
+                .prepare(
+                    "SELECT 1 FROM sqlite_schema WHERE name='orderbook_changes' AND type='table'",
+                )
+                .get();
+            const markets = hasMarkets
+                ? conn
+                      .prepare(
+                          `SELECT m.market_id AS marketId,m.collection_id AS collectionId,m.venue,m.slug,m.successful_at AS lastCompleteMs,
+                count(c.change_id) AS pendingChanges,count(DISTINCT c.native_id) AS pendingIds,MIN(c.observed_at) AS oldestObservedMs,
+                count(CASE WHEN c.present=1 AND c.terms_json IS NULL AND c.quarantined_at IS NULL THEN 1 END) AS awaitingPreparation,
+                count(CASE WHEN c.change_id IS NOT NULL AND (c.present=0 OR c.terms_json IS NOT NULL) AND c.quarantined_at IS NULL THEN 1 END) AS awaitingSettlement,
+                sum(c.quarantined_at IS NOT NULL) AS quarantined
+                FROM orderbook_markets m LEFT JOIN orderbook_changes c ON c.market_id=m.market_id AND c.settled_at IS NULL
+                WHERE m.chain_id=? GROUP BY m.market_id ORDER BY m.market_id LIMIT ?`,
+                      )
+                      .all(config.chainId, config.limit)
+                : [];
             return {
+                markets,
+                ...(hasMarkets
+                    ? {
+                          quarantinedChanges: conn
+                              .prepare(
+                                  `SELECT c.change_id AS changeId,m.collection_id AS collectionId,c.native_id AS nativeId,c.position,c.generation,c.failed_attempts AS attempts,c.quarantined_at AS quarantinedMs,c.last_error AS error FROM orderbook_changes c JOIN orderbook_markets m USING(market_id) WHERE m.chain_id=? AND c.settled_at IS NULL AND c.quarantined_at IS NOT NULL ORDER BY c.observed_at LIMIT ?`,
+                              )
+                              .all(config.chainId, config.limit),
+                          archivedFailures: conn
+                              .prepare(
+                                  "SELECT archive_id AS archiveId,stream_id AS streamId,sequence,digest,length(original_bytes) AS bytes,failed_at AS failedAtMs FROM queue_failure_archives WHERE chain_id IN (?,0) ORDER BY failed_at LIMIT ?",
+                              )
+                              .all(config.chainId, config.limit),
+                      }
+                    : {}),
                 observedAt: now,
                 chainId: config.chainId,
                 sampleLimit: config.limit,
@@ -89,6 +124,24 @@ export function inspectOrderProcessing(
                 })),
                 counts: config.counts
                     ? {
+                          ...(hasMarkets && {
+                              requiredStreamPublications: conn
+                                  .prepare(
+                                      `SELECT queue_name AS destinationQueue, COUNT(*) AS jobs,
+                                      SUM(octet_length(job_json)) AS envelopeBytes,
+                                      MAX(0, ? - unixepoch(MIN(created_at))*1000) AS oldestAgeMs
+                                   FROM queue_outbox WHERE chain_id=? AND disposable=1 AND retry_policy=?
+                                   AND queue_name IN (?,?,?) GROUP BY queue_name ORDER BY queue_name`,
+                                  )
+                                  .all(
+                                      now,
+                                      config.chainId,
+                                      QUEUE_OUTBOX_RETRY_POLICY.Required,
+                                      QUEUE_NAMES.ActivityUpsert,
+                                      QUEUE_NAMES.OrdersUpdateByToken,
+                                      QUEUE_NAMES.OffchainOrdersRaw,
+                                  ),
+                          }),
                           demands: conn
                               .prepare(
                                   "SELECT pending,COUNT(*) AS count FROM order_validation_demand WHERE chain_id=? GROUP BY pending",

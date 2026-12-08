@@ -1,28 +1,19 @@
+import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
 import { loadOpenSeaConfig } from "../config/opensea.js";
+import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
 import type { CollectionRecord } from "../domain/collections.js";
-import {
-    OFFCHAIN_OBSERVATION_CHANNEL,
-    OFFCHAIN_JOB_KIND,
-    OFFCHAIN_ORDER_SOURCE,
-    type OffchainOrderRawPayload,
-} from "../domain/offchain-jobs.js";
-import type { JobEnvelope } from "../domain/jobs.js";
-import { QUEUE_NAMES } from "../domain/queues.js";
-import {
-    getOpenSeaEventContract,
-    getOpenSeaEventType,
-    getOpenSeaOrderId,
-    getOpenSeaSourceEventAt,
-} from "@artgod/shared/opensea/payload";
 import { SqliteCollectionRegistry } from "../infra/collections/sqlite.js";
-import { getOpenSeaStreamDedupeKey } from "../application/offchain/opensea-stream-identity.js";
 import { OpenSeaStreamAdapter } from "../infra/offchain/opensea-stream.js";
 import { NatsJetStreamQueue } from "../infra/queue/nats.js";
+import { SqliteQueueOutbox } from "../infra/queue/sqlite-queue-outbox.js";
+import { QUEUE_OUTBOX_RETRY_POLICY } from "../domain/queue-outbox.js";
+import type { QueuePort } from "../ports/queue.js";
 import { initRuntimeMetrics } from "@artgod/shared/observability/metrics";
 import { initRuntimeApm } from "@artgod/shared/observability/apm";
+import { handleOpenSeaEvent } from "./opensea-stream-event.js";
 
 type SubscriptionRecord = {
     unsubscribe: () => void;
@@ -49,15 +40,27 @@ async function main() {
             worker: "opensea-stream-worker",
             chainId: config.chainId,
         });
+        const bookTelemetry = new OrderbookTelemetry(
+            runtimeApm.apm,
+            runtimeMetrics.metrics,
+        );
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
-        const queue = await NatsJetStreamQueue.connect({
-            natsUrl: config.queue.natsUrl,
-            streamPrefix: config.queue.streamPrefix,
-        });
+        let queue: NatsJetStreamQueue | undefined;
+        const outbox = new SqliteQueueOutbox();
+        const inlineEvents: Pick<QueuePort, "publish"> = {
+            publish: async (name, job) => {
+                if (queue) return queue.publish(name, job);
+                outbox.enqueueDisposable(
+                    job,
+                    QUEUE_OUTBOX_RETRY_POLICY.Required,
+                );
+            },
+        };
         const collections = new SqliteCollectionRegistry();
         const stream = new OpenSeaStreamAdapter(config.opensea.apiKey);
 
+        const book = new SqliteOrderbook(undefined, undefined, bookTelemetry);
         const subscriptions = new Map<string, SubscriptionRecord>();
         let routedCollections = new Map<string, CollectionRecord[]>();
         let stopped = false;
@@ -82,23 +85,14 @@ async function main() {
                 const existing = subscriptions.get(slug);
                 if (!existing) {
                     const unsubscribe = stream.subscribe(slug, (event) => {
-                        handleOpenSeaEvent(
-                            queue,
+                        void handleOpenSeaEvent(
+                            inlineEvents,
+                            book,
                             collections,
                             slug,
-                            routedCollections,
+                            routedCollections.get(slug) ?? [],
                             event,
-                        ).catch((error) => {
-                            logger.warn(
-                                "OpenSea stream event handling failed",
-                                {
-                                    component: "OpenSeaStreamWorker",
-                                    action: "handleEvent",
-                                    slug,
-                                    error: String(error),
-                                },
-                            );
-                        });
+                        );
                     });
                     subscriptions.set(slug, {
                         unsubscribe,
@@ -150,12 +144,16 @@ async function main() {
             stream.disconnect();
             await runtimeApm.stop();
             await runtimeMetrics.stop();
-            await queue.close();
+            await queue?.close();
             process.exit(0);
         };
 
         process.on("SIGINT", shutdown);
         process.on("SIGTERM", shutdown);
+        queue = await NatsJetStreamQueue.connect({
+            ...config.queue,
+            waitOnFirstConnect: true,
+        });
     } catch (error) {
         logger.error("OpenSea stream worker failed", {
             component: "OpenSeaStreamWorker",
@@ -167,58 +165,6 @@ async function main() {
 }
 
 main();
-
-async function handleOpenSeaEvent(
-    queue: NatsJetStreamQueue,
-    collections: SqliteCollectionRegistry,
-    slug: string,
-    routedCollections: Map<string, CollectionRecord[]>,
-    rawEvent: unknown,
-): Promise<void> {
-    const eventType = getOpenSeaEventType(rawEvent);
-    if (!eventType) return;
-
-    const contract = getOpenSeaEventContract(rawEvent);
-    const scopedCollections = routedCollections.get(slug) ?? [];
-
-    if (scopedCollections.length === 0) {
-        return;
-    }
-
-    for (const collection of scopedCollections) {
-        if (contract && collection.address.toLowerCase() !== contract) {
-            continue;
-        }
-        const receivedAt = Date.now();
-        const orderId = getOpenSeaOrderId(rawEvent);
-        const rawPayload: OffchainOrderRawPayload = {
-            source: OFFCHAIN_ORDER_SOURCE.OpenSea,
-            chainId: collection.chainId,
-            collectionId: collection.id,
-            receivedAt,
-            channel: OFFCHAIN_OBSERVATION_CHANNEL.Stream,
-            dedupeKey: getOpenSeaStreamDedupeKey(rawEvent, receivedAt),
-            eventType,
-            orderId,
-            runId: null,
-            sourceEventAt: getOpenSeaSourceEventAt(rawEvent),
-            payload: rawEvent,
-        };
-        const job: JobEnvelope<OffchainOrderRawPayload> = {
-            jobId: `offchain:raw:${collection.chainId}:${collection.id}:${rawPayload.dedupeKey}`,
-            kind: OFFCHAIN_JOB_KIND.OrderRaw,
-            queue: QUEUE_NAMES.OffchainOrdersRaw,
-            payload: rawPayload,
-            attempt: 0,
-            scheduledAt: receivedAt,
-            traceId: orderId ?? rawPayload.dedupeKey,
-            chainId: collection.chainId,
-            collectionId: collection.id,
-        };
-        await queue.publish(QUEUE_NAMES.OffchainOrdersRaw, job);
-        collections.touchOpenSeaStreamEvent(collection.chainId, collection.id);
-    }
-}
 
 function groupCollectionsBySlug(
     collections: CollectionRecord[],

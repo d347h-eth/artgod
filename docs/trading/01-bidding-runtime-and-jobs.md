@@ -397,7 +397,7 @@ Bot snapshot projection:
 - only projects collections with authorized enabled snapshot-backed bidding jobs
 - coalesces concurrent notifications per collection
 - throttles projection by `BIDDING_BID_BOOK_PROJECTION_THROTTLE_MS`
-- treats bot snapshots as usable only while the bot has a fresh running heartbeat and `BIDDING_BID_BOOK_SNAPSHOT_STALE_MS` is fresh
+- selects the OpenSea snapshot while the collection has enabled jobs and the bot heartbeat is active, including stale and empty snapshots
 - does full transactional replacement for one collection
 - logs row count and elapsed time on every successful projection
 - records projection errors without failing snapshot refresh or bidder decisions

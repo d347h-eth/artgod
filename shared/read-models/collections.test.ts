@@ -1424,8 +1424,12 @@ function createSchema(): void {
             updated_at TEXT,
             PRIMARY KEY (chain_id, collection_id, token_id)
         );
-        CREATE TABLE orders (
-            id TEXT PRIMARY KEY,
+        CREATE TABLE chains(public_chain_id INTEGER,slug TEXT);
+        CREATE TABLE orderbook_routes (
+            route_id INTEGER PRIMARY KEY, id TEXT UNIQUE,venue TEXT DEFAULT 'opensea',native_id TEXT DEFAULT '',slug TEXT DEFAULT 'fixture',
+            market_id INTEGER DEFAULT 1,route_collection_id INTEGER GENERATED ALWAYS AS (collection_id) VIRTUAL,
+            target_token TEXT GENERATED ALWAYS AS (token_id) VIRTUAL,price_norm TEXT GENERATED ALWAYS AS (CASE WHEN ltrim(price,'0')='' THEN '0' ELSE ltrim(price,'0') END) VIRTUAL,
+            contract TEXT DEFAULT '',confirmed_at INTEGER DEFAULT 2000000000000,
             chain_id INTEGER NOT NULL,
             collection_id INTEGER NOT NULL,
             token_id TEXT,
@@ -1484,7 +1488,7 @@ function insertToken(tokenId: string, price: string): void {
         "INSERT INTO token_metadata (chain_id, collection_id, token_id, name, image, animation_url, attributes_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     ).run(1, 1, tokenId, `Token ${tokenId}`, null, null, "[]", "2026-01-01");
     db.prepare(
-        "INSERT INTO orders (id, chain_id, collection_id, token_id, price, currency, source_scope_kind, side, source_status, fillability_status, valid_from, valid_until) " +
+        "INSERT INTO orderbook_routes (id, chain_id, collection_id, token_id, price, currency, source_scope_kind, side, source_status, fillability_status, valid_from, valid_until) " +
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ).run(
         `order-${tokenId}`,

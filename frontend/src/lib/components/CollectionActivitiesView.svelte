@@ -859,6 +859,7 @@
 												{/if}
 											{:else if column.id === ACTIVITY_TABLE_COLUMN_IDS.Media}
 												<ActivityTokenCell
+													detailHref={tokenDetailHref}
 													chainRef={chain?.slug ?? null}
 													collectionRef={collection?.slug ?? null}
 													tokenId={activity.tokenId}

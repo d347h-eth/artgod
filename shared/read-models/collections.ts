@@ -1,3 +1,5 @@
+import { passiveMarketRoute } from "../market-data/route.js";
+import { type PassiveMarketRoute } from "../market-data/orders.js";
 import type { TraitReadContext } from "../types/trait-catalog.js";
 import {
     buildCatalogTokenPredicate,
@@ -8,10 +10,7 @@ import {
     ensureCatalogToken,
     withTraitReadSnapshot,
 } from "./trait-catalog.js";
-import {
-    currentAskIdSql,
-    normalizedAskPriceSql,
-} from "../database/current-asks.js";
+import { currentAskRouteSql } from "../database/current-asks.js";
 import { db } from "../database/db.js";
 import { MAX_PAGE_LIMIT } from "../config/pagination.js";
 import { isTokenImageCachePublicPath } from "../media/token-image-cache-paths.js";
@@ -154,6 +153,7 @@ type TokenRow = {
     animation_url: string | null;
     listing_price: string | null;
     listing_currency: string | null;
+    listing_route?: string | null;
     metadata_updated_at: string | null;
 };
 
@@ -173,6 +173,7 @@ type TokenDetailRow = {
     animation_url: string | null;
     listing_price: string | null;
     listing_currency: string | null;
+    listing_route?: string | null;
     metadata_updated_at: string | null;
 };
 
@@ -192,6 +193,7 @@ type TokenListingRow = {
 };
 
 type TokenListingHydrationRow = {
+    listing_route: string;
     token_id: string;
     price: string | null;
     currency: string | null;
@@ -974,7 +976,7 @@ export class SqliteCollectionsReadModel {
         const totalCountSelect =
             cursorKey === null ? ", COUNT(*) OVER () AS total_count " : " ";
         const sql =
-            `SELECT t.token_id, t.record_kind, m.name, ${TOKEN_IMAGE_SELECT_SQL}, m.animation_url, l.price AS listing_price, l.currency AS listing_currency, m.updated_at AS metadata_updated_at` +
+            `SELECT t.token_id, t.record_kind, m.name, ${TOKEN_IMAGE_SELECT_SQL}, m.animation_url, l.price AS listing_price, l.currency AS listing_currency, l.listing_route, m.updated_at AS metadata_updated_at` +
             totalCountSelect +
             "FROM tokens t " +
             `${baseJoinClauses.join(" ")} ` +
@@ -1213,7 +1215,7 @@ export class SqliteCollectionsReadModel {
         }
 
         const sql =
-            `SELECT t.token_id, t.record_kind, m.name, ${TOKEN_IMAGE_SELECT_SQL}, m.animation_url, l.price AS listing_price, l.currency AS listing_currency, m.updated_at AS metadata_updated_at ` +
+            `SELECT t.token_id, t.record_kind, m.name, ${TOKEN_IMAGE_SELECT_SQL}, m.animation_url, l.price AS listing_price, l.currency AS listing_currency, l.listing_route, m.updated_at AS metadata_updated_at ` +
             "FROM tokens t " +
             `${baseJoinClauses.join(" ")} ` +
             `LEFT JOIN (${listingSql}) l ` +
@@ -1939,6 +1941,7 @@ export class SqliteCollectionsReadModel {
             animationUrl: this.resolveMediaPresentation(row.animation_url),
             listingPrice: row.listing_price ?? null,
             listingCurrency: row.listing_currency ?? null,
+            listingRoute: decodeListingRoute(row.listing_route, row.token_id),
             currentHolder:
                 (
                     this.selectTokenCurrentHolderRow.get(
@@ -2036,7 +2039,7 @@ export class SqliteCollectionsReadModel {
 
         return db.raw
             .prepare(
-                `SELECT t.token_id, t.record_kind, m.name, ${TOKEN_IMAGE_SELECT_SQL}, m.animation_url, l.price AS listing_price, l.currency AS listing_currency, m.updated_at AS metadata_updated_at ` +
+                `SELECT t.token_id, t.record_kind, m.name, ${TOKEN_IMAGE_SELECT_SQL}, m.animation_url, l.price AS listing_price, l.currency AS listing_currency, l.listing_route, m.updated_at AS metadata_updated_at ` +
                     "FROM tokens t " +
                     "LEFT JOIN token_metadata m ON m.chain_id = t.chain_id " +
                     "AND m.collection_id = t.collection_id " +
@@ -2104,7 +2107,7 @@ export class SqliteCollectionsReadModel {
             .prepare(
                 `SELECT t.token_id, t.record_kind, m.name, ${TOKEN_IMAGE_SELECT_SQL}, m.animation_url, ` +
                     (includeListings
-                        ? "l.price AS listing_price, l.currency AS listing_currency, "
+                        ? "l.price AS listing_price, l.currency AS listing_currency, l.listing_route, "
                         : "NULL AS listing_price, NULL AS listing_currency, ") +
                     "m.updated_at AS metadata_updated_at " +
                     "FROM tokens t " +
@@ -2452,6 +2455,7 @@ function hydrateTokenRowsWithCheapestListings(params: {
             ...row,
             listing_price: listing.price,
             listing_currency: listing.currency,
+            listing_route: listing.listing_route,
         };
     });
 }
@@ -3224,17 +3228,44 @@ function normalizeRangeBound(value: string | null): string | null {
     return normalized || "0";
 }
 
+function decodeListingRoute(
+    value: string | null | undefined,
+    tokenId: string,
+): PassiveMarketRoute | null {
+    if (!value) return null;
+    const [venue, slug, chainId, contract, confirmedAt, chainSlug, nativeId] =
+        JSON.parse(value) as [
+            string,
+            string | null,
+            number,
+            string,
+            number,
+            string | null,
+            string,
+        ];
+    return passiveMarketRoute({
+        venue,
+        slug,
+        chainId,
+        contract,
+        confirmedAt,
+        chainSlug,
+        tokenId,
+        nativeId,
+    });
+}
+
 function buildCheapestListingSql(
     supportedCurrencyCount: number,
     tokenIdCount = 0,
 ): string {
-    const price = normalizedAskPriceSql("o");
     return (
         "SELECT t.collection_id,t.token_id,o.price,o.currency," +
-        `LENGTH(${price}) AS price_sort_length,${price} AS price_sort_value ` +
+        "json_array(o.venue,o.slug,o.chain_id,o.contract,o.confirmed_at,(SELECT slug FROM chains WHERE public_chain_id=o.chain_id LIMIT 1),o.native_id) AS listing_route," +
+        "LENGTH(o.price_norm) AS price_sort_length,o.price_norm AS price_sort_value " +
         "FROM (SELECT chain_id,collection_id,token_id FROM tokens WHERE chain_id=? AND collection_id=?) t " +
-        "JOIN orders o ON o.id=(" +
-        currentAskIdSql({
+        "JOIN orderbook_routes o ON o.route_id=(" +
+        currentAskRouteSql({
             chain: "t.chain_id",
             collection: "t.collection_id",
             token: "t.token_id",
@@ -3352,6 +3383,7 @@ function mapTokenRow(
         traitSummary: null,
         listingPrice: row.listing_price ?? null,
         listingCurrency: row.listing_currency ?? null,
+        listingRoute: decodeListingRoute(row.listing_route, row.token_id),
         attributes: row.attributes,
         hasMetadata: row.metadata_updated_at !== null,
         metadataUpdatedAt: row.metadata_updated_at,

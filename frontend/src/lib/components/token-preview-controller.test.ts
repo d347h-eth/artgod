@@ -7,6 +7,7 @@ import {
 } from '@artgod/shared/extensions';
 import { ACTIVITY_EVENT_PREVIEW_QUERY_PARAMS } from '@artgod/shared/types';
 import { TRAIT_CATALOG_QUERY } from '@artgod/shared/types/trait-catalog';
+import { ORDERBOOK_VENUE } from '@artgod/shared/market-data/orders';
 import { get } from 'svelte/store';
 import * as tokenMedia from '$lib/token-media';
 import type {
@@ -15,23 +16,34 @@ import type {
 	TokenPreviewApiResponse
 } from '$lib/api-types';
 
-const { getActivityEventPreviewMock, getTokenPreviewMock } = vi.hoisted(() => ({
+const { getActivityEventPreviewMock, getTokenPreviewMock, getTokenCardMock } = vi.hoisted(() => ({
 	getActivityEventPreviewMock: vi.fn(),
-	getTokenPreviewMock: vi.fn()
+	getTokenPreviewMock: vi.fn(),
+	getTokenCardMock: vi.fn()
 }));
 
 vi.mock('$lib/backend-api', () => ({
 	getActivityEventPreview: getActivityEventPreviewMock,
-	getTokenPreview: getTokenPreviewMock
+	getTokenPreview: getTokenPreviewMock,
+	getTokenCard: getTokenCardMock
 }));
 
 import {
-	createTokenPreviewController,
+	createTokenPreviewController as createController,
 	TOKEN_PREVIEW_CONTEXT_KIND,
 	TOKEN_PREVIEW_STATUS,
 	tokenPreviewStyle
 } from './token-preview-controller';
 import { TOKEN_PREVIEW_TRAITS_MODE } from '$lib/token-preview-traits';
+
+// Most controller tests use a renderer that immediately loads the requested frame.
+function createTokenPreviewController(...args: Parameters<typeof createController>) {
+	const controller = createController(...args);
+	controller.state.subscribe(({ pendingFrame }) => {
+		if (pendingFrame) controller.frameLoaded(pendingFrame.id);
+	});
+	return controller;
+}
 
 // Test-owned extension vocabulary exercises the generic controller boundary.
 const TEST_MEDIA = {
@@ -78,6 +90,103 @@ describe('token-preview-controller', () => {
 	beforeEach(() => {
 		getActivityEventPreviewMock.mockReset();
 		getTokenPreviewMock.mockReset();
+		getTokenCardMock.mockReset();
+	});
+
+	it('shows only the latest requested frame when navigating ahead of a slow load', async () => {
+		getTokenPreviewMock.mockImplementation(async (_fetch, _chain, _collection, tokenId: string) =>
+			tokenResponse({
+				tokenId,
+				media: snapshotMedia(),
+				animationUrl: `https://example.com/${tokenId}.html`
+			})
+		);
+		const controller = createController();
+		const ids = ['1', '2', '3'];
+		const open = controller.openTokenPreview({
+			chainRef: 'ethereum',
+			collectionRef: 'collection',
+			tokenId: '1',
+			selectedMediaMode: COLLECTION_MEDIA_MODES.Snapshot,
+			availableMediaModes: SOURCE_OPTIONS,
+			adjacentTokenResolver: (step, id) => ids[ids.indexOf(id) + step] ?? null,
+			resolveLinks: (id) => ({ detailHref: '/collection/' + id, listing: null })
+		});
+		const pending = async (id: string) => {
+			await vi.waitFor(() => expect(get(controller.state).pendingFrame?.tokenId).toBe(id));
+			return get(controller.state).pendingFrame!.id;
+		};
+		controller.frameLoaded(await pending('1'));
+		await open;
+		const second = controller.navigateNextTokenPreview();
+		const superseded = await pending('2');
+		const third = controller.navigateNextTokenPreview();
+		const latest = await pending('3');
+		controller.frameLoaded(superseded);
+		await second;
+		expect(get(controller.state)).toMatchObject({
+			frame: { tokenId: '1' },
+			pendingFrame: { id: latest },
+			links: { detailHref: '/collection/1' }
+		});
+		controller.frameLoaded(latest);
+		await third;
+		expect(get(controller.state)).toMatchObject({
+			frame: { tokenId: '3' },
+			pendingFrame: null,
+			links: { detailHref: '/collection/3' }
+		});
+		const goingBack = controller.navigatePreviousTokenPreview();
+		const abandoned = await pending('2');
+		controller.closeTokenPreview();
+		controller.frameLoaded(abandoned);
+		await goingBack;
+		expect(get(controller.state)).toMatchObject({ open: false, frame: null, pendingFrame: null });
+	});
+
+	it('reads only a displayed token’s missing ask and discards late results after navigation', async () => {
+		const route = { venue: ORDERBOOK_VENUE.Vvv, href: '/market/item/1', confirmedAt: null };
+		const card = {
+			token: {
+				tokenId: '1',
+				listingPrice: '2000000000000000000',
+				listingCurrency: null,
+				listingRoute: route
+			}
+		};
+		const delayed = createDeferred<typeof card>();
+		getTokenCardMock.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce(card);
+		getTokenPreviewMock.mockImplementation(async (_fetch, _chain, _collection, tokenId: string) =>
+			tokenResponse({ tokenId, media: snapshotMedia() })
+		);
+		const controller = createTokenPreviewController();
+		await controller.openTokenPreview({
+			chainRef: 'ethereum',
+			collectionRef: 'collection',
+			tokenId: '1',
+			selectedMediaMode: COLLECTION_MEDIA_MODES.Snapshot,
+			availableMediaModes: SOURCE_OPTIONS,
+			adjacentTokenResolver: adjacentPair,
+			resolveLinks: (id) => ({
+				detailHref: '/collection/' + id,
+				listing: id === '2' ? null : undefined
+			})
+		});
+		expect(get(controller.state).links?.detailHref).toBe('/collection/1');
+		const signal = getTokenCardMock.mock.calls[0][5] as AbortSignal;
+		await controller.navigateNextTokenPreview();
+		expect(signal.aborted).toBe(true);
+		delayed.resolve(card);
+		await flush();
+		expect(get(controller.state).links).toEqual({ detailHref: '/collection/2', listing: null });
+		expect(getTokenCardMock).toHaveBeenCalledTimes(1);
+		await controller.navigatePreviousTokenPreview();
+		await flush();
+		expect(getTokenCardMock).toHaveBeenCalledTimes(2);
+		expect(get(controller.state).links).toMatchObject({
+			detailHref: '/collection/1',
+			listing: { href: route.href, label: '2' }
+		});
 	});
 
 	it('retains trait mode while loading, clamps its page on the next token, and preserves hidden output', async () => {
@@ -174,7 +283,7 @@ describe('token-preview-controller', () => {
 			selectedMediaVariant: TEST_MEDIA.Variant.ModernArtifact,
 			availableMediaVariants: SNAPSHOT_VARIANTS
 		});
-		expect(get(controller.state).iframeSource?.kind).toBe('srcdoc');
+		expect(get(controller.state).frame?.source.kind).toBe('srcdoc');
 	});
 
 	it('preserves an explicitly disabled V2 preference in preview requests', async () => {
@@ -370,14 +479,14 @@ describe('token-preview-controller', () => {
 			.mockImplementationOnce(() => deferred.promise);
 		const controller = createTokenPreviewController();
 		await openSnapshot(controller);
-		const currentIframeSource = get(controller.state).iframeSource;
+		const currentFrame = get(controller.state).frame;
 
 		const switchPromise = controller.setTokenPreviewMediaMode(TEST_MEDIA.Source.Live);
 		await flush();
 
 		expect(get(controller.state)).toMatchObject({
 			status: TOKEN_PREVIEW_STATUS.Loading,
-			iframeSource: currentIframeSource,
+			frame: currentFrame,
 			selectedMediaMode: TEST_MEDIA.Source.Live,
 			selectedMediaVariant: null,
 			availableMediaVariants: []
@@ -643,7 +752,7 @@ describe('token-preview-controller', () => {
 
 			next.resolve(tokenResponse({ tokenId: '2', media: snapshotMedia(), image: 'tall.png' }));
 			await opening;
-			expect(get(controller.state)).toMatchObject({ tokenId: '2', aspectRatio: null });
+			expect(get(controller.state)).toMatchObject({ tokenId: '2', aspectRatio: 2 });
 			const [nextUrl, measureNext] = measurement.mock.calls[1];
 			expect(nextUrl).toBe('tall.png');
 			measureNext(0.5);

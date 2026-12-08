@@ -1,10 +1,12 @@
+import { DEAD_LETTER_KIND } from "../../domain/dead-letter.js";
+import { observeSqliteAllocation } from "@artgod/shared/observability/sqlite-storage";
+import { ORDERBOOK_JOB } from "../../domain/orderbook.js";
 import type {
     db,
     BetterSqlite3Database,
     BetterSqlite3Statement,
 } from "@artgod/shared/database";
 import { statfsSync, statSync } from "node:fs";
-import { stat, statfs } from "node:fs/promises";
 import { dirname } from "node:path";
 import { ACTIVITY_KIND, ACTIVITY_SOURCE_KIND } from "@artgod/shared/types";
 import {
@@ -22,7 +24,6 @@ import {
 } from "../../domain/order-retention.js";
 import { SqliteOrderRetirements } from "./sqlite-order-retirements.js";
 import { ORDER_SOURCE_STATUS } from "../../domain/orders.js";
-import { CURRENT_ASK_INDEX_SQL } from "@artgod/shared/database/current-asks";
 import {
     MARKET_ORDER_CLEANUP_QUERIES,
     MARKET_ORDER_INDEX_SQL,
@@ -71,6 +72,38 @@ export class SqliteMarketDataMaintenance
         // setDbPath already resolves workspace-relative configuration. Filesystem
         // diagnostics must inspect this exact file, regardless of worker cwd.
         this.databasePath = this.conn.name;
+    }
+
+    /** Explicit offline alpha reset. The original observation epoch fences old
+     * inline deliveries. Reference deliveries disappear with the accepted fact. */
+    resetPassive(now: number) {
+        this.database.writeTransaction(() => {
+            this.conn
+                .exec(`INSERT OR IGNORE INTO orderbook_markets(collection_id,chain_id,venue,slug,contract)
+                SELECT collection_id,chain_id,'opensea',COALESCE(opensea_slug,slug),lower(address) FROM collections`);
+            this.conn.exec(
+                "DELETE FROM orderbook_changes; DELETE FROM orderbook_placements",
+            );
+            this.conn.exec(
+                "DELETE FROM orders WHERE source IN ('opensea','vvv'); DELETE FROM offchain_order_observations; DELETE FROM market_order_observations; DELETE FROM opensea_orderbook_runs",
+            );
+            this.conn
+                .prepare(
+                    `DELETE FROM queue_outbox WHERE disposable=1 AND (job_kind=? OR
+                         (job_kind=? AND json_valid(job_json) AND json_extract(job_json,'$.payload.original.kind') IN (?,?)))`,
+                )
+                .run(
+                    ORDERBOOK_JOB.Raw,
+                    DEAD_LETTER_KIND,
+                    ORDERBOOK_JOB.Raw,
+                    ORDERBOOK_JOB.Apply,
+                );
+            this.conn
+                .prepare(
+                    "UPDATE orderbook_markets SET position=position+1,cutoff=0,polled_at=0,successful_at=0,confirmed_at=0,next_fetch_at=0,reset_at=?",
+                )
+                .run(now);
+        })();
     }
 
     inspect(): MarketDataRecoveryProgress {
@@ -129,7 +162,6 @@ export class SqliteMarketDataMaintenance
                                 "CREATE UNIQUE INDEX IF NOT EXISTS activities_daily_listing_idx ON activities(chain_id,collection_id,token_id,maker,listing_day) WHERE listing_day IS NOT NULL;" +
                                 "CREATE INDEX IF NOT EXISTS orders_expiry_idx ON orders(valid_until) WHERE valid_until IS NOT NULL;",
                         );
-                        this.conn.exec(CURRENT_ASK_INDEX_SQL);
                         this.conn.exec(MARKET_ORDER_INDEX_SQL);
                         this.advance(STAGE.Checkpoint);
                     })
@@ -230,9 +262,36 @@ export class SqliteMarketDataMaintenance
                                   )
                                   .get(table) as { seq: number } | undefined)
                             : undefined;
+                    const routeView =
+                        table === "orders"
+                            ? (this.conn
+                                  .prepare(
+                                      "SELECT sql FROM sqlite_schema WHERE type='view' AND name='orderbook_routes'",
+                                  )
+                                  .get() as { sql: string } | undefined)
+                            : undefined;
+                    if (routeView) {
+                        this.conn.exec("DROP VIEW orderbook_routes");
+                        this.conn.exec(
+                            `CREATE TEMP TABLE surviving_validation_demand AS SELECT d.* FROM order_validation_demand d JOIN ${replacement} o ON o.id=d.order_id`,
+                        );
+                        this.conn.exec(
+                            "CREATE TEMP TABLE surviving_placement_links AS SELECT rowid AS placement,order_id FROM orderbook_placements WHERE order_id IS NOT NULL",
+                        );
+                    }
                     this.conn.exec(
                         `DROP TABLE ${table}; ALTER TABLE ${replacement} RENAME TO ${table};`,
                     );
+                    if (routeView) {
+                        this.conn.exec(
+                            "UPDATE orderbook_placements SET order_id=l.order_id FROM surviving_placement_links l JOIN orders o ON o.id=l.order_id WHERE orderbook_placements.rowid=l.placement",
+                        );
+                        this.conn.exec("DROP TABLE surviving_placement_links");
+                        this.conn.exec(
+                            "INSERT OR REPLACE INTO order_validation_demand SELECT * FROM surviving_validation_demand; DROP TABLE surviving_validation_demand",
+                        );
+                        this.conn.exec(routeView.sql);
+                    }
                     if (sequence) {
                         this.conn
                             .prepare(
@@ -369,11 +428,15 @@ export class SqliteMarketDataMaintenance
 
     private retire(row: SqlRow, now: number): boolean {
         this.observationQuery ??= this.conn.prepare(
-            "SELECT observed_at FROM market_order_observations WHERE chain_id=? AND collection_id=?",
+            `SELECT MAX(t) AS observed_at FROM (SELECT observed_at AS t FROM market_order_observations WHERE chain_id=? AND collection_id=? AND ?='opensea'
+            UNION ALL SELECT MAX(p.confirmed_at,m.confirmed_at)/1000 FROM orderbook_placements p JOIN orderbook_markets m USING(market_id)
+            WHERE p.order_id=? AND p.present=1)`,
         );
         const observation = this.observationQuery.get(
             row.chain_id,
             row.collection_id,
+            row.source ?? "opensea",
+            row.id,
         ) as { observed_at: number } | undefined;
         const input = {
             validUntil:
@@ -490,20 +553,8 @@ export class SqliteMarketDataMaintenance
     }
 
     /** Filesystem metadata only: never runs SQL or a checkpoint on the worker. */
-    async observeWal() {
-        let walBytes = 0;
-        try {
-            walBytes = (await stat(`${this.databasePath}-wal`)).size;
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        }
-        const fs = this.availableBytes
-            ? null
-            : await statfs(dirname(this.databasePath));
-        const freeBytes = this.availableBytes
-            ? this.availableBytes()
-            : fs!.bavail * fs!.bsize;
-        return { walBytes, freeBytes };
+    observeWal() {
+        return observeSqliteAllocation(this.databasePath, this.availableBytes);
     }
 
     private advance(stage: MarketDataRecoveryProgress["stage"]): void {

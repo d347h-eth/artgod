@@ -10,6 +10,7 @@ export const QUEUE_NAMES = {
         BOOTSTRAP_QUEUE_NAME.CollectionBootstrapImageCache,
     OpenSeaBootstrap: OPENSEA_QUEUE_NAME.Bootstrap,
     OpenSeaReconcile: OPENSEA_QUEUE_NAME.Reconcile,
+    VvvReconcile: "vvv-reconcile",
     OffchainOrdersRaw: "offchain-orders-raw",
     OrdersDomain: "orders-domain",
     OrdersUpsert: "orders-upsert",

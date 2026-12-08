@@ -10,6 +10,7 @@ node_modules/
 !.yarn/versions
 .cache/desktop-node-runtime/
 .cache/desktop-nats-runtime/
+.cache/orderbook-browser/
 
 # TypeScript build artifacts
 *.tsbuildinfo
@@ -51,3 +52,6 @@ tmp/
 # user files
 .codex
 nohup.out
+
+# Pinned, target-specific headless shell staged for the orderbook reader.
+/indexer/orderbook-browser/

@@ -15,18 +15,16 @@ import type { SeaportOrderData } from "../../domain/orders.js";
 
 const SEAPORT_CONTRACT_NAME = "Seaport";
 const SEAPORT_VERSION_V1_6 = "1.6";
+export const SEAPORT_V16_ADDRESS = "0x0000000000000068F116a894984e2DB1123eB395";
 const SEAPORT_V1_6_PROTOCOL_ADDRESSES = new Map<string, string>([
-    [
-        getAddress("0x0000000000000068F116a894984e2DB1123eB395"),
-        SEAPORT_VERSION_V1_6,
-    ],
+    [getAddress(SEAPORT_V16_ADDRESS), SEAPORT_VERSION_V1_6],
     [
         getAddress("0x00000000006687982678b03100B9bDC8be440814"),
         SEAPORT_VERSION_V1_6,
     ],
 ]);
 
-const EIP_712_ORDER_TYPE = {
+export const EIP_712_ORDER_TYPE = {
     OrderComponents: [
         { name: "offerer", type: "address" },
         { name: "zone", type: "address" },
@@ -159,6 +157,21 @@ export function computeSeaportOrderHash(seaportData: SeaportOrderData): Hex {
     return deriveSeaportOrderHash(buildSeaportOrderComponents(seaportData));
 }
 
+/** Components identify a protocol cancellation or fill without a signature.
+ * Linking two venues additionally requires a verified signer. */
+export function matchingSeaportOrderHash(
+    data: SeaportOrderData | null | undefined,
+    expected: string,
+) {
+    if (!data) return null;
+    try {
+        const hash = computeSeaportOrderHash(data).toLowerCase();
+        return hash === expected.toLowerCase() ? hash : null;
+    } catch {
+        return null;
+    }
+}
+
 export async function recoverSeaportSigner(
     chainId: number,
     seaportData: SeaportOrderData,
@@ -265,7 +278,10 @@ function normalizeSeaportSignature(signature: string): Hex | Signature {
     return signature as Hex;
 }
 
-function buildSeaportTypedDataDomain(chainId: number, protocolAddress: string) {
+export function buildSeaportTypedDataDomain(
+    chainId: number,
+    protocolAddress: string,
+) {
     return {
         name: SEAPORT_CONTRACT_NAME,
         version: resolveSeaportProtocolVersion(protocolAddress),

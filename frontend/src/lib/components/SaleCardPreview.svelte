@@ -3,7 +3,6 @@
 	import TokenCardTile from './TokenCardTile.svelte';
 	import { getTokenPreviewController } from './token-preview-controller';
 	import { buildAskMarketPrice } from '$lib/market-price';
-	import { openseaItemHref } from '$lib/marketplace-links';
 	import type { SaleMedia, SaleMediaLoader, SalePreviewTarget } from '$lib/price-chart/media';
 
 	let {
@@ -50,19 +49,7 @@
 			)
 		)
 	);
-	const ask = $derived(
-		token
-			? buildAskMarketPrice({
-					rawPrice: token.listingPrice,
-					currencyAddress: token.listingCurrency,
-					href: openseaItemHref({
-						chainSlug: chain.slug,
-						collectionAddress: collection.address,
-						tokenId: token.tokenId
-					})
-				})
-			: null
-	);
+	const ask = $derived(token ? buildAskMarketPrice(token, chain.slug, collection.address) : null);
 	$effect(() => {
 		const id = previewTokenId;
 		revision;

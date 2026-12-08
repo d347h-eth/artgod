@@ -1,31 +1,42 @@
+import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
+import { QUEUE_NAMES } from "../domain/queues.js";
+import { embeddedPassiveMarkets } from "@artgod/shared/extensions/built-ins";
 import { createMigrationRunner } from "@artgod/shared/migrations";
-import { db, setDbPath } from "@artgod/shared/database";
+import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
-import { zeroAddress } from "viem";
-import { loadOpenSeaConfig } from "../config/opensea.js";
-import { OPENSEA_RECONCILE_WORKER_POLICY } from "../config/opensea-reconcile-worker.js";
-import { SqliteDailyListingPrices } from "../infra/storage/sqlite-daily-listing-prices.js";
+import { loadOrderbookConfig } from "../config/opensea.js";
 import { runWorker } from "../application/worker-runner.js";
-import { handleReconcileJob } from "../application/offchain/opensea-reconcile.js";
+import {
+    fetchQueue,
+    VenueReader,
+    startVenueReaders,
+} from "../application/offchain/market-fetch.js";
+import { OpenSeaMarketScheduling } from "../application/offchain/opensea-reconcile.js";
 import { OpenSeaReconcilePolicy } from "../domain/opensea-reconcile-policy.js";
 import { OpenSeaOrderbookSync } from "../application/offchain/opensea-orderbook-sync.js";
-import type { JobEnvelope } from "../domain/jobs.js";
 import {
     OPENSEA_JOB_KIND,
+    OPENSEA_ORDERBOOK_RUN_KIND,
     type OpenSeaReconcileCollectionPayload,
 } from "../domain/opensea-jobs.js";
-import { QUEUE_NAMES } from "../domain/queues.js";
+import { OPENSEA_RECONCILE_WORKER_POLICY } from "../config/opensea-reconcile-worker.js";
+import {
+    ORDERBOOK_JOB,
+    ORDERBOOK_VENUE,
+    ORDERBOOK_POLICY,
+} from "../domain/orderbook.js";
 import { SqliteCollectionRegistry } from "../infra/collections/sqlite.js";
 import { SqliteOpenSeaOrderbookRuns } from "../infra/offchain/sqlite-orderbook-runs.js";
-import { SqliteOrderSourceStateStore } from "../infra/offchain/sqlite-order-source-state.js";
+import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
 import { OpenSeaApiAdapter } from "../infra/offchain/opensea-api.js";
+import { VvvBrowserReader } from "../infra/offchain/vvv-browser.js";
 import { NatsJetStreamQueue } from "../infra/queue/nats.js";
 import { initRuntimeMetrics } from "@artgod/shared/observability/metrics";
 import { initRuntimeApm } from "@artgod/shared/observability/apm";
 
 async function main() {
     try {
-        const config = loadOpenSeaConfig();
+        const config = loadOrderbookConfig();
         setDbPath(config.dbPath);
         const runtimeApm = await initRuntimeApm({
             enabled: config.apm.enabled,
@@ -43,73 +54,174 @@ async function main() {
             worker: "opensea-reconcile-worker",
             chainId: config.chainId,
         });
+        const bookTelemetry = new OrderbookTelemetry(
+            runtimeApm.apm,
+            runtimeMetrics.metrics,
+        );
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
-        const queue = await NatsJetStreamQueue.connect({
-            natsUrl: config.queue.natsUrl,
-            streamPrefix: config.queue.streamPrefix,
-        });
+        let queue: NatsJetStreamQueue | undefined;
+        let recover = () => {};
+        let unsubscribeReconnect: (() => void) | undefined;
         const collections = new SqliteCollectionRegistry();
-        const orderbookRuns = new SqliteOpenSeaOrderbookRuns();
-        const sourceState = new SqliteOrderSourceStateStore(
-            new SqliteDailyListingPrices(db, [
-                zeroAddress,
-                config.tokens.wethAddress,
-            ]),
-        );
-        const api = new OpenSeaApiAdapter({
-            apiKey: config.opensea.apiKey,
-            snapshotPageSize: config.opensea.snapshotPageSize,
-            retryPolicy: config.opensea.retryPolicy,
-            rateLimiter: config.opensea.rateLimiter,
-        });
-        const sync = new OpenSeaOrderbookSync(api, queue, sourceState);
-        const freshness = new OpenSeaReconcilePolicy(config.opensea);
-
-        const stopWorker = await runWorker(
-            queue,
-            {
-                queue: QUEUE_NAMES.OpenSeaReconcile,
-                consumerName: `opensea-reconcile-${config.chainId}`,
-                ...OPENSEA_RECONCILE_WORKER_POLICY,
-            },
-            async (job: JobEnvelope<OpenSeaReconcileCollectionPayload>) => {
-                if (job.kind !== OPENSEA_JOB_KIND.ReconcileCollection) return;
-                await handleReconcileJob(
-                    queue,
-                    collections,
-                    orderbookRuns,
-                    sync,
-                    freshness,
-                    config.opensea.retryPolicy,
-                    job,
-                );
-            },
-            {
-                apm: runtimeApm.apm,
-                spanName: "worker.openseaReconcile.consume",
-            },
-        );
-
-        logger.info("OpenSea reconcile worker ready", {
-            component: "OpenSeaReconcileWorker",
-            action: "main",
-        });
-
-        const shutdown = async () => {
-            logger.info("OpenSea reconcile worker shutting down", {
-                component: "OpenSeaReconcileWorker",
-                action: "shutdown",
+        const runs = new SqliteOpenSeaOrderbookRuns(),
+            book = new SqliteOrderbook();
+        const vvv = new VvvBrowserReader(book, undefined, bookTelemetry);
+        const readers = new Map<string, VenueReader>();
+        if (
+            embeddedPassiveMarkets(config.chainId).some(
+                (m) => m.venue === ORDERBOOK_VENUE.Vvv,
+            )
+        )
+            readers.set(
+                ORDERBOOK_VENUE.Vvv,
+                new VenueReader(
+                    config.chainId,
+                    ORDERBOOK_VENUE.Vvv,
+                    runs,
+                    vvv.read,
+                    ORDERBOOK_POLICY.refreshMs,
+                    undefined,
+                    bookTelemetry,
+                ),
+            );
+        let os: OpenSeaMarketScheduling | undefined;
+        if (config.openSeaError)
+            logger.warn("OpenSea reader disabled", {
+                reason: config.openSeaError,
             });
-            await stopWorker();
+        if (config.openSea) {
+            try {
+                const settings = config.openSea.opensea;
+                os = new OpenSeaMarketScheduling(
+                    collections,
+                    runs,
+                    new OpenSeaReconcilePolicy(settings),
+                    settings.reconcileIntervalMs,
+                );
+                const sync = new OpenSeaOrderbookSync(
+                    new OpenSeaApiAdapter(settings, undefined, bookTelemetry),
+                    book,
+                    bookTelemetry,
+                );
+                readers.set(
+                    ORDERBOOK_VENUE.OpenSea,
+                    new VenueReader(
+                        config.chainId,
+                        ORDERBOOK_VENUE.OpenSea,
+                        runs,
+                        async (claim, guard, signal, finish) => {
+                            const collection = collections.getCollection(
+                                config.chainId,
+                                claim.market.collectionId,
+                            );
+                            if (
+                                !collection ||
+                                collection.openseaSlug !== claim.market.slug
+                            )
+                                return;
+                            collections.markOpenSeaReconcileStarted(
+                                config.chainId,
+                                collection.id,
+                            );
+                            await sync.syncCollection(
+                                collection,
+                                OPENSEA_ORDERBOOK_RUN_KIND.Reconcile,
+                                claim.fetchId,
+                                guard,
+                                signal,
+                                () => {
+                                    collections.markOpenSeaReady(
+                                        config.chainId,
+                                        collection.id,
+                                    );
+                                    collections.markOpenSeaReconcileCompleted(
+                                        config.chainId,
+                                        collection.id,
+                                    );
+                                    finish();
+                                },
+                            );
+                        },
+                        settings.reconcileIntervalMs,
+                        undefined,
+                        bookTelemetry,
+                    ),
+                );
+            } catch (error) {
+                logger.warn("OpenSea reader configuration failed", {
+                    error: String(error),
+                });
+            }
+        }
+        const stopReaders = startVenueReaders(
+            readers,
+            (venue, reader) =>
+                queue &&
+                runWorker<
+                    { fetchId: number } | OpenSeaReconcileCollectionPayload
+                >(
+                    queue,
+                    {
+                        queue: fetchQueue(venue),
+                        consumerName: `${venue}-reconcile-${config.chainId}`,
+                        ...OPENSEA_RECONCILE_WORKER_POLICY,
+                        maxAttempts: ORDERBOOK_POLICY.attempts,
+                        deadLetterQueue: QUEUE_NAMES.DeadLetter,
+                        retryDelayMs: 1000,
+                    },
+                    async (job) => {
+                        if (job.chainId !== config.chainId) return;
+                        if (job.kind === ORDERBOOK_JOB.Fetch) {
+                            if (
+                                !job.payload ||
+                                !("fetchId" in job.payload) ||
+                                !Number.isSafeInteger(job.payload.fetchId) ||
+                                job.payload.fetchId <= 0
+                            )
+                                throw new Error(
+                                    "Invalid orderbook fetch identity",
+                                );
+                            return reader.check(job.payload.fetchId);
+                        }
+                        // Old manual/scheduled wakes still enter the durable run owner.
+                        if (
+                            venue === ORDERBOOK_VENUE.OpenSea &&
+                            job.kind === OPENSEA_JOB_KIND.ReconcileCollection &&
+                            "collectionId" in job.payload
+                        ) {
+                            await os?.legacy(
+                                { ...job, payload: job.payload },
+                                reader,
+                            );
+                        }
+                    },
+                    { apm: runtimeApm.apm, spanName: "worker.orderbook.fetch" },
+                ),
+            (wake) => {
+                recover = wake;
+                return () => unsubscribeReconnect?.();
+            },
+            ORDERBOOK_POLICY.idleMs,
+            (venue) => book.promoteConfirmations(venue, config.chainId),
+        );
+        const shutdown = async () => {
+            await stopReaders();
+            await vvv.close();
             await runtimeApm.stop();
             await runtimeMetrics.stop();
-            await queue.close();
+            await queue?.close();
             process.exit(0);
         };
 
         process.on("SIGINT", shutdown);
         process.on("SIGTERM", shutdown);
+        queue = await NatsJetStreamQueue.connect({
+            ...config.queue,
+            waitOnFirstConnect: true,
+        });
+        unsubscribeReconnect = queue.onReconnect(recover);
+        recover();
     } catch (error) {
         logger.error("OpenSea reconcile worker failed", {
             component: "OpenSeaReconcileWorker",

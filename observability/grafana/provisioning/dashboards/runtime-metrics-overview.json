@@ -2270,6 +2270,273 @@
             ],
             "title": "Backend In-Flight Requests",
             "type": "timeseries"
+        },
+        {
+            "type": "row",
+            "title": "Passive orderbooks",
+            "id": 501,
+            "collapsed": false,
+            "panels": [],
+            "gridPos": {
+                "x": 0,
+                "y": 142,
+                "w": 24,
+                "h": 1
+            }
+        },
+        {
+            "type": "timeseries",
+            "title": "Snapshot age and active fetch time",
+            "id": 502,
+            "description": "Snapshot age covers the oldest completed book at each venue. The current fetch appears while its reader holds a claim.",
+            "gridPos": {
+                "x": 0,
+                "y": 143,
+                "w": 12,
+                "h": 8
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "s",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "artgod_indexer_orderbook_oldest_snapshot_age_seconds{worker=~\"$worker\",chain_id=~\"$chain_id\"}",
+                    "legendFormat": "{{venue}} oldest completed snapshot",
+                    "range": true,
+                    "refId": "A"
+                },
+                {
+                    "expr": "time() - (artgod_indexer_orderbook_fetch_started_timestamp_seconds{worker=~\"$worker\",chain_id=~\"$chain_id\"} > 0)",
+                    "legendFormat": "{{venue}} current fetch",
+                    "range": true,
+                    "refId": "B"
+                }
+            ]
+        },
+        {
+            "type": "timeseries",
+            "title": "Fetch attempts by outcome over 30 minutes",
+            "id": 503,
+            "description": "Intake pauses count separately from failed and successful reads.",
+            "gridPos": {
+                "x": 12,
+                "y": 143,
+                "w": 12,
+                "h": 8
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "sum by (venue,result) (increase(artgod_indexer_orderbook_operation_duration_seconds_count{worker=~\"$worker\",chain_id=~\"$chain_id\",operation=\"orderbook.fetch.attempt\"}[30m]))",
+                    "legendFormat": "{{venue}} {{result}}",
+                    "range": true,
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "type": "timeseries",
+            "title": "Time spent reading and admitting pages over 30 minutes",
+            "id": 504,
+            "description": "Reader wall time across completed page operations. Page intake includes any waits for local settlement capacity.",
+            "gridPos": {
+                "x": 0,
+                "y": 151,
+                "w": 12,
+                "h": 8
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "s",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "sum by (venue,operation) (increase(artgod_indexer_orderbook_operation_duration_seconds_sum{worker=~\"$worker\",chain_id=~\"$chain_id\",operation=~\"orderbook[.](opensea[.].*|vvv[.].*|intake[.]page|snapshot[.]finalize)\"}[30m]))",
+                    "legendFormat": "{{venue}} {{operation}}",
+                    "range": true,
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "type": "timeseries",
+            "title": "Source rows read over 30 minutes",
+            "id": 505,
+            "description": "Counts rows returned by both venues, including repeat sightings and rows filtered by the adapter.",
+            "gridPos": {
+                "x": 12,
+                "y": 151,
+                "w": 12,
+                "h": 8
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "sum by (venue,feed) (increase(artgod_indexer_orderbook_source_rows_total{worker=~\"$worker\",chain_id=~\"$chain_id\"}[30m]))",
+                    "legendFormat": "{{venue}} {{feed}}",
+                    "range": true,
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "type": "timeseries",
+            "title": "Price changes awaiting processing",
+            "id": 506,
+            "description": "SQLite changes sampled by the reconciliation scheduler, including quarantined evidence.",
+            "gridPos": {
+                "x": 0,
+                "y": 159,
+                "w": 12,
+                "h": 8
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "artgod_indexer_orderbook_outstanding_changes{worker=~\"$worker\",chain_id=~\"$chain_id\"}",
+                    "legendFormat": "{{venue}} {{stage}}",
+                    "range": true,
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "type": "timeseries",
+            "title": "Oldest unfinished price change",
+            "id": 507,
+            "description": "Age since intake or explicit replay. A falling count with a rising oldest age can reveal one stranded change.",
+            "gridPos": {
+                "x": 12,
+                "y": 159,
+                "w": 12,
+                "h": 8
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "s",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "artgod_indexer_orderbook_oldest_outstanding_seconds{worker=~\"$worker\",chain_id=~\"$chain_id\"}",
+                    "legendFormat": "{{venue}} {{stage}}",
+                    "range": true,
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "type": "timeseries",
+            "title": "Intake to Orders commit, p95 over 30 minutes",
+            "id": 508,
+            "description": "Elapsed time from SQLite intake or explicit replay to the successful Orders transaction for a claimed change.",
+            "gridPos": {
+                "x": 0,
+                "y": 167,
+                "w": 12,
+                "h": 8
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "s",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "histogram_quantile(0.95, sum by (le,venue) (rate(artgod_indexer_orderbook_intake_to_settlement_seconds_bucket{worker=~\"$worker\",chain_id=~\"$chain_id\"}[30m])))",
+                    "legendFormat": "{{venue}}",
+                    "range": true,
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "type": "timeseries",
+            "title": "Markets awaiting their first snapshot",
+            "id": 509,
+            "description": "Eligible live books which have never completed a read.",
+            "gridPos": {
+                "x": 12,
+                "y": 167,
+                "w": 12,
+                "h": 8
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "artgod_indexer_orderbook_markets_awaiting_first_snapshot{worker=~\"$worker\",chain_id=~\"$chain_id\"}",
+                    "legendFormat": "{{venue}}",
+                    "range": true,
+                    "refId": "A"
+                }
+            ]
         }
     ],
     "refresh": "10s",

@@ -1,3 +1,4 @@
+import { FILL_KIND } from "@artgod/shared/market-data/fills";
 import type { CollectionRecord } from "../domain/collections.js";
 import type { JobEnvelope } from "../domain/jobs.js";
 import type { CollectionMakerTrigger, OnChainData } from "../domain/onchain.js";
@@ -73,7 +74,12 @@ export function buildOrderUpdateFollowUps(
                 chainId,
                 fill.orderId,
                 ORDER_UPDATE_REASON.Fill,
-                fill,
+                fill.kind === FILL_KIND.Seaport
+                    ? {
+                          ...fill,
+                          protocolAddress: fill.execution.protocolAddress,
+                      }
+                    : fill,
             ),
         );
     }
@@ -190,6 +196,8 @@ function buildOrderUpdateById(
     orderId: string,
     reason: string,
     attribution: {
+        protocolAddress?: string;
+        collectionId?: number;
         blockNumber: number;
         blockHash: string;
         txHash: string;
@@ -204,6 +212,13 @@ function buildOrderUpdateById(
             chainId,
             orderId,
             reason,
+            ...(attribution.protocolAddress
+                ? {
+                      protocolAddress:
+                          attribution.protocolAddress.toLowerCase(),
+                      collectionId: attribution.collectionId,
+                  }
+                : {}),
             blockNumber: attribution.blockNumber,
             blockHash: attribution.blockHash,
             txHash: attribution.txHash,

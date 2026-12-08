@@ -1,6 +1,7 @@
 import type { RawOrderPayload } from "./normalize.js";
 import {
     asObject,
+    asRecord,
     assertAddress,
     parseOptionalAddress,
     toBigInt,
@@ -24,6 +25,7 @@ const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 export function normalizeOpenSeaRestOrder(
     recordType: string,
     raw: unknown,
+    wethAddress?: string,
 ): RawOrderPayload | null {
     const payload = asObject(raw, "payload");
 
@@ -33,7 +35,11 @@ export function normalizeOpenSeaRestOrder(
         case OPENSEA_REST_EVENT_TYPE.ItemOffer:
         case OPENSEA_REST_EVENT_TYPE.CollectionOffer:
         case OPENSEA_REST_EVENT_TYPE.TraitOffer:
-            return normalizeOpenSeaBuyOrder(payload, { recordType });
+            return normalizeOpenSeaBuyOrder(
+                payload,
+                { recordType },
+                wethAddress,
+            );
         default:
             return null;
     }
@@ -156,15 +162,15 @@ function identifierToString(value: unknown, name: string): string {
 }
 
 function unixSecondsToNumber(value: unknown, name: string): number | null {
+    if (value == null) return null;
     return Number(toBigInt(value, name));
 }
 
 function extractListingPrice(
     payload: Record<string, unknown>,
     paymentItem: Record<string, unknown> | null,
-): string {
-    const price = asObject(payload.price, "price");
-    const current = asObject(price.current, "price.current");
+): string | null {
+    const current = asRecord(asRecord(payload.price).current);
     if (current.value !== undefined && current.value !== null) {
         return String(current.value);
     }
@@ -174,5 +180,5 @@ function extractListingPrice(
     ) {
         return String(paymentItem.startAmount);
     }
-    throw new Error("Missing listing price");
+    return null;
 }

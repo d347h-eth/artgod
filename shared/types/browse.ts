@@ -238,6 +238,7 @@ export type TokenCard = TokenPresentationSummary & {
     animationUrl: string | null;
     listingPrice: string | null;
     listingCurrency: string | null;
+    listingRoute?: import("../market-data/orders.js").PassiveMarketRoute | null;
     attributes: TokenAttribute[];
 };
 
@@ -272,6 +273,7 @@ export type TokenDetail = TokenMarketplaceBiddingSupport & {
     animationUrl: string | null;
     listingPrice: string | null;
     listingCurrency: string | null;
+    listingRoute?: import("../market-data/orders.js").PassiveMarketRoute | null;
     currentHolder: string | null;
     attributes: TokenDetailTrait[];
     hasMetadata: boolean;

@@ -1,3 +1,13 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+    BOOK_FEED,
+    BOOK_OPERATION,
+    NOOP_ORDERBOOK_OBSERVER,
+    type BookFeed,
+} from "../../application/offchain/orderbook-observability.js";
+import { ORDERBOOK_VENUE } from "../../domain/orderbook.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { ORDERBOOK_POLICY } from "../../domain/orderbook.js";
 import { Chain, OpenSeaAPI } from "@opensea/sdk";
 import { normalizeOpenSeaOfferTraitCriteria } from "@artgod/shared/trading/open-sea-bidding-offers";
 import {
@@ -41,8 +51,26 @@ type OfferRecord = Record<string, unknown>;
 const OPENSEA_API_ADAPTER_LOG_COMPONENT = "OpenSeaApiAdapter";
 const NFT_ITEM_TYPES = new Set([2, 3, 4, 5]);
 
+// SDK collection methods delegate each page to get(). Keep SDK route/field
+// mapping and bound the fetch itself, including the last open cursor.
+class TimedOpenSeaApi extends OpenSeaAPI {
+    readonly requestSignal = new AsyncLocalStorage<AbortSignal>();
+    override get<T>(
+        path: string,
+        query?: object,
+        options?: Parameters<OpenSeaAPI["get"]>[2],
+    ) {
+        const signal = this.requestSignal.getStore();
+        signal?.throwIfAborted();
+        return super.get<T>(path, query, {
+            ...options,
+            timeout: ORDERBOOK_POLICY.attemptMs,
+            ...(signal ? { signal } : {}),
+        });
+    }
+}
 export class OpenSeaApiAdapter {
-    private readonly api: OpenSeaAPI;
+    private readonly api: TimedOpenSeaApi;
     private readonly contractLookup: OpenSeaContractLookupPort;
     private readonly rateLimiter: OpenSeaApiRateLimiter;
     private readonly pageSize: number;
@@ -51,8 +79,9 @@ export class OpenSeaApiAdapter {
     constructor(
         config: OpenSeaApiConfig,
         contractLookup?: OpenSeaContractLookupPort,
+        private readonly observer = NOOP_ORDERBOOK_OBSERVER,
     ) {
-        this.api = new OpenSeaAPI({
+        this.api = new TimedOpenSeaApi({
             apiKey: config.apiKey,
             chain: Chain.Mainnet,
         });
@@ -79,66 +108,115 @@ export class OpenSeaApiAdapter {
         collectionSlug: string,
         contractAddress: string,
         handler: (record: OpenSeaRestRecord) => Promise<void>,
+        signal?: AbortSignal,
     ): Promise<void> {
-        let cursor: string | undefined;
-
-        do {
-            const response = await this.withGetCost("getAllListings", () =>
-                this.api.getAllListings(
+        return this.forEachPage(
+            BOOK_FEED.Listings,
+            contractAddress,
+            handler,
+            signal,
+            async (cursor) => {
+                const response = await this.api.getAllListings(
                     collectionSlug,
                     this.pageSize,
                     cursor,
                     false,
-                ),
-            );
-            const listings = asArray(response?.listings);
-            for (const entry of listings) {
-                const listing = asRecord(entry);
-                if (!isActiveStatus(listing.status)) continue;
-                const record = toRestListingRecord(listing, contractAddress);
-                if (!record) continue;
-                await handler(record);
-            }
-            cursor =
-                typeof response?.next === "string" ? response.next : undefined;
-        } while (cursor);
+                );
+                return { rows: response?.listings, next: response?.next };
+            },
+            toRestListingRecord,
+        );
     }
 
     async forEachOffer(
         collectionSlug: string,
         contractAddress: string,
         handler: (record: OpenSeaRestRecord) => Promise<void>,
+        signal?: AbortSignal,
     ): Promise<void> {
-        let cursor: string | undefined;
-
-        do {
-            const response = await this.withGetCost("getAllOffers", () =>
-                this.api.getAllOffers(collectionSlug, this.pageSize, cursor),
-            );
-            const offers = asArray(response?.offers);
-            for (const entry of offers) {
-                const offer = asRecord(entry);
-                if (!isActiveStatus(offer.status)) continue;
-                const record = toRestOfferRecord(offer, contractAddress);
-                if (!record) continue;
-                await handler(record);
-            }
-            cursor =
-                typeof response?.next === "string" ? response.next : undefined;
-        } while (cursor);
+        return this.forEachPage(
+            BOOK_FEED.Offers,
+            contractAddress,
+            handler,
+            signal,
+            async (cursor) => {
+                const response = await this.api.getAllOffers(
+                    collectionSlug,
+                    this.pageSize,
+                    cursor,
+                );
+                return { rows: response?.offers, next: response?.next };
+            },
+            toRestOfferRecord,
+        );
     }
 
-    private async withGetCost<T>(
-        action: string,
-        fn: () => Promise<T>,
-    ): Promise<T> {
-        await this.rateLimiter.wait(1, 0);
-        return retryOpenSeaApiCall({
-            component: OPENSEA_API_ADAPTER_LOG_COMPONENT,
-            action,
-            retryPolicy: this.retryPolicy,
-            call: fn,
-        });
+    private async forEachPage(
+        feed: BookFeed,
+        contractAddress: string,
+        handler: (record: OpenSeaRestRecord) => Promise<void>,
+        signal: AbortSignal | undefined,
+        fetchPage: (
+            cursor?: string,
+        ) => Promise<{ rows: unknown; next: unknown }>,
+        convert: (
+            entry: Record<string, unknown>,
+            contract: string,
+        ) => OpenSeaRestRecord | null,
+    ) {
+        const venue = ORDERBOOK_VENUE.OpenSea;
+        const cursors = new Set<string>();
+        let cursor: string | undefined;
+        let page = 0;
+        do {
+            signal?.throwIfAborted();
+            const ctx = { venue, feed, page: ++page };
+            await this.observer.measure(BOOK_OPERATION.RateLimit, ctx, () =>
+                this.rateLimiter.wait(1, 0),
+            );
+            const request = () => fetchPage(cursor);
+            const response = await retryOpenSeaApiCall({
+                component: OPENSEA_API_ADAPTER_LOG_COMPONENT,
+                action:
+                    feed === BOOK_FEED.Listings
+                        ? "getAllListings"
+                        : "getAllOffers",
+                retryPolicy: this.retryPolicy,
+                call: () =>
+                    this.observer.measure(BOOK_OPERATION.Request, ctx, () =>
+                        signal
+                            ? this.api.requestSignal.run(signal, request)
+                            : request(),
+                    ),
+                sleep: (ms) =>
+                    this.observer.measure(BOOK_OPERATION.RetryWait, ctx, () =>
+                        sleep(ms),
+                    ),
+            });
+            const rows = response.rows;
+            if (!Array.isArray(rows))
+                throw new Error(`Incomplete OpenSea ${feed} response`);
+            this.observer.rows(venue, feed, rows.length);
+            await this.observer.measure(
+                BOOK_OPERATION.Intake,
+                { ...ctx, rows: rows.length },
+                async () => {
+                    for (const entry of rows) {
+                        const order = asRecord(entry);
+                        if (!isActiveStatus(order.status)) continue;
+                        const record = convert(order, contractAddress);
+                        if (record) await handler(record);
+                    }
+                },
+            );
+            if (response.next != null && typeof response.next !== "string")
+                throw new Error("Malformed OpenSea cursor");
+            cursor =
+                typeof response.next === "string" ? response.next : undefined;
+            if (cursor && cursors.has(cursor))
+                throw new Error("Repeated OpenSea cursor");
+            if (cursor) cursors.add(cursor);
+        } while (cursor);
     }
 }
 

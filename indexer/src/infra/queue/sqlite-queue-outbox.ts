@@ -1,3 +1,4 @@
+import { wakeAfterCommit } from "../../application/queue-outbox/wake.js";
 import { db } from "@artgod/shared/database";
 import type { JobEnvelope, QueuePublication } from "../../domain/jobs.js";
 import {
@@ -25,6 +26,7 @@ type QueueOutboxDueDbRow = {
     chain_id: number;
     collection_id: number | null;
     attempts: number;
+    disposable: number;
     retry_policy: QueueOutboxRetryPolicy;
 };
 
@@ -38,6 +40,7 @@ export type QueueOutboxDueRecord = {
     chainId: number;
     collectionId: number | null;
     attempts: number;
+    disposable?: boolean;
     retryPolicy: QueueOutboxRetryPolicy;
 };
 
@@ -73,7 +76,7 @@ export class SqliteQueueOutbox {
         nowMs: number;
         limit: number;
     }>(
-        "SELECT outbox_id, queue_name, job_id, job_kind, job_json, chain_id, collection_id, attempts, retry_policy " +
+        "SELECT outbox_id, queue_name, job_id, job_kind, job_json, chain_id, collection_id, attempts, retry_policy, disposable " +
             "FROM queue_outbox " +
             "WHERE status IN (@pendingStatus, @failedRetryStatus) " +
             "AND next_attempt_at <= @nowMs " +
@@ -114,6 +117,22 @@ export class SqliteQueueOutbox {
             blockNumber: null,
             blockHash: null,
         });
+    }
+
+    enqueueDisposable(
+        job: JobEnvelope,
+        retryPolicy: QueueOutboxRetryPolicy = QUEUE_OUTBOX_RETRY_POLICY.Bounded,
+    ): void {
+        const id = this.insertJob({
+            job,
+            nextAttemptAt: 0,
+            retryPolicy,
+            blockNumber: null,
+            blockHash: null,
+        });
+        db.prepare<[number]>(
+            "UPDATE queue_outbox SET disposable=1 WHERE outbox_id=?",
+        ).run(id);
     }
 
     // Called inside the sync data transaction. Revision-qualified IDs allow new
@@ -168,6 +187,7 @@ export class SqliteQueueOutbox {
                 "Queue outbox insert did not return a persisted row",
             );
         }
+        wakeAfterCommit();
         return row.outbox_id;
     }
 
@@ -187,6 +207,7 @@ export class SqliteQueueOutbox {
             chainId: row.chain_id,
             collectionId: row.collection_id,
             attempts: row.attempts,
+            disposable: Boolean(row.disposable),
             retryPolicy: row.retry_policy,
         }));
     }
@@ -202,9 +223,9 @@ export class SqliteQueueOutbox {
 
     // Published sync work no longer needs an outbox owner. Stable envelope IDs
     // and idempotent consumers handle a late duplicate acquisition/publication.
-    removePublishedSyncFollowUp(outboxId: number): void {
+    removeDisposablePublication(outboxId: number): void {
         db.prepare(
-            "DELETE FROM queue_outbox WHERE outbox_id = ? AND retry_policy = ?",
+            "DELETE FROM queue_outbox WHERE outbox_id = ? AND (retry_policy = ? OR disposable=1)",
         ).run(outboxId, QUEUE_OUTBOX_RETRY_POLICY.Required);
     }
 

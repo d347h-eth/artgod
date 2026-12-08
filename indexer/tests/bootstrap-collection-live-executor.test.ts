@@ -36,6 +36,36 @@ const TEST_TRACE_ID = "trace-1";
 const TEST_SOURCE_JOB_ID = "job-1";
 
 describe("bootstrap collection-live executor", () => {
+    it("keeps bootstrap complete if the market scheduling handoff fails", async () => {
+        let calls = 0;
+        const harness = createHarness({
+            metadataCounts: cleanCounts(1),
+            imageCacheCounts: cleanCounts(0),
+            ownershipCounts: cleanCounts(1),
+            requestExtensionKey: "111k",
+            activateMarkets: async (chainId, collectionId) => {
+                expect([chainId, collectionId, harness.run.status]).toEqual([
+                    1,
+                    7,
+                    BOOTSTRAP_RUN_STATUS.Completed,
+                ]);
+                calls++;
+                throw Error("temporary scheduling failure");
+            },
+        });
+        const result = await harness.executor.complete({
+            run: harness.run,
+            step: collectionLiveStep(harness.run.runId),
+            traceId: TEST_TRACE_ID,
+            sourceJobId: TEST_SOURCE_JOB_ID,
+        });
+        expect(result.outcome).toBe(
+            BOOTSTRAP_COLLECTION_LIVE_EXECUTOR_OUTCOME.Completed,
+        );
+        expect(calls).toBe(1);
+        expect(harness.run.requestExtensionKey).toBe("111k");
+    });
+
     it("marks the collection live and deletes settled blocking task rows", async () => {
         const harness = createHarness({
             metadataCounts: cleanCounts(3),
@@ -183,6 +213,7 @@ function createHarness(input: {
     metadataCounts: BootstrapTaskCounts;
     imageCacheCounts: BootstrapTaskCounts;
     ownershipCounts: BootstrapTaskCounts;
+    activateMarkets?: (chainId: number, collectionId: number) => Promise<void>;
     requestExtensionKey?: CollectionExtensionKey | null;
 }): Harness {
     const run = buildRun({
@@ -283,6 +314,7 @@ function createHarness(input: {
             stepsPort,
             temporaryDataPort,
             queuePort,
+            input.activateMarkets,
         ),
         run,
         events,

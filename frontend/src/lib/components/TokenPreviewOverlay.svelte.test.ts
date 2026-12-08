@@ -45,7 +45,7 @@ describe('TokenPreviewOverlay', () => {
 			previewController(
 				previewState({
 					status: TOKEN_PREVIEW_STATUS.Loading,
-					iframeSource: null
+					frame: null
 				})
 			)
 		);
@@ -142,6 +142,16 @@ describe('TokenPreviewOverlay', () => {
 		expect(hidden).not.toContain('aria-label="Token traits"');
 	});
 
+	it('shows the detail link alone for an unlisted token', () => {
+		const detailHref = '/ethereum/terraforms/1';
+		getTokenPreviewControllerMock.mockReturnValue(
+			previewController(previewState({ links: { detailHref, listing: null } }))
+		);
+		const { body } = render(TokenPreviewOverlay);
+		expect(body).toContain(`href="${detailHref}">#1</a>`);
+		expect(body).not.toContain('target="_blank"');
+	});
+
 	it('clips trait text without changing the full filter identity or rendering metadata HTML', () => {
 		getTokenPreviewControllerMock.mockReturnValue(
 			previewController(
@@ -164,8 +174,14 @@ function previewState(overrides: Partial<TokenPreviewState>): TokenPreviewState 
 	return {
 		open: true,
 		status: TOKEN_PREVIEW_STATUS.Ready,
-		iframeSource: { kind: 'src', value: 'https://example.com/token.html' },
+		frame: {
+			id: 1,
+			tokenId: '1',
+			source: { kind: 'src', value: 'https://example.com/token.html' }
+		},
+		pendingFrame: null,
 		tokenId: '1',
+		links: null,
 		chainRef: 'ethereum',
 		collectionRef: 'terraforms',
 		selectedMediaMode: COLLECTION_MEDIA_MODES.Snapshot,
@@ -192,6 +208,7 @@ function previewController(state: TokenPreviewState): TokenPreviewController {
 	return {
 		state: readable(state),
 		openTokenPreview: vi.fn(),
+		frameLoaded: vi.fn(),
 		setTokenPreviewMediaMode: vi.fn(),
 		setTokenPreviewMediaVariant: vi.fn(),
 		cycleTokenPreviewMediaMode: vi.fn(),

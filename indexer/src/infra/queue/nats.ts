@@ -1,4 +1,14 @@
 import {
+    DEAD_LETTER_ARCHIVE_KIND,
+    DEAD_LETTER_KIND,
+    retainsOrderbookFailure,
+    type DeadLetterPayload,
+} from "../../domain/dead-letter.js";
+import { ORDERBOOK_POLICY } from "../../domain/orderbook.js";
+import { createHash } from "node:crypto";
+import { retainFailure } from "./sqlite-failure-reports.js";
+import { registerPublicationWake } from "../../application/queue-outbox/wake.js";
+import {
     connect,
     consumerOpts,
     createInbox,
@@ -9,6 +19,7 @@ import {
     type ConsumerInfo,
     type ConsumerUpdateConfig,
     type JetStreamClient,
+    type JsMsg,
     type JetStreamManager,
     type NatsConnection,
     type StreamInfo,
@@ -19,7 +30,7 @@ import {
     resolveNatsJobStreamSubjectFilter,
     resolveNatsJobSubject,
 } from "@artgod/shared/queue/nats-job-stream";
-import type { QueueName } from "../../domain/queues.js";
+import { QUEUE_NAMES, type QueueName } from "../../domain/queues.js";
 import {
     decodeSyncWorkClass,
     type SyncWorkClass,
@@ -40,6 +51,8 @@ import type {
 export type NatsQueueConfig = {
     natsUrl: string;
     streamPrefix: string;
+    /** SQLite market loops can start before this process attaches its broker consumers. */
+    waitOnFirstConnect?: boolean;
 };
 
 type DesiredConsumerConfig = {
@@ -77,6 +90,7 @@ export class NatsJetStreamQueue implements QueuePort {
     private readonly streamName: string;
     private streamReady?: Promise<void>;
     private streamId = "";
+    private unregisterWake?: () => void;
 
     private constructor(
         private readonly nc: NatsConnection,
@@ -88,11 +102,20 @@ export class NatsJetStreamQueue implements QueuePort {
     }
 
     static async connect(config: NatsQueueConfig): Promise<NatsJetStreamQueue> {
-        const nc = await connect({ servers: config.natsUrl });
+        const nc = await connect({
+            servers: config.natsUrl,
+            ...(config.waitOnFirstConnect && {
+                waitOnFirstConnect: true,
+                maxReconnectAttempts: -1,
+            }),
+        });
         const js = nc.jetstream();
         const jsm = await nc.jetstreamManager();
         const queue = new NatsJetStreamQueue(nc, js, jsm, config);
         await queue.ensureStream();
+        queue.unregisterWake = registerPublicationWake(() => {
+            if (!nc.isClosed()) nc.publish(queue.wakeSubject());
+        });
         return queue;
     }
 
@@ -114,6 +137,49 @@ export class NatsJetStreamQueue implements QueuePort {
             },
         );
         return { streamId: this.streamId, sequence: published.seq };
+    }
+
+    private retainFailure(
+        msg: JsMsg,
+        consumerName: string,
+        report: JobEnvelope<DeadLetterPayload>,
+        forceArchive = false,
+    ) {
+        const origin = {
+            streamId: this.streamId,
+            consumerName,
+            sequence: msg.info.streamSequence,
+        };
+        // max_payload includes the NATS header block attached by js.publish(msgID).
+        const headerBytes = Buffer.byteLength(
+            `NATS/1.0\r\nNats-Msg-Id: ${report.jobId}\r\n\r\n`,
+        );
+        return retainFailure(
+            report,
+            this.nc.info!.max_payload - headerBytes,
+            {
+                origin,
+                digest: createHash("sha256").update(msg.data).digest("hex"),
+                read: async () => {
+                    const stream = await this.jsm.streams.info(this.streamName);
+                    if (
+                        `${stream.config.name}:${stream.created}` !==
+                        origin.streamId
+                    )
+                        throw new Error("Dead-letter original stream changed");
+                    const message = await this.jsm.streams.getMessage(
+                        this.streamName,
+                        { seq: origin.sequence },
+                    );
+                    if (message.seq !== origin.sequence)
+                        throw new Error(
+                            "Dead-letter original sequence mismatch",
+                        );
+                    return message.data;
+                },
+            },
+            forceArchive,
+        );
     }
 
     async subscribe<TPayload>(
@@ -141,6 +207,9 @@ export class NatsJetStreamQueue implements QueuePort {
         }
 
         const sub = await this.js.subscribe(subject, opts);
+        const archiveFailures =
+            retainsOrderbookFailure(queue) ||
+            queue === QUEUE_NAMES.OrdersUpdateById;
         const tasks = new Set<Promise<void>>();
         const limiter = createLimiter(options.maxInFlight ?? 1);
 
@@ -166,7 +235,12 @@ export class NatsJetStreamQueue implements QueuePort {
                             !data.kind ||
                             data.queue !== queue ||
                             !Number.isSafeInteger(data.chainId) ||
-                            data.chainId <= 0 ||
+                            (data.chainId <= 0 &&
+                                !(
+                                    data.chainId === 0 &&
+                                    data.kind === DEAD_LETTER_ARCHIVE_KIND &&
+                                    queue === QUEUE_NAMES.DeadLetter
+                                )) ||
                             !Number.isSafeInteger(data.scheduledAt) ||
                             data.scheduledAt < 0
                         )
@@ -189,8 +263,55 @@ export class NatsJetStreamQueue implements QueuePort {
                             streamSequence: msg.info.streamSequence,
                             reason: String(error),
                         });
-                        // Keep the original bytes. The log-only DLQ cannot preserve an
-                        // unknown envelope, and TERM would make it unrecoverable.
+                        if (
+                            archiveFailures &&
+                            msg.info.deliveryCount >= ORDERBOOK_POLICY.attempts
+                        ) {
+                            const at = Date.now(),
+                                id = `malformed:${this.streamId}:${msg.info.streamSequence}`;
+                            // The stream/sequence, not a reconstruction of an invalid envelope,
+                            // is the authority for these bytes. An unavailable archive retains custody here.
+                            const report: JobEnvelope<DeadLetterPayload> = {
+                                jobId: id,
+                                kind: DEAD_LETTER_KIND,
+                                queue: QUEUE_NAMES.DeadLetter,
+                                attempt: 0,
+                                scheduledAt: at,
+                                chainId: 0,
+                                payload: {
+                                    error: String(error),
+                                    failedAt: at,
+                                    original: {
+                                        jobId: id,
+                                        kind: "malformed",
+                                        queue,
+                                        payload: null,
+                                        scheduledAt: at,
+                                        attempt: msg.info.deliveryCount,
+                                        chainId: 0,
+                                    },
+                                },
+                            };
+                            try {
+                                await this.retainFailure(
+                                    msg,
+                                    options.consumerName,
+                                    report,
+                                    true,
+                                );
+                                msg.ack();
+                                return;
+                            } catch (failure) {
+                                logger.error(
+                                    "Malformed delivery archive unavailable",
+                                    {
+                                        queue,
+                                        sequence: msg.info.streamSequence,
+                                        error: String(failure),
+                                    },
+                                );
+                            }
+                        }
                         msg.nak(UNSUPPORTED_JOB_POLICY.retryMs);
                         return;
                     }
@@ -202,6 +323,18 @@ export class NatsJetStreamQueue implements QueuePort {
                             consumerName: options.consumerName,
                             sequence: msg.info.streamSequence,
                         },
+                        ...(archiveFailures
+                            ? {
+                                  retainFailure: (
+                                      report: JobEnvelope<DeadLetterPayload>,
+                                  ) =>
+                                      this.retainFailure(
+                                          msg,
+                                          options.consumerName,
+                                          report,
+                                      ),
+                              }
+                            : {}),
                         ack: async () => {
                             msg.ack();
                         },
@@ -238,7 +371,35 @@ export class NatsJetStreamQueue implements QueuePort {
         };
     }
 
+    private wakeSubject() {
+        return `artgod.outbox-wake.${this.config.streamPrefix}`;
+    }
+    onPublicationWake(wake: () => void) {
+        const sub = this.nc.subscribe(this.wakeSubject(), {
+            callback: (error) => {
+                if (!error) wake();
+            },
+        });
+        return () => sub.unsubscribe();
+    }
+
+    onReconnect(wake: () => void) {
+        const events = this.nc.status()[Symbol.asyncIterator]();
+        void (async () => {
+            for (
+                let event = await events.next();
+                !event.done;
+                event = await events.next()
+            )
+                if (event.value.type === "reconnect") wake();
+        })();
+        return () => {
+            void events.return?.();
+        };
+    }
+
     async close(): Promise<void> {
+        this.unregisterWake?.();
         await this.nc.drain();
     }
 

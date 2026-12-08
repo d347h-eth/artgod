@@ -103,6 +103,17 @@ Agent-specific guidance. Project overview and documentation navigation belong in
 
 ## Persistent data and queued work
 
+- During alpha, make schema changes directly within the approved feature scope.
+  Carrying existing data forward is opt-in, including data from intermediate
+  builds of an unreleased feature branch. Before writing a backfill or other
+  data migration, explicitly ask the operator which records exist and need to
+  survive. Migrate only the data the operator explicitly asks to preserve.
+- Always flag in responses and handoffs any change that would corrupt existing
+  data or make it incompatible with the new code. Identify the affected records
+  and explain what would happen if the operator reused that database.
+- Keep migration execution generic. Never hard-code migration filenames, versions,
+  or per-migration callbacks in the runner or application startup code.
+
 - For every new or expanded persistent data set, identify its owner, what adds
   rows or bytes, and when they can be reclaimed safely. Specify retention,
   compaction or capacity limits for disposable data, including indexes,

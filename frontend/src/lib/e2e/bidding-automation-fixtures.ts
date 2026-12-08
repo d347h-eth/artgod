@@ -3,6 +3,12 @@ import {
 	biddingTraitScopeMatchesFilters
 } from '@artgod/shared/trading/offer-trait-criteria';
 import { formatTradingBiddingBidScopeLabel } from '@artgod/shared/types';
+import {
+	NFT111K_EXTENSION_KEY,
+	NFT111K_MAINNET_CONTRACT_ADDRESS
+} from '@artgod/shared/extensions/111k';
+import { ORDERBOOK_VENUE } from '@artgod/shared/market-data/orders';
+import { passiveMarketRoute } from '@artgod/shared/market-data/route';
 import { LISTING_HISTORY_HARNESS } from './listing-history-contract';
 import {
 	TERRAFORMS_BIOME_ATTRIBUTE_KEY,
@@ -857,6 +863,33 @@ export const BIDDING_E2E_ARCHIVED_JOB: ApiBiddingJob = biddingJob({
 });
 
 // Builds fixture data for the collection token browser harness route.
+function withFixtureMarket<T extends { tokenId: string }>(token: T, query: URLSearchParams): T {
+	const venue = query.get(LISTING_HISTORY_HARNESS.venueKey);
+	if (
+		token.tokenId !== LISTING_HISTORY_HARNESS.soldTokenId ||
+		(venue !== ORDERBOOK_VENUE.OpenSea && venue !== ORDERBOOK_VENUE.Vvv)
+	)
+		return token;
+	const vvv = venue === ORDERBOOK_VENUE.Vvv;
+	return {
+		...token,
+		listingPrice: query.has(LISTING_HISTORY_HARNESS.longAskKey)
+			? ((1n << 256n) - 1n).toString()
+			: vvv
+				? '950000000000000000'
+				: '1000000000000000000',
+		listingCurrency: vvv ? WETH_ADDRESS : ETH_ADDRESS,
+		listingRoute: passiveMarketRoute({
+			venue,
+			slug: vvv ? NFT111K_EXTENSION_KEY : BIDDING_E2E_COLLECTION.slug,
+			chainId: BIDDING_E2E_CHAIN.publicChainId,
+			chainSlug: BIDDING_E2E_CHAIN.slug,
+			contract: vvv ? NFT111K_MAINNET_CONTRACT_ADDRESS : BIDDING_E2E_COLLECTION.address,
+			tokenId: token.tokenId,
+			confirmedAt: 1796436000000
+		})
+	};
+}
 export function buildBiddingE2eCollectionDetailData(searchParams: URLSearchParams) {
 	const selectedTraits = parseSelectedTraits(searchParams);
 	const selectedTraitRanges = parseSelectedTraitRanges(searchParams);
@@ -874,7 +907,18 @@ export function buildBiddingE2eCollectionDetailData(searchParams: URLSearchParam
 	return {
 		chain: BIDDING_E2E_CHAIN,
 		collection: BIDDING_E2E_COLLECTION,
-		tokens,
+		tokens: searchParams.has(LISTING_HISTORY_HARNESS.venueKey)
+			? {
+					...tokens,
+					items: tokens.items
+						.map((token) => withFixtureMarket(token, searchParams))
+						.sort((a, b) => {
+							const ap = BigInt(a.listingPrice ?? 0),
+								bp = BigInt(b.listingPrice ?? 0);
+							return ap < bp ? -1 : ap > bp ? 1 : 0;
+						})
+				}
+			: tokens,
 		facets: BIDDING_E2E_FACETS,
 		selectedTraits,
 		selectedTraitRanges,
@@ -1000,7 +1044,7 @@ export function buildBiddingE2eCollectionBiddingData(searchParams: URLSearchPara
 // Builds fixture data for the token-detail bidding harness route.
 export function buildBiddingE2eTokenDetailData(tokenRef: string, searchParams: URLSearchParams) {
 	const scenario = parseBiddingE2eScenario(searchParams);
-	const token = tokenDetail(tokenRef, scenario);
+	const token = withFixtureMarket(tokenDetail(tokenRef, scenario), searchParams);
 	return {
 		chain: BIDDING_E2E_CHAIN,
 		collection: BIDDING_E2E_COLLECTION,

@@ -18,6 +18,7 @@ import {
     MACOS_UNIVERSAL_NATIVE_ARCHITECTURES,
     SHARP_RUNTIME_PACKAGES_BY_NODE_TARGET,
 } from "./native-runtime-dependencies.mjs";
+import { readPackagedMacOrderbookBrowsers } from "./stage-orderbook-browser.mjs";
 
 import {
     assertMacOSBundleMinimumSystemVersion,
@@ -491,6 +492,62 @@ test("unsigned app verification retains architecture, integrity and runtime proo
     assert.ok(fixture.commands.includes("otool"));
 });
 
+test("requires both locked Chromium shells and their matching native companions", async (t) => {
+    const fixture = await createBundleVerificationFixture(t);
+    const options = {
+        ...fixture.options,
+        requireCodeSignatures: false,
+        walletRecipientIntegritySnapshots: fixture.snapshots,
+    };
+    const browsers = await readPackagedMacOrderbookBrowsers(
+        fixture.runtimeRoot,
+    );
+    const intel = browsers.find(
+        ({ nodeArchitecture }) =>
+            nodeArchitecture === DESKTOP_NODE_ARCHITECTURE.X64,
+    );
+    const verify = (overrides = {}) =>
+        verifyMacOSAppBundleAtPath(fixture.appPath, {
+            ...options,
+            ...overrides,
+        });
+    const manifestPath = path.join(
+        fixture.runtimeRoot,
+        "indexer/node_modules/playwright-core/browsers.json",
+    );
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    const nextRevision = String(Number(manifest.browsers[0].revision) + 1);
+    await writeFile(
+        manifestPath,
+        JSON.stringify({
+            browsers: [
+                { name: "chromium-headless-shell", revision: nextRevision },
+            ],
+        }),
+    );
+    await assert.rejects(verify(), /Missing packaged Chromium headless shell/);
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    await assert.rejects(
+        verify({
+            commandRunner: (command, args, settings) =>
+                command === "lipo" && args[1] === intel.executable
+                    ? Promise.resolve({ stdout: "arm64" })
+                    : fixture.options.commandRunner(command, args, settings),
+        }),
+        /Missing: x86_64/,
+    );
+    await rm(path.join(intel.directory, "libEGL.dylib"));
+    await assert.rejects(
+        verify(),
+        /Missing paired Chromium Mach-O: .*libEGL\.dylib/,
+    );
+    await rm(intel.executable);
+    await assert.rejects(
+        verify(),
+        /Missing packaged Chromium headless shell: .*chrome-headless-shell/,
+    );
+});
+
 test("unsigned app verification refuses absent snapshots and altered packaged bytes", async (t) => {
     const fixture = await createBundleVerificationFixture(t);
     const options = { ...fixture.options, requireCodeSignatures: false };
@@ -650,11 +707,30 @@ async function createBundleVerificationFixture(t) {
         "runtime",
     );
     const snapshot = await writeWalletRecipientRuntimeFixture(runtimeRoot);
+    const driverDir = path.join(
+        runtimeRoot,
+        "indexer/node_modules/playwright-core",
+    );
+    await mkdir(driverDir, { recursive: true });
+    await writeFile(
+        path.join(driverDir, "browsers.json"),
+        JSON.stringify({
+            browsers: [{ name: "chromium-headless-shell", revision: "123" }],
+        }),
+    );
+    const browserFiles = MACOS_UNIVERSAL_NATIVE_ARCHITECTURES.flatMap(
+        ({ nodeTarget, nodeArchitecture }) =>
+            ["chrome-headless-shell", "libEGL.dylib"].map(
+                (name) =>
+                    `Contents/Resources/resources/runtime/indexer/orderbook-browser/${nodeTarget}/chromium_headless_shell-123/chrome-headless-shell-mac-${nodeArchitecture}/${name}`,
+            ),
+    );
     const machOPaths = [
         "Contents/MacOS/artgod-desktop",
         "Contents/MacOS/artgod-secret-prompt",
         "Contents/Resources/resources/runtime/node/node",
         "Contents/Resources/resources/runtime/nats/nats-server",
+        ...browserFiles,
         ...[
             DESKTOP_NODE_DIST_TARGET.DarwinArm64,
             DESKTOP_NODE_DIST_TARGET.DarwinX64,
@@ -724,10 +800,23 @@ async function createBundleVerificationFixture(t) {
                 stderrProduced: false,
             };
         },
-        async dependencyVerifier({ resourcesRootDir, nodeBinaryPath }) {
+        async dependencyVerifier({
+            resourcesRootDir,
+            nodeBinaryPath,
+            orderbookBrowserCache,
+        }) {
             assert.equal(
                 nodeBinaryPath,
                 path.join(resourcesRootDir, "node", "node"),
+            );
+            assert.equal(
+                orderbookBrowserCache,
+                path.join(
+                    resourcesRootDir,
+                    "indexer",
+                    "orderbook-browser",
+                    `darwin-${process.arch}`,
+                ),
             );
             probes.push("dependencies");
         },

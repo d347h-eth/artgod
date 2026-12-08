@@ -110,6 +110,7 @@ export type ExistingOrderActivityContext = {
 
 export function normalizeOffchainOrder(
     raw: OffchainOrderRawPayload,
+    wethAddress?: string,
 ): NormalizedOffchainOrder | null {
     // Raw payloads are untrusted. Validate and normalize into a minimal
     // order shape that the orders domain can safely persist.
@@ -125,7 +126,7 @@ export function normalizeOffchainOrder(
 
     const order =
         raw.source === OFFCHAIN_ORDER_SOURCE.OpenSea
-            ? normalizeOpenSeaOrderPayload(raw)
+            ? normalizeOpenSeaOrderPayload(raw, wethAddress)
             : toRawOrderPayload(asObject(raw.payload, "payload"));
     if (!order) return null;
 
@@ -390,12 +391,13 @@ export function normalizeOffchainActivity(
 
 function normalizeOpenSeaOrderPayload(
     raw: OffchainOrderRawPayload,
+    wethAddress?: string,
 ): RawOrderPayload | null {
     if (raw.channel === OFFCHAIN_OBSERVATION_CHANNEL.Stream) {
-        return normalizeOpenSeaEvent(raw.payload);
+        return normalizeOpenSeaEvent(raw.payload, wethAddress);
     }
 
-    return normalizeOpenSeaRestOrder(raw.eventType, raw.payload);
+    return normalizeOpenSeaRestOrder(raw.eventType, raw.payload, wethAddress);
 }
 
 function parseStreamQuantity(rawPayload: unknown): string | null {

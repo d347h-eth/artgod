@@ -1,4 +1,13 @@
+import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
+import type { Metrics } from "@artgod/shared/observability/metrics";
 import { mapWithConcurrency } from "../application/bounded-workers.js";
+import {
+    ORDERBOOK_JOB,
+    isPreviousPriceNotice,
+    MARKET_WORK_STAGE,
+} from "../domain/orderbook.js";
+import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
+import { warnStreamOutboxFailure } from "../infra/observability/opensea-stream-publications.js";
 import { OrderMutationProgress } from "../infra/domain/orders-reporting.js";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import {
@@ -13,7 +22,6 @@ import {
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { db, setDbPath } from "@artgod/shared/database";
 import { zeroAddress } from "viem";
-import { MARKET_DATA_STORAGE_POLICY } from "@artgod/shared/market-data/storage-policy";
 import { SqliteDailyListingPrices } from "../infra/storage/sqlite-daily-listing-prices.js";
 import { SqliteMarketDataMaintenance } from "../infra/storage/sqlite-market-data-maintenance.js";
 import { startMarketDataMaintenanceLoop } from "./market-data-maintenance-loop.js";
@@ -117,10 +125,12 @@ import {
 } from "../domain/order-jobs.js";
 import { initRuntimeApm } from "@artgod/shared/observability/apm";
 import { SqliteQueueOutbox } from "../infra/queue/sqlite-queue-outbox.js";
+import { startOrderbookWork } from "../application/offchain/orderbook-work.js";
 
 const ORDER_UPDATE_BY_MAKER_LEASE_EXTENSION_MS = 10_000;
 
 async function main() {
+    let stopping = false;
     try {
         const config = loadConfig();
         setDbPath(config.dbPath);
@@ -147,47 +157,96 @@ async function main() {
             apm: runtimeApm.apm,
             observer: processingMetrics,
         };
+        const bookTelemetry = new OrderbookTelemetry(
+            runtimeApm.apm,
+            runtimeMetrics.metrics,
+        );
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
-        const queue = await NatsJetStreamQueue.connect({
+        const book = new SqliteOrderbook();
+        const queueReady = NatsJetStreamQueue.connect({
             natsUrl: config.queue.natsUrl,
             streamPrefix: config.queue.streamPrefix,
+            waitOnFirstConnect: true,
         });
-        const rpcAllocation = await connectIndexerRpcBudget(config, {
-            owner: false,
-            metrics: config.metrics.enabled
-                ? runtimeMetrics.metrics
-                : undefined,
-        });
-        const rpc = new ViemRpcProvider({
-            endpoints: config.rpc.endpoints,
-            logChunkSize: config.sync.logChunkSize,
-            metrics: runtimeMetrics.metrics,
-            component: INDEXER_RPC_OBSERVABILITY_COMPONENT.DomainHttp,
-            endpointIdPrefix: INDEXER_RPC_ENDPOINT_ID_PREFIX.DomainHttp,
-            retryPolicy: config.rpc.retryPolicy,
-            resilience: config.rpc.resilience,
-            requestBudget: rpcAllocation.requestBudget,
-        });
-        const conduits = new SqliteConduitRegistry();
-        const validateOrder = (
-            order: Parameters<typeof validateSeaportOrder>[3],
-        ) => validateSeaportOrder(rpc, conduits, config.seaport, order);
-        const createValidationBatch = createSeaportValidationBatchFactory({
-            chainId: config.chainId,
-            wethAddress: config.tokens.wethAddress,
-            rpc,
-            conduits,
-            conduitController: config.seaport.conduitController,
-        });
+        const rpcReady = queueReady.then(() =>
+            connectDomainRpc(config, runtimeMetrics.metrics),
+        );
+        // Local settlement only admits validation demand. RPC consumers are attached
+        // below, once their actual validator and budget are available.
         const ordersDomain = new SqliteOrdersDomain(
             config.tokens.wethAddress,
-            validateOrder,
+            async (order) => (await rpcReady).validateOrder(order),
             config.debugPayloads,
             undefined,
-            createValidationBatch,
+            async (input) => (await rpcReady).createValidationBatch(input),
             new OrderMutationProgress(config.chainId),
         );
+        const stopSettlement = startOrderbookWork(
+            MARKET_WORK_STAGE.Settle,
+            config.chainId,
+            book,
+            (work) =>
+                ordersDomain.settlePreparedPlacement(work, book, bookTelemetry),
+            bookTelemetry,
+        );
+        const listingCurrencies = [zeroAddress, config.tokens.wethAddress];
+        const listingPrices = new SqliteDailyListingPrices(
+            db,
+            listingCurrencies,
+        );
+        const marketDataMaintenance = new SqliteMarketDataMaintenance(db);
+        const storageObservability = new MarketDataObservability(
+            runtimeMetrics.metrics,
+        );
+
+        const stopMaintenance = startMarketDataMaintenanceLoop({
+            removeObsoleteOrders: (now) =>
+                marketDataMaintenance.maintainBatch(now) +
+                book.maintain(now * 1000),
+            refreshListingPrices: (now) => listingPrices.refreshBatch(now),
+            onPass: (duration) =>
+                storageObservability.observeMaintenance(duration),
+            onError: (error) => {
+                logger.warn("Market data maintenance batch failed", {
+                    component: "IndexerDomainWorker",
+                    action: MARKET_DATA_MAINTENANCE_ACTION,
+                    error: String(error),
+                });
+            },
+        });
+
+        let stopConnected: (() => Promise<void>) | undefined;
+        const shutdown = async () => {
+            if (stopping) return;
+            stopping = true;
+            logger.info("Domain worker shutting down", {
+                component: "IndexerDomainWorker",
+                action: "shutdown",
+            });
+            stopMaintenance();
+            await stopSettlement();
+            await stopConnected?.();
+            flushPendingLogReports();
+            await runtimeApm.stop();
+            await runtimeMetrics.stop();
+            process.exit(0);
+        };
+        process.on("SIGINT", shutdown);
+        process.on("SIGTERM", shutdown);
+
+        const [queue, { rpc, rpcAllocation, conduits }] = await Promise.all([
+            queueReady,
+            rpcReady,
+        ]);
+        if (stopping) return;
+        let stopConsumers: (() => Promise<void>) | undefined;
+        stopConnected = async () => {
+            rpcAllocation.budget.stopWaiting();
+            await stopConsumers?.();
+            await rpcAllocation.budget.close();
+            await queue.close();
+        };
         const orderValidationStore = new SqliteOrderValidationDemand(
             ordersDomain,
         );
@@ -253,12 +312,7 @@ async function main() {
             config.debugPayloads,
         );
         const metadataStatsDomain = new SqliteMetadataStatsDomain();
-        const listingCurrencies = [zeroAddress, config.tokens.wethAddress];
         const activityDomain = new SqliteActivityDomain(listingCurrencies);
-        const listingPrices = new SqliteDailyListingPrices(
-            db,
-            listingCurrencies,
-        );
         const collectionExtensions = new SqliteCollectionExtensions(
             config.debugPayloads,
         );
@@ -272,7 +326,10 @@ async function main() {
         const stopQueueOutboxDrainer = startQueueOutboxDrainer(
             queueOutbox,
             queue,
-            { observability: processingObservability },
+            {
+                observability: processingObservability,
+                onPublishFailure: warnStreamOutboxFailure,
+            },
         );
         const imageCachePolicyResolver = new SqliteImageCachePolicyResolver(
             collectionExtensions,
@@ -462,7 +519,18 @@ async function main() {
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
             },
             async (job: JobEnvelope<OrderUpsertPayload>) => {
-                if (job.kind !== ORDER_JOB_KIND.Upsert) return;
+                if (
+                    isPreviousPriceNotice(
+                        job,
+                        ORDERBOOK_JOB.Apply,
+                        config.chainId,
+                    )
+                )
+                    return;
+                if (job.kind !== ORDER_JOB_KIND.Upsert)
+                    throw new UnsupportedJob(
+                        "Unrecognized order upsert delivery",
+                    );
                 await ordersDomain.handleOrderUpsert({
                     ...job.payload,
                     observedAt:
@@ -698,7 +766,13 @@ async function main() {
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
             },
             async (job: JobEnvelope<ActivityUpsertPayload>) => {
-                if (job.kind !== ACTIVITY_JOB_KIND.Upsert) return;
+                if (
+                    job.kind !== ACTIVITY_JOB_KIND.Upsert ||
+                    job.chainId !== config.chainId ||
+                    !job.payload ||
+                    job.payload.chainId !== job.chainId
+                )
+                    throw new UnsupportedJob("Invalid activity upsert");
                 await activityDomain.handleActivityUpsert(job.payload);
             },
             {
@@ -714,74 +788,7 @@ async function main() {
             action: "main",
         });
 
-        const marketDataMaintenance = new SqliteMarketDataMaintenance(db);
-        const storageObservability = new MarketDataObservability(
-            runtimeMetrics.metrics,
-        );
-        let maintenanceStopped = false;
-        const stopMaintenance = startMarketDataMaintenanceLoop({
-            removeObsoleteOrders: (now) =>
-                marketDataMaintenance.maintainBatch(now),
-            refreshListingPrices: (now) => listingPrices.refreshBatch(now),
-            onPass: (duration) =>
-                storageObservability.observeMaintenance(duration),
-            onError: (error) => {
-                logger.warn("Market data maintenance batch failed", {
-                    component: "IndexerDomainWorker",
-                    action: MARKET_DATA_MAINTENANCE_ACTION,
-                    error: String(error),
-                });
-            },
-        });
-
-        // Filesystem metadata only; no checkpoint or SQL on the worker event loop.
-        let walObservationRunning = false;
-        const walObservationTimer = setInterval(async () => {
-            if (maintenanceStopped || walObservationRunning) return;
-            walObservationRunning = true;
-            try {
-                const allocation = await marketDataMaintenance.observeWal();
-                if (maintenanceStopped) return;
-                if (
-                    storageObservability.observe(
-                        allocation,
-                        Math.floor(Date.now() / 1000),
-                    )
-                ) {
-                    logger.warn(
-                        "SQLite storage warning: low free disk space or large WAL allocation; inspect disk usage. WAL size alone does not establish a checkpoint failure.",
-                        {
-                            component: "IndexerDomainWorker",
-                            action: MARKET_DATA_MAINTENANCE_ACTION,
-                            ...allocation,
-                            diskFreeWarningBytes:
-                                MARKET_DATA_STORAGE_POLICY.diskFreeWarningBytes,
-                            walSizeWarningBytes:
-                                MARKET_DATA_STORAGE_POLICY.walSizeWarningBytes,
-                        },
-                    );
-                }
-            } catch (error) {
-                logger.warn("SQLite WAL observation failed", {
-                    component: "IndexerDomainWorker",
-                    action: MARKET_DATA_MAINTENANCE_ACTION,
-                    error: String(error),
-                });
-            } finally {
-                walObservationRunning = false;
-            }
-        }, MARKET_DATA_STORAGE_POLICY.maintenanceIntervalMs);
-        walObservationTimer.unref();
-
-        const shutdown = async () => {
-            rpcAllocation.budget.stopWaiting();
-            maintenanceStopped = true;
-            stopMaintenance();
-            clearInterval(walObservationTimer);
-            logger.info("Domain worker shutting down", {
-                component: "IndexerDomainWorker",
-                action: "shutdown",
-            });
+        stopConsumers = async () => {
             await stopMakerRecovery();
             await stopOrderValidation();
             await stopMetadataPending();
@@ -796,17 +803,9 @@ async function main() {
             await stopActivity();
             await stopActivityUpsert();
             await stopQueueOutboxDrainer();
-            flushPendingLogReports();
-            await runtimeApm.stop();
-            await runtimeMetrics.stop();
-            await rpcAllocation.budget.close();
-            await queue.close();
-            process.exit(0);
         };
-
-        process.on("SIGINT", shutdown);
-        process.on("SIGTERM", shutdown);
     } catch (error) {
+        if (stopping) return;
         logger.error("Domain worker startup failed", {
             component: "IndexerDomainWorker",
             action: "main",
@@ -817,6 +816,43 @@ async function main() {
 }
 
 main();
+
+async function connectDomainRpc(
+    config: ReturnType<typeof loadConfig>,
+    metrics: Metrics,
+) {
+    const rpcAllocation = await connectIndexerRpcBudget(config, {
+        owner: false,
+        metrics: config.metrics.enabled ? metrics : undefined,
+    });
+    const rpc = new ViemRpcProvider({
+        endpoints: config.rpc.endpoints,
+        logChunkSize: config.sync.logChunkSize,
+        metrics: metrics,
+        component: INDEXER_RPC_OBSERVABILITY_COMPONENT.DomainHttp,
+        endpointIdPrefix: INDEXER_RPC_ENDPOINT_ID_PREFIX.DomainHttp,
+        retryPolicy: config.rpc.retryPolicy,
+        resilience: config.rpc.resilience,
+        requestBudget: rpcAllocation.requestBudget,
+    });
+    const conduits = new SqliteConduitRegistry();
+    const validateOrder = (order: Parameters<typeof validateSeaportOrder>[3]) =>
+        validateSeaportOrder(rpc, conduits, config.seaport, order);
+    const createValidationBatch = createSeaportValidationBatchFactory({
+        chainId: config.chainId,
+        wethAddress: config.tokens.wethAddress,
+        rpc,
+        conduits,
+        conduitController: config.seaport.conduitController,
+    });
+    return {
+        rpcAllocation,
+        rpc,
+        conduits,
+        validateOrder,
+        createValidationBatch,
+    };
+}
 
 function deriveMetadataStatsReason(
     sourceJobId: string,

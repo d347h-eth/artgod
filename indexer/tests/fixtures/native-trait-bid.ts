@@ -1,3 +1,4 @@
+import { seedAppliedMarketOrder } from "@artgod/shared/testing/applied-market";
 import { db } from "@artgod/shared/database";
 import { getSettingDefault } from "@artgod/shared/config/generated-settings-defaults";
 import {
@@ -112,6 +113,7 @@ export function seedNativeTraitBid(
         }),
         currency,
     );
+    seedAppliedMarketOrder(orderId, Date.now());
     const books = new GetTokenBiddingBidBookUseCase(
         chainId,
         chains,

@@ -3,7 +3,10 @@ import {
     getSettingDefault,
     getSettingDefaultNumber,
 } from "@artgod/shared/config/generated-settings-defaults";
-import { loadOpenSeaConfig } from "../src/config/opensea.js";
+import {
+    loadOpenSeaConfig,
+    loadOrderbookConfig,
+} from "../src/config/opensea.js";
 
 const REQUIRED_ENV = {
     ARTGOD_DB_PATH: "database/sqlite/test/db",
@@ -39,9 +42,6 @@ describe("OpenSea config", () => {
             snapshotPageSize: getSettingDefaultNumber(
                 "OPENSEA_SNAPSHOT_PAGE_SIZE",
             ),
-            reconcileIntervalMs: getSettingDefaultNumber(
-                "OPENSEA_RECONCILE_INTERVAL_MS",
-            ),
             staleStartThresholdMs: getSettingDefaultNumber(
                 "OPENSEA_STALE_START_THRESHOLD_MS",
             ),
@@ -74,6 +74,32 @@ describe("OpenSea config", () => {
             },
         });
         expect("streamMode" in config.opensea).toBe(false);
+    });
+
+    it("uses the configured refresh interval for OpenSea polling", () => {
+        expect(
+            loadOrderbookConfig(REQUIRED_ENV).openSea?.opensea
+                .reconcileIntervalMs,
+        ).toBe(getSettingDefaultNumber("OPENSEA_RECONCILE_INTERVAL_MS"));
+        expect(
+            loadOrderbookConfig({
+                ...REQUIRED_ENV,
+                OPENSEA_RECONCILE_INTERVAL_MS: "120000",
+            }).openSea?.opensea.reconcileIntervalMs,
+        ).toBe(120000);
+    });
+
+    it("rejects a bad interval only for the polling reader", () => {
+        const env = {
+            ...REQUIRED_ENV,
+            OPENSEA_RECONCILE_INTERVAL_MS: "invalid",
+        };
+        expect(loadOpenSeaConfig(env).opensea.apiKey).toBe(
+            REQUIRED_ENV.OPENSEA_API_KEY,
+        );
+        const config = loadOrderbookConfig(env);
+        expect(config.openSea).toBeUndefined();
+        expect(config.openSeaError).toContain("OPENSEA_RECONCILE_INTERVAL_MS");
     });
 
     it("parses canonical indexer observability names", () => {

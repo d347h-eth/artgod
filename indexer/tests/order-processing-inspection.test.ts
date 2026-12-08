@@ -1,3 +1,7 @@
+import { QUEUE_NAMES } from "../src/domain/queues.js";
+import { SqliteQueueOutbox } from "../src/infra/queue/sqlite-queue-outbox.js";
+import { QUEUE_OUTBOX_RETRY_POLICY } from "../src/domain/queue-outbox.js";
+import { OFFCHAIN_JOB_KIND } from "../src/domain/offchain-jobs.js";
 import { existsSync } from "node:fs";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { db, setDbPath } from "@artgod/shared/database";
@@ -33,6 +37,33 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
+it("shows required inline stream work waiting for the ingest worker", () => {
+    new SqliteQueueOutbox().enqueueDisposable(
+        {
+            chainId: 1,
+            queue: QUEUE_NAMES.OffchainOrdersRaw,
+            kind: OFFCHAIN_JOB_KIND.OrderRaw,
+            jobId: "raw-transfer",
+            scheduledAt: Date.now(),
+            attempt: 0,
+            payload: {},
+        },
+        QUEUE_OUTBOX_RETRY_POLICY.Required,
+    );
+    const result = inspectOrderProcessing({
+        databasePath,
+        chainId: 1,
+        limit: 10,
+        counts: true,
+    });
+    expect(result.counts?.requiredStreamPublications).toEqual([
+        expect.objectContaining({
+            destinationQueue: QUEUE_NAMES.OffchainOrdersRaw,
+            jobs: 1,
+            envelopeBytes: expect.any(Number),
+        }),
+    ]);
+});
 it("requires explicit identity and bounds the read-only sample", () => {
     expect(() => parseOrderInspectionArgs([])).toThrow("--chain-id");
     expect(() => parseOrderInspectionArgs(["--chain-id", "1"])).toThrow("--db");

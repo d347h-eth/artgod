@@ -146,7 +146,6 @@
 	import { getTokenPreviewController } from '$lib/components/token-preview-controller';
 	import TraitFacetPanel from '$lib/components/TraitFacetPanel.svelte';
 	import TraitFacetPanelControls from '$lib/components/TraitFacetPanelControls.svelte';
-	import { openseaItemHref as buildOpenseaItemHref } from '$lib/marketplace-links';
 	import {
 		runTraitFacetPanelControlAction,
 		type TraitFacetFilterModeOption
@@ -811,14 +810,18 @@
 		return visibleTokenOfferCards[currentIndex + step]?.tokenId ?? null;
 	}
 
+	function tokenOfferCardAsk(card: ApiBiddingTokenOfferCard) {
+		return buildAskMarketPrice(card, chain?.slug, collection?.address);
+	}
+
+	function previewLinks(tokenId: string) {
+		const card = visibleTokenOfferCards.find((item) => item.tokenId === tokenId);
+		return { detailHref: tokenOfferCardHref(tokenId), listing: card ? tokenOfferCardAsk(card) : undefined };
+	}
+
 	function tokenOfferMarketPrices(card: ApiBiddingTokenOfferCard): MarketPriceItem[] {
 		const prices: MarketPriceItem[] = [];
-		const ask = buildAskMarketPrice({
-			rawPrice: card.listingPrice,
-			currencyAddress: card.listingCurrency,
-			href: openseaItemHref(card),
-			title: 'ask'
-		});
+		const ask = tokenOfferCardAsk(card);
 		if (ask) {
 			prices.push(ask);
 		}
@@ -828,20 +831,11 @@
 			const bid = buildBidMarketPrice({
 				rawPrice: bidBookPriceEffectiveWei(topOffer.price),
 				currencyAddress: topOffer.currencyAddress,
-				currencySymbol: topOffer.currencySymbol,
-				title: 'offer'
+				currencySymbol: topOffer.currencySymbol
 			});
 			if (bid) prices.push(bid);
 		}
 		return prices;
-	}
-
-	function openseaItemHref(token: ApiBiddingTokenOfferCard): string | null {
-		return buildOpenseaItemHref({
-			chainSlug: chain?.slug ?? null,
-			collectionAddress: collection?.address ?? null,
-			tokenId: token.tokenId
-		});
 	}
 
 	function tokenOfferMetaLabel(card: ApiBiddingTokenOfferCard): string {
@@ -1312,7 +1306,7 @@
 								<div>
 									<span class="runtime-k">bid-book feed</span>
 									<span class="runtime-v" title={bidBookFeedTitle(activeBidBook.state.source)}>
-										{bidBookFeedLabel(activeBidBook.state.source)}
+										{bidBookFeedLabel(activeBidBook.state.source,activeBidBook.state.snapshotStale)}
 									</span>
 								</div>
 								<div>
@@ -1393,6 +1387,7 @@
 												mediaPreference={media.preference}
 													{tokenPreview}
 													adjacentTokenResolver={resolveAdjacentOfferTokenId}
+													resolveLinks={previewLinks}
 													marketPrices={tokenOfferMarketPrices(token)}
 													metaLabel={tokenOfferMetaLabel(token)}
 													ownStatusBadges={tokenOfferOwnStatusBadges(token)}

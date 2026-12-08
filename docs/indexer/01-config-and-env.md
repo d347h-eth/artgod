@@ -162,7 +162,7 @@ Endpoint weights define the baseline request share. Runtime adapters lower an en
 OpenSea integration is controlled by `OPENSEA_INTEGRATION_MODE`:
 
 - `auto` (default): OpenSea is enabled only when `OPENSEA_API_KEY` is present. Missing key disables OpenSea workers, OpenSea bootstrap, and OpenSea-dependent Admin bot starts without failing core backend/indexer startup.
-- `enabled`: OpenSea is mandatory. Missing `OPENSEA_API_KEY` is a startup configuration error.
+- `enabled` requests OpenSea. An unavailable key disables that venue and reports its configuration error while other readers and the app continue.
 - `disabled`: OpenSea is intentionally disabled even if `OPENSEA_API_KEY` is present.
 
 Backend exposes the resolved capability at `GET /api/runtime/config` so userland can disable OpenSea-only bootstrap fields. Desktop Rust resolves the same capability before supervisor composition and before Admin bot starts.

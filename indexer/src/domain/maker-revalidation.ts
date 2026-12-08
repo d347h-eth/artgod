@@ -215,6 +215,7 @@ export type MakerValidationCheckpointEntry =
     | { candidate: MakerValidationCandidate; deferredError: string };
 
 export class MakerRevalidationConflict extends Error {}
+export class UntrackedSaleCollection extends Error {}
 
 export type MakerWakeup = {
     run: MakerRevalidationRun;

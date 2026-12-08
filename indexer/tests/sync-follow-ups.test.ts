@@ -256,7 +256,7 @@ describe("atomic sync follow-up retention", () => {
         };
         vi.spyOn(
             f.outbox,
-            "removePublishedSyncFollowUp",
+            "removeDisposablePublication",
         ).mockImplementationOnce(() => {
             throw new Error("completion temporarily unavailable");
         });

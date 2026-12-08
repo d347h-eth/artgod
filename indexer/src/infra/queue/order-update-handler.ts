@@ -1,3 +1,7 @@
+import {
+    ORDERBOOK_JOB,
+    isPreviousPriceNotice,
+} from "../../domain/orderbook.js";
 import type { JobEnvelope } from "../../domain/jobs.js";
 import {
     ORDER_JOB_KIND,
@@ -18,6 +22,11 @@ export function orderUpdateHandler(deps: {
 }) {
     const admission = deps.admission ?? new LegacyOrderAdmission();
     return async (job: JobEnvelope<OrderUpdateByIdPayload>) => {
+        if (
+            deps.queueName === QUEUE_NAMES.OrderLifecycle &&
+            isPreviousPriceNotice(job, ORDERBOOK_JOB.Apply, deps.chainId)
+        )
+            return;
         if (deps.queueName === QUEUE_NAMES.OrdersUpdateById)
             await admission.enter();
         if (

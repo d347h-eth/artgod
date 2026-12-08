@@ -1,3 +1,18 @@
+import { sellerProceeds } from "@artgod/shared/market-data/seller-proceeds";
+import { isSellerRestricted } from "@artgod/shared/market-data/seller-eligibility";
+import { SqliteCollectionRegistry } from "../collections/sqlite.js";
+import { matchingSeaportOrderHash } from "../../application/offchain/seaport-protocol.js";
+import { checkMarketAttemptDeadline } from "../../application/market-work-deadline.js";
+import { ORDER_SIDE } from "../../domain/orders.js";
+import {
+    ORDERBOOK_VENUE,
+    UNPRICED_PLACEMENT,
+    type MarketWork,
+    type MarketChange,
+    type PlacementTerms,
+} from "../../domain/orderbook.js";
+import type { OrderbookChangePort } from "../../ports/orderbook-changes.js";
+import type { OrderbookObserver } from "../../application/offchain/orderbook-observability.js";
 import type { OrderMutationObserver } from "../../application/orders/observability.js";
 import { observeBestEffort } from "../../application/processing-observability.js";
 import { ORDER_DOMAIN_LOG_COMPONENT } from "./orders-reporting.js";
@@ -80,7 +95,15 @@ import {
     ORDER_UPDATE_BY_MAKER_REPORTING_LIMIT,
 } from "./order-update-by-maker-reporting.js";
 
+type PlacementSeller = {
+    chain_id: number;
+    collection_id: number;
+    token_id: string;
+    maker: string;
+};
+
 type OrderRow = {
+    execution_hash: string | null;
     id: string;
     chain_id: number;
     collection_id: number;
@@ -218,9 +241,28 @@ type TimedOrderValidation = {
     durationMs: number;
 };
 
+const validationInputs = [
+    "kind",
+    "side",
+    "maker",
+    "taker",
+    "contract_address",
+    "token_id",
+    "token_set_id",
+    "token_set_schema_hash",
+    "quantity",
+    "price",
+    "currency",
+    "valid_from",
+    "valid_until",
+    "source_status",
+    "seaport_data_json",
+] as const;
+const changedValidationInputs = `(${validationInputs.map((field) => "orders." + field).join(",")}) IS NOT (${validationInputs.map((field) => (field === "seaport_data_json" ? "COALESCE(excluded.seaport_data_json,orders.seaport_data_json)" : "excluded." + field)).join(",")})`;
+
 const SELECT_ORDER_FIELDS =
     "SELECT id, chain_id, collection_id, kind, side, source, maker, taker, contract_address AS contract, token_id, source_scope_kind, source_criteria_root, source_encoded_token_ids, source_schema_json, local_token_set_status, token_set_id, token_set_schema_hash, quantity, price, currency, " +
-    "valid_from, valid_until, fillability_status, source_status, seaport_data_json, seaport_data_source_kind, block_number, tx_hash, log_index, observed_at, validated_at, state_revision " +
+    "valid_from, valid_until, fillability_status, source_status, seaport_data_json, seaport_data_source_kind, block_number, tx_hash, log_index, observed_at, validated_at, state_revision, execution_hash " +
     "FROM orders ";
 
 const ACTIVE_REVALIDATABLE_ORDER_FILTER =
@@ -235,6 +277,7 @@ export class SqliteOrdersDomain
         MakerOrderProjectionPort,
         OrderValidationProjectionPort
 {
+    private readonly marketCollections = new SqliteCollectionRegistry();
     private readonly listingPrices: SqliteDailyListingPrices;
     private readonly retirements: SqliteOrderRetirements;
     private readonly wethAddress: string;
@@ -247,7 +290,7 @@ export class SqliteOrdersDomain
         );
     private selectOrderById = db.prepare<OrderIdentityParams>(
         "SELECT id, chain_id, collection_id, kind, side, source, maker, taker, contract_address AS contract, token_id, source_scope_kind, source_criteria_root, source_encoded_token_ids, source_schema_json, local_token_set_status, token_set_id, token_set_schema_hash, quantity, price, currency, " +
-            "valid_from, valid_until, fillability_status, source_status, seaport_data_json, seaport_data_source_kind, block_number, tx_hash, log_index, observed_at, validated_at, state_revision " +
+            "valid_from, valid_until, fillability_status, source_status, seaport_data_json, seaport_data_source_kind, block_number, tx_hash, log_index, observed_at, validated_at, state_revision, execution_hash " +
             "FROM orders WHERE chain_id = @chainId AND id = @orderId",
     );
     private selectMakerSellOrdersForToken =
@@ -346,8 +389,8 @@ export class SqliteOrdersDomain
             "observed_at = MAX(observed_at, excluded.observed_at), protocol_address=excluded.protocol_address, " +
             // A validation stamp belongs to the canonical revision it checked.
             // Invalidating it with the revision keeps a failed publish retryable.
-            "state_revision = state_revision + 1, validated_at = 0, updated_at = CURRENT_TIMESTAMP " +
-            "WHERE orders.chain_id=excluded.chain_id AND orders.state_revision=@expectedRevision AND " +
+            `state_revision=state_revision+(${changedValidationInputs}), validated_at=CASE WHEN ${changedValidationInputs} THEN 0 ELSE orders.validated_at END,updated_at=CURRENT_TIMESTAMP ` +
+            "WHERE orders.chain_id=excluded.chain_id AND orders.collection_id=excluded.collection_id AND orders.state_revision=@expectedRevision AND " +
             "(kind,side,source,maker,taker,contract_address,token_id,source_scope_kind,source_criteria_root,source_encoded_token_ids,source_schema_json,local_token_set_status,token_set_id,token_set_schema_hash,quantity,price,currency,valid_from,valid_until,source_status,seaport_data_json,seaport_data_source_kind,raw_rest_data,raw_stream_data) IS NOT " +
             "(excluded.kind,excluded.side,excluded.source,excluded.maker,excluded.taker,excluded.contract_address,excluded.token_id,excluded.source_scope_kind,excluded.source_criteria_root,excluded.source_encoded_token_ids,excluded.source_schema_json,excluded.local_token_set_status,excluded.token_set_id,excluded.token_set_schema_hash,excluded.quantity,excluded.price,excluded.currency,excluded.valid_from,excluded.valid_until,excluded.source_status,COALESCE(excluded.seaport_data_json,orders.seaport_data_json),COALESCE(excluded.seaport_data_source_kind,orders.seaport_data_source_kind),COALESCE(excluded.raw_rest_data,orders.raw_rest_data),COALESCE(excluded.raw_stream_data,orders.raw_stream_data))",
     );
@@ -571,6 +614,121 @@ export class SqliteOrdersDomain
     async handleOrderUpdateById(
         payload: OrderUpdateByIdPayload,
     ): Promise<void> {
+        if (
+            payload.collectionId != null &&
+            !db.raw
+                .prepare(
+                    "SELECT 1 FROM collections WHERE chain_id=? AND collection_id=?",
+                )
+                .get(payload.chainId, payload.collectionId)
+        )
+            return;
+
+        if (
+            payload.protocolAddress &&
+            payload.blockNumber != null &&
+            (payload.reason === ORDER_UPDATE_REASON.Cancel ||
+                payload.reason === ORDER_UPDATE_REASON.Fill)
+        ) {
+            const protocol = payload.protocolAddress.toLowerCase(),
+                hash = payload.orderId.toLowerCase();
+            db.writeTransaction(() => {
+                // Only a captured block can establish terminal execution evidence.
+                const block = db.raw
+                    .prepare(
+                        "SELECT timestamp FROM blocks WHERE chain_id=? AND block_number=? AND block_hash=?",
+                    )
+                    .get(
+                        payload.chainId,
+                        payload.blockNumber!,
+                        payload.blockHash ?? "",
+                    ) as { timestamp: number } | undefined;
+                if (!block) return;
+                const terminal =
+                    payload.reason === ORDER_UPDATE_REASON.Cancel
+                        ? ORDER_STATUS.Cancelled
+                        : ORDER_STATUS.Filled;
+                if (payload.reason === ORDER_UPDATE_REASON.Cancel)
+                    this.retirements.record(
+                        {
+                            chainId: payload.chainId,
+                            collectionId: null,
+                            orderId: protocolRetirementId(protocol, hash),
+                            reason: ORDER_RETIREMENT_REASON.Terminal,
+                            retiredAt: block.timestamp,
+                            validUntil: null,
+                            blockNumber: payload.blockNumber,
+                        },
+                        this.nowSeconds(),
+                    );
+                const linked = db.raw
+                    .prepare(
+                        `SELECT id,collection_id FROM orders WHERE chain_id=? AND protocol_address=? AND execution_hash=?
+                    AND (? IS NULL OR collection_id=?)`,
+                    )
+                    .all(
+                        payload.chainId,
+                        protocol,
+                        hash,
+                        payload.collectionId ?? null,
+                        payload.collectionId ?? null,
+                    ) as { id: string; collection_id: number }[];
+                const sourceOnly = db.raw
+                    .prepare(
+                        `SELECT DISTINCT o.id,o.collection_id,o.seaport_data_json
+                    FROM orderbook_markets m JOIN orderbook_placements p ON p.market_id=m.market_id AND p.native_id=@hash
+                    JOIN orders o ON o.id=p.order_id AND o.collection_id=m.collection_id AND o.chain_id=m.chain_id
+                    WHERE m.chain_id=@chainId AND m.venue=@venue AND o.execution_hash IS NULL
+                    AND o.protocol_address=@protocol AND json_valid(o.seaport_data_json)
+                    AND (@collectionId IS NULL OR m.collection_id=@collectionId)`,
+                    )
+                    .all({
+                        chainId: payload.chainId,
+                        venue: ORDERBOOK_VENUE.OpenSea,
+                        hash,
+                        protocol,
+                        collectionId: payload.collectionId ?? null,
+                    }) as {
+                    id: string;
+                    collection_id: number;
+                    seaport_data_json: string;
+                }[];
+                for (const row of sourceOnly) {
+                    if (
+                        matchingSeaportOrderHash(
+                            parseSeaportDataJson(row.seaport_data_json),
+                            hash,
+                        )
+                    )
+                        linked.push(row);
+                }
+                for (const row of linked)
+                    if (
+                        this.canMutateCurrentStateForCollection(
+                            payload.chainId,
+                            row.collection_id,
+                            payload.blockNumber!,
+                        )
+                    ) {
+                        db.raw
+                            .prepare(
+                                "UPDATE orders SET fillability_status=?,block_number=?,state_revision=state_revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND fillability_status<>?",
+                            )
+                            .run(
+                                terminal,
+                                payload.blockNumber!,
+                                row.id,
+                                terminal,
+                            );
+                        this.listingPrices.refreshOrder(
+                            payload.chainId,
+                            row.id,
+                            this.nowSeconds(),
+                        );
+                    }
+            })();
+            return;
+        }
         const sourceStatus = payload.sourceStatus;
         if (sourceStatus) {
             const result = db.writeTransaction(() => {
@@ -740,6 +898,66 @@ export class SqliteOrdersDomain
             chainId: payload.chainId,
             orderId: payload.orderId,
         }) as OrderRow | undefined;
+        if (
+            row &&
+            payload.collectionId != null &&
+            payload.collectionId !== row.collection_id
+        )
+            return { changes: 0 };
+        const originalPlacement =
+            payload.collectionId == null
+                ? undefined
+                : (db.raw
+                      .prepare(
+                          `SELECT p.position,p.observed_at,p.present,p.order_id,o.execution_hash
+            FROM orderbook_placements p JOIN orderbook_markets m USING(market_id) LEFT JOIN orders o ON o.id=p.order_id
+            WHERE m.collection_id=? AND m.chain_id=? AND m.venue=? AND p.native_id=?`,
+                      )
+                      .get(
+                          payload.collectionId,
+                          payload.chainId,
+                          ORDERBOOK_VENUE.OpenSea,
+                          payload.orderId.toLowerCase(),
+                      ) as
+                      | {
+                            position: number;
+                            observed_at: number;
+                            present: number;
+                            order_id: string | null;
+                            execution_hash: string | null;
+                        }
+                      | undefined);
+        // Inline marketplace status predates reference delivery. It is local to
+        // OpenSea and cannot undo a newer applied sighting or cancel a shared execution.
+        if (
+            originalPlacement &&
+            originalPlacement.position > 0 &&
+            at * 1000 <= originalPlacement.observed_at
+        )
+            return { changes: 0 };
+        if (originalPlacement?.execution_hash) {
+            if (payload.sourceStatus === ORDER_SOURCE_STATUS.Active)
+                return { changes: 0 };
+            const changed = db.raw
+                .prepare(
+                    `UPDATE orderbook_placements SET present=0,observed_at=MAX(observed_at,?)
+                WHERE collection_id=? AND native_id=? AND market_id IN(SELECT market_id FROM orderbook_markets WHERE venue=? AND collection_id=?) AND present<>0`,
+                )
+                .run(
+                    at * 1000,
+                    payload.collectionId,
+                    payload.orderId.toLowerCase(),
+                    ORDERBOOK_VENUE.OpenSea,
+                    payload.collectionId,
+                );
+            if (originalPlacement.order_id)
+                this.listingPrices.refreshOrder(
+                    payload.chainId,
+                    originalPlacement.order_id,
+                    now,
+                );
+            return { changes: changed.changes };
+        }
         const collectionId = row?.collection_id ?? payload.collectionId;
         if (
             collectionId == null ||
@@ -835,29 +1053,606 @@ export class SqliteOrdersDomain
         validationNeeded: boolean;
         validationRevision: number;
     }> {
-        // Admission, tombstone checks and mutation share the writer snapshot.
-        // There is no network work inside this transaction.
         const outcome = db.writeTransaction(() => {
-            const outcome = this.applyOrderUpsert(payload);
-            if (payload.validateAfterUpsert && outcome.validationNeeded) {
-                const now = this.nowSeconds() * 1_000;
-                this.validationDemand.admit(
-                    {
-                        chainId: payload.chainId,
-                        orderId: payload.orderId,
-                        // Replay keeps its observation requirement; retry time is not new demand.
-                        requiredAt: Math.min(
-                            now,
-                            (payload.observedAt ?? now / 1_000) * 1_000,
-                        ),
-                        minimumBlock: null,
-                    },
-                    now,
+            const obsolete = db.raw
+                .prepare(
+                    `SELECT 1 FROM orderbook_markets m JOIN collections c USING(collection_id)
+                WHERE m.chain_id=? AND m.collection_id=? AND m.venue=? AND m.slug=COALESCE(c.opensea_slug,c.slug) AND m.reset_at>0 AND m.reset_at>=?`,
+                )
+                .get(
+                    payload.chainId,
+                    payload.collectionId,
+                    payload.source,
+                    (payload.observedAt ?? this.nowSeconds()) * 1000,
                 );
-            }
-            return outcome;
+            const committed = db.raw
+                .prepare(
+                    `SELECT p.position,p.observed_at,p.present,o.execution_hash
+                FROM orderbook_placements p JOIN orderbook_markets m USING(market_id) LEFT JOIN orders o ON o.id=p.order_id
+                WHERE m.chain_id=? AND m.collection_id=? AND m.venue=? AND p.native_id=?`,
+                )
+                .get(
+                    payload.chainId,
+                    payload.collectionId,
+                    payload.source,
+                    payload.orderId,
+                ) as
+                | {
+                      position: number;
+                      observed_at: number;
+                      present: number;
+                      execution_hash: string | null;
+                  }
+                | undefined;
+            if (
+                obsolete ||
+                (committed &&
+                    committed.position > 0 &&
+                    (committed.execution_hash ||
+                        (payload.observedAt ?? this.nowSeconds()) * 1000 <=
+                            committed.observed_at))
+            )
+                return undefined;
+            const result = this.admitOrderUpsert(payload);
+            this.adoptInlineOrder(payload);
+            this.listingPrices.refreshOrder(
+                payload.chainId,
+                payload.orderId,
+                this.nowSeconds(),
+            );
+            return result;
         })();
-        observeBestEffort(() => this.mutations?.upserted(outcome.changed));
+        if (outcome)
+            observeBestEffort(() => this.mutations?.upserted(outcome.changed));
+        return (
+            outcome ?? {
+                changed: false,
+                validationNeeded: false,
+                validationRevision: 0,
+            }
+        );
+    }
+
+    /** Bridge for inline deliveries already in JetStream at upgrade. A later
+     * reference-based placement owns its venue position and cannot be overwritten. */
+    private adoptInlineOrder(payload: OrderUpsertPayload) {
+        const c = db.raw
+            .prepare(
+                "SELECT opensea_slug,slug,address FROM collections WHERE chain_id=? AND collection_id=?",
+            )
+            .get(payload.chainId, payload.collectionId) as
+            | { opensea_slug: string | null; slug: string; address: string }
+            | undefined;
+        if (
+            !c ||
+            payload.source !== ORDERBOOK_VENUE.OpenSea ||
+            c.address.toLowerCase() !== payload.contract.toLowerCase()
+        )
+            return;
+        const slug = c.opensea_slug ?? c.slug;
+        const observed = payload.observedAt ?? this.nowSeconds();
+        const current = db.raw
+            .prepare(
+                `SELECT o.observed_at,p.position,p.price AS placed_price,p.restricted,o.price,o.side,o.quantity,o.seaport_data_json,o.protocol_address,o.valid_until,p.confirmed_at,p.present,o.source_status FROM orders o
+            LEFT JOIN orderbook_markets m ON m.chain_id=o.chain_id AND m.collection_id=o.collection_id AND m.venue=? AND m.slug=?
+            LEFT JOIN orderbook_placements p ON p.market_id=m.market_id AND p.native_id=o.id WHERE o.id=? AND o.collection_id=?`,
+            )
+            .get(
+                payload.source,
+                slug,
+                payload.orderId,
+                payload.collectionId,
+            ) as
+            | {
+                  observed_at: number;
+                  position: number | null;
+                  placed_price: string | null;
+                  restricted: number | null;
+                  side: string | null;
+                  quantity: string | null;
+                  seaport_data_json: string | null;
+                  protocol_address: string | null;
+                  valid_until: number | null;
+                  price: string | null;
+                  confirmed_at: number | null;
+                  present: number;
+                  source_status: string;
+              }
+            | undefined;
+        if (
+            !current ||
+            current.observed_at > observed ||
+            (current.position ?? 0) > 0
+        )
+            return;
+        const data = parseSeaportDataJson(current.seaport_data_json);
+        const restricted = Number(
+            isSellerRestricted(payload.source, payload.chainId, data),
+        );
+        const price =
+            current.side === "buy"
+                ? sellerProceeds(
+                      current.price,
+                      current.quantity,
+                      data,
+                      this.wethAddress,
+                  )
+                : current.price;
+        const matched =
+            current.protocol_address &&
+            matchingSeaportOrderHash(data, payload.orderId);
+        if (matched && current.protocol_address)
+            this.applyKnownExecutionOutcome(
+                {
+                    chain_id: payload.chainId,
+                    collection_id: payload.collectionId,
+                },
+                payload.orderId,
+                current.protocol_address,
+                matched,
+                current.valid_until,
+            );
+        if (
+            current.position !== null &&
+            current.placed_price === price &&
+            current.restricted === restricted &&
+            current.present ===
+                Number(current.source_status === ORDER_SOURCE_STATUS.Active) &&
+            (current.confirmed_at ?? 0) >= current.observed_at * 1000
+        )
+            return;
+        db.raw
+            .prepare(
+                `INSERT INTO orderbook_markets(collection_id,chain_id,venue,slug,contract) SELECT @collectionId,@chainId,@venue,@slug,@contract
+            WHERE NOT EXISTS(SELECT 1 FROM orderbook_markets WHERE collection_id=@collectionId AND venue=@venue AND slug=@slug AND contract=@contract)`,
+            )
+            .run({
+                collectionId: payload.collectionId,
+                chainId: payload.chainId,
+                venue: payload.source,
+                slug,
+                contract: c.address.toLowerCase(),
+            });
+        db.raw
+            .prepare(
+                `INSERT INTO orderbook_placements(market_id,collection_id,native_id,order_id,position,present,confirmed_at,price,restricted,fingerprint,seller_target)
+            SELECT m.market_id,m.collection_id,o.id,o.id,0,o.source_status='active',o.observed_at*1000,?,?,'',CASE WHEN o.side='sell' THEN json_array(o.maker,o.token_id) END FROM orders o
+            JOIN orderbook_markets m USING(chain_id,collection_id) WHERE o.id=? AND o.collection_id=? AND m.slug=? AND m.venue=?
+            ON CONFLICT(market_id,native_id) DO UPDATE SET price=excluded.price,restricted=excluded.restricted,present=excluded.present,
+            confirmed_at=MAX(confirmed_at,excluded.confirmed_at) WHERE position=0 AND (price,restricted,present,confirmed_at) IS NOT (excluded.price,excluded.restricted,excluded.present,MAX(confirmed_at,excluded.confirmed_at))`,
+            )
+            .run(
+                price,
+                restricted,
+                payload.orderId,
+                payload.collectionId,
+                slug,
+                payload.source,
+            );
+    }
+
+    /** Compare each delivered position to its committed placement and refresh
+     * the seller once after every part of a ready replacement is visible. */
+    settlePreparedPlacement(
+        work: MarketWork,
+        changes: Pick<OrderbookChangePort, "pendingChange" | "change">,
+        observer?: Pick<OrderbookObserver, "settled">,
+    ) {
+        const committed = db.writeTransaction(() => {
+            const upserts: boolean[] = [];
+            checkMarketAttemptDeadline();
+            const change = changes.pendingChange(work);
+            if (!change) return;
+            const sellers = new Map<string, PlacementSeller>();
+            const rememberSeller = (id: string | null) => {
+                if (!id) return;
+                const seller = this.placementSeller.get(id) as
+                    | PlacementSeller
+                    | undefined;
+                if (seller) sellers.set(JSON.stringify(seller), seller);
+            };
+            if (change.replacement_id) {
+                const replacement = changes.change(
+                    change.replacement_id,
+                    change.collection_id,
+                );
+                if (replacement && replacement.market_id !== change.market_id)
+                    throw new Error(
+                        "Orderbook replacement belongs to a different market",
+                    );
+                if (replacement)
+                    this.applyPlacement(replacement, rememberSeller, upserts);
+            }
+            this.applyPlacement(change, rememberSeller, upserts);
+            for (const seller of sellers.values())
+                this.listingPrices.refreshSeller(seller, this.nowSeconds());
+            checkMarketAttemptDeadline();
+            return {
+                upserts,
+                venue: change.venue,
+                deliveredAt: change.delivered_at,
+            };
+        })();
+        if (!committed) return;
+        observeBestEffort(() =>
+            observer?.settled(committed.venue, committed.deliveredAt),
+        );
+        for (const changed of committed.upserts)
+            observeBestEffort(() => this.mutations?.upserted(changed));
+    }
+
+    private readonly placementSeller = db.raw.prepare(
+        `SELECT chain_id,collection_id,token_id,maker FROM orders WHERE id=? AND side='${ORDER_SIDE.Sell}' AND token_id IS NOT NULL`,
+    );
+
+    private applyPlacement(
+        part: MarketChange,
+        collectSeller: (id: string | null) => void,
+        upserts: boolean[],
+    ) {
+        if (part.settled_at !== null) return;
+        const existing = db.raw
+            .prepare(
+                `SELECT p.position,p.change_id,p.order_id,p.price,p.restricted,p.seller_target,o.execution_hash,o.fillability_status FROM orderbook_placements p
+                    LEFT JOIN orders o ON o.id=p.order_id WHERE p.market_id=? AND p.native_id=?`,
+            )
+            .get(part.market_id, part.native_id) as
+            | {
+                  position: number;
+                  change_id: number;
+                  order_id: string | null;
+                  price: string | null;
+                  restricted: number;
+                  seller_target: string | null;
+                  execution_hash: string | null;
+                  fillability_status: OrderStatus | null;
+              }
+            | undefined;
+        if (
+            !existing ||
+            part.position > existing.position ||
+            (part.position === existing.position &&
+                part.change_id > existing.change_id)
+        ) {
+            // A confirmed withdrawal can settle alone once its companion stops
+            // retrying. Keep that evidence for replay unless a newer placement
+            // already overtook it, in which case the receipt can finish below.
+            if (part.quarantined_at !== null) return;
+            if (part.present && !part.terms_json)
+                throw new Error("Orderbook change awaits normalized terms");
+            const terms: PlacementTerms = part.terms_json
+                ? JSON.parse(part.terms_json)
+                : UNPRICED_PLACEMENT;
+            let orderId = existing?.order_id ?? null;
+            let price = terms.price;
+            let restricted = Number(terms.restricted);
+            collectSeller(orderId);
+            const order = terms.order;
+            const scoped =
+                order &&
+                (order.tokenId == null ||
+                    this.marketCollections
+                        .getCollection(part.chain_id, part.collection_id)
+                        ?.containsTokenInScope(order.tokenId, (id) =>
+                            this.marketCollections.hasExplicitScopeToken(
+                                part.chain_id,
+                                part.collection_id,
+                                id,
+                            ),
+                        ));
+            if (!scoped) price = null;
+            if (order && scoped) {
+                const protocol =
+                    order.seaportData?.protocolAddress.toLowerCase() ?? null;
+                const linked = terms.verifiedHash
+                    ? (db.raw
+                          .prepare(
+                              `SELECT id FROM orders WHERE chain_id=? AND
+                            collection_id=? AND protocol_address=? AND execution_hash=?`,
+                          )
+                          .get(
+                              part.chain_id,
+                              part.collection_id,
+                              protocol,
+                              terms.verifiedHash,
+                          ) as { id: string } | undefined)
+                    : undefined;
+                if (
+                    existing &&
+                    !terms.verifiedHash &&
+                    (existing.execution_hash ||
+                        existing.fillability_status === ORDER_STATUS.Filled ||
+                        existing.fillability_status === ORDER_STATUS.Cancelled)
+                ) {
+                    // A weaker venue report can confirm presence. A new execution needs
+                    // proof before replacing a verified link or an observed terminal outcome.
+                    price = terms.unavailable ? null : existing.price;
+                    restricted = existing.restricted;
+                } else {
+                    orderId =
+                        linked?.id ??
+                        this.admitPlacementExecution(
+                            part,
+                            order,
+                            protocol,
+                            terms.verifiedHash,
+                            upserts,
+                        );
+                    const terminalHash =
+                        terms.verifiedHash ??
+                        (part.venue === ORDERBOOK_VENUE.OpenSea
+                            ? terms.componentHash === undefined
+                                ? matchingSeaportOrderHash(
+                                      order.seaportData,
+                                      part.native_id,
+                                  )
+                                : terms.componentHash
+                            : null);
+                    if (terminalHash && protocol)
+                        this.applyKnownExecutionOutcome(
+                            part,
+                            orderId,
+                            protocol,
+                            terminalHash,
+                            order.validUntil,
+                        );
+                    if (
+                        !db.raw
+                            .prepare(
+                                "SELECT 1 FROM orders WHERE id=? AND collection_id=?",
+                            )
+                            .get(orderId, part.collection_id)
+                    )
+                        orderId = null;
+                }
+            }
+            const target = orderId
+                ? (this.placementSeller.get(orderId) as
+                      | PlacementSeller
+                      | undefined)
+                : undefined;
+            db.raw
+                .prepare(
+                    `INSERT INTO orderbook_placements(market_id,collection_id,native_id,position,material_position,present,fingerprint,confirmed_at,change_id,order_id,price,restricted,seller_target,observed_at)
+                        VALUES (@market,@collection,@native,@position,@material,@present,@fingerprint,@confirmed,@id,@order,@price,@restricted,@seller,@observed)
+                        ON CONFLICT(market_id,native_id) DO UPDATE SET position=excluded.position,material_position=excluded.material_position,present=excluded.present,
+                        fingerprint=excluded.fingerprint,confirmed_at=excluded.confirmed_at,change_id=excluded.change_id,
+                        order_id=excluded.order_id,price=excluded.price,restricted=excluded.restricted,seller_target=excluded.seller_target,observed_at=excluded.observed_at`,
+                )
+                .run({
+                    market: part.market_id,
+                    collection: part.collection_id,
+                    native: part.native_id,
+                    position: part.position,
+                    material: part.material_position,
+                    present: part.present,
+                    fingerprint: part.fingerprint,
+                    confirmed: part.confirmed_at,
+                    id: part.change_id,
+                    order: orderId,
+                    price,
+                    restricted,
+                    seller: target
+                        ? JSON.stringify([target.maker, target.token_id])
+                        : part.seller_target,
+                    observed: part.observed_at,
+                });
+            if (orderId) {
+                db.raw
+                    .prepare(
+                        `UPDATE orders SET source_status=?,updated_at=CURRENT_TIMESTAMP
+                            WHERE id=? AND source_status=? AND NOT EXISTS(SELECT 1 FROM orderbook_placements WHERE order_id=orders.id AND present=1)`,
+                    )
+                    .run(
+                        ORDER_SOURCE_STATUS.Inactive,
+                        orderId,
+                        ORDER_SOURCE_STATUS.Active,
+                    );
+                if (part.present)
+                    db.raw
+                        .prepare(
+                            "UPDATE orders SET source_status=?,observed_at=MAX(observed_at,?) WHERE id=? AND source_status=?",
+                        )
+                        .run(
+                            ORDER_SOURCE_STATUS.Active,
+                            Math.floor(part.confirmed_at / 1000),
+                            orderId,
+                            ORDER_SOURCE_STATUS.Inactive,
+                        );
+            }
+            if (
+                existing?.order_id &&
+                orderId &&
+                orderId !== existing.order_id &&
+                !existing.execution_hash
+            )
+                this.releaseHydratedSourceOrder(
+                    part,
+                    existing.order_id,
+                    orderId,
+                );
+            collectSeller(orderId);
+        }
+        db.raw
+            .prepare(
+                "UPDATE orderbook_changes SET settled_at=?,quarantined_at=NULL,parked=0,last_error=NULL,raw_json=NULL,terms_json=NULL WHERE change_id=?",
+            )
+            .run(this.nowSeconds() * 1000, part.change_id);
+        // The committed placement has overtaken these price-only observations.
+        // A group still owed a seller/day effect keeps its original evidence.
+        db.raw
+            .prepare(
+                `UPDATE orderbook_changes AS c SET settled_at=?,raw_json=NULL,terms_json=NULL,last_error=NULL,quarantined_at=NULL,parked=0
+            WHERE c.market_id=? AND c.native_id=? AND c.settled_at IS NULL
+            AND (c.position,c.change_id)<(?,?) AND c.replacement_id IS NULL
+            AND NOT EXISTS (SELECT 1 FROM orderbook_changes g WHERE g.replacement_id=c.change_id AND g.settled_at IS NULL)`,
+            )
+            .run(
+                this.nowSeconds() * 1000,
+                part.market_id,
+                part.native_id,
+                part.position,
+                part.change_id,
+            );
+    }
+
+    /** Hydration can link a provisional OpenSea row to an execution already
+     * verified at another venue. Carry forward independent chain demand before
+     * reclaiming an unreferenced provisional row. Terminal rows keep their grace. */
+    private releaseHydratedSourceOrder(
+        part: MarketChange,
+        previous: string,
+        current: string,
+    ) {
+        const orphan = db.raw
+            .prepare(
+                `SELECT 1 FROM orders o WHERE id=? AND collection_id=? AND execution_hash IS NULL
+            AND source_status NOT IN (?,?) AND fillability_status NOT IN (?,?)
+            AND NOT EXISTS(SELECT 1 FROM orderbook_placements WHERE order_id=o.id)`,
+            )
+            .get(
+                previous,
+                part.collection_id,
+                ORDER_SOURCE_STATUS.Filled,
+                ORDER_SOURCE_STATUS.Cancelled,
+                ORDER_STATUS.Filled,
+                ORDER_STATUS.Cancelled,
+            );
+        if (!orphan) return;
+        const demand = this.validationDemand.get(part.chain_id, previous);
+        if (demand?.pending) {
+            const request = {
+                chainId: part.chain_id,
+                orderId: current,
+                requiredAt: demand.requiredAt,
+                minimumBlock: demand.minimumBlock,
+            };
+            if (demand.anchorIndependent && demand.minimumBlock !== null)
+                this.validationDemand.admit(
+                    { ...request, minimumBlock: null },
+                    this.nowSeconds() * 1000,
+                );
+            this.validationDemand.admit(request, this.nowSeconds() * 1000);
+        }
+        db.raw
+            .prepare("DELETE FROM orders WHERE id=? AND collection_id=?")
+            .run(previous, part.collection_id);
+    }
+
+    private admitPlacementExecution(
+        part: MarketChange,
+        order: OrderUpsertPayload,
+        protocol: string | null,
+        hash: string | null,
+        upserts: boolean[],
+    ) {
+        const collision = db.raw
+            .prepare(
+                "SELECT id,collection_id,source,protocol_address,execution_hash FROM orders WHERE id=?",
+            )
+            .get(part.native_id) as
+            | {
+                  id: string;
+                  collection_id: number;
+                  source: string;
+                  protocol_address: string | null;
+                  execution_hash: string | null;
+              }
+            | undefined;
+        const sameLocal =
+            !collision ||
+            (collision.collection_id === part.collection_id &&
+                collision.source === part.venue &&
+                (!collision.protocol_address ||
+                    !protocol ||
+                    collision.protocol_address === protocol));
+        const orderId =
+            sameLocal && part.venue === ORDERBOOK_VENUE.OpenSea
+                ? part.native_id
+                : `${part.market_id}:${protocol ?? part.venue}:${part.native_id}`;
+
+        const outcome = this.admitOrderUpsert({
+            ...order,
+            orderId,
+            observedAt: Math.floor(part.confirmed_at / 1000),
+        });
+        upserts.push(outcome.changed);
+        if (hash)
+            db.raw
+                .prepare(
+                    "UPDATE orders SET execution_hash=? WHERE id=? AND collection_id=? AND protocol_address=?",
+                )
+                .run(hash, orderId, part.collection_id, protocol);
+
+        return orderId;
+    }
+
+    private applyKnownExecutionOutcome(
+        part: Pick<MarketChange, "chain_id" | "collection_id">,
+        orderId: string,
+        protocol: string,
+        hash: string,
+        validUntil: number | null | undefined,
+    ) {
+        const cancel = this.retirements.find(
+            part.chain_id,
+            protocolRetirementId(protocol, hash),
+        );
+        const fill = db.raw
+            .prepare(
+                `SELECT f.block_number FROM fills f JOIN fill_executions e ON e.id=f.execution_id
+                                    WHERE f.chain_id=? AND f.collection_id=? AND f.order_id=? AND e.protocol_address=? COLLATE NOCASE LIMIT 1`,
+            )
+            .get(part.chain_id, part.collection_id, hash, protocol) as
+            | { block_number: number }
+            | undefined;
+        if (cancel && validUntil != null && cancel.validUntil !== validUntil)
+            this.retirements.record(
+                {
+                    ...cancel,
+                    chainId: part.chain_id,
+                    collectionId: null,
+                    orderId: protocolRetirementId(protocol, hash),
+                    validUntil: validUntil,
+                },
+                this.nowSeconds(),
+            );
+        const height = fill?.block_number ?? cancel?.blockNumber;
+        if (
+            height != null &&
+            this.canMutateCurrentStateForCollection(
+                part.chain_id,
+                part.collection_id,
+                height,
+            )
+        ) {
+            const status = fill ? ORDER_STATUS.Filled : ORDER_STATUS.Cancelled;
+            db.raw
+                .prepare(
+                    "UPDATE orders SET fillability_status=?,block_number=?,state_revision=state_revision+1 WHERE id=? AND fillability_status<>?",
+                )
+                .run(status, height, orderId, status);
+        }
+    }
+
+    private admitOrderUpsert(payload: OrderUpsertPayload) {
+        const outcome = this.applyOrderUpsert(payload);
+        if (payload.validateAfterUpsert && outcome.validationNeeded) {
+            const now = this.nowSeconds() * 1_000;
+            this.validationDemand.admit(
+                {
+                    chainId: payload.chainId,
+                    orderId: payload.orderId,
+                    // Replay keeps its observation requirement; retry time is not new demand.
+                    requiredAt: Math.min(
+                        now,
+                        (payload.observedAt ?? now / 1_000) * 1_000,
+                    ),
+                    minimumBlock: null,
+                },
+                now,
+            );
+        }
         return outcome;
     }
 
@@ -916,6 +1711,8 @@ export class SqliteOrdersDomain
             chainId: payload.chainId,
             orderId: payload.orderId,
         }) as OrderRow | undefined;
+        if (existingRow && existingRow.collection_id !== payload.collectionId)
+            return ignored;
         if (
             existingRow &&
             (existingRow.fillability_status === ORDER_STATUS.Filled ||
@@ -940,8 +1737,7 @@ export class SqliteOrdersDomain
                     existingRow.source_status === ORDER_SOURCE_STATUS.Active &&
                     (existingRow.valid_until === null ||
                         existingRow.valid_until > now) &&
-                    existingRow.validated_at <=
-                        now - STORAGE_POLICY.orderRevalidationSeconds,
+                    existingRow.validated_at === 0,
                 validationRevision: existingRow.state_revision,
             };
         }
@@ -1031,18 +1827,16 @@ export class SqliteOrdersDomain
             ).run(observedAt, payload.chainId, payload.orderId);
         }
         if (retired) this.retirements.forget(payload.chainId, payload.orderId);
-        this.listingPrices.refreshOrder(payload.chainId, payload.orderId, now);
-
+        const row = result.changes
+            ? (this.selectOrderById.get({
+                  chainId: payload.chainId,
+                  orderId: payload.orderId,
+              }) as OrderRow)
+            : existingRow;
         return {
             changed: result.changes > 0,
-            validationNeeded:
-                result.changes > 0 ||
-                (!!existingRow &&
-                    existingRow.validated_at <=
-                        now - STORAGE_POLICY.orderRevalidationSeconds),
-            validationRevision: existingRow
-                ? existingRow.state_revision + (result.changes > 0 ? 1 : 0)
-                : 0,
+            validationNeeded: !!row && row.validated_at === 0,
+            validationRevision: row?.state_revision ?? 0,
         };
     }
 
@@ -1318,6 +2112,7 @@ export class SqliteOrdersDomain
 function mapOrderRow(row: OrderRow): OrderRecord {
     return {
         id: row.id,
+        executionHash: row.execution_hash,
         chainId: row.chain_id,
         collectionId: row.collection_id,
         kind: row.kind,
@@ -1553,4 +2348,8 @@ function defaultLocalTokenSetStatus(
     }
 
     return ORDER_LOCAL_TOKEN_SET_STATUS.Unresolved;
+}
+
+function protocolRetirementId(exchange: string, hash: string) {
+    return `seaport:${exchange}:${hash}`;
 }

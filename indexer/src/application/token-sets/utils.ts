@@ -57,15 +57,24 @@ export function buildTokenSetId(contract: string, merkleRoot: string): string {
     return `list:${contract}:${merkleRoot}`;
 }
 
-export function generateMerkleRoot(tokenIds: string[]): string {
+export function generateMerkleRoot(
+    tokenIds: string[],
+    checkAttempt?: () => void,
+): string {
     if (tokenIds.length === 0) {
         throw new Error("Cannot build merkle root from empty tokenIds");
     }
-    const leaves = tokenIds.map(hashTokenId).sort(compareHex);
+    const leaves = tokenIds
+        .map((id) => {
+            checkAttempt?.();
+            return hashTokenId(id);
+        })
+        .sort(compareHex);
     let level = leaves;
     while (level.length > 1) {
         const next: Hex[] = [];
         for (let i = 0; i < level.length; i += 2) {
+            checkAttempt?.();
             const left = level[i];
             const right = level[i + 1];
             if (!right) {

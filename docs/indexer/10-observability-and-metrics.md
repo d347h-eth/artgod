@@ -43,6 +43,76 @@ Observability containers run behind the `observability` compose profile in `dock
 
 ## Components and Wiring
 
+### Passive orderbooks
+
+Open **ArtGod Runtime Metrics Overview → Passive orderbooks** in Grafana for
+OpenSea and VVV. The panels show snapshot age, active fetch time, fetch outcomes,
+reader time by phase, source row volume, and unfinished price changes. These
+measurements use the existing optional indexer metrics and APM exporters.
+
+- `indexer-opensea-reconcile-worker` starts a Tempo span named
+  `orderbook.fetch.attempt` when it claims an `opensea_orderbook_runs` row.
+  Startup, idle, reconnect and broker-triggered attempts all appear. Search
+  by `fetchId` to see retries. `eligibleAt` is the stored instant (Unix
+  milliseconds) when that attempt became eligible. The interval from the
+  previous failure to eligibility is backoff. The interval from eligibility
+  to the next start appears in `orderbook_fetch_claim_delay_seconds`. The
+  failed-attempt log also reports the persisted status, `nextEligibleAt`
+  and `retryInMs` when the worker still owned its claim.
+- Both readers trace `orderbook.snapshot` and its final omission scan and
+  cutoff commit, `orderbook.snapshot.finalize`. The initial OpenSea read in
+  `indexer-opensea-bootstrap-worker` uses the same spans. For OpenSea, each
+  listings or offers page shows its GET credit wait, each SDK request, any
+  retry sleep, and local page intake. For VVV, the reader traces browser
+  startup or reuse, the state request including decoding, each browser-to-worker
+  page transfer, and intake. The first page's intake span gives the browser's
+  time to response headers, time reading and decoding the body, and JSON parse
+  time (`headersMs`, `bodyMs`, `parseMs`). Its byte counter measures the decompressed body
+  once per downloaded book that reaches the first transfer. When a VVV state
+  read fails, the `Orderbook fetch failed` warning in Loki includes
+  `browserError` if Chromium supplied a network code for that request.
+  Source row counters include repeat sightings and filtered rows. The
+  capacity-wait counter measures sleep within page intake.
+- `indexer-opensea-stream-worker` traces the price and associated event-job
+  transaction as `orderbook.stream.price`. A committed deferral under capacity
+  pressure has the metric result `intake_paused`. The existing outbox publication
+  and JetStream consumer spans cover the listing-activity and seller-recheck jobs.
+- `indexer-offchain-ingest-worker` traces claimed preparations as
+  `orderbook.change.prepare`. `indexer-domain-worker` traces claimed Orders
+  settlements as `orderbook.change.settle`. A withdrawal can go straight to
+  settlement. These are independent traces across the durable SQLite handoff.
+  A poll and its changes share the venue, collection and position. A stream
+  sighting and its change share the collection and observation time. Use
+  `changeId` to match preparation to settlement, including after a restart.
+  `orderbook_change_age_at_claim_seconds` measures time since intake or
+  explicit replay. The domain worker records `orderbook_intake_to_settlement_seconds` after the
+  Orders transaction commits for its claimed change.
+  Superseded work can close without a separate worker attempt.
+
+The metric prefix is `artgod_indexer_`. For example, compare
+`orderbook_operation_duration_seconds_sum` for `orderbook.opensea.rateLimit`,
+`orderbook.opensea.request` and `orderbook.intake.page` over the same time window.
+In Tempo, search `{ name = "orderbook.fetch.attempt" }` and open an attempt
+for the individual page timings. Parent spans include their children.
+
+`indexer-opensea-reconcile-scheduler-worker` samples the eligible markets and
+the indexed unfinished rows in `orderbook_changes` on its existing five-second
+tick when metrics are enabled. Rising `orderbook_oldest_outstanding_seconds`
+identifies waiting preparations, settlements or quarantined changes, including
+when the owning worker has stopped. For freshness, check
+`orderbook_oldest_snapshot_age_seconds` together with
+`orderbook_markets_awaiting_first_snapshot`. Check the scheduler scrape and
+`orderbook_health_sample_timestamp_seconds` if those values stop updating.
+Numeric market, fetch and change references are confined to traces and logs.
+
+To exercise the Chromium reader and the OTLP exporter on intercepted success and
+failure responses, set `PLAYWRIGHT_BROWSERS_PATH` to the staged browser directory
+for the host and run the following from the repository root.
+
+```sh
+yarn workspace @artgod/indexer exec node --import tsx --test integration/orderbook-telemetry.test.ts
+```
+
 ### Order mutation progress
 
 The domain worker emits `Order mutation progress` (`component=OrdersDomain`,

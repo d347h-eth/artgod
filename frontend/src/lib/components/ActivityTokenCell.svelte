@@ -11,6 +11,7 @@
 		chainRef,
 		collectionRef,
 		tokenId,
+		detailHref,
 		token,
 		imageOverride = null,
 		selectedMediaMode,
@@ -22,6 +23,7 @@
 		chainRef: string | null;
 		collectionRef: string | null;
 		tokenId: string | null;
+		detailHref: (tokenId: string) => string;
 		token: ApiTokenPresentationSummary | null;
 		imageOverride?: string | null;
 		selectedMediaMode: string;
@@ -43,6 +45,7 @@
 		{mediaPreference}
 		{previewContext}
 		{tokenPreview}
+		resolveLinks={(id) => ({ detailHref: detailHref(id) })}
 		mode="grid"
 		containerClass="token-grid-media activity-token-media"
 		imageClass="token-grid-thumb"

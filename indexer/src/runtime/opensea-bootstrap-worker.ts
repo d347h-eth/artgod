@@ -1,10 +1,9 @@
+import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
 import { createMigrationRunner } from "@artgod/shared/migrations";
-import { db, setDbPath } from "@artgod/shared/database";
+import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
 import { BOOTSTRAP_STEP_KEY } from "@artgod/shared/bootstrap/pipeline";
-import { zeroAddress } from "viem";
 import { loadOpenSeaConfig } from "../config/opensea.js";
-import { SqliteDailyListingPrices } from "../infra/storage/sqlite-daily-listing-prices.js";
 import { runWorker } from "../application/worker-runner.js";
 import { OpenSeaOrderbookSync } from "../application/offchain/opensea-orderbook-sync.js";
 import {
@@ -27,7 +26,7 @@ import {
 import { QUEUE_NAMES } from "../domain/queues.js";
 import { SqliteCollectionRegistry } from "../infra/collections/sqlite.js";
 import { SqliteOpenSeaOrderbookRuns } from "../infra/offchain/sqlite-orderbook-runs.js";
-import { SqliteOrderSourceStateStore } from "../infra/offchain/sqlite-order-source-state.js";
+import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
 import { SqliteBootstrapSteps } from "../infra/bootstrap/sqlite-steps.js";
 import { OpenSeaApiAdapter } from "../infra/offchain/opensea-api.js";
 import { NatsJetStreamQueue } from "../infra/queue/nats.js";
@@ -55,6 +54,10 @@ async function main() {
             worker: "opensea-bootstrap-worker",
             chainId: config.chainId,
         });
+        const bookTelemetry = new OrderbookTelemetry(
+            runtimeApm.apm,
+            runtimeMetrics.metrics,
+        );
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
         const queue = await NatsJetStreamQueue.connect({
@@ -63,20 +66,19 @@ async function main() {
         });
         const collections = new SqliteCollectionRegistry();
         const orderbookRuns = new SqliteOpenSeaOrderbookRuns();
-        const sourceState = new SqliteOrderSourceStateStore(
-            new SqliteDailyListingPrices(db, [
-                zeroAddress,
-                config.tokens.wethAddress,
-            ]),
-        );
+        const sourceState = new SqliteOrderbook();
         const bootstrapSteps = new SqliteBootstrapSteps();
-        const api = new OpenSeaApiAdapter({
-            apiKey: config.opensea.apiKey,
-            snapshotPageSize: config.opensea.snapshotPageSize,
-            retryPolicy: config.opensea.retryPolicy,
-            rateLimiter: config.opensea.rateLimiter,
-        });
-        const sync = new OpenSeaOrderbookSync(api, queue, sourceState);
+        const api = new OpenSeaApiAdapter(
+            {
+                apiKey: config.opensea.apiKey,
+                snapshotPageSize: config.opensea.snapshotPageSize,
+                retryPolicy: config.opensea.retryPolicy,
+                rateLimiter: config.opensea.rateLimiter,
+            },
+            undefined,
+            bookTelemetry,
+        );
+        const sync = new OpenSeaOrderbookSync(api, sourceState, bookTelemetry);
 
         const stopWorker = await runWorker(
             queue,

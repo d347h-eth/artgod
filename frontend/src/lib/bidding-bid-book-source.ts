@@ -15,15 +15,19 @@ const BID_BOOK_REFRESH_SIGNAL_KEY_PART = {
 } as const;
 
 // Converts the selected bid-book source into the user-facing feed label.
-export function bidBookFeedLabel(source: ApiBiddingBidBook['state']['source']): string {
+export function bidBookFeedLabel(
+	source: ApiBiddingBidBook['state']['source'],
+	stale = false
+): string {
+	if (stale && source === TRADING_BIDDING_BID_BOOK_SOURCE.BotSnapshot) return 'stale bot snapshot';
 	return source === TRADING_BIDDING_BID_BOOK_SOURCE.BotSnapshot ? 'bidding bot' : 'indexed orders';
 }
 
 // Explains which market feed supplies the visible bid book.
 export function bidBookFeedTitle(source: ApiBiddingBidBook['state']['source']): string {
 	return source === TRADING_BIDDING_BID_BOOK_SOURCE.BotSnapshot
-		? "Bids are supplied by the bidding bot's current market feed."
-		: 'Bids are supplied by OpenSea orders indexed by ArtGod.';
+		? "Bids come from the bidding bot's OpenSea snapshot."
+		: 'Bids are supplied by marketplace orders indexed by ArtGod.';
 }
 
 // Resolves the best available source refresh timestamp for bid-book update signals.

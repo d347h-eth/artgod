@@ -1,3 +1,14 @@
+import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
+import { UnsupportedJob } from "../domain/unsupported-job.js";
+import {
+    MARKET_WORK_STAGE,
+    ORDERBOOK_JOB,
+    isPreviousPriceNotice,
+} from "../domain/orderbook.js";
+import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
+import { checkMarketAttemptDeadline } from "../application/market-work-deadline.js";
+import { preparePlacement } from "../application/offchain/placement-terms.js";
+import { startOrderbookWork } from "../application/offchain/orderbook-work.js";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -45,15 +56,41 @@ async function main() {
             worker: "offchain-ingest-worker",
             chainId: config.chainId,
         });
+        const bookTelemetry = new OrderbookTelemetry(
+            runtimeApm.apm,
+            runtimeMetrics.metrics,
+        );
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
-        const queue = await NatsJetStreamQueue.connect({
-            natsUrl: config.queue.natsUrl,
-            streamPrefix: config.queue.streamPrefix,
-        });
         const collections = new SqliteCollectionRegistry();
-        const tokenSets = new SqliteTokenSetRegistry();
+        const book = new SqliteOrderbook();
+        const tokenSets = new SqliteTokenSetRegistry(
+            checkMarketAttemptDeadline,
+        );
         const observations = new SqliteOffchainObservationStore();
+
+        const recordRaw = config.offchain.persistRawObservations
+            ? (raw: OffchainOrderRawPayload) =>
+                  observations.recordObservation(raw)
+            : undefined;
+        const stopPreparation = startOrderbookWork(
+            MARKET_WORK_STAGE.Prepare,
+            config.chainId,
+            book,
+            (work) =>
+                preparePlacement(
+                    work,
+                    book,
+                    tokenSets,
+                    config.tokens.wethAddress,
+                    recordRaw,
+                ),
+            bookTelemetry,
+        );
+        const queue = await NatsJetStreamQueue.connect({
+            ...config.queue,
+            waitOnFirstConnect: true,
+        });
 
         const stopIngest = await runWorker(
             queue,
@@ -65,7 +102,18 @@ async function main() {
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
             },
             async (job: JobEnvelope<OffchainOrderRawPayload>) => {
-                if (job.kind !== OFFCHAIN_JOB_KIND.OrderRaw) return;
+                if (
+                    isPreviousPriceNotice(
+                        job,
+                        ORDERBOOK_JOB.Raw,
+                        config.chainId,
+                    )
+                )
+                    return;
+                if (job.kind !== OFFCHAIN_JOB_KIND.OrderRaw)
+                    throw new UnsupportedJob(
+                        "Unrecognized offchain raw delivery",
+                    );
                 if (!shouldProcessOffchainPayload(collections, job.payload)) {
                     logger.info("Offchain payload skipped by collection gate", {
                         component: OFFCHAIN_INGEST_WORKER_COMPONENT,
@@ -79,26 +127,13 @@ async function main() {
                     return;
                 }
 
-                if (config.offchain.persistRawObservations) {
-                    observations.recordObservation({
-                        chainId: job.payload.chainId,
-                        collectionId: job.payload.collectionId,
-                        source: job.payload.source,
-                        channel: job.payload.channel,
-                        dedupeKey: job.payload.dedupeKey,
-                        eventType: job.payload.eventType,
-                        orderId: job.payload.orderId ?? null,
-                        runId: job.payload.runId ?? null,
-                        receivedAt: job.payload.receivedAt,
-                        sourceEventAt: job.payload.sourceEventAt ?? null,
-                        payload: job.payload.payload,
-                    });
-                }
+                recordRaw?.(job.payload);
 
                 const result = await dispatchOffchainPayload(
                     queue,
                     tokenSets,
                     job.payload,
+                    config.tokens.wethAddress,
                 );
                 if (result.handled) return;
 
@@ -129,6 +164,7 @@ async function main() {
                 action: OFFCHAIN_INGEST_WORKER_ACTION.Shutdown,
             });
             await stopIngest();
+            await stopPreparation();
             await runtimeApm.stop();
             await runtimeMetrics.stop();
             await queue.close();

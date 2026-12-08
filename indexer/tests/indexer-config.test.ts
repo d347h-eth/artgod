@@ -430,16 +430,29 @@ describe("Indexer config", () => {
         });
     });
 
-    it("fails fast when OpenSea integration is required without an API key", () => {
-        expect(() =>
-            loadConfig({
-                ...REQUIRED_ENV,
-                OPENSEA_INTEGRATION_MODE: "enabled",
-            }),
-        ).toThrow(
-            "OpenSea integration is enabled but OPENSEA_API_KEY is not configured",
+    it("isolates malformed authenticated marketplace settings from core startup", () => {
+        const config = loadConfig({
+            ...REQUIRED_ENV,
+            OPENSEA_API_KEY: "fixture",
+            OPENSEA_RATE_LIMIT_GET_MAX: "invalid",
+        });
+        expect(config.integrations.opensea.enabled).toBe(false);
+        expect(config.integrations.opensea.reason).toContain(
+            "OPENSEA_RATE_LIMIT_GET_MAX",
         );
     });
+
+    it.each(["enabled", "invalid"])(
+        "keeps the app available when OpenSea cannot start in %s mode",
+        (mode) => {
+            const config = loadConfig({
+                ...REQUIRED_ENV,
+                OPENSEA_INTEGRATION_MODE: mode,
+            });
+            expect(config.integrations.opensea.enabled).toBe(false);
+            expect(config.integrations.opensea.reason).toBeTruthy();
+        },
+    );
 
     it("allows enabling raw offchain observation persistence", () => {
         const config = loadConfig({

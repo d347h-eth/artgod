@@ -13,12 +13,15 @@ import type { ApiBiddingBidBook } from '$lib/api-types';
 describe('bidding bid-book source metadata', () => {
 	it('maps source ownership to explicit bid-book feed labels', () => {
 		expect(bidBookFeedLabel(TRADING_BIDDING_BID_BOOK_SOURCE.BotSnapshot)).toBe('bidding bot');
+		expect(bidBookFeedLabel(TRADING_BIDDING_BID_BOOK_SOURCE.BotSnapshot, true)).toBe(
+			'stale bot snapshot'
+		);
 		expect(bidBookFeedLabel(TRADING_BIDDING_BID_BOOK_SOURCE.Orders)).toBe('indexed orders');
 		expect(bidBookFeedTitle(TRADING_BIDDING_BID_BOOK_SOURCE.BotSnapshot)).toContain(
-			"bidding bot's current market feed"
+			"bidding bot's OpenSea snapshot"
 		);
 		expect(bidBookFeedTitle(TRADING_BIDDING_BID_BOOK_SOURCE.Orders)).toContain(
-			'OpenSea orders indexed by ArtGod'
+			'marketplace orders indexed by ArtGod'
 		);
 	});
 

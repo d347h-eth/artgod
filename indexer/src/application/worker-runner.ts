@@ -1,3 +1,5 @@
+import { QUEUE_NAMES } from "../domain/queues.js";
+import { ORDERBOOK_POLICY as marketPolicy } from "../domain/orderbook.js";
 import { AUTOMATIC_GAP_WORK_POLICY } from "../domain/sync-work.js";
 import type { JobEnvelope } from "../domain/jobs.js";
 import type { QueueName } from "../domain/queues.js";
@@ -12,6 +14,7 @@ import type { QueueDeliveryOrigin } from "../ports/queue.js";
 import type { QueueMessage, QueuePort } from "../ports/queue.js";
 import {
     DEAD_LETTER_KIND,
+    retainsOrderbookFailure,
     type DeadLetterPayload,
 } from "../domain/dead-letter.js";
 import { NOOP_APM, type ApmPort } from "@artgod/shared/observability/apm";
@@ -133,13 +136,14 @@ export async function runWorker<TPayload>(
                         if (
                             !runtimeHooks?.admission ||
                             runtimeHooks.admission.isCurrent(message.data)
-                        )
+                        ) {
                             if (runtimeHooks?.workScope)
                                 await runtimeHooks.workScope.run(
                                     decodeSyncWorkClass(message.data.workClass),
                                     () => handler(message.data, message.origin),
                                 );
                             else await handler(message.data, message.origin);
+                        }
                         await message.ack();
                     } catch (err) {
                         const budgetDeferral = getRpcBudgetDeferral(err);
@@ -149,7 +153,10 @@ export async function runWorker<TPayload>(
                             });
                             return;
                         }
-                        if (err instanceof UnsupportedJob) {
+                        if (
+                            err instanceof UnsupportedJob &&
+                            !retainsOrderbookFailure(options.queue)
+                        ) {
                             logger.error(UNSUPPORTED_JOB_LOG, {
                                 queue: options.queue,
                                 consumer: options.consumerName,
@@ -165,8 +172,18 @@ export async function runWorker<TPayload>(
                             await message.nack({ delayMs: err.delayMs });
                             return;
                         }
-                        const maxAttempts = options.maxAttempts;
-                        const deadLetterQueue = options.deadLetterQueue;
+                        // A gap-work deferral can raise the broker delivery count. Keep the
+                        // existing gap retry policy for valid activity and maker work.
+                        const retainedQueue = retainsOrderbookFailure(
+                            options.queue,
+                            err instanceof UnsupportedJob,
+                        );
+                        const maxAttempts =
+                            options.maxAttempts ??
+                            (retainedQueue ? marketPolicy.attempts : undefined);
+                        const deadLetterQueue = retainedQueue
+                            ? QUEUE_NAMES.DeadLetter
+                            : options.deadLetterQueue;
                         const attempt = message.data.attempt ?? 1;
 
                         if (
@@ -180,7 +197,7 @@ export async function runWorker<TPayload>(
                                 failedAt: Date.now(),
                             };
                             const dlqJob: JobEnvelope<DeadLetterPayload> = {
-                                jobId: `dlq:${message.data.jobId}:${Date.now()}`,
+                                jobId: `dlq:${message.origin?.streamId ?? options.queue}:${message.origin?.sequence ?? message.data.jobId}`,
                                 kind: DEAD_LETTER_KIND,
                                 queue: deadLetterQueue,
                                 payload,
@@ -188,7 +205,37 @@ export async function runWorker<TPayload>(
                                 scheduledAt: Date.now(),
                                 chainId: message.data.chainId,
                             };
-                            await queue.publish(deadLetterQueue, dlqJob);
+                            if (message.retainFailure) {
+                                try {
+                                    await message.retainFailure(dlqJob);
+                                } catch (storageError) {
+                                    logger.error(
+                                        "Dead-letter custody unavailable",
+                                        {
+                                            origin: message.origin,
+                                            queue: options.queue,
+                                            jobId: message.data.jobId,
+                                            error: String(storageError),
+                                        },
+                                    );
+                                    await message.nack({
+                                        delayMs: Math.min(
+                                            UNSUPPORTED_JOB_POLICY.retryMs,
+                                            (options.retryDelayMs ?? 1000) *
+                                                2 **
+                                                    Math.min(
+                                                        Math.max(
+                                                            0,
+                                                            message.data
+                                                                .attempt - 1,
+                                                        ),
+                                                        8,
+                                                    ),
+                                        ),
+                                    });
+                                    return;
+                                }
+                            } else await queue.publish(deadLetterQueue, dlqJob);
                             await message.ack();
                             return;
                         }
@@ -202,9 +249,9 @@ export async function runWorker<TPayload>(
                             });
                         await message.nack({
                             reason: String(err),
-                            ...(options.retryDelayMs !== undefined
-                                ? { delayMs: options.retryDelayMs }
-                                : {}),
+                            ...(options.retryDelayMs === undefined
+                                ? {}
+                                : { delayMs: options.retryDelayMs }),
                         });
                     } finally {
                         if (leaseTimer) clearInterval(leaseTimer);

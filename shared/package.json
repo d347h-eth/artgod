@@ -14,6 +14,7 @@
         "./bootstrap/operation-stream": "./bootstrap/operation-stream.ts",
         "./network/http-fetch-observation": "./network/http-fetch-observation.ts",
         "./testing/bootstrap-probe": "./testing/bootstrap-probe.ts",
+        "./testing/applied-market": "./testing/applied-market.ts",
         "./testing/fills": "./testing/fills.ts",
         "./testing/opensea-offers": "./testing/opensea-offers.ts",
         "./testing/price-history": "./testing/price-history.ts",
@@ -107,6 +108,7 @@
             "default": "./observability/apm.ts"
         },
         "./observability/http": "./observability/http.ts",
+        "./observability/sqlite-storage": "./observability/sqlite-storage.ts",
         "./observability/metrics": {
             "artgod-desktop-runtime": "./observability/metrics/desktop.ts",
             "default": "./observability/metrics/index.ts"
@@ -116,9 +118,13 @@
         "./observability/log-reporting": "./observability/log-reporting.ts",
         "./queue/nats-job-stream": "./queue/nats-job-stream.ts",
         "./database": "./database/db.ts",
+        "./database/sqlite-errors": "./database/sqlite-errors.ts",
         "./database/current-asks": "./database/current-asks.ts",
         "./database/storage-policy": "./database/storage-policy.ts",
+        "./market-data/route": "./market-data/route.ts",
         "./market-data/orders": "./market-data/orders.ts",
+        "./market-data/seller-proceeds": "./market-data/seller-proceeds.ts",
+        "./market-data/seller-eligibility": "./market-data/seller-eligibility.ts",
         "./market-data/fills": "./market-data/fills.ts",
         "./types/price-history": "./types/price-history.ts",
         "./market-data/recovery-runtime": "./market-data/recovery-runtime.json",

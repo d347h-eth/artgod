@@ -159,7 +159,7 @@ describe("orders raw source selection", () => {
         now += POLICY.orderRevalidationSeconds;
         expect(
             await domain.handleOrderUpsert({ ...payload, observedAt: now }),
-        ).toMatchObject({ changed: false, validationNeeded: true });
+        ).toMatchObject({ changed: false, validationNeeded: false });
         expect(db.prepare("SELECT observed_at FROM orders").get()).toEqual({
             observed_at: now,
         });

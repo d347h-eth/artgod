@@ -1,3 +1,8 @@
+import {
+    capturedMarketWork,
+    prepareAvailable,
+} from "./helpers/orderbook-work.js";
+import { SqliteTokenSetRegistry } from "../src/infra/token-sets/sqlite.js";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import { createTempDbPath } from "./helpers/test-helpers.js";
@@ -17,14 +22,20 @@ import {
 } from "@artgod/shared/types";
 import { TOKEN_BROWSER_STATUS } from "@artgod/shared/types/browse";
 import { MARKET_DATA_STORAGE_POLICY as POLICY } from "@artgod/shared/market-data/storage-policy";
-import { currentAskIdSql } from "@artgod/shared/database/current-asks";
+import { currentAskRouteSql } from "@artgod/shared/database/current-asks";
 import { SqliteDailyListingPrices } from "../src/infra/storage/sqlite-daily-listing-prices.js";
 import { SqliteOrdersDomain } from "../src/infra/domain/orders.js";
 import { SqliteActivityDomain } from "../src/infra/domain/activities.js";
 import { SqliteMarketDataMaintenance } from "../src/infra/storage/sqlite-market-data-maintenance.js";
 import { MaintainMarketData } from "../src/application/storage/maintain-market-data.js";
 import { ORDER_STATUS, ORDER_SOURCE_STATUS } from "../src/domain/orders.js";
-import { SqliteOrderSourceStateStore } from "../src/infra/offchain/sqlite-order-source-state.js";
+import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
+import { seedAppliedMarketOrder } from "@artgod/shared/testing/applied-market";
+import {
+    MARKET_WORK_STAGE,
+    ORDERBOOK_POLICY,
+    type MarketWork,
+} from "../src/domain/orderbook.js";
 import { OFFCHAIN_ORDER_SOURCE } from "../src/domain/offchain-jobs.js";
 
 const ETH = "0x0000000000000000000000000000000000000000";
@@ -101,6 +112,7 @@ describe("permanent daily listings and current asks", () => {
             options.from ?? FIRST - 100,
             options.until ?? now + 3600,
         );
+        seedAppliedMarketOrder(id, now * 1000);
     }
     const list = () =>
         feed.listCollectionActivities({
@@ -240,7 +252,9 @@ describe("permanent daily listings and current asks", () => {
     it("holds the writer lock while reading best asks and retries the complete price batch", async () => {
         order("ask", "10");
         await event("ask");
-        db.prepare("UPDATE orders SET price='20' WHERE id='ask'").run();
+        db.prepare(
+            "UPDATE orderbook_placements SET price='20' WHERE order_id='ask'",
+        ).run();
         const competitor = new Database(db.raw.name, { timeout: 0 });
         const best = prices.bestAsk.bind(prices);
         const read = vi
@@ -401,21 +415,55 @@ describe("permanent daily listings and current asks", () => {
         );
         await event("cheaper", now - 500);
         const pinned = list().items[0]!;
-        const observation = new SqliteOrderSourceStateStore(
-            prices,
-            () => now,
-        ).beginObservation({
+        db.raw
+            .prepare(
+                "UPDATE collections SET opensea_slug=slug WHERE collection_id=1",
+            )
+            .run();
+        const book = new SqliteOrderbook(() => now * 1000);
+        const binding = db.raw
+            .prepare(
+                "SELECT chain_id AS chainId,collection_id AS collectionId,venue,slug,contract FROM orderbook_markets LIMIT 1",
+            )
+            .get() as Parameters<typeof book.beginRead>[0];
+        const observation = book.beginRead(binding);
+        observation.observe({
+            source: binding.venue,
             chainId: 1,
             collectionId: 1,
-            source: OFFCHAIN_ORDER_SOURCE.OpenSea,
-            startedAt: now,
+            orderId: "remaining",
+            channel: "reconcile",
+            eventType: "rest.listing",
+            receivedAt: now * 1000,
+            dedupeKey: "remaining",
+            payload: {},
         });
-        try {
-            observation.recordActiveOrder("remaining");
-            expect(await observation.complete()).toBe(1);
-        } finally {
-            observation.close();
-        }
+        expect(await observation.complete()).toBe(1);
+        observation.close();
+        const id = Number(
+            db.raw
+                .prepare(
+                    "SELECT change_id FROM orderbook_changes WHERE present=0",
+                )
+                .pluck()
+                .get(),
+        );
+        const change = book.change(id, 1)!;
+        book.saveTerms(change, {
+            order: null,
+            price: null,
+            restricted: false,
+            verifiedHash: null,
+        });
+        orders.settlePreparedPlacement(
+            {
+                changeId: change.change_id,
+                generation: change.generation,
+                chainId: change.chain_id,
+                collectionId: change.collection_id,
+            },
+            book,
+        );
         expect(list().items[0]).toMatchObject({
             id: pinned.id,
             occurredAt: pinned.occurredAt,
@@ -424,6 +472,126 @@ describe("permanent daily listings and current asks", () => {
         now++;
         prices.refreshBatch(now);
         expect(list().items[0]).toMatchObject({ id: pinned.id, price: "20" });
+    });
+
+    async function pendingSellerReplacement() {
+        const old = "0x" + "a".repeat(64),
+            next = "0x" + "b".repeat(64);
+        order(old, "800");
+        await event(old, now - 30);
+        db.raw
+            .prepare(
+                "UPDATE collections SET opensea_slug=slug WHERE collection_id=1",
+            )
+            .run();
+        const book = new SqliteOrderbook(() => now * 1000);
+        const binding = db.raw
+            .prepare(
+                "SELECT chain_id AS chainId,collection_id AS collectionId,venue,slug,contract FROM orderbook_markets LIMIT 1",
+            )
+            .get() as Parameters<typeof book.beginRead>[0];
+        const read = book.beginRead(binding);
+        read.observe({
+            chainId: 1,
+            collectionId: 1,
+            source: binding.venue,
+            orderId: next,
+            dedupeKey: next,
+            channel: "reconcile",
+            eventType: "rest.listing",
+            receivedAt: now * 1000,
+            payload: {
+                order_hash: next,
+                price: { current: { value: "700" } },
+                protocol_data: {
+                    parameters: {
+                        offerer: SELLER,
+                        startTime: "1",
+                        endTime: "2100000000",
+                        offer: [
+                            {
+                                itemType: 2,
+                                token: CONTRACT,
+                                identifierOrCriteria: "1",
+                            },
+                        ],
+                        consideration: [
+                            { itemType: 0, token: ETH, startAmount: "700" },
+                        ],
+                    },
+                },
+            },
+        });
+        await read.complete();
+        read.close();
+        return { book, old, next };
+    }
+
+    it("settles a ready replacement with its withdrawal before midnight and keeps the previous daily row", async () => {
+        now = Math.floor(now / 86400) * 86400 + 86399;
+        vi.setSystemTime(now * 1000);
+        const { book, next } = await pendingSellerReplacement();
+        await prepareAvailable(book, new SqliteTokenSetRegistry(), WETH);
+        const jobs = capturedMarketWork();
+        const forward = (job: MarketWork) =>
+            orders.settlePreparedPlacement(job, book);
+        forward(jobs[1]!);
+        expect(list().items[0]).toMatchObject({ orderId: next, price: "700" });
+        now += 2;
+        vi.setSystemTime(now * 1000);
+        forward(jobs[0]!);
+        expect(list().items[0]).toMatchObject({ orderId: next, price: "700" });
+    });
+
+    it("replays a quarantined replacement on the next UTC day while preserving the previous seller price", async () => {
+        const midnight =
+            (Math.floor(now / POLICY.utcDaySeconds) + 1) * POLICY.utcDaySeconds;
+        now = midnight - 600;
+        vi.setSystemTime(now * 1000);
+        const { book, old, next } = await pendingSellerReplacement();
+        const prepare = MARKET_WORK_STAGE.Prepare,
+            settle = MARKET_WORK_STAGE.Settle;
+        const [replacement] = book.due(prepare, 1);
+        for (let i = 0; i < ORDERBOOK_POLICY.attempts; i++) {
+            const work = book.claim(prepare, book.due(prepare, 1)[0]!)!;
+            book.failAttempt(
+                prepare,
+                work,
+                new Error("temporary preparation failure"),
+            );
+            now += 60;
+            vi.setSystemTime(now * 1000);
+        }
+        orders.settlePreparedPlacement(
+            book.claim(settle, book.due(settle, 1)[0]!)!,
+            book,
+        );
+        const seller = {
+            chain_id: 1,
+            collection_id: 1,
+            token_id: "1",
+            maker: SELLER,
+        };
+        expect(prices.bestAsk(seller, now)).toBeUndefined();
+        expect(list().items[0]).toMatchObject({ orderId: old, price: "800" });
+
+        now = midnight + 1;
+        vi.setSystemTime(now * 1000);
+        await event("today", now);
+        expect(book.replayQuarantined(replacement!.changeId, 1)).toBe(true);
+        await prepareAvailable(book, new SqliteTokenSetRegistry(), WETH);
+        orders.settlePreparedPlacement(
+            book.claim(settle, book.due(settle, 1)[0]!)!,
+            book,
+        );
+        expect(prices.bestAsk(seller, now)).toMatchObject({
+            id: next,
+            price: "700",
+        });
+        expect(list().items).toMatchObject([
+            { orderId: next, price: "700" },
+            { orderId: old, price: "800" },
+        ]);
     });
 
     it("uses identical daily rows for token, maker-filtered and unfiltered activity APIs", async () => {
@@ -471,7 +639,7 @@ describe("permanent daily listings and current asks", () => {
     });
 
     it("selects a price-ordered seller index without sorting or grouping order history", () => {
-        const sql = currentAskIdSql({
+        const sql = currentAskRouteSql({
             chain: "?",
             collection: "?",
             token: "?",
@@ -485,7 +653,7 @@ describe("permanent daily listings and current asks", () => {
         }[];
         expect(
             plan.some((r) =>
-                r.detail.includes("orders_current_seller_ask_idx"),
+                r.detail.includes("orderbook_current_seller_ask_idx"),
             ),
         ).toBe(true);
         expect(plan.some((r) => /TEMP B-TREE|SCAN orders/.test(r.detail))).toBe(
@@ -524,7 +692,7 @@ describe("permanent daily listings and current asks", () => {
             .spyOn(db.raw, "prepare")
             .mockImplementation((sql: string) => {
                 const statement = prepare(sql);
-                if (sql.includes("SELECT ask.id")) {
+                if (sql.includes("SELECT ask.route_id")) {
                     const all = statement.all.bind(statement);
                     statement.all = (...bindings: unknown[]) => {
                         const plan = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(
@@ -550,7 +718,7 @@ describe("permanent daily listings and current asks", () => {
             expect(cards.items[0]?.listingPrice).toBe("100");
             expect(
                 plans.some((detail) =>
-                    detail.includes("orders_current_token_ask_idx"),
+                    detail.includes("orderbook_current_token_ask_idx"),
                 ),
             ).toBe(true);
             expect(

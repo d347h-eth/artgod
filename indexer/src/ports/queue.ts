@@ -13,6 +13,11 @@ export type {
 export type QueueMessage<TPayload> = {
     data: JobEnvelope<TPayload>;
     origin?: QueueDeliveryOrigin;
+    retainFailure?: (
+        report: JobEnvelope<
+            import("../domain/dead-letter.js").DeadLetterPayload
+        >,
+    ) => Promise<void>;
     ack: () => Promise<void>;
     nack: (opts?: { delayMs?: number; reason?: string }) => Promise<void>;
     touch: () => Promise<void>;

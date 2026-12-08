@@ -1,4 +1,9 @@
-import { getSettingDefault } from "./generated-settings-defaults.js";
+import { parseNumber } from "../utils/env.js";
+import { parseOpenSeaHttpConfig } from "./opensea-http.js";
+import {
+    getSettingDefault,
+    getSettingDefaultNumber,
+} from "./generated-settings-defaults.js";
 
 export const OPENSEA_INTEGRATION_MODE_ENV = "OPENSEA_INTEGRATION_MODE";
 export const OPENSEA_API_KEY_ENV = "OPENSEA_API_KEY";
@@ -23,7 +28,18 @@ export type OpenSeaIntegrationStatus = {
 export function resolveOpenSeaIntegrationStatus(
     env: Record<string, string | undefined>,
 ): OpenSeaIntegrationStatus {
-    const mode = parseOpenSeaIntegrationMode(env[OPENSEA_INTEGRATION_MODE_ENV]);
+    let mode: OpenSeaIntegrationMode;
+    try {
+        mode = parseOpenSeaIntegrationMode(env[OPENSEA_INTEGRATION_MODE_ENV]);
+    } catch (error) {
+        return {
+            enabled: false,
+            mode: OPENSEA_INTEGRATION_MODE.Disabled,
+            reason: error instanceof Error ? error.message : String(error),
+            missingKeys: [],
+            requiredKeys: [OPENSEA_API_KEY_ENV],
+        };
+    }
     const apiKey = env[OPENSEA_API_KEY_ENV]?.trim() ?? "";
     const requiredKeys = [OPENSEA_API_KEY_ENV];
 
@@ -38,6 +54,17 @@ export function resolveOpenSeaIntegrationStatus(
     }
 
     if (apiKey.length > 0) {
+        try {
+            parseOpenSeaOrderbookSettings(env);
+        } catch (error) {
+            return {
+                enabled: false,
+                mode,
+                reason: error instanceof Error ? error.message : String(error),
+                missingKeys: [],
+                requiredKeys,
+            };
+        }
         return {
             enabled: true,
             mode,
@@ -99,4 +126,34 @@ function parseOpenSeaIntegrationMode(
     throw new Error(
         `Invalid ${OPENSEA_INTEGRATION_MODE_ENV}: ${value}. Use auto, enabled, or disabled.`,
     );
+}
+
+const DEFAULT_OPENSEA_STALE_START_THRESHOLD_MS = getSettingDefaultNumber(
+    "OPENSEA_STALE_START_THRESHOLD_MS",
+);
+const DEFAULT_OPENSEA_STREAM_SUBSCRIPTION_POLL_MS = getSettingDefaultNumber(
+    "OPENSEA_STREAM_SUBSCRIPTION_POLL_MS",
+);
+
+export function parseOpenSeaOrderbookSettings(
+    env: Record<string, string | undefined>,
+) {
+    return {
+        snapshotPageSize: parseNumber(
+            env.OPENSEA_SNAPSHOT_PAGE_SIZE,
+            "OPENSEA_SNAPSHOT_PAGE_SIZE",
+            getSettingDefaultNumber("OPENSEA_SNAPSHOT_PAGE_SIZE"),
+        ),
+        staleStartThresholdMs: parseNumber(
+            env.OPENSEA_STALE_START_THRESHOLD_MS,
+            "OPENSEA_STALE_START_THRESHOLD_MS",
+            DEFAULT_OPENSEA_STALE_START_THRESHOLD_MS,
+        ),
+        subscriptionPollMs: parseNumber(
+            env.OPENSEA_STREAM_SUBSCRIPTION_POLL_MS,
+            "OPENSEA_STREAM_SUBSCRIPTION_POLL_MS",
+            DEFAULT_OPENSEA_STREAM_SUBSCRIPTION_POLL_MS,
+        ),
+        ...parseOpenSeaHttpConfig(env),
+    };
 }

@@ -31,8 +31,15 @@ const sharpNativePackageRequirements = Object.freeze(
     ),
 );
 
-// Classifies paired Sharp packages while requiring every other shipped Mach-O to be fat.
-export function resolveMacOSMachOArchitectureRequirement(filePath) {
+// Only the driver's exact browser trees and the paired Sharp packages have separate CPU slices.
+export function resolveMacOSMachOArchitectureRequirement(
+    filePath,
+    orderbookBrowsers = [],
+) {
+    const browser = orderbookBrowsers.find(({ directory }) =>
+        filePath.startsWith(directory + path.sep),
+    );
+    if (browser) return { browser, architectures: [browser.machOArchitecture] };
     const normalizedPath = `/${filePath.split(path.sep).join("/")}`;
     const sharpRequirement = sharpNativePackageRequirements.find(
         ({ packageName }) =>
@@ -47,10 +54,10 @@ export function resolveMacOSMachOArchitectureRequirement(filePath) {
     });
 }
 
-// Verifies the final app contains both universal code and both paired Sharp closures.
+// Verify every shipped Mach-O and both halves of each architecture-specific runtime.
 export async function verifyMacOSUniversalMachOFiles(
     machOFiles,
-    { commandRunner },
+    { commandRunner, orderbookBrowsers = [] },
 ) {
     if (machOFiles.length === 0) {
         throw new Error(
@@ -63,10 +70,20 @@ export async function verifyMacOSUniversalMachOFiles(
         );
     }
 
+    const files = new Set(machOFiles);
+    for (const { executable } of orderbookBrowsers) {
+        if (!files.has(executable))
+            throw new Error(
+                `Missing packaged Chromium headless shell: ${executable}`,
+            );
+    }
     const seenSharpPackages = new Set();
     let universalFileCount = 0;
     for (const filePath of machOFiles) {
-        const requirement = resolveMacOSMachOArchitectureRequirement(filePath);
+        const requirement = resolveMacOSMachOArchitectureRequirement(
+            filePath,
+            orderbookBrowsers,
+        );
         const { stdout } = await commandRunner("lipo", ["-archs", filePath], {
             capture: true,
         });
@@ -82,7 +99,19 @@ export async function verifyMacOSUniversalMachOFiles(
             );
         }
 
-        if (requirement.packageName) {
+        if (requirement.browser) {
+            const member = path.relative(
+                requirement.browser.directory,
+                filePath,
+            );
+            for (const { directory } of orderbookBrowsers) {
+                const counterpart = path.join(directory, member);
+                if (!files.has(counterpart))
+                    throw new Error(
+                        `Missing paired Chromium Mach-O: ${counterpart}`,
+                    );
+            }
+        } else if (requirement.packageName) {
             seenSharpPackages.add(requirement.packageName);
         } else {
             universalFileCount += 1;

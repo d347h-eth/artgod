@@ -57,3 +57,17 @@ export function resolveEmbeddedCollectionExtensionInstallByKey(input: {
         ...input,
     });
 }
+
+export function embeddedPassiveMarkets(chainId: number) {
+    return BUILT_IN_COLLECTION_EXTENSION_MATCHES.flatMap((match) =>
+        match.chainId === chainId && match.passiveMarket
+            ? [
+                  {
+                      ...match.passiveMarket,
+                      contract: match.contractAddress,
+                      extensionKey: match.install.extensionKey,
+                  },
+              ]
+            : [],
+    );
+}

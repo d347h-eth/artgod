@@ -1,3 +1,5 @@
+import { passiveMarketAttribution } from "@artgod/shared/market-data/route";
+import { MARKET_DATA_STORAGE_POLICY as POLICY } from "@artgod/shared/market-data/storage-policy";
 import type { TraitReadContext } from "@artgod/shared/types/trait-catalog";
 import {
     withTraitReadSnapshot,
@@ -241,6 +243,10 @@ type IndexedOrderSourceScopeKind =
     (typeof INDEXED_ORDER_SOURCE_SCOPE_KIND)[keyof typeof INDEXED_ORDER_SOURCE_SCOPE_KIND];
 
 type IndexedOrderRow = {
+    native_id: string;
+    venue: string;
+    confirmed_at: number;
+    restricted: number;
     id: string;
     source_scope_kind: IndexedOrderSourceScopeKind;
     token_id: string | null;
@@ -356,6 +362,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
         archivedStatus: typeof TRADING_JOB_STATUS.Archived;
     }>;
     private readonly selectActiveIndexedOrders: BetterSqlite3NamedStatement<{
+        sellerQuote: number;
         chainId: number;
         collectionId: number;
         nowSeconds: number;
@@ -364,8 +371,8 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
     constructor(
         private readonly apm: ApmPort = NOOP_APM,
         private readonly config: SqliteBiddingBidBookRepositoryConfig = {
-            snapshotStaleMs: DEFAULT_BIDDING_BID_BOOK_SNAPSHOT_STALE_MS,
             runtimeHeartbeatStaleMs: DEFAULT_BIDDING_RUNTIME_HEARTBEAT_STALE_MS,
+            snapshotStaleMs: DEFAULT_BIDDING_BID_BOOK_SNAPSHOT_STALE_MS,
         },
     ) {
         this.selectEnabledJob = db.prepare<{
@@ -533,19 +540,25 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
             chainId: number;
             collectionId: number;
             nowSeconds: number;
+            sellerQuote: number;
         }>(
-            "SELECT id, source_scope_kind, token_id, source_encoded_token_ids, source_schema_json, maker, price, quantity, currency, valid_from, valid_until, seaport_data_json IS NOT NULL AS has_seaport_data, protocol_address, created_at, " +
-                "COALESCE(datetime(NULLIF(MAX(observed_at,COALESCE((SELECT observed_at FROM market_order_observations mo WHERE mo.chain_id=orders.chain_id AND mo.collection_id=orders.collection_id),0)),0), 'unixepoch'),updated_at) AS updated_at " +
-                "FROM orders " +
-                "WHERE chain_id = @chainId AND collection_id = @collectionId " +
-                "AND side = 'buy' AND source_status = 'active' AND fillability_status = 'fillable' " +
-                "AND price IS NOT NULL AND price != '' " +
-                "AND (valid_from IS NULL OR valid_from <= @nowSeconds) " +
-                "AND (valid_until IS NULL OR valid_until > @nowSeconds)",
+            `SELECT * FROM (
+                SELECT id,native_id,venue,confirmed_at,restricted,source_scope_kind,token_id,source_encoded_token_ids,source_schema_json,
+                    maker,price_norm AS price,quantity,currency,valid_from,valid_until,seaport_data_json IS NOT NULL AS has_seaport_data,
+                    protocol_address,created_at,strftime('%Y-%m-%dT%H:%M:%SZ',NULLIF(confirmed_at,0)/1000,'unixepoch') AS updated_at,
+                    ROW_NUMBER() OVER (PARTITION BY id ORDER BY LENGTH(price_norm) DESC,price_norm DESC,venue,native_id) AS rank
+                FROM orderbook_routes WHERE chain_id=@chainId AND collection_id=@collectionId
+                    AND side='buy' AND source_status='active' AND fillability_status='fillable'
+                    AND price<>'' AND price NOT GLOB '*[^0-9]*'
+                    AND (valid_from IS NULL OR valid_from<=@nowSeconds) AND (valid_until>@nowSeconds OR
+                        (valid_until IS NULL AND confirmed_at>(@nowSeconds-${POLICY.unknownOrderLifetimeSeconds})*1000))
+                    AND (@sellerQuote=0 OR restricted=0)
+            ) WHERE rank=1`,
         ) as BetterSqlite3NamedStatement<{
             chainId: number;
             collectionId: number;
             nowSeconds: number;
+            sellerQuote: number;
         }>;
     }
 
@@ -837,6 +850,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
                       params.collectionId,
                       biddingBotStatus,
                       biddingAuthorization,
+                      true,
                   );
         const markedBidBook = this.apm.withSyncSpan(
             "backend.bidding.repository.mark_own",
@@ -932,34 +946,9 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
             attributes,
             () => this.hasEnabledBiddingJobs(params),
         );
-        if (!hasEnabledJobs) {
-            return false;
-        }
-
-        // Check the bot-owned heartbeat before trusting snapshot rows that stop updating when the bot exits.
-        if (!runtimeHeartbeatLive) {
-            return false;
-        }
-
-        // Check projection metadata before loading bot-snapshot rows so stale data falls back to indexed orders.
-        const projectionState = this.apm.withSyncSpan(
-            "backend.bidding.repository.source_projection_state",
-            {
-                ...attributes,
-                [BIDDING_SPAN_ATTRIBUTE.SnapshotStaleMs]:
-                    this.config.snapshotStaleMs,
-            },
-            () =>
-                this.selectProjectionState.get({
-                    chainId: params.chainId,
-                    collectionId: params.collectionId,
-                    source: TRADING_BIDDING_BID_BOOK_SOURCE.BotSnapshot,
-                }) as ProjectionStateRow | undefined,
-        );
-        return isFreshProjectionState(
-            projectionState,
-            this.config.snapshotStaleMs,
-        );
+        // A live bot manages its OpenSea snapshot. Its refresh timestamp remains
+        // visible even when the last successful snapshot is stale or empty.
+        return hasEnabledJobs && runtimeHeartbeatLive;
     }
 
     private resolveBiddingBotContext(params: {
@@ -1195,7 +1184,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
 
         return {
             state: stateRow
-                ? mapProjectionStateRow(stateRow)
+                ? mapProjectionStateRow(stateRow, this.config.snapshotStaleMs)
                 : emptyState(TRADING_BIDDING_BID_BOOK_SOURCE.BotSnapshot),
             biddingBotStatus,
             biddingAuthorization,
@@ -1209,8 +1198,9 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
         collectionId: number,
         biddingBotStatus: TradingBotLifecycleStatus,
         biddingAuthorization: TradingBiddingAuthorization | null,
+        sellerQuote = false,
     ): PersistedBiddingBidBook {
-        // Load active indexed OpenSea buy orders as the passive bid-book source.
+        // A token's seller quote excludes restricted offers across venues.
         const attributes = {
             ...baseCollectionSpanAttributes({ chainId, collectionId }),
             [BIDDING_SPAN_ATTRIBUTE.Source]:
@@ -1222,6 +1212,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
             () =>
                 this.selectActiveIndexedOrders.all({
                     chainId,
+                    sellerQuote: Number(sellerQuote),
                     collectionId,
                     nowSeconds: Math.floor(Date.now() / 1000),
                 }) as IndexedOrderRow[],
@@ -1232,7 +1223,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
                 ...attributes,
                 ...indexedOrderRowSummarySpanAttributes(rows),
             },
-            () => rows.flatMap((row) => mapIndexedOrderRow(row)),
+            () => rows.flatMap(mapIndexedOrderRow),
         );
         const updatedAt = this.apm.withSyncSpan(
             "backend.bidding.repository.orders_updated_at",
@@ -2350,26 +2341,15 @@ function jobMatchesBid(
     return false;
 }
 
-function isFreshProjectionState(
-    row: ProjectionStateRow | undefined,
-    snapshotStaleMs: number,
-): boolean {
-    return Boolean(
-        row &&
-        !row.last_error &&
-        isFreshEpochMs(
-            row.snapshot_refreshed_at_ms,
-            Date.now(),
-            snapshotStaleMs,
-        ),
-    );
-}
-
 function mapProjectionStateRow(
     row: ProjectionStateRow,
+    staleMs: number,
 ): PersistedBiddingBidBookState {
     return {
         source: row.source,
+        ...(!isFreshEpochMs(row.snapshot_refreshed_at_ms, Date.now(), staleMs)
+            ? { snapshotStale: true }
+            : {}),
         updatedAt: epochMsToIsoTimestamp(row.snapshot_refreshed_at_ms),
         snapshotRefreshedAtMs: row.snapshot_refreshed_at_ms,
         projectedAt: row.projected_at,
@@ -2475,6 +2455,15 @@ function mapIndexedOrderRow(
         return [
             {
                 orderId: row.id,
+                route: {
+                    ...passiveMarketAttribution({
+                        venue: row.venue,
+                        confirmedAt: row.confirmed_at,
+                        nativeId: row.native_id,
+                    }),
+                    href: null,
+                },
+                sellerRestricted: !!row.restricted,
                 source: TRADING_BIDDING_BID_BOOK_SOURCE.Orders,
                 materialization: marketBidMaterialization(),
                 scopeKind: scope.kind,

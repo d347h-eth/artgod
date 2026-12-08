@@ -13,7 +13,8 @@ import type {
 	ApiTokenAttribute,
 	TokenPreviewApiResponse
 } from '$lib/api-types';
-import { getActivityEventPreview, getTokenPreview } from '$lib/backend-api';
+import { getActivityEventPreview, getTokenCard, getTokenPreview } from '$lib/backend-api';
+import { buildAskMarketPrice, type AskMarketPrice } from '$lib/market-price';
 import { isKeyboardTextEntryTarget } from './keyboard-targets';
 import { buildTokenMediaQuery, nextMediaOption, nextMediaMode } from '$lib/media-mode';
 import {
@@ -86,14 +87,24 @@ type CachedTokenPreview = {
 
 export type TokenPreviewAdjacentResolver = (step: -1 | 1, currentTokenId: string) => string | null;
 
+export type TokenPreviewLinks = {
+	detailHref: string;
+	/** A card supplies its current ask or null. Other openers omit it. */
+	listing?: AskMarketPrice | null;
+};
+export type TokenPreviewLinksResolver = (tokenId: string) => TokenPreviewLinks | null;
+
 export type TokenPreviewIframeSource = TokenMediaIframeSource;
+export type TokenPreviewFrame = { id: number; tokenId: string; source: TokenPreviewIframeSource };
 
 export type TokenPreviewState = {
 	catalogScope?: CatalogScope | null;
 	open: boolean;
 	status: TokenPreviewStatus;
-	iframeSource: TokenPreviewIframeSource | null;
+	frame: TokenPreviewFrame | null;
+	pendingFrame: TokenPreviewFrame | null;
 	tokenId: string | null;
+	links: TokenPreviewLinks | null;
 	chainRef: string | null;
 	collectionRef: string | null;
 	selectedMediaMode: string;
@@ -114,19 +125,23 @@ export type TokenPreviewState = {
 	canNavigateNext: boolean;
 };
 
+type OpenTokenPreviewInput = {
+	chainRef: string;
+	collectionRef: string;
+	tokenId: string;
+	selectedMediaMode: string;
+	availableMediaModes: ApiCollectionMediaMode[];
+	mediaPreference?: ApiCollectionMediaPreference | null;
+	previewContext?: TokenPreviewContext | null;
+	previewAspectRatio?: number | null;
+	adjacentTokenResolver?: TokenPreviewAdjacentResolver | null;
+	resolveLinks?: TokenPreviewLinksResolver;
+};
+
 export type TokenPreviewController = {
 	state: Readable<TokenPreviewState>;
-	openTokenPreview(params: {
-		chainRef: string;
-		collectionRef: string;
-		tokenId: string;
-		selectedMediaMode: string;
-		availableMediaModes: ApiCollectionMediaMode[];
-		mediaPreference?: ApiCollectionMediaPreference | null;
-		previewContext?: TokenPreviewContext | null;
-		previewAspectRatio?: number | null;
-		adjacentTokenResolver?: TokenPreviewAdjacentResolver | null;
-	}): Promise<void>;
+	openTokenPreview(params: OpenTokenPreviewInput): Promise<void>;
+	frameLoaded(id: number): void;
 	setTokenPreviewMediaMode(nextMode: string): Promise<void>;
 	setTokenPreviewMediaVariant(nextVariant: string): Promise<void>;
 	cycleTokenPreviewMediaMode(): Promise<void>;
@@ -147,8 +162,10 @@ export function createTokenPreviewController(
 	const state = writable<TokenPreviewState>({
 		open: false,
 		status: TOKEN_PREVIEW_STATUS.Closed,
-		iframeSource: null,
+		frame: null,
+		pendingFrame: null,
 		tokenId: null,
+		links: null,
 		chainRef: null,
 		collectionRef: null,
 		selectedMediaMode: COLLECTION_MEDIA_MODES.Snapshot,
@@ -169,8 +186,12 @@ export function createTokenPreviewController(
 		canNavigateNext: false
 	});
 	let requestId = 0;
+	let requestedTokenId: string | null = null;
+	let finishFrameLoad: ((loaded: boolean) => void) | undefined;
 	let stopImageMeasurement: (() => void) | undefined;
 	let adjacentTokenResolver: TokenPreviewAdjacentResolver | null = null;
+	let resolveLinks: TokenPreviewLinksResolver | undefined;
+	let listingRequest: AbortController | undefined;
 	let lastFailedRequest: TokenPreviewRequest | null = null;
 	const previewCache = new Map<string, CachedTokenPreview>();
 	const previewRequestsInFlight = new Map<string, Promise<CachedTokenPreview | null>>();
@@ -182,25 +203,19 @@ export function createTokenPreviewController(
 		previewRequestsInFlight.clear();
 	}
 
-	async function openTokenPreview(params: {
-		chainRef: string;
-		collectionRef: string;
-		tokenId: string;
-		selectedMediaMode: string;
-		availableMediaModes: ApiCollectionMediaMode[];
-		mediaPreference?: ApiCollectionMediaPreference | null;
-		previewContext?: TokenPreviewContext | null;
-		previewAspectRatio?: number | null;
-		adjacentTokenResolver?: TokenPreviewAdjacentResolver | null;
-		mediaVariant?: string | null;
-		bypassCache?: boolean;
-	}): Promise<void> {
+	async function openTokenPreview(
+		params: OpenTokenPreviewInput & {
+			mediaVariant?: string | null;
+			bypassCache?: boolean;
+		}
+	): Promise<void> {
 		const chainRef = params.chainRef.trim();
 		const collectionRef = params.collectionRef.trim();
 		const tokenId = params.tokenId.trim();
 		if (!chainRef || !collectionRef || !tokenId) return;
 
 		adjacentTokenResolver = params.adjacentTokenResolver ?? null;
+		resolveLinks = params.resolveLinks;
 		const previewContext = params.previewContext ?? null;
 		const mediaPreference = previewContext ? null : (params.mediaPreference ?? null);
 		const mediaVariant = previewContext ? null : (params.mediaVariant ?? null);
@@ -215,13 +230,17 @@ export function createTokenPreviewController(
 			previewContext
 		};
 		const activeRequestId = ++requestId;
+		requestedTokenId = tokenId;
+		finishFrameLoad?.(false);
+		finishFrameLoad = undefined;
+		listingRequest?.abort();
 		const ratioHint = resolveTokenMediaAspectRatio(params.previewAspectRatio, null);
 		stopImageMeasurement?.();
 		stopImageMeasurement = undefined;
 		lastFailedRequest = null;
+		const openingLinks = previewContext ? null : (resolveLinks?.(tokenId) ?? null);
 		state.update((current) => {
-			const keepDisplayedMedia =
-				current.iframeSource !== null && current.status !== TOKEN_PREVIEW_STATUS.Error;
+			const keepDisplayedMedia = current.frame !== null;
 			const retainsKnownSourceOptions =
 				!previewContext && current.selectedMediaMode === params.selectedMediaMode;
 			const adjacentAvailability = resolveAdjacentAvailability(tokenId);
@@ -234,6 +253,8 @@ export function createTokenPreviewController(
 					: readTokenPreviewTraitDisplay(current.traitDisplay),
 				attributes: keepDisplayedMedia ? current.attributes : [],
 				traitSummary: keepDisplayedMedia ? current.traitSummary : null,
+				pendingFrame: null,
+				links: keepDisplayedMedia ? current.links : openingLinks,
 				tokenId: keepDisplayedMedia ? current.tokenId : tokenId,
 				chainRef,
 				collectionRef,
@@ -259,14 +280,49 @@ export function createTokenPreviewController(
 			if (activeRequestId !== requestId) return;
 			if (!preview) {
 				lastFailedRequest = request;
-				setPreviewError('No preview media available', ratioHint);
+				setPreviewError('No preview media available', ratioHint, tokenId, openingLinks);
 				return;
 			}
 			const tokenMedia = previewContext ? null : (preview.response.media as ApiTokenMediaState);
 
 			const token = preview.response.token;
+			const links =
+				token.tokenId === tokenId || previewContext
+					? openingLinks
+					: (resolveLinks?.(token.tokenId) ?? null);
+			const catalogScope = 'catalogScope' in token ? token.catalogScope : request.catalogScope;
 			const attributes = 'attributes' in token ? token.attributes : [];
 			const traitSummary = 'traitSummary' in token ? token.traitSummary : null;
+			const displayed = get(state).frame;
+			const frame =
+				displayed?.source === preview.iframeSource && displayed.tokenId === token.tokenId
+					? displayed
+					: { id: activeRequestId, tokenId: token.tokenId, source: preview.iframeSource };
+			let measuredRatio = ratioHint;
+			stopImageMeasurement = observeTokenImageAspectRatio(token.image, (ratio) => {
+				if (activeRequestId !== requestId) return;
+				measuredRatio = ratio;
+				const current = get(state);
+				if (current.frame === frame && current.status === TOKEN_PREVIEW_STATUS.Ready) {
+					state.update((current) => ({ ...current, aspectRatio: ratio }));
+				}
+			});
+			prefetchAdjacentNeighbors({
+				...request,
+				tokenId: token.tokenId,
+				mediaMode: preview.response.media.selectedMode,
+				mediaPreference: tokenMedia?.preference ?? mediaPreference
+			});
+			if (frame !== displayed) {
+				// Keep the previous frame mounted until the actual sandboxed document and its resources load.
+				const loaded = await new Promise<boolean>((resolve) => {
+					finishFrameLoad = resolve;
+					state.update((current) => ({ ...current, pendingFrame: frame }));
+				});
+				if (!loaded || activeRequestId !== requestId) return;
+				finishFrameLoad = undefined;
+			}
+			requestedTokenId = token.tokenId;
 			state.update((current) => {
 				const traitDisplay = previewContext
 					? current.traitDisplay
@@ -276,8 +332,9 @@ export function createTokenPreviewController(
 					...current,
 					open: true,
 					status: TOKEN_PREVIEW_STATUS.Ready,
-					iframeSource: preview.iframeSource,
-					aspectRatio: ratioHint,
+					frame,
+					pendingFrame: null,
+					aspectRatio: measuredRatio ?? (token.image ? current.aspectRatio : null),
 					tokenId: preview.response.token.tokenId,
 					selectedMediaMode: preview.response.media.selectedMode,
 					availableMediaModes: preview.response.media.availableModes,
@@ -287,7 +344,8 @@ export function createTokenPreviewController(
 					availableMediaVariants: tokenMedia?.availableVariants ?? [],
 					requestedMediaVariant: mediaVariant,
 					previewContext,
-					catalogScope: 'catalogScope' in token ? token.catalogScope : request.catalogScope,
+					catalogScope,
+					links,
 					attributes,
 					traitSummary,
 					traitDisplay,
@@ -295,19 +353,42 @@ export function createTokenPreviewController(
 					errorMessage: null
 				};
 			});
-			stopImageMeasurement = observeTokenImageAspectRatio(token.image, (aspectRatio) => {
-				if (activeRequestId === requestId) state.update((current) => ({ ...current, aspectRatio }));
-			});
-			prefetchAdjacentNeighbors({
-				...request,
-				tokenId: preview.response.token.tokenId,
-				mediaMode: preview.response.media.selectedMode,
-				mediaPreference: tokenMedia?.preference ?? mediaPreference
-			});
+			if (links && links.listing === undefined) {
+				void loadMissingListing(
+					{ ...request, tokenId: token.tokenId, catalogScope: catalogScope ?? null },
+					links
+				);
+			}
 		} catch {
 			if (activeRequestId !== requestId) return;
 			lastFailedRequest = request;
-			setPreviewError('Unable to load preview', ratioHint);
+			setPreviewError('Unable to load preview', ratioHint, tokenId, openingLinks);
+		}
+	}
+
+	// Only the displayed token needs a current ask. Media prefetch never starts a card read.
+	async function loadMissingListing(
+		request: TokenPreviewRequest,
+		links: TokenPreviewLinks
+	): Promise<void> {
+		const abort = new AbortController();
+		listingRequest = abort;
+		try {
+			const { token } = await getTokenCard(
+				globalThis.fetch,
+				request.chainRef,
+				request.collectionRef,
+				request.tokenId,
+				appendCatalogScope(new URLSearchParams(), request.catalogScope),
+				abort.signal
+			);
+			if (abort.signal.aborted || token.tokenId !== request.tokenId) return;
+			state.update((current) => ({
+				...current,
+				links: { ...links, listing: buildAskMarketPrice(token) }
+			}));
+		} catch {
+			// A missing ask does not prevent navigation to the token.
 		}
 	}
 
@@ -361,6 +442,7 @@ export function createTokenPreviewController(
 			mediaVariant: null,
 			previewContext: current.previewContext,
 			previewAspectRatio: current.aspectRatio,
+			resolveLinks,
 			adjacentTokenResolver
 		});
 	}
@@ -389,6 +471,7 @@ export function createTokenPreviewController(
 			mediaVariant: nextVariant,
 			previewContext: null,
 			previewAspectRatio: current.aspectRatio,
+			resolveLinks,
 			adjacentTokenResolver
 		});
 	}
@@ -407,6 +490,7 @@ export function createTokenPreviewController(
 			mediaVariant: request.mediaVariant,
 			previewContext: request.previewContext,
 			previewAspectRatio: current.aspectRatio,
+			resolveLinks,
 			adjacentTokenResolver,
 			bypassCache: true
 		});
@@ -414,6 +498,12 @@ export function createTokenPreviewController(
 
 	function closeTokenPreview(): void {
 		requestId += 1;
+		requestedTokenId = null;
+		finishFrameLoad?.(false);
+		finishFrameLoad = undefined;
+		listingRequest?.abort();
+		listingRequest = undefined;
+		resolveLinks = undefined;
 		stopImageMeasurement?.();
 		stopImageMeasurement = undefined;
 		adjacentTokenResolver = null;
@@ -422,8 +512,10 @@ export function createTokenPreviewController(
 			...current,
 			open: false,
 			status: TOKEN_PREVIEW_STATUS.Closed,
-			iframeSource: null,
+			frame: null,
+			pendingFrame: null,
 			tokenId: null,
+			links: null,
 			chainRef: null,
 			collectionRef: null,
 			selectedMediaMode: COLLECTION_MEDIA_MODES.Snapshot,
@@ -495,12 +587,20 @@ export function createTokenPreviewController(
 		return `preview token ${tokenId}`;
 	}
 
-	function setPreviewError(message: string, aspectRatio: number | null): void {
+	function setPreviewError(
+		message: string,
+		aspectRatio: number | null,
+		tokenId: string,
+		links: TokenPreviewLinks | null
+	): void {
 		state.update((current) => ({
 			...current,
 			open: true,
 			status: TOKEN_PREVIEW_STATUS.Error,
-			iframeSource: null,
+			frame: null,
+			pendingFrame: null,
+			tokenId,
+			links,
 			attributes: [],
 			traitSummary: null,
 			aspectRatio,
@@ -516,7 +616,7 @@ export function createTokenPreviewController(
 		if (!adjacentTokenResolver) {
 			return;
 		}
-		const nextTokenId = adjacentTokenResolver(step, current.tokenId);
+		const nextTokenId = adjacentTokenResolver(step, requestedTokenId ?? current.tokenId);
 		if (!nextTokenId) {
 			return;
 		}
@@ -529,6 +629,7 @@ export function createTokenPreviewController(
 			mediaPreference: current.mediaPreference,
 			mediaVariant: current.requestedMediaVariant,
 			previewContext: current.previewContext,
+			resolveLinks,
 			adjacentTokenResolver
 		});
 	}
@@ -586,6 +687,9 @@ export function createTokenPreviewController(
 	return {
 		state: { subscribe: state.subscribe },
 		openTokenPreview,
+		frameLoaded(id) {
+			if (id === requestId) finishFrameLoad?.(true);
+		},
 		setTokenPreviewMediaMode,
 		setTokenPreviewMediaVariant,
 		cycleTokenPreviewMediaMode,

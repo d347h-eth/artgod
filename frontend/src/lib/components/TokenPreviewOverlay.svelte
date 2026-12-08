@@ -15,10 +15,15 @@
 
 	const tokenPreview = getTokenPreviewController();
 	const tokenPreviewState = tokenPreview.state;
+	const frames = $derived(
+		[$tokenPreviewState.frame, $tokenPreviewState.pendingFrame].filter((frame) => frame !== null)
+	);
 
 	let overlayElement = $state<HTMLDivElement | null>(null);
 	let previewBoxElement = $state<HTMLDivElement | null>(null);
+	let cornerControlsElement = $state<HTMLDivElement | null>(null);
 	let touchMediaControlsElement = $state<HTMLDivElement | null>(null);
+	let touchCornerClearance = $state(0);
 	let swipeHintElement = $state<HTMLButtonElement | null>(null);
 	let suppressBackdropClick = $state(false);
 	let touchBackdropGesture = $state<{
@@ -66,6 +71,14 @@
 			suppressBackdropClick = false;
 			return;
 		}
+		tokenPreview.closeTokenPreview();
+	}
+
+	function onInternalLinkClick(event: MouseEvent): void {
+		if (
+			event.defaultPrevented || event.button !== 0 ||
+			event.ctrlKey || event.metaKey || event.shiftKey || event.altKey
+		) return;
 		tokenPreview.closeTokenPreview();
 	}
 
@@ -253,31 +266,28 @@
 			!overlayElement ||
 			!previewBoxElement ||
 			!$tokenPreviewState.open ||
-			!isTouchLikePreviewEnvironment ||
-			shouldRenderTouchSwipeHint() ||
-			!shouldRenderTouchMediaControls()
+			!isTouchLikePreviewEnvironment
 		) {
 			touchModeButtonsFit = false;
+			touchCornerClearance = 0;
 			return;
 		}
 
 		const overlayRect = overlayElement.getBoundingClientRect();
 		const boxRect = previewBoxElement.getBoundingClientRect();
 		const controlsRect = touchMediaControlsElement?.getBoundingClientRect();
-		if (!controlsRect) {
-			touchModeButtonsFit = false;
-			return;
-		}
 		const bottomBuffer = readOverlayCssPx('--token-preview-mobile-min-backdrop-buffer', 28);
 		const safeLeft = readOverlayCssPx('--token-preview-pad-left', 0);
 		const safeRight = readOverlayCssPx('--token-preview-pad-right', 0);
-		const fitsSafeWidth =
-			controlsRect.left >= overlayRect.left + safeLeft &&
-			controlsRect.right <= overlayRect.right - safeRight;
-
 		// Render only when the complete stack clears the box and every device safe area.
-		touchModeButtonsFit =
-			fitsSafeWidth && controlsRect.top - boxRect.bottom >= bottomBuffer;
+		touchModeButtonsFit = !!controlsRect &&
+			controlsRect.left >= overlayRect.left + safeLeft &&
+			controlsRect.right <= overlayRect.right - safeRight &&
+			controlsRect.top - boxRect.bottom >= bottomBuffer;
+		const center = swipeHintElement?.getBoundingClientRect() ?? (touchModeButtonsFit ? controlsRect : null);
+		const corner = cornerControlsElement?.getBoundingClientRect();
+		// On narrow screens the two groups can share horizontal space. Their widths are independent of the price.
+		touchCornerClearance = center && corner && center.right > corner.left ? center.height : 0;
 	}
 
 	function shouldRenderTouchSwipeHint(): boolean {
@@ -363,6 +373,8 @@
 		if (overlayElement) observer.observe(overlayElement);
 		if (previewBoxElement) observer.observe(previewBoxElement);
 		if (touchMediaControlsElement) observer.observe(touchMediaControlsElement);
+		if (cornerControlsElement) observer.observe(cornerControlsElement);
+		if (swipeHintElement) observer.observe(swipeHintElement);
 
 		return () => {
 			cancelAnimationFrame(frameId);
@@ -455,18 +467,35 @@
 		onkeydown={onBackdropKeydown}
 	>
 		{#if shouldRenderCornerControls()}
-			<div class="token-preview-controls">
+			<div
+				class="token-preview-controls"
+				bind:this={cornerControlsElement}
+				style:margin-bottom={touchCornerClearance ? `calc(${touchCornerClearance}px + 0.3rem)` : undefined}
+			>
 				{#if !$tokenPreviewState.previewContext}
 					<TokenPreviewTraits
 						state={$tokenPreviewState}
 						{traitHref}
 						customizationHref={customizationHref()}
 						onCycle={() => tokenPreview.cycleTokenPreviewTraits()}
-						onNavigate={() => tokenPreview.closeTokenPreview()}
+						onNavigate={onInternalLinkClick}
 						hovered={hoveredPreviewControl === TRAITS_CONTROL_ID}
 						onpointerenter={(event) => onPreviewControlPointerenter(TRAITS_CONTROL_ID, event)}
 						onpointerleave={() => onPreviewControlPointerleave(TRAITS_CONTROL_ID)}
 					/>
+					<div class="token-preview-links mono">
+						{#if $tokenPreviewState.links}
+							{@const listing = $tokenPreviewState.links.listing}
+							{#if listing?.href}
+								<a href={listing.href} target="_blank" rel="noreferrer noopener" title={listing.title ?? undefined}
+									>{listing.label}</a>
+							{:else if listing}
+								<span>{listing.label}</span>
+							{/if}
+							<a href={$tokenPreviewState.links.detailHref} onclick={onInternalLinkClick}
+								>#{$tokenPreviewState.tokenId}</a>
+						{/if}
+					</div>
 				{/if}
 				{#if !isTouchLikePreviewEnvironment && ($tokenPreviewState.canNavigatePrevious || $tokenPreviewState.canNavigateNext)}
 					<div class="token-preview-navigation-buttons" aria-label="Preview navigation">
@@ -614,8 +643,18 @@
 			</div>
 		{/if}
 
-		{#if $tokenPreviewState.status === TOKEN_PREVIEW_STATUS.Error}
-			<div bind:this={previewBoxElement} class="token-preview-box">
+		<div bind:this={previewBoxElement} class="token-preview-box">
+			{#each frames as frame (frame.id)}
+				<TokenMediaFrame
+					className={frame.id === $tokenPreviewState.pendingFrame?.id
+						? 'token-preview-frame token-preview-frame-pending'
+						: 'token-preview-frame'}
+					iframeSource={frame.source}
+					title={`token ${frame.tokenId}`}
+					onload={() => tokenPreview.frameLoaded(frame.id)}
+				/>
+			{/each}
+			{#if $tokenPreviewState.status === TOKEN_PREVIEW_STATUS.Error}
 				<div class="token-preview-state token-preview-error">
 					<span>{$tokenPreviewState.errorMessage ?? 'Unable to load preview'}</span>
 					<button
@@ -626,24 +665,14 @@
 						retry
 					</button>
 				</div>
-			</div>
-			{:else if $tokenPreviewState.iframeSource}
-				<div bind:this={previewBoxElement} class="token-preview-box">
-					<TokenMediaFrame
-						className="token-preview-frame"
-						iframeSource={$tokenPreviewState.iframeSource}
-						title={$tokenPreviewState.tokenId ? `token ${$tokenPreviewState.tokenId}` : 'token preview'}
-					/>
-				</div>
-			{:else if $tokenPreviewState.status === TOKEN_PREVIEW_STATUS.Loading}
-				<div bind:this={previewBoxElement} class="token-preview-box">
-					<div class="token-preview-state">
-						<LoadingBladeBar ariaLabel="loading preview" barLength={1} />
-					</div>
+			{:else if !$tokenPreviewState.frame}
+				<div class="token-preview-state">
+					<LoadingBladeBar ariaLabel="loading preview" barLength={1} />
 				</div>
 			{/if}
+		</div>
 
-		{#if $tokenPreviewState.status === TOKEN_PREVIEW_STATUS.Loading && $tokenPreviewState.iframeSource}
+		{#if $tokenPreviewState.status === TOKEN_PREVIEW_STATUS.Loading && $tokenPreviewState.frame}
 			<div class="token-preview-network-spinner">
 				<LoadingBladeBar ariaLabel="loading preview" barLength={1} />
 			</div>

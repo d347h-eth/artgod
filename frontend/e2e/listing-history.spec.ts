@@ -125,3 +125,34 @@ test('a sold token leaves asks and remains browsable without its old price', asy
 	await expect(page.getByRole('link', { name: '0.9 ETH', exact: true })).toHaveCount(0);
 	await surface(page, info, 'sold-token-still-browsable');
 });
+
+test('shows the winning currency and venue through a withdrawal on the grid and token page', async ({
+	page
+}, info) => {
+	const base = BIDDING_AUTOMATION_E2E_COLLECTION_BASE_PATH;
+	for (const [venue, label, tag] of [
+		['vvv', '0.95 WETH', 'VVV'],
+		['opensea', '1 ETH', 'OS']
+	]) {
+		const query = LISTING_HISTORY_HARNESS.venueKey + '=' + venue;
+		const href =
+			venue === 'vvv'
+				? 'https://www.vvv.so/111k/floor?item=101'
+				: openseaItemHref({
+						chainSlug: BIDDING_E2E_CHAIN.slug,
+						collectionAddress: BIDDING_E2E_COLLECTION.address,
+						tokenId: '101'
+					})!;
+		await page.goto(base + '?token_status=listed&' + query);
+		const ask = page.getByRole('link', { name: label, exact: true });
+		await expect(ask).toHaveAttribute('href', href);
+		await surface(page, info, venue + '-grid');
+		await page.goto(base + '/101?' + query);
+		const detail = page.getByRole('link', { name: label + ' [' + tag + ']', exact: true });
+		await expect(detail).toHaveAttribute('href', href);
+		await expect(detail).toHaveAttribute('title', /confirmed /);
+		await expect(page.locator('span.bid-book-price-amount').first()).toBeVisible();
+		await expect(page.locator('.bid-book-price a')).toHaveCount(0);
+		await surface(page, info, venue + '-detail');
+	}
+});

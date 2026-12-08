@@ -27,6 +27,7 @@ type AttributeIdRow = { id: number };
 type TokenIdRow = { token_id: string };
 
 export class SqliteTokenSetRegistry implements TokenSetRegistryPort {
+    constructor(private readonly checkAttempt?: () => void) {}
     private insertTokenSet = db.prepare<{
         chainId: number;
         collectionId: number;
@@ -104,7 +105,7 @@ export class SqliteTokenSetRegistry implements TokenSetRegistryPort {
 
         let merkleRoot: string | null = null;
         if (tokenIds.length > 0) {
-            merkleRoot = generateMerkleRoot(tokenIds);
+            merkleRoot = generateMerkleRoot(tokenIds, this.checkAttempt);
         }
 
         if (!merkleRoot) {
@@ -130,32 +131,32 @@ export class SqliteTokenSetRegistry implements TokenSetRegistryPort {
                   )
                 : null;
 
-        this.insertTokenSet.run({
-            chainId: request.chainId,
-            collectionId: request.collectionId,
-            tokenSetId,
-            schemaHash,
-            schemaJson: JSON.stringify(schema),
-            contractAddress,
-            attributeId,
-            merkleRoot,
-        });
-
-        if (tokenIds.length > 0) {
-            const insertTokens = db.writeTransaction(() => {
-                for (const tokenId of tokenIds) {
-                    this.insertTokenSetToken.run({
-                        chainId: request.chainId,
-                        collectionId: request.collectionId,
-                        tokenSetId,
-                        tokenSetSchemaHash: schemaHash,
-                        contractAddress,
-                        tokenId,
-                    });
-                }
+        db.writeTransaction(() => {
+            this.checkAttempt?.();
+            this.insertTokenSet.run({
+                chainId: request.chainId,
+                collectionId: request.collectionId,
+                tokenSetId,
+                schemaHash,
+                schemaJson: JSON.stringify(schema),
+                contractAddress,
+                attributeId,
+                merkleRoot,
             });
-            insertTokens();
-        }
+
+            for (const tokenId of tokenIds) {
+                this.checkAttempt?.();
+                this.insertTokenSetToken.run({
+                    chainId: request.chainId,
+                    collectionId: request.collectionId,
+                    tokenSetId,
+                    tokenSetSchemaHash: schemaHash,
+                    contractAddress,
+                    tokenId,
+                });
+            }
+            this.checkAttempt?.();
+        })();
 
         return {
             tokenSetId,
