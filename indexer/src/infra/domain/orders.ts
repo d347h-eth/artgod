@@ -1,4 +1,5 @@
 import { sellerProceeds } from "@artgod/shared/market-data/seller-proceeds";
+import { isSellerRestricted } from "@artgod/shared/market-data/seller-eligibility";
 import { SqliteCollectionRegistry } from "../collections/sqlite.js";
 import { matchingSeaportOrderHash } from "../../application/offchain/seaport-protocol.js";
 import { checkMarketAttemptDeadline } from "../../application/market-work-deadline.js";
@@ -1132,7 +1133,7 @@ export class SqliteOrdersDomain
         const observed = payload.observedAt ?? this.nowSeconds();
         const current = db.raw
             .prepare(
-                `SELECT o.observed_at,p.position,p.price AS placed_price,o.price,o.side,o.quantity,o.seaport_data_json,o.protocol_address,o.valid_until,p.confirmed_at,p.present,o.source_status FROM orders o
+                `SELECT o.observed_at,p.position,p.price AS placed_price,p.restricted,o.price,o.side,o.quantity,o.seaport_data_json,o.protocol_address,o.valid_until,p.confirmed_at,p.present,o.source_status FROM orders o
             LEFT JOIN orderbook_markets m ON m.chain_id=o.chain_id AND m.collection_id=o.collection_id AND m.venue=? AND m.slug=?
             LEFT JOIN orderbook_placements p ON p.market_id=m.market_id AND p.native_id=o.id WHERE o.id=? AND o.collection_id=?`,
             )
@@ -1146,6 +1147,7 @@ export class SqliteOrdersDomain
                   observed_at: number;
                   position: number | null;
                   placed_price: string | null;
+                  restricted: number | null;
                   side: string | null;
                   quantity: string | null;
                   seaport_data_json: string | null;
@@ -1164,6 +1166,9 @@ export class SqliteOrdersDomain
         )
             return;
         const data = parseSeaportDataJson(current.seaport_data_json);
+        const restricted = Number(
+            isSellerRestricted(payload.source, payload.chainId, data),
+        );
         const price =
             current.side === "buy"
                 ? sellerProceeds(
@@ -1190,6 +1195,7 @@ export class SqliteOrdersDomain
         if (
             current.position !== null &&
             current.placed_price === price &&
+            current.restricted === restricted &&
             current.present ===
                 Number(current.source_status === ORDER_SOURCE_STATUS.Active) &&
             (current.confirmed_at ?? 0) >= current.observed_at * 1000
@@ -1209,14 +1215,15 @@ export class SqliteOrdersDomain
             });
         db.raw
             .prepare(
-                `INSERT INTO orderbook_placements(market_id,collection_id,native_id,order_id,position,present,confirmed_at,price,fingerprint,seller_target)
-            SELECT m.market_id,m.collection_id,o.id,o.id,0,o.source_status='active',o.observed_at*1000,?,'',CASE WHEN o.side='sell' THEN json_array(o.maker,o.token_id) END FROM orders o
+                `INSERT INTO orderbook_placements(market_id,collection_id,native_id,order_id,position,present,confirmed_at,price,restricted,fingerprint,seller_target)
+            SELECT m.market_id,m.collection_id,o.id,o.id,0,o.source_status='active',o.observed_at*1000,?,?,'',CASE WHEN o.side='sell' THEN json_array(o.maker,o.token_id) END FROM orders o
             JOIN orderbook_markets m USING(chain_id,collection_id) WHERE o.id=? AND o.collection_id=? AND m.slug=? AND m.venue=?
-            ON CONFLICT(market_id,native_id) DO UPDATE SET price=excluded.price,present=excluded.present,
-            confirmed_at=MAX(confirmed_at,excluded.confirmed_at) WHERE position=0 AND (price,present,confirmed_at) IS NOT (excluded.price,excluded.present,MAX(confirmed_at,excluded.confirmed_at))`,
+            ON CONFLICT(market_id,native_id) DO UPDATE SET price=excluded.price,restricted=excluded.restricted,present=excluded.present,
+            confirmed_at=MAX(confirmed_at,excluded.confirmed_at) WHERE position=0 AND (price,restricted,present,confirmed_at) IS NOT (excluded.price,excluded.restricted,excluded.present,MAX(confirmed_at,excluded.confirmed_at))`,
             )
             .run(
                 price,
+                restricted,
                 payload.orderId,
                 payload.collectionId,
                 slug,

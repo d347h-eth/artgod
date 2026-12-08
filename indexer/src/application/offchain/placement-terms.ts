@@ -3,7 +3,7 @@ import { getSqliteErrorCode } from "@artgod/shared/database/sqlite-errors";
 import type { OrderbookChangePort } from "../../ports/orderbook-changes.js";
 import { sellerProceeds } from "@artgod/shared/market-data/seller-proceeds";
 import { ceilWeiPerUnit } from "@artgod/shared/trading/open-sea-bidding-offers";
-import { OPENSEA_MAINNET_SECURITY_POLICY as openSeaPolicy } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
+import { isSellerRestricted } from "@artgod/shared/market-data/seller-eligibility";
 import {
     getOpenSeaPayload,
     getOpenSeaProtocolParameters,
@@ -228,23 +228,10 @@ export async function placementTerms(
         price = null;
     if (order.side === "buy")
         price = sellerProceeds(price, order.quantity, data, weth);
-    // The usual public OpenSea signed-zone offer is an optimistic quote.
-    // Its order type alone supplies no adverse evidence about this seller.
-    const publicOpenSeaZone =
-        change.venue === ORDERBOOK_VENUE.OpenSea &&
-        change.chain_id === openSeaPolicy.chainId &&
-        data?.protocolAddress.toLowerCase() ===
-            openSeaPolicy.seaportAddress.toLowerCase() &&
-        data.zone.toLowerCase() === openSeaPolicy.signedZoneAddress &&
-        data.zoneHash.toLowerCase() === openSeaPolicy.zeroBytes32;
-    const restricted =
-        !!data &&
-        (data.orderType === "2" || data.orderType === "3") &&
-        !publicOpenSeaZone;
     return {
         order: { ...order, rawPayload: undefined },
         price,
-        restricted,
+        restricted: isSellerRestricted(change.venue, change.chain_id, data),
         verifiedHash: hash,
         componentHash,
         unavailable:
