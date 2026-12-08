@@ -31,7 +31,11 @@ import { MaintainMarketData } from "../src/application/storage/maintain-market-d
 import { ORDER_STATUS, ORDER_SOURCE_STATUS } from "../src/domain/orders.js";
 import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
 import { seedAppliedMarketOrder } from "@artgod/shared/testing/applied-market";
-import { type MarketWork } from "../src/domain/orderbook.js";
+import {
+    MARKET_WORK_STAGE,
+    ORDERBOOK_POLICY,
+    type MarketWork,
+} from "../src/domain/orderbook.js";
 import { OFFCHAIN_ORDER_SOURCE } from "../src/domain/offchain-jobs.js";
 
 const ETH = "0x0000000000000000000000000000000000000000";
@@ -470,9 +474,7 @@ describe("permanent daily listings and current asks", () => {
         expect(list().items[0]).toMatchObject({ id: pinned.id, price: "20" });
     });
 
-    it("settles a ready replacement with its withdrawal before midnight and keeps the previous daily row", async () => {
-        now = Math.floor(now / 86400) * 86400 + 86399;
-        vi.setSystemTime(now * 1000);
+    async function pendingSellerReplacement() {
         const old = "0x" + "a".repeat(64),
             next = "0x" + "b".repeat(64);
         order(old, "800");
@@ -522,6 +524,13 @@ describe("permanent daily listings and current asks", () => {
         });
         await read.complete();
         read.close();
+        return { book, old, next };
+    }
+
+    it("settles a ready replacement with its withdrawal before midnight and keeps the previous daily row", async () => {
+        now = Math.floor(now / 86400) * 86400 + 86399;
+        vi.setSystemTime(now * 1000);
+        const { book, next } = await pendingSellerReplacement();
         await prepareAvailable(book, new SqliteTokenSetRegistry(), WETH);
         const jobs = capturedMarketWork();
         const forward = (job: MarketWork) =>
@@ -532,6 +541,57 @@ describe("permanent daily listings and current asks", () => {
         vi.setSystemTime(now * 1000);
         forward(jobs[0]!);
         expect(list().items[0]).toMatchObject({ orderId: next, price: "700" });
+    });
+
+    it("replays a quarantined replacement on the next UTC day while preserving the previous seller price", async () => {
+        const midnight =
+            (Math.floor(now / POLICY.utcDaySeconds) + 1) * POLICY.utcDaySeconds;
+        now = midnight - 600;
+        vi.setSystemTime(now * 1000);
+        const { book, old, next } = await pendingSellerReplacement();
+        const prepare = MARKET_WORK_STAGE.Prepare,
+            settle = MARKET_WORK_STAGE.Settle;
+        const [replacement] = book.due(prepare, 1);
+        for (let i = 0; i < ORDERBOOK_POLICY.attempts; i++) {
+            const work = book.claim(prepare, book.due(prepare, 1)[0]!)!;
+            book.failAttempt(
+                prepare,
+                work,
+                new Error("temporary preparation failure"),
+            );
+            now += 60;
+            vi.setSystemTime(now * 1000);
+        }
+        orders.settlePreparedPlacement(
+            book.claim(settle, book.due(settle, 1)[0]!)!,
+            book,
+        );
+        const seller = {
+            chain_id: 1,
+            collection_id: 1,
+            token_id: "1",
+            maker: SELLER,
+        };
+        expect(prices.bestAsk(seller, now)).toBeUndefined();
+        expect(list().items[0]).toMatchObject({ orderId: old, price: "800" });
+
+        now = midnight + 1;
+        vi.setSystemTime(now * 1000);
+        await event("today", now);
+        expect(book.replayQuarantined(replacement!.changeId, 1)).toBe(true);
+        await prepareAvailable(book, new SqliteTokenSetRegistry(), WETH);
+        orders.settlePreparedPlacement(
+            book.claim(settle, book.due(settle, 1)[0]!)!,
+            book,
+        );
+        expect(prices.bestAsk(seller, now)).toMatchObject({
+            id: next,
+            price: "700",
+        });
+        expect(list().items).toMatchObject([
+            { orderId: next, price: "700" },
+            { orderId: old, price: "800" },
+        ]);
     });
 
     it("uses identical daily rows for token, maker-filtered and unfiltered activity APIs", async () => {
