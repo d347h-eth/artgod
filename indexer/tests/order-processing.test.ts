@@ -1,3 +1,4 @@
+import { seedAppliedMarketOrder } from "@artgod/shared/testing/applied-market";
 import {
     afterEach,
     beforeAll,
@@ -131,6 +132,7 @@ describe("order processing boundaries", () => {
     it("applies a sold-token fact while validation capacity is occupied and removes the shared current ask", async () => {
         const telemetry = await processingTelemetry();
         const { sale, small } = seedHeavyMaker(1);
+        seedAppliedMarketOrder(sale.id);
         const validate = vi.fn(async () => ({
             status: ORDER_STATUS.Fillable,
             reason: "fixture",

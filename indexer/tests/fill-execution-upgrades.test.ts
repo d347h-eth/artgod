@@ -67,6 +67,9 @@ const AUTOMATIC_SYNC_SCHEMA = new Set([
     "070_sync_work_allocation.sql",
     "071_order_validation_chain_revision.sql",
     "072_pending_canonical_checks.sql",
+    // The current outbox and Activities adapters also read the applied market projection.
+    "079_passive_orderbooks.sql",
+    "080_orderbook_delivery_recovery.sql",
 ]);
 const BUNDLE_FIXTURE =
     "0xf2581f8779cb451f662ea3bbc5f6051121c68e3ed653270505cee26315a4e478.json";

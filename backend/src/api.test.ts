@@ -1,3 +1,7 @@
+import {
+    seedAppliedMarketOrder,
+    seedAppliedMarketOrders,
+} from "@artgod/shared/testing/applied-market";
 import { SqliteBiddingJobsRepository } from "./infra/trading/sqlite-bidding-jobs-repository.js";
 import { SqliteNativeTokenRead } from "./infra/trading/sqlite-native-token-read.js";
 import { TRADING_BATCH_TOKEN_BIDDING_JOB_SELECTION_KIND } from "@artgod/shared/types";
@@ -2725,7 +2729,7 @@ describe("backend api routes", () => {
         );
     });
 
-    it("uses bot snapshot bids only when the bidding bot heartbeat and projection are fresh", async () => {
+    it("uses the active bot snapshot even when its projection is stale and falls back when the heartbeat expires", async () => {
         clearTradingJobFixtures();
         db.prepare("DELETE FROM orders WHERE id IN (?, ?)").run(
             "bid-book-runtime-orders",
@@ -2924,7 +2928,14 @@ describe("backend api routes", () => {
             "/api/ethereum/milady/bidding/bids?bid_scope=collection",
         );
         expect(staleProjection.statusCode).toBe(200);
-        expect(staleProjection.payload.bidBook.state.source).toBe("orders");
+        expect(staleProjection.payload.bidBook.state.source).toBe(
+            "bot_snapshot",
+        );
+        expect(
+            staleProjection.payload.bidBook.bids.map(
+                (bid: { orderId: string }) => bid.orderId,
+            ),
+        ).toContain("bid-book-runtime-snapshot");
         expect(staleProjection.payload.bidBook.biddingBotStatus).toBe(
             TRADING_BOT_LIFECYCLE_STATUS.Active,
         );
@@ -9912,6 +9923,7 @@ function seedIndexedTokenOffers(collectionId: number, count: number): void {
         String(firstTokenId),
         String(lastTokenId),
     );
+    seedAppliedMarketOrders(collectionId, Date.now());
 }
 
 function useBotSnapshotForTokenOffers(collectionId: number): void {
@@ -10033,6 +10045,7 @@ function insertOrderFixture(input: {
         input.rawRestData ? JSON.stringify(input.rawRestData) : null,
         input.rawStreamData ? JSON.stringify(input.rawStreamData) : null,
     );
+    seedAppliedMarketOrder(input.id, Date.now());
 }
 
 function makeOpenSeaBuyOrderPayload(input: {
