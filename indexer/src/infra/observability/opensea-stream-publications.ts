@@ -8,6 +8,7 @@ import type { JobEnvelope } from "../../domain/jobs.js";
 import {
     OFFCHAIN_OBSERVATION_CHANNEL,
     OFFCHAIN_ORDER_SOURCE,
+    OFFCHAIN_JOB_KIND,
     type OffchainOrderRawPayload,
 } from "../../domain/offchain-jobs.js";
 import { QUEUE_NAMES, type QueueName } from "../../domain/queues.js";
@@ -24,7 +25,7 @@ const receivers: Partial<Record<QueueName, string>> = {
 // Keep only identifiers with the two compact jobs so the publisher can report
 // the original observation after a restart, without retaining its raw payload.
 function streamEventContext(
-    slug: string,
+    slug: string | undefined,
     rawEvent: unknown,
     observation?: OffchainOrderRawPayload,
 ) {
@@ -51,10 +52,23 @@ export function warnStreamOutboxFailure(
     error: unknown,
     attempt: number,
 ) {
-    const source = (job as Partial<StreamPublication>).openSeaStream;
+    if (attempt !== 1) return;
+    let source = (job as Partial<StreamPublication>).openSeaStream;
+    if (
+        !source &&
+        job.queue === QUEUE_NAMES.OffchainOrdersRaw &&
+        job.kind === OFFCHAIN_JOB_KIND.OrderRaw
+    ) {
+        const raw = job.payload as OffchainOrderRawPayload | null;
+        if (
+            raw?.source === OFFCHAIN_ORDER_SOURCE.OpenSea &&
+            raw.channel === OFFCHAIN_OBSERVATION_CHANNEL.Stream
+        )
+            source = streamEventContext(undefined, raw.payload, raw);
+    }
     // A disconnected broker can affect many jobs. Emit the first rejection for each
     // event; the ordinary outbox metrics count every subsequent retry.
-    if (!source || attempt !== 1) return;
+    if (!source) return;
     logger.warn(STREAM_FAILURE, {
         ...source,
         component: "IndexerDomainWorker",

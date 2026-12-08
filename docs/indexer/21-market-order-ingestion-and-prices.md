@@ -65,6 +65,11 @@ the event, both workers and the queue. In `inspect:orders --counts`, compare
 and oldest age by destination.
 Check the domain worker and JetStream if that age keeps increasing.
 
+While the stream worker is starting without JetStream, inline events such as
+metadata and transfer notifications can also wait in `queue_outbox` for
+`offchain-orders-raw`. Inspection includes their full envelope bytes and oldest
+age. Broker acceptance lets the publisher reclaim those disposable rows.
+
 A chain, exchange address, signed order hash and recovered signer establish
 shared execution identity. Ordinary venue withdrawals remain scoped to one
 placement. Full fills and protocol cancellations apply to the matching
@@ -189,11 +194,11 @@ prices, then restarts the domain process and settles terms prepared in its absen
 
 The Linux integration replay exercised public HTTP reads, SQLite price processing and
 JetStream stream-side jobs. A held OpenSea offers cursor still allowed the first listing
-to appear in 120 ms. The 2,316 captured VVV listings settled in 15.62 seconds and the
-998 captured OpenSea offers in 2.84 seconds. During a settlement stall, 256 accepted
-changes for 128 IDs occupied 192,914 raw bytes and 202,898 normalized bytes. JetStream
+to appear in 103 ms. The 2,316 captured VVV listings settled in 14.93 seconds and the
+998 captured OpenSea offers in 3.07 seconds. During a settlement stall, 256 accepted
+changes for 128 IDs occupied 192,914 raw bytes and 208,274 normalized bytes. JetStream
 held zero price messages. An independent withdrawal settled during the stall and the
-market caught up with 128 additional orders in 1.34 seconds. These timings describe
+market caught up with 128 additional orders in 1.43 seconds. These timings describe
 one disposable replay.
 
 The real-broker failure check archived 1,048,480 original bytes on a broker
@@ -219,7 +224,9 @@ yarn workspace @artgod/indexer test:passive-markets
 
 With the SQLite processing stages, the staged Linux desktop runtime and freshly built
 worker bundles in the cached Compose image both returned 301,350,000,000,000 wei
-for VVV token 12112 without an OpenSea key, with 2,068 priceable routes.
+for VVV token 12112 without an OpenSea key, with 2,068 priceable routes. Starting the
+staged price workers and HTTP server with the fixture broker already stopped produced
+the same public price from a fresh live fetch.
 
 In earlier Linux qualification, the Compose image and the extracted Debian and AppImage bundles
 ran their scheduler, reconciler, raw ingest worker, Orders worker and public
