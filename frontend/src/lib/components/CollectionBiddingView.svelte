@@ -2,6 +2,8 @@
 	import { useCollectionView } from '$lib/collection-view-context';
 	import { appendCatalogScope, selectedCollectionScope } from '$lib/collection-view';
 	import { page } from '$app/state';
+	import { readTokenGridRefresh } from '$lib/token-grid-navigation';
+	import { useTokenGridMedia } from './token-grid-feedback';
 	import { bidBookCriteriaToBrowseFilters } from '$lib/bidding-bid-book-display';
 	import type { BiddingCompetitionPresetInventory } from '$lib/bidding-competition-presets';
 	import BiddingCompetitionPresetPanel from './BiddingCompetitionPresetPanel.svelte';
@@ -252,8 +254,10 @@
 	let activeOwnPriceTierCounts = $state<TradingBiddingBidBookPriceTierCounts | null>(ownPriceTierCounts);
 	let activeOwnBidStateCounts = $state<TradingBiddingBidBookOwnStateCounts | null>(ownBidStateCounts);
 	let activeTokenOfferCardsPage = $state<ApiBiddingTokenOfferCardsPage>(tokenOfferCards);
-	let activeTraits = $state<ApiTokenAttribute[]>(selectedTraits);
-	let activeTraitRanges = $state<ApiTraitRangeFilter[]>(selectedTraitRanges);
+	const gridMedia = useTokenGridMedia();
+	const gridRefresh = $derived(readTokenGridRefresh(media));
+	const activeTraits = $derived(gridRefresh?.traits ?? selectedTraits);
+	const activeTraitRanges = $derived(gridRefresh?.ranges ?? selectedTraitRanges);
 	let visibleTokenOfferCards = $state<ApiBiddingTokenOfferCard[]>(tokenOfferCards.items);
 	let tokenOffersRangeStart = $state(tokenOfferCards.rangeStart);
 	let tokenOffersRangeEnd = $state(tokenOfferCards.rangeEnd);
@@ -388,14 +392,6 @@
 
 	$effect(() => {
 		activeTokenOfferCardsPage = tokenOfferCards;
-	});
-
-	$effect(() => {
-		activeTraits = selectedTraits;
-	});
-
-	$effect(() => {
-		activeTraitRanges = selectedTraitRanges;
 	});
 
 	$effect(() => {
@@ -551,15 +547,16 @@
 		});
 	}
 
-	function currentBidBookQuery(cursor: string | null = requestCursor): URLSearchParams {
+	function currentBidBookQuery(): URLSearchParams {
 		return buildCollectionBiddingQuery(biddingQueryParams, {
 			limit: activeTokenOfferCardsPage.limit,
-			cursor
+			cursor: requestCursor
 		});
 	}
 
 	async function refreshCollectionBiddingData(): Promise<void> {
-		if (!chain || !collection) return;
+		if (!chain || !collection || gridRefresh) return;
+		const committedBook = bidBook;
 		const requestId = liveRefreshRequestId + 1;
 		liveRefreshRequestId = requestId;
 		const refreshKey = activeBiddingFilterKey();
@@ -567,22 +564,21 @@
 
 		try {
 			// Fetch the current source-selected bid book directly so live refresh avoids route reloads.
-			const response =
+			const refreshed =
 				bidScope === COLLECTION_BIDDING_BID_SCOPE_FILTER.Token
-					? await refreshTokenOfferWindow({
-							chainSlug: chain.slug,
-							collectionSlug: collection.slug
-						})
-					: await getCollectionBiddingBidBook(
-							fetch,
-							chain.slug,
-							collection.slug,
-							currentBidBookQuery()
-						);
-			if (liveRefreshRequestId !== requestId || refreshKey !== activeBiddingFilterKey()) {
-				return;
-			}
-			activeBidBook = response.bidBook;
+					? await refreshTokenOfferWindow({ chainSlug: chain.slug, collectionSlug: collection.slug })
+					: null;
+			const response = refreshed?.headResponse ??
+				(await getCollectionBiddingBidBook(fetch, chain.slug, collection.slug, currentBidBookQuery()));
+			if (
+				gridRefresh || committedBook !== bidBook ||
+				liveRefreshRequestId !== requestId || refreshKey !== activeBiddingFilterKey()
+			) return;
+			// Publish the window and its counts only after this read still owns the committed query.
+			refreshedTokenOfferWindow = refreshed?.window ?? null;
+			activeBidBook = refreshed
+				? bidBookForTokenOfferWindow(response.bidBook, refreshed.window)
+				: response.bidBook;
 			activeOwnBidStateCounts = response.ownBidStateCounts;
 			activeOwnPriceTierCounts = response.ownPriceTierCounts ?? null;
 			activeTokenOfferCardsPage = response.tokenOfferCards;
@@ -595,11 +591,13 @@
 		}
 	}
 
-	async function refreshTokenOfferWindow(params: {
+	function refreshTokenOfferWindow(params: {
 		chainSlug: string;
 		collectionSlug: string;
-	}): Promise<CollectionBiddingBidBookApiResponse> {
-		const refreshed = await refreshPaginationWindowFromHead<
+	}) {
+		const query = biddingQueryParams;
+		const limit = activeTokenOfferCardsPage.limit;
+		return refreshPaginationWindowFromHead<
 			ApiBiddingTokenOfferCard,
 			CollectionBiddingBidBookApiResponse
 		>({
@@ -610,17 +608,11 @@
 					fetch,
 					params.chainSlug,
 					params.collectionSlug,
-					currentBidBookQuery(cursor)
+					buildCollectionBiddingQuery(query, { limit, cursor })
 				),
 			pageFromResponse: (response) => response.tokenOfferCards,
 			itemKey: (token) => token.tokenId
 		});
-
-		refreshedTokenOfferWindow = refreshed.window;
-		return {
-			...refreshed.headResponse,
-			bidBook: bidBookForTokenOfferWindow(refreshed.headResponse.bidBook, refreshed.window)
-		};
 	}
 
 	function bidBookForTokenOfferWindow(
@@ -660,7 +652,7 @@
 			ownStateFilter,
 			priceTierFilter,
 			showMuted ? 'show-muted' : 'hide-muted',
-			...traitFilterPaginationSignatureParts({ traits: activeTraits, ranges: activeTraitRanges })
+			...traitFilterPaginationSignatureParts({ traits: selectedTraits, ranges: selectedTraitRanges })
 		]);
 	}
 
@@ -775,8 +767,6 @@
 		nextRanges: ApiTraitRangeFilter[],
 		nextTraitJoinMode: ApiCollectionBiddingTraitFilterJoinMode = traitJoinMode
 	): Promise<void> {
-		activeTraits = nextTraits;
-		activeTraitRanges = nextRanges;
 		await goto(filtersHref(nextTraits, nextRanges, nextTraitJoinMode), {
 			invalidateAll: true,
 			reset: false
@@ -935,8 +925,8 @@
 			ownershipFilter,
 			ownStateFilter,
 			priceTierFilter,
-			activeTraits,
-			activeTraitRanges
+			selectedTraits,
+			selectedTraitRanges
 		});
 	}
 
@@ -1225,8 +1215,9 @@
 						showTierAction={biddingSelectionControlPolicy.showTierAction}
 						tierActionActive={priceTierPanelOpen}
 						tokenActionLabel={tokenActionLabel}
+						traitActionDisabled={gridRefresh?.results}
 						tokenActionDisabled={
-							activeTokenOfferCardsPage.marketplaceBiddingSupportedTotalItems === 0
+							gridRefresh?.results || activeTokenOfferCardsPage.marketplaceBiddingSupportedTotalItems === 0
 						}
 						onToggleTiers={togglePriceTierPanel}
 						showCompetitionPresetAction={bidScope === COLLECTION_BIDDING_BID_SCOPE_FILTER.Traits}
@@ -1352,6 +1343,8 @@
 						{@render ownStateFilterRow()}
 							<CursorPaginationControls
 								resultsSummary={tokenOffersResultsSummary()}
+								resultsPending={gridRefresh?.results}
+								readFailed={gridRefresh?.failed}
 								totalItems={activeTokenOfferCardsPage.totalItems}
 								rangeStart={tokenOffersRangeStart}
 								rangeEnd={tokenOffersRangeEnd}
@@ -1376,15 +1369,17 @@
 								{:else}
 									<div class="token-grid-wrap">
 										<div class="token-grid">
-											{#each visibleTokenOfferCards as token}
+											{#each visibleTokenOfferCards as token (`${basePath}/${token.tokenId}`)}
 												<TokenCardTile
+													observeImage={gridMedia?.observe}
+													mediaPending={gridRefresh?.media}
 													{chain}
 													{collection}
 													token={token}
 													href={tokenOfferCardHref(token.tokenId)}
-												selectedMediaMode={media.selectedMode}
-												availableMediaModes={media.availableModes}
-												mediaPreference={media.preference}
+													selectedMediaMode={media.selectedMode}
+													availableMediaModes={media.availableModes}
+													mediaPreference={media.preference}
 													{tokenPreview}
 													adjacentTokenResolver={resolveAdjacentOfferTokenId}
 													resolveLinks={previewLinks}

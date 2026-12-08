@@ -27,6 +27,7 @@ import { priceHistoryFlatFixture } from './price-history-fixtures';
 import type { ApiBiddingMarketBidBookRow, TokenPreviewApiResponse } from '../src/lib/api-types';
 import {
 	BID_SCOPE_QUERY_PARAM,
+	buildCollectionBiddingHref,
 	parseCollectionBiddingTraitFilterJoinMode
 } from '../src/lib/bidding-query';
 import { parseSelectedTraitRanges, parseSelectedTraits } from '../src/lib/trait-filters';
@@ -37,7 +38,9 @@ import {
 	VIEW_OFFER_APPLICABILITY,
 	type CollectionViewStatus
 } from '@artgod/shared/types/trait-catalog';
-import { buildTokenDetailHref } from '../src/lib/token-browser-query';
+import { buildTokenBrowserHref, buildTokenDetailHref } from '../src/lib/token-browser-query';
+import { BIDDING_SELECTION_ACTION_LABEL } from '../src/lib/bidding-selection-actions';
+import { TOKEN_GRID_FEEDBACK } from '../src/lib/components/token-grid-feedback';
 import { MEDIA_MODE_QUERY_PARAM } from '../src/lib/media-mode';
 import { selectCollectionViewHref } from '../src/lib/collection-view';
 import { COLLECTION_CUSTOMIZATION_SECTION } from '../src/lib/customization-query';
@@ -418,16 +421,287 @@ async function enter(page: Page, path: string) {
 		link.click();
 		link.remove();
 	}, path);
+	await page.waitForURL((url) => url.pathname !== '/e2e-harness/collection');
 }
 
-async function openPlaneTraits(page: Page) {
+async function openPlaneTraits(page: Page, initialValue?: string) {
 	const { path } = await installPlaneFixture(page);
-	await enter(page, selectCollectionViewHref(path, new URLSearchParams(), plane));
+	const href = initialValue
+		? buildTokenBrowserHref({
+				basePath: path,
+				catalogScope: plane,
+				limit: 2,
+				displayMode: 'grid',
+				tokenStatus: 'listed',
+				selectedTraits: [{ key: MARK_CHAOS, value: initialValue }],
+				selectedTraitRanges: []
+			})
+		: selectCollectionViewHref(path, new URLSearchParams(), plane);
+	await enter(page, href);
 	await page.getByRole('button', { name: 'expand traits panel' }).click();
 	return page
 		.getByRole('complementary')
 		.filter({ has: page.getByRole('heading', { name: 'traits' }) });
 }
+
+test('replaces stale links immediately and keeps one blade until visible artwork settles', async ({
+	page,
+	isMobile
+}, info) => {
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	const sidebar = await openPlaneTraits(page, 'airy');
+	const bucket = sidebar
+		.locator('details')
+		.filter({ has: page.locator('summary').getByText(MARK_CHAOS, { exact: true }) });
+	await bucket.locator('summary').click();
+	const cards = page.getByTestId(TEST_IDS.TokenCard);
+	await expect(cards.getByRole('link', { name: '585', exact: true })).toBeVisible();
+	const cardHeight = await cards.evaluate((node) => node.getBoundingClientRect().height);
+	const apiPath = '/api' + new URL(page.url()).pathname;
+	const first = Promise.withResolvers<void>();
+	const latest = Promise.withResolvers<void>();
+	const image = Promise.withResolvers<void>();
+	await page.route(
+		(url) => url.pathname === apiPath,
+		async (route) => {
+			const traits = parseSelectedTraits(new URL(route.request().url()).searchParams);
+			await (traits.length ? first : latest).promise;
+			await route.fallback();
+		}
+	);
+	await page.route('**/e2e-artwork/1880', async (route) => {
+		await image.promise;
+		await route.fallback();
+	});
+
+	const upper = bucket.getByRole('checkbox', { name: /^Airy\s+1$/ });
+	await upper.click({ modifiers: ['Control'] });
+	await expect(upper).toBeChecked();
+	const remove = page.getByRole('button', { name: 'remove ' + MARK_CHAOS + '=Airy', exact: true });
+	await expect(remove).toBeVisible();
+	await expect(cards.getByRole('link')).toHaveCount(0);
+	await expect(cards).toBeHidden();
+	expect(await cards.evaluate((node) => node.getBoundingClientRect().height)).toBe(cardHeight);
+	await expect(
+		page.getByRole('button', { name: BIDDING_SELECTION_ACTION_LABEL.BidOnAllTokens })
+	).toBeDisabled();
+	await expect(page.getByText('no tokens match current filters')).toBeHidden();
+	const blade = page.getByRole('img', { name: TOKEN_GRID_FEEDBACK.loading });
+	await expect(blade).toBeVisible();
+	const bladeNode = await blade.elementHandle();
+	const staticGlyph = await blade.innerText();
+	expect(staticGlyph.trim()).toBeTruthy();
+	await page.screenshot({ path: info.outputPath('pending-grid.png'), scale: 'css' });
+	await remove.click();
+	await expect(remove).toHaveCount(0);
+	await expect(cards).toBeHidden();
+	expect(await bladeNode!.evaluate((node) => node.isConnected)).toBe(true);
+	expect(await blade.innerText()).toBe(staticGlyph);
+
+	latest.resolve();
+	await expect(cards).toHaveCount(2);
+	const fresh = cards.filter({ has: page.getByRole('link', { name: '1880', exact: true }) });
+	await fresh.scrollIntoViewIfNeeded();
+	await expect(fresh.getByRole('link', { name: '1880', exact: true })).toBeEnabled();
+	await expect(fresh.locator('img')).toBeHidden();
+	await expect(blade).toBeVisible();
+	if (!isMobile) expect(await bladeNode!.evaluate((node) => node.isConnected)).toBe(true);
+	await expect(
+		page.getByRole('button', { name: BIDDING_SELECTION_ACTION_LABEL.BidOnAllTokens })
+	).toBeEnabled();
+	await page.screenshot({ path: info.outputPath('pending-thumbnail.png'), scale: 'css' });
+	const obsolete = page.waitForResponse(
+		(response) =>
+			new URL(response.url()).pathname === apiPath &&
+			parseSelectedTraits(new URL(response.url()).searchParams).length > 0
+	);
+	first.resolve();
+	await obsolete;
+	if (isMobile) {
+		await page.evaluate(() => window.scrollTo(0, 0));
+		await expect(blade).toBeHidden();
+		await fresh.scrollIntoViewIfNeeded();
+		await expect(blade).toBeVisible();
+	}
+	image.resolve();
+	await expect(fresh.locator('img')).toBeVisible();
+	await expect(blade).toBeHidden();
+	await expect(cards).toHaveCount(2);
+	await expect(upper).not.toBeChecked();
+});
+
+test('retries the failed grid query with the selected trait intact', async ({
+	page,
+	isMobile
+}, info) => {
+	const sidebar = await openPlaneTraits(page, 'airy');
+	const bucket = sidebar
+		.locator('details')
+		.filter({ has: page.locator('summary').getByText(MARK_CHAOS, { exact: true }) });
+	await bucket.locator('summary').click();
+	const apiPath = '/api' + new URL(page.url()).pathname;
+	await page.route(
+		(url) => url.pathname === apiPath,
+		(route) => route.fulfill({ status: 429, json: { message: 'fixture busy' } }),
+		{ times: 1 }
+	);
+	await bucket.getByRole('checkbox', { name: /^Airy\s+1$/ }).click({ modifiers: ['Control'] });
+	await expect(page.getByRole('alert')).toHaveText(TOKEN_GRID_FEEDBACK.failed);
+	await expect(page.getByTestId(TEST_IDS.TokenCard)).toBeHidden();
+	await expect(bucket.getByRole('checkbox', { name: /^Airy\s+1$/ })).toBeChecked();
+	const retry = page.getByRole('button', { name: 'retry', exact: true });
+	await retry.scrollIntoViewIfNeeded();
+	await expect(retry).toBeEnabled();
+	await page.screenshot({
+		path: info.outputPath('failed-grid.png'),
+		scale: 'css',
+		fullPage: isMobile
+	});
+	await retry.click();
+	await expect(
+		page.getByTestId(TEST_IDS.TokenCard).getByRole('link', { name: '1880', exact: true })
+	).toBeVisible();
+	await expect(
+		page.getByRole('button', { name: 'remove ' + MARK_CHAOS + '=Airy', exact: true })
+	).toBeVisible();
+});
+
+test('keeps holder cards usable during pagination and replaces only the selected media', async ({
+	page
+}) => {
+	const { path, collection } = await installPlaneFixture(page);
+	const nextPage = Promise.withResolvers<void>();
+	const nextMedia = Promise.withResolvers<void>();
+	const coldImage = Promise.withResolvers<void>();
+	await page.route(
+		(url) => url.pathname === '/api' + path,
+		async (route) => {
+			const params = new URL(route.request().url()).searchParams;
+			const data = buildBiddingE2eCollectionDetailData(params);
+			const changedMedia = data.media.selectedMode !== data.media.defaultMode;
+			if (changedMedia) await nextMedia.promise;
+			else if (data.requestCursor) await nextPage.promise;
+			return route.fulfill({
+				json: {
+					...data,
+					collection,
+					tokens: {
+						...data.tokens,
+						items: data.tokens.items.map((token) => ({
+							...token,
+							image: changedMedia ? '/cold-holder-art/' + token.tokenId : token.image
+						}))
+					},
+					traits: {
+						selected: data.selectedTraits,
+						selectedRanges: data.selectedTraitRanges,
+						facets: data.facets
+					}
+				}
+			});
+		}
+	);
+	await page.route('**/cold-holder-art/*', async (route) => {
+		await coldImage.promise;
+		await route.fulfill({ status: 404, body: '' });
+	});
+	await enter(page, path + '/holders/' + collection.address);
+	const cards = page.getByTestId(TEST_IDS.TokenCard);
+	await expect(cards).toHaveCount(2);
+	const first = cards.first();
+	const firstElement = await first.elementHandle();
+	await page.getByRole('link', { name: 'load next' }).click();
+	const blade = page.getByRole('img', { name: TOKEN_GRID_FEEDBACK.loading });
+	await expect(blade).toBeVisible();
+	await expect(first.getByRole('link', { name: '101', exact: true })).toBeVisible();
+	const source = page.getByLabel('Token media source');
+	nextPage.resolve();
+	await expect(cards).toHaveCount(3);
+	expect(await firstElement!.evaluate((node) => node.isConnected)).toBe(true);
+	await expect(blade).toBeHidden();
+	await source.getByRole('link').first().click();
+	await expect(blade).toBeVisible();
+	await expect(first.getByRole('link', { name: '101', exact: true })).toBeVisible();
+	await expect(first.locator('img')).toBeHidden();
+	nextMedia.resolve();
+	const changed = cards.first();
+	await expect(changed.locator('img')).toHaveAttribute('src', /cold-holder-art/);
+	await changed.scrollIntoViewIfNeeded();
+	await expect(blade).toBeVisible();
+	coldImage.resolve();
+	await expect(changed.getByRole('button', { name: /preview token/ })).toHaveText('-');
+	await expect(blade).toBeHidden();
+});
+
+test('keeps a token Offers draft through a pending filter and fences an older live poll', async ({
+	page
+}) => {
+	const { path } = await installPlaneFixture(page);
+	await page.route('**/api/runtime/config', (route) =>
+		route.fulfill({
+			json: {
+				bidding: {
+					trustOpenSeaSignedZoneTraitOffers: true,
+					bidBookLiveRefresh: { normalPollMs: 200, competitivePollMs: 200 }
+				}
+			}
+		})
+	);
+	await enter(
+		page,
+		buildCollectionBiddingHref({
+			basePath: path,
+			bidScope: COLLECTION_BIDDING_BID_SCOPE_FILTER.Token,
+			ownershipFilter: COLLECTION_BIDDING_BID_BOOK_OWNERSHIP_FILTER.Own,
+			selectedTraits: [],
+			selectedTraitRanges: []
+		})
+	);
+	const cards = page.getByTestId(TEST_IDS.TokenCard);
+	await expect(cards.first()).toBeVisible();
+	await page.getByRole('button', { name: 'expand traits panel' }).click();
+	const bucket = page
+		.locator('details')
+		.filter({ has: page.locator('summary').getByText('Zone', { exact: true }) });
+	await bucket.locator('summary').click();
+	await cards.first().click({ position: { x: 2, y: 2 }, modifiers: ['Control'] });
+	const draft = page.getByTestId(TEST_IDS.BiddingPanel);
+	await expect(draft).toBeVisible();
+	const pollStarted = Promise.withResolvers<void>();
+	const poll = Promise.withResolvers<void>();
+	const filtered = Promise.withResolvers<void>();
+	await page.route('**/bidding/bids?*', async (route) => {
+		if (parseSelectedTraits(new URL(route.request().url()).searchParams).length)
+			await filtered.promise;
+		else {
+			pollStarted.resolve();
+			await poll.promise;
+		}
+		await route.fallback();
+	});
+	await pollStarted.promise;
+	await expect(cards.first()).toBeVisible();
+	const blade = page.getByRole('img', { name: TOKEN_GRID_FEEDBACK.loading });
+	await expect(blade).toBeHidden();
+	await bucket.getByRole('checkbox', { name: /^Xleph\s+1$/ }).click({ modifiers: ['Control'] });
+	await expect(blade).toBeVisible();
+	await expect(cards.first()).toBeHidden();
+	await expect(draft).toBeVisible();
+	await expect(
+		page.getByRole('button', { name: BIDDING_SELECTION_ACTION_LABEL.BidOnAllTokens })
+	).toBeDisabled();
+	filtered.resolve();
+	await expect(page.getByText('no token offers', { exact: true })).toBeVisible();
+	const delivered = page.waitForResponse(
+		(response) =>
+			new URL(response.url()).pathname.endsWith('/bidding/bids') &&
+			!parseSelectedTraits(new URL(response.url()).searchParams).length
+	);
+	poll.resolve();
+	await delivered;
+	await expect(cards).toHaveCount(0);
+	await expect(blade).toBeHidden();
+});
 
 test('trait sidebar selects the exact value from its label, checkbox and keyboard', async ({
 	page

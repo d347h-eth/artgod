@@ -685,6 +685,22 @@ Trait filter query families:
 - discrete values: repeated `traits=key:value`
 - scalar ranges: repeated `trait_ranges=key:from..to`
 
+### Token grid refresh
+
+Asks, Tokens, holder-token pages and token Offers keep the trait sidebar usable
+while a filter changes. The checkbox and selected filter chip follow the latest
+choice immediately. Hide the previous cards, result count and pagination in
+place, and disable bid actions that depend on those results. Keep their space
+so the sidebar and scroll position stay steady. Only a settled result can show
+the empty state or reconcile a bidding selection.
+
+Show current token links and prices as soon as the query returns. Each thumbnail
+fills its reserved space independently. Media-only changes keep card details
+available. Loading an adjacent page or polling the same Offers query keeps the
+current cards visible. One bottom-left Terraforms blade appears after 120 ms of
+continuous loading and covers the active query and unresolved thumbnails in the
+viewport. Reduced motion uses a stationary glyph.
+
 ## Bidding Bid Book Presentation
 
 Bid-book surfaces should be reusable across collection bidding pages and token detail pages.

@@ -1,10 +1,13 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import TokenGridRetry from './TokenGridRetry.svelte';
 
 	type MaybePromise<T> = T | Promise<T>;
 
 	let {
 		resultsSummary,
+		resultsPending = false,
+		readFailed = false,
 		totalItems,
 		rangeStart,
 		rangeEnd,
@@ -29,6 +32,8 @@
 		children
 	}: {
 		resultsSummary: string;
+		resultsPending?: boolean;
+		readFailed?: boolean;
 		totalItems: number;
 		rangeStart: number;
 		rangeEnd: number;
@@ -68,12 +73,20 @@
 
 <div class="results-toolbar">
 	<div class="results-toolbar-left">
-		<span class="mono token-results-summary">{resultsSummary}</span>
+		{#if readFailed}
+			<TokenGridRetry />
+		{:else}
+			<span class="mono token-results-summary" role="status" aria-busy={resultsPending}>
+				<span class:token-grid-stale={resultsPending}>{resultsSummary}</span>
+			</span>
+		{/if}
 		{#if hasPreviousPage}
 			<a
 				class="button-link"
 				href={previousHref}
 				aria-busy={previousBusy}
+				class:token-grid-stale={resultsPending}
+				inert={resultsPending}
 				onclick={handlePrevious}>load previous</a
 			>
 		{/if}
@@ -90,9 +103,11 @@
 	{/if}
 </div>
 
-{@render children()}
+<div aria-busy={resultsPending && !readFailed} inert={resultsPending} class:token-grid-stale={resultsPending}>
+	{@render children()}
+</div>
 
-<footer class={footerClasses()}>
+<footer class={footerClasses()} class:token-grid-stale={resultsPending} inert={resultsPending}>
 	<div class="pagination-summary">
 		{#if totalItems === 0}
 			<span class="muted">showing 0 of 0</span>

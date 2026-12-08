@@ -1,3 +1,4 @@
+import { withTokenGridRecovery } from '$lib/token-grid-load';
 import { error, redirect } from '@sveltejs/kit';
 import type { PageLoad } from './$types';
 import { DEFAULT_PAGE_LIMIT } from '@artgod/shared/config/pagination';
@@ -24,7 +25,7 @@ import {
 	parseDisplayMode
 } from '$lib/token-browser-query';
 
-export const load: PageLoad = async ({ parent, fetch, params, setHeaders, url }) => {
+const loadPage = async ({ parent, fetch, params, setHeaders, url }: Parameters<PageLoad>[0]) => {
 	await parent();
 	if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) {
 		if (!PUBLIC_COLLECTION_SCOPE) {
@@ -104,6 +105,8 @@ export const load: PageLoad = async ({ parent, fetch, params, setHeaders, url })
 		toKitError(cause);
 	}
 };
+
+export const load = withTokenGridRecovery(loadPage);
 
 function toKitError(cause: unknown): never {
 	if (cause instanceof BackendApiError) {

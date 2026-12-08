@@ -1,3 +1,4 @@
+import { withTokenGridRecovery } from '$lib/token-grid-load';
 import { error } from '@sveltejs/kit';
 import type { PageLoad } from './$types';
 import { DEFAULT_PAGE_LIMIT } from '@artgod/shared/config/pagination';
@@ -21,7 +22,7 @@ import {
 	parseDisplayMode
 } from '$lib/token-browser-query';
 
-export const load: PageLoad = async ({ parent, fetch, setHeaders, url }) => {
+const loadPage = async ({ parent, fetch, setHeaders, url }: Parameters<PageLoad>[0]) => {
 	await parent();
 	// Admin owns runtime startup and must not load Userland data before it is ready.
 	if (IS_ADMIN_FRONTEND_TARGET) {
@@ -118,6 +119,8 @@ export const load: PageLoad = async ({ parent, fetch, setHeaders, url }) => {
 		toKitError(cause);
 	}
 };
+
+export const load = withTokenGridRecovery(loadPage);
 
 function normalizeCollectionsParams(raw: URLSearchParams): URLSearchParams {
 	const params = new URLSearchParams();

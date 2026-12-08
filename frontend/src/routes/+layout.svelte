@@ -7,6 +7,8 @@
 	import AdminShell from '$lib/admin/components/AdminShell.svelte';
 	import { installPointerFocusRelease } from '$lib/components/pointer-focus-release';
 	import TokenPreviewOverlay from '$lib/components/TokenPreviewOverlay.svelte';
+	import TokenGridProgress from '$lib/components/TokenGridProgress.svelte';
+	import { provideTokenGridMedia } from '$lib/components/token-grid-feedback';
 	import {
 		createTokenPreviewController,
 		setTokenPreviewControllerContext
@@ -19,6 +21,7 @@
 	installBuiltInCollectionExtensions();
 
 	provideCollectionView(() => data.collectionViewPage);
+	const gridMedia = provideTokenGridMedia();
 	const selected = $derived(selectedCollectionScope(data.collectionViewPage));
 	const scopeKey = $derived(
 		JSON.stringify([
@@ -49,5 +52,6 @@
 	<AdminShell />
 {:else}
 	{#key scopeKey}{@render children()}{/key}
+	<TokenGridProgress media={gridMedia} />
 	<TokenPreviewOverlay />
 {/if}
