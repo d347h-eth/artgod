@@ -1,4 +1,6 @@
+import { sellerProceeds } from "@artgod/shared/market-data/seller-proceeds";
 import { SqliteCollectionRegistry } from "../collections/sqlite.js";
+import { matchingSeaportOrderHash } from "../../application/offchain/seaport-protocol.js";
 import { checkMarketAttemptDeadline } from "../../application/market-work-deadline.js";
 import { ORDER_SIDE } from "../../domain/orders.js";
 import {
@@ -669,6 +671,35 @@ export class SqliteOrdersDomain
                         payload.collectionId ?? null,
                         payload.collectionId ?? null,
                     ) as { id: string; collection_id: number }[];
+                const sourceOnly = db.raw
+                    .prepare(
+                        `SELECT DISTINCT o.id,o.collection_id,o.seaport_data_json
+                    FROM orderbook_markets m JOIN orderbook_placements p ON p.market_id=m.market_id AND p.native_id=@hash
+                    JOIN orders o ON o.id=p.order_id AND o.collection_id=m.collection_id AND o.chain_id=m.chain_id
+                    WHERE m.chain_id=@chainId AND m.venue=@venue AND o.execution_hash IS NULL
+                    AND o.protocol_address=@protocol AND json_valid(o.seaport_data_json)
+                    AND (@collectionId IS NULL OR m.collection_id=@collectionId)`,
+                    )
+                    .all({
+                        chainId: payload.chainId,
+                        venue: ORDERBOOK_VENUE.OpenSea,
+                        hash,
+                        protocol,
+                        collectionId: payload.collectionId ?? null,
+                    }) as {
+                    id: string;
+                    collection_id: number;
+                    seaport_data_json: string;
+                }[];
+                for (const row of sourceOnly) {
+                    if (
+                        matchingSeaportOrderHash(
+                            parseSeaportDataJson(row.seaport_data_json),
+                            hash,
+                        )
+                    )
+                        linked.push(row);
+                }
                 for (const row of linked)
                     if (
                         this.canMutateCurrentStateForCollection(
@@ -1100,7 +1131,7 @@ export class SqliteOrdersDomain
         const observed = payload.observedAt ?? this.nowSeconds();
         const current = db.raw
             .prepare(
-                `SELECT o.observed_at,p.position,p.price AS placed_price,o.price,p.confirmed_at,p.present,o.source_status FROM orders o
+                `SELECT o.observed_at,p.position,p.price AS placed_price,o.price,o.side,o.quantity,o.seaport_data_json,o.protocol_address,o.valid_until,p.confirmed_at,p.present,o.source_status FROM orders o
             LEFT JOIN orderbook_markets m ON m.chain_id=o.chain_id AND m.collection_id=o.collection_id AND m.venue=? AND m.slug=?
             LEFT JOIN orderbook_placements p ON p.market_id=m.market_id AND p.native_id=o.id WHERE o.id=? AND o.collection_id=?`,
             )
@@ -1114,6 +1145,11 @@ export class SqliteOrdersDomain
                   observed_at: number;
                   position: number | null;
                   placed_price: string | null;
+                  side: string | null;
+                  quantity: string | null;
+                  seaport_data_json: string | null;
+                  protocol_address: string | null;
+                  valid_until: number | null;
                   price: string | null;
                   confirmed_at: number | null;
                   present: number;
@@ -1123,16 +1159,39 @@ export class SqliteOrdersDomain
         if (
             !current ||
             current.observed_at > observed ||
-            (current.position !== null &&
-                (current.position > 0 ||
-                    (current.placed_price === current.price &&
-                        current.present ===
-                            Number(
-                                current.source_status ===
-                                    ORDER_SOURCE_STATUS.Active,
-                            ) &&
-                        (current.confirmed_at ?? 0) >=
-                            current.observed_at * 1000)))
+            (current.position ?? 0) > 0
+        )
+            return;
+        const data = parseSeaportDataJson(current.seaport_data_json);
+        const price =
+            current.side === "buy"
+                ? sellerProceeds(
+                      current.price,
+                      current.quantity,
+                      data,
+                      this.wethAddress,
+                  )
+                : current.price;
+        const matched =
+            current.protocol_address &&
+            matchingSeaportOrderHash(data, payload.orderId);
+        if (matched && current.protocol_address)
+            this.applyKnownExecutionOutcome(
+                {
+                    chain_id: payload.chainId,
+                    collection_id: payload.collectionId,
+                },
+                payload.orderId,
+                current.protocol_address,
+                matched,
+                current.valid_until,
+            );
+        if (
+            current.position !== null &&
+            current.placed_price === price &&
+            current.present ===
+                Number(current.source_status === ORDER_SOURCE_STATUS.Active) &&
+            (current.confirmed_at ?? 0) >= current.observed_at * 1000
         )
             return;
         db.raw
@@ -1150,12 +1209,18 @@ export class SqliteOrdersDomain
         db.raw
             .prepare(
                 `INSERT INTO orderbook_placements(market_id,collection_id,native_id,order_id,position,present,confirmed_at,price,fingerprint,seller_target)
-            SELECT m.market_id,m.collection_id,o.id,o.id,0,o.source_status='active',o.observed_at*1000,o.price,'',CASE WHEN o.side='sell' THEN json_array(o.maker,o.token_id) END FROM orders o
+            SELECT m.market_id,m.collection_id,o.id,o.id,0,o.source_status='active',o.observed_at*1000,?,'',CASE WHEN o.side='sell' THEN json_array(o.maker,o.token_id) END FROM orders o
             JOIN orderbook_markets m USING(chain_id,collection_id) WHERE o.id=? AND o.collection_id=? AND m.slug=? AND m.venue=?
             ON CONFLICT(market_id,native_id) DO UPDATE SET price=excluded.price,present=excluded.present,
             confirmed_at=MAX(confirmed_at,excluded.confirmed_at) WHERE position=0 AND (price,present,confirmed_at) IS NOT (excluded.price,excluded.present,MAX(confirmed_at,excluded.confirmed_at))`,
             )
-            .run(payload.orderId, payload.collectionId, slug, payload.source);
+            .run(
+                price,
+                payload.orderId,
+                payload.collectionId,
+                slug,
+                payload.source,
+            );
     }
 
     /** Compare each delivered position to its committed placement and refresh
@@ -1292,12 +1357,22 @@ export class SqliteOrdersDomain
                             terms.verifiedHash,
                             upserts,
                         );
-                    if (terms.verifiedHash && protocol)
+                    const terminalHash =
+                        terms.verifiedHash ??
+                        (part.venue === ORDERBOOK_VENUE.OpenSea
+                            ? terms.componentHash === undefined
+                                ? matchingSeaportOrderHash(
+                                      order.seaportData,
+                                      part.native_id,
+                                  )
+                                : terms.componentHash
+                            : null);
+                    if (terminalHash && protocol)
                         this.applyKnownExecutionOutcome(
                             part,
                             orderId,
                             protocol,
-                            terms.verifiedHash,
+                            terminalHash,
                             order.validUntil,
                         );
                     if (

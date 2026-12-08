@@ -1,5 +1,6 @@
 import { MarketAttemptTimeout } from "../market-work-deadline.js";
 import type { OrderbookChangePort } from "../../ports/orderbook-changes.js";
+import { sellerProceeds } from "@artgod/shared/market-data/seller-proceeds";
 import { ceilWeiPerUnit } from "@artgod/shared/trading/open-sea-bidding-offers";
 import { OPENSEA_MAINNET_SECURITY_POLICY as openSeaPolicy } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import {
@@ -27,7 +28,7 @@ import {
 } from "../../domain/orders.js";
 import { normalizeOrderUpsert } from "./dispatch.js";
 import {
-    computeSeaportOrderHash,
+    matchingSeaportOrderHash,
     recoverSeaportSigner,
     SEAPORT_V16_ADDRESS,
 } from "./seaport-protocol.js";
@@ -142,14 +143,13 @@ function vvvOrder(
 
 async function verifiedHash(
     data: SeaportOrderData | undefined | null,
-    hash: string,
+    hash: string | null,
     chainId: number,
 ) {
-    if (!data?.signature) return null;
+    if (!hash || !data?.signature) return null;
     try {
-        return computeSeaportOrderHash(data).toLowerCase() === hash &&
-            (await recoverSeaportSigner(chainId, data)).toLowerCase() ===
-                data.offerer.toLowerCase()
+        return (await recoverSeaportSigner(chainId, data)).toLowerCase() ===
+            data.offerer.toLowerCase()
             ? hash
             : null;
     } catch {
@@ -203,7 +203,8 @@ export async function placementTerms(
     if (!order || order.contract.toLowerCase() !== change.contract)
         return UNPRICED_PLACEMENT;
     const data = order.seaportData;
-    const hash = await verifiedHash(data, change.native_id, change.chain_id);
+    const componentHash = matchingSeaportOrderHash(data, change.native_id);
+    const hash = await verifiedHash(data, componentHash, change.chain_id);
     const currency = order.currency?.toLowerCase();
     let price = order.price ?? null;
     if (!currency || ![zeroAddress, weth.toLowerCase()].includes(currency))
@@ -224,42 +225,8 @@ export async function placementTerms(
     const body = asRecord(raw.payload);
     if (vvv && (!hash || body.fillable !== true || body.status !== "active"))
         price = null;
-    if (data && order.side === "buy" && price) {
-        const quoted = BigInt(price),
-            quantity = BigInt(order.quantity ?? "1");
-        const gross = data.offer.reduce(
-            (sum, item) => sum + BigInt(item.startAmount),
-            0n,
-        );
-        const unit =
-            quantity > 1n &&
-            quoted !== gross &&
-            ceilWeiPerUnit(gross, quantity) === quoted;
-        let net = gross;
-        for (const item of data.consideration) {
-            if (item.itemType !== "0" && item.itemType !== "1") continue;
-            if (
-                ![zeroAddress, weth.toLowerCase()].includes(
-                    item.token.toLowerCase(),
-                ) ||
-                item.startAmount !== item.endAmount
-            ) {
-                net = 0n;
-                break;
-            }
-            net -= BigInt(item.startAmount);
-        }
-        if (
-            data.offer.some(
-                (item) => item.itemType !== "0" && item.itemType !== "1",
-            )
-        )
-            net = 0n;
-        price =
-            net > 0n
-                ? (unit ? ceilWeiPerUnit(net, quantity) : net).toString()
-                : null;
-    }
+    if (order.side === "buy")
+        price = sellerProceeds(price, order.quantity, data, weth);
     // The usual public OpenSea signed-zone offer is an optimistic quote.
     // Its order type alone supplies no adverse evidence about this seller.
     const publicOpenSeaZone =
@@ -278,6 +245,7 @@ export async function placementTerms(
         price,
         restricted,
         verifiedHash: hash,
+        componentHash,
         unavailable:
             vvv && (body.fillable === false || body.status !== "active"),
     };

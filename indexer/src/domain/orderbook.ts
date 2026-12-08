@@ -122,6 +122,7 @@ export type PlacementTerms = {
     price: string | null;
     restricted: boolean;
     verifiedHash: string | null;
+    componentHash?: string | null;
 };
 export const UNPRICED_PLACEMENT: PlacementTerms = {
     order: null,

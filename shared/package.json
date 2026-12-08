@@ -122,6 +122,7 @@
         "./database/storage-policy": "./database/storage-policy.ts",
         "./market-data/route": "./market-data/route.ts",
         "./market-data/orders": "./market-data/orders.ts",
+        "./market-data/seller-proceeds": "./market-data/seller-proceeds.ts",
         "./market-data/fills": "./market-data/fills.ts",
         "./types/price-history": "./types/price-history.ts",
         "./market-data/recovery-runtime": "./market-data/recovery-runtime.json",

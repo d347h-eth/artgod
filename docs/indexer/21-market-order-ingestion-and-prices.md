@@ -68,7 +68,9 @@ Check the domain worker and JetStream if that age keeps increasing.
 A chain, exchange address, signed order hash and recovered signer establish
 shared execution identity. Ordinary venue withdrawals remain scoped to one
 placement. Full fills and protocol cancellations apply to the matching
-execution. A protocol cancellation that precedes a listing uses the existing
+execution. For a source-only OpenSea order, matching chain, emitting exchange
+and recomputed component hash establish a terminal fact. Linking placements across venues
+still requires signer verification. A protocol cancellation that precedes a listing uses the existing
 expiry and reorg-aware retirement store. It keeps one marker per chain,
 exchange and hash for a captured cancellation. Unknown expiries use the
 24-hour window. A later verified sighting can supply the signed expiry.
