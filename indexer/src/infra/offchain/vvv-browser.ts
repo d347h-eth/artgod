@@ -1,8 +1,6 @@
 import { existsSync } from "node:fs";
 import { resolveProjectPath } from "@artgod/shared/utils/paths";
 import { type Browser, type Page, type Request } from "playwright-core";
-import { logger } from "@artgod/shared/utils";
-import { observeBestEffort } from "../../application/processing-observability.js";
 import {
     asRecord,
     tryParseHash,
@@ -22,9 +20,10 @@ import {
     BOOK_OPERATION,
     NOOP_ORDERBOOK_OBSERVER,
 } from "../../application/offchain/orderbook-observability.js";
-import type {
-    FetchClaim,
-    MarketReader,
+import {
+    MarketReadError,
+    type FetchClaim,
+    type MarketReader,
 } from "../../application/offchain/market-fetch.js";
 
 const origin = "https://www.vvv.so";
@@ -89,24 +88,18 @@ export class VvvBrowserReader {
             () => this.readyPage(market, signal),
         );
         const path = `/api/${encodeURIComponent(market.slug)}/state?orders=1`;
-        const reportFailure = (request: Request) => {
-            if (request.url() !== origin + path) return;
-            const reason = request.failure()?.errorText;
-            observeBestEffort(() =>
-                logger.warn("VVV orderbook browser request failed", {
-                    ...ctx,
-                    operation: BOOK_OPERATION.BrowserRead,
-                    browserError:
-                        reason?.match(/^net::ERR_[A-Z0-9_]+\b/)?.[0] ??
-                        "unknown",
-                }),
-            );
-        };
         const orders = await this.observer.measure(
             BOOK_OPERATION.BrowserRead,
             ctx,
             async () => {
-                browserPage.on("requestfailed", reportFailure);
+                // Chromium can report an aborted request even when this read returns a valid book.
+                let browserError: string | undefined;
+                const rememberFailure = (request: Request) => {
+                    if (request.url() !== origin + path) return;
+                    const reason = request.failure()?.errorText;
+                    browserError = reason?.match(/^net::ERR_[A-Z0-9_]+\b/)?.[0];
+                };
+                browserPage.on("requestfailed", rememberFailure);
                 try {
                     return await browserPage.evaluateHandle(fetchVvvState, {
                         path,
@@ -115,8 +108,14 @@ export class VvvBrowserReader {
                         contract: market.contract,
                         maxBytes: 64 * 1024 * 1024,
                     });
+                } catch (error) {
+                    if (!browserError) throw error;
+                    throw new MarketReadError(error, {
+                        operation: BOOK_OPERATION.BrowserRead,
+                        browserError,
+                    });
                 } finally {
-                    browserPage.off("requestfailed", reportFailure);
+                    browserPage.off("requestfailed", rememberFailure);
                 }
             },
         );

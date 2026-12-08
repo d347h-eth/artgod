@@ -16,7 +16,7 @@ import {
     BOOK_OPERATION,
     BOOK_RESULT,
 } from "../src/application/offchain/orderbook-observability.js";
-import { ORDERBOOK_VENUE } from "../src/domain/orderbook.js";
+import { ORDERBOOK_POLICY, ORDERBOOK_VENUE } from "../src/domain/orderbook.js";
 import { VvvBrowserReader } from "../src/infra/offchain/vvv-browser.js";
 import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
 import { SqliteOpenSeaOrderbookRuns } from "../src/infra/offchain/sqlite-orderbook-runs.js";
@@ -25,7 +25,7 @@ import {
     OrderbookTelemetry,
 } from "../src/infra/observability/orderbook-telemetry.js";
 
-it("exports the actual SQLite fetch and Chromium phases for a successful read and a network failure", async (t) => {
+it("traces VVV reads and emits a single fetch warning only when a read fails", async (t) => {
     const exports: Buffer[] = [];
     const collector = createServer(async (req, res) => {
         const chunks: Buffer[] = [];
@@ -79,7 +79,23 @@ it("exports the actual SQLite fetch and Chromium phases for a successful read an
     const browser = await chromium.launch({ headless: true });
     t.after(() => browser.close());
     const context = await browser.newContext({ serviceWorkers: "block" });
-    let rejectState = false;
+    // Reproduce a Chromium requestfailed event followed by a complete book in
+    // the same reader call. Only this first fetch retries inside the fixture page.
+    await context.addInitScript(() => {
+        const fetch = window.fetch.bind(window);
+        window.fetch = (...args) => {
+            window.fetch = fetch;
+            return fetch(...args).catch(() => fetch(...args));
+        };
+    });
+    const responses = [
+        "aborted",
+        "complete",
+        "connectionreset",
+        "aborted",
+        "unavailable",
+    ] as const;
+    let requestIndex = 0;
     await context.route("**/*", (route) => {
         const path = new URL(route.request().url()).pathname;
         if (path === "/api/111k/artists")
@@ -87,11 +103,16 @@ it("exports the actual SQLite fetch and Chromium phases for a successful read an
                 contentType: "application/json",
                 body: "[]",
             });
-        if (path === "/api/111k/state" && !rejectState)
+        if (path === "/api/111k/state") {
+            const response = responses[requestIndex++];
+            if (response === "unavailable")
+                return route.fulfill({ status: 503 });
+            if (response !== "complete") return route.abort(response);
             return route.fulfill({
                 contentType: "application/json",
                 body: state,
             });
+        }
         return route.abort("connectionreset");
     });
     const vvv = new VvvBrowserReader(
@@ -104,28 +125,71 @@ it("exports the actual SQLite fetch and Chromium phases for a successful read an
         observer,
     );
     const runs = new SqliteOpenSeaOrderbookRuns();
+    let now = Date.now();
     const reader = new VenueReader(
         1,
         venue,
         runs,
         vvv.read,
         60_000,
-        Date.now,
+        () => now,
         observer,
     );
     const warnings = t.mock.method(logger, "warn", () => {});
     try {
-        assert.equal(runs.schedule(1, venue, Date.now()).length, 1);
-        await reader.check();
+        assert.equal(runs.schedule(1, venue, now).length, 1);
+        const [aborted] = await Promise.all([
+            context.waitForEvent("requestfailed", {
+                predicate: (request) =>
+                    new URL(request.url()).pathname === "/api/111k/state",
+                timeout: ORDERBOOK_POLICY.attemptMs,
+            }),
+            reader.check(),
+        ]);
+        assert.equal(aborted.failure()?.errorText, "net::ERR_ABORTED");
         assert.equal(book.diagnostics(market.marketId).pending, 1);
-        rejectState = true;
+        assert.equal(
+            warnings.mock.callCount(),
+            0,
+            "a validated book must not report a download failure",
+        );
         db.raw
             .prepare(
                 "UPDATE orderbook_markets SET next_fetch_at=0 WHERE market_id=?",
             )
             .run(market.marketId);
-        assert.equal(runs.schedule(1, venue, Date.now()).length, 1);
-        await reader.check();
+        const [fetch] = runs.schedule(1, venue, now);
+        assert.ok(fetch);
+        for (const browserError of [
+            "net::ERR_CONNECTION_RESET",
+            "net::ERR_ABORTED",
+            undefined,
+        ]) {
+            const previousWarnings = warnings.mock.callCount();
+            await reader.check(fetch.fetchId);
+            assert.equal(warnings.mock.callCount(), previousWarnings + 1);
+            const persisted = db.raw
+                .prepare(
+                    "SELECT retry_at AS nextEligibleAt,status,error_message AS error FROM opensea_orderbook_runs WHERE run_id=?",
+                )
+                .get(fetch.fetchId) as {
+                nextEligibleAt: number;
+                status: string;
+                error: string;
+            };
+            const [message, details] = warnings.mock.calls.at(-1)!.arguments;
+            assert.equal(message, "Orderbook fetch failed");
+            assert.equal(details?.fetchId, fetch.fetchId);
+            assert.equal(details?.status, FETCH_STATUS.Pending);
+            assert.equal(details?.nextEligibleAt, persisted.nextEligibleAt);
+            assert.equal(persisted.status, FETCH_STATUS.Pending);
+            assert.equal(details?.error, persisted.error);
+            assert.equal(details?.browserError, browserError);
+            if (browserError)
+                assert.equal(details?.operation, BOOK_OPERATION.BrowserRead);
+            else assert.match(persisted.error, /HTTP 503/);
+            now = persisted.nextEligibleAt;
+        }
     } finally {
         await apm.stop();
     }
@@ -142,7 +206,9 @@ it("exports the actual SQLite fetch and Chromium phases for a successful read an
                     line.includes(`result="${result}"`),
             );
         assert.equal(attempts.length, 1);
-        assert.ok(attempts[0]!.endsWith(" 1"));
+        assert.ok(
+            attempts[0]!.endsWith(result === BOOK_RESULT.Success ? " 1" : " 3"),
+        );
     }
     const bytes = scrape
         .split("\n")
@@ -150,30 +216,6 @@ it("exports the actual SQLite fetch and Chromium phases for a successful read an
             line.startsWith("artgod_indexer_" + BOOK_METRIC.Bytes + "{"),
         );
     assert.ok(bytes?.endsWith(" " + Buffer.byteLength(state)));
-    assert.ok(
-        warnings.mock.calls.some(
-            (call) =>
-                call.arguments[1]?.browserError === "net::ERR_CONNECTION_RESET",
-        ),
-    );
-    const persisted = db.raw
-        .prepare(
-            "SELECT run_id AS fetchId,retry_at AS nextEligibleAt,status FROM opensea_orderbook_runs WHERE market_id=? AND status=?",
-        )
-        .get(market.marketId, FETCH_STATUS.Pending) as {
-        fetchId: number;
-        nextEligibleAt: number;
-        status: string;
-    };
-    assert.ok(
-        warnings.mock.calls.some(
-            (call) =>
-                call.arguments[1]?.fetchId === persisted.fetchId &&
-                call.arguments[1]?.nextEligibleAt ===
-                    persisted.nextEligibleAt &&
-                call.arguments[1]?.status === persisted.status,
-        ),
-    );
     const wire = Buffer.concat(exports);
     for (const name of [
         BOOK_OPERATION.Fetch,
@@ -204,8 +246,8 @@ it("exports the actual SQLite fetch and Chromium phases for a successful read an
     );
     const attempts = spans.filter((s) => s.name === BOOK_OPERATION.Fetch);
     const snapshots = spans.filter((s) => s.name === BOOK_OPERATION.Snapshot);
-    assert.equal(attempts.length, 2);
-    assert.equal(snapshots.length, 2);
+    assert.equal(attempts.length, 4);
+    assert.equal(snapshots.length, 4);
     const intake = spans.find((s) => s.name === BOOK_OPERATION.Intake);
     assert.ok(intake);
     for (const key of ["headersMs", "bodyMs", "parseMs", "responseBytes"]) {
