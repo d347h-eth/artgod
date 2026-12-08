@@ -103,6 +103,13 @@ Agent-specific guidance. Project overview and documentation navigation belong in
 
 ## Persistent data and queued work
 
+- Before changing a persistent schema or data format, explicitly ask the operator
+  whether any previous state needs migration and which state to carry forward.
+  During alpha, assume a fresh database. Implement a rolling data migration only
+  when the operator explicitly requests it for the identified state.
+- Keep migration execution generic. Never hard-code migration filenames, versions,
+  or per-migration callbacks in the runner or application startup code.
+
 - For every new or expanded persistent data set, identify its owner, what adds
   rows or bytes, and when they can be reclaimed safely. Specify retention,
   compaction or capacity limits for disposable data, including indexes,
