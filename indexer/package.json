@@ -26,7 +26,7 @@
         "test": "vitest run",
         "test:watch": "vitest",
         "test:nats:recovery": "tsx scripts/verify-nats-startup-recovery.ts",
-        "test:passive-markets": "node --import tsx --test integration/passive-market-queue.test.ts",
+        "test:passive-markets": "node --import tsx --test --test-concurrency=1 integration/passive-market-queue.test.ts integration/passive-market-recovery.test.ts",
         "test:opensea:reconciliation": "node --import tsx --test integration/opensea-reconciliation.test.ts",
         "test:orders:queues": "vitest run --config vitest.order-queue.config.ts",
         "test:reorg:recovery": "vitest run --config vitest.reorg-recovery.config.ts"

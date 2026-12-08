@@ -1,9 +1,5 @@
-import { forwardPlacement } from "../src/application/offchain/placement-terms.js";
+import { preparePlacement } from "../src/application/offchain/placement-terms.js";
 import { SqliteTokenSetRegistry } from "../src/infra/token-sets/sqlite.js";
-import { SqliteQueueOutbox } from "../src/infra/queue/sqlite-queue-outbox.js";
-import { drainQueueOutbox } from "../src/application/queue-outbox/drainer.js";
-import type { ChangeRef } from "../src/domain/orderbook.js";
-import type { JobEnvelope } from "../src/domain/jobs.js";
 // Compare accepted obligations using captured public REST responses on disposable SQLite.
 import { readFileSync, mkdtempSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -13,6 +9,7 @@ import { createMigrationRunner } from "@artgod/shared/migrations";
 import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
 import {
     MARKET_PENDING_LIMITS,
+    MARKET_WORK_STAGE,
     ORDERBOOK_VENUE,
 } from "../src/domain/orderbook.js";
 import {
@@ -142,24 +139,18 @@ for (const [venue, items, contract] of [
             .get();
         const intakeMs = Math.round(performance.now() - start),
             rawAllocation = footprint() - before;
-        const publications = new SqliteQueueOutbox(),
-            sets = new SqliteTokenSetRegistry();
-        let normalizedTransportBytes = 0;
-        const normalize = async (_: unknown, job: JobEnvelope) =>
-            forwardPlacement(
-                job as JobEnvelope<ChangeRef>,
-                book,
-                sets,
-                {
-                    publish: async (_, next) => {
-                        normalizedTransportBytes += Buffer.byteLength(
-                            JSON.stringify(next),
-                        );
-                    },
-                },
-                "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
-            );
-        while (await drainQueueOutbox(publications, { publish: normalize })) {}
+        const sets = new SqliteTokenSetRegistry();
+        for (;;) {
+            const work = book.due(MARKET_WORK_STAGE.Prepare, 1);
+            if (!work.length) break;
+            for (const row of work)
+                await preparePlacement(
+                    row,
+                    book,
+                    sets,
+                    "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+                );
+        }
         const normalized = db.raw
             .prepare(
                 "SELECT count(*) AS pending,sum(octet_length(terms_json)) AS normalizedBytes,sum(octet_length(raw_json)) AS rawBytes FROM orderbook_changes WHERE settled_at IS NULL",
@@ -176,7 +167,6 @@ for (const [venue, items, contract] of [
                 allocatedBytes: rawAllocation,
                 afterNormalizationBytes: footprint() - before,
                 normalized,
-                normalizedTransportBytes,
                 walBytes: statSync(path + "-wal").size,
                 stats,
                 outbox,

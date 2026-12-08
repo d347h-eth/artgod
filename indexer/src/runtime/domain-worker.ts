@@ -1,5 +1,10 @@
+import type { Metrics } from "@artgod/shared/observability/metrics";
 import { mapWithConcurrency } from "../application/bounded-workers.js";
-import { ORDERBOOK_JOB, type ChangeRef } from "../domain/orderbook.js";
+import {
+    ORDERBOOK_JOB,
+    isPreviousPriceNotice,
+    MARKET_WORK_STAGE,
+} from "../domain/orderbook.js";
 import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
 import { warnStreamOutboxFailure } from "../infra/observability/opensea-stream-publications.js";
 import { OrderMutationProgress } from "../infra/domain/orders-reporting.js";
@@ -119,6 +124,7 @@ import {
 } from "../domain/order-jobs.js";
 import { initRuntimeApm } from "@artgod/shared/observability/apm";
 import { SqliteQueueOutbox } from "../infra/queue/sqlite-queue-outbox.js";
+import { startOrderbookWork } from "../application/offchain/orderbook-work.js";
 
 const ORDER_UPDATE_BY_MAKER_LEASE_EXTENSION_MS = 10_000;
 
@@ -152,45 +158,34 @@ async function main() {
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
         const book = new SqliteOrderbook();
-        const queue = await NatsJetStreamQueue.connect({
+        const queueReady = NatsJetStreamQueue.connect({
             natsUrl: config.queue.natsUrl,
             streamPrefix: config.queue.streamPrefix,
+            waitOnFirstConnect: true,
         });
-        const rpcAllocation = await connectIndexerRpcBudget(config, {
-            owner: false,
-            metrics: config.metrics.enabled
-                ? runtimeMetrics.metrics
-                : undefined,
-        });
-        const rpc = new ViemRpcProvider({
-            endpoints: config.rpc.endpoints,
-            logChunkSize: config.sync.logChunkSize,
-            metrics: runtimeMetrics.metrics,
-            component: INDEXER_RPC_OBSERVABILITY_COMPONENT.DomainHttp,
-            endpointIdPrefix: INDEXER_RPC_ENDPOINT_ID_PREFIX.DomainHttp,
-            retryPolicy: config.rpc.retryPolicy,
-            resilience: config.rpc.resilience,
-            requestBudget: rpcAllocation.requestBudget,
-        });
-        const conduits = new SqliteConduitRegistry();
-        const validateOrder = (
-            order: Parameters<typeof validateSeaportOrder>[3],
-        ) => validateSeaportOrder(rpc, conduits, config.seaport, order);
-        const createValidationBatch = createSeaportValidationBatchFactory({
-            chainId: config.chainId,
-            wethAddress: config.tokens.wethAddress,
-            rpc,
-            conduits,
-            conduitController: config.seaport.conduitController,
-        });
+        const rpcReady = queueReady.then(() =>
+            connectDomainRpc(config, runtimeMetrics.metrics),
+        );
+        // Local settlement only admits validation demand. RPC consumers are attached
+        // below, once their actual validator and budget are available.
         const ordersDomain = new SqliteOrdersDomain(
             config.tokens.wethAddress,
-            validateOrder,
+            async (order) => (await rpcReady).validateOrder(order),
             config.debugPayloads,
             undefined,
-            createValidationBatch,
+            async (input) => (await rpcReady).createValidationBatch(input),
             new OrderMutationProgress(config.chainId),
         );
+        const stopSettlement = startOrderbookWork(
+            MARKET_WORK_STAGE.Settle,
+            config.chainId,
+            book,
+            (work) => ordersDomain.settlePreparedPlacement(work, book),
+        );
+        const [queue, { rpc, rpcAllocation, conduits }] = await Promise.all([
+            queueReady,
+            rpcReady,
+        ]);
         const orderValidationStore = new SqliteOrderValidationDemand(
             ordersDomain,
         );
@@ -440,14 +435,11 @@ async function main() {
                         chainId: config.chainId,
                         queueName,
                         apply: applyOrderUpdate,
-                        settlePlacement: (job) =>
-                            ordersDomain.settlePlacement(job, book),
                     }),
                     {
                         workScope: rpcAllocation.workScope,
                         apm: runtimeApm.apm,
                         admission: syncJobAdmission,
-                        marketFailures: book,
                         spanName:
                             queueName === QUEUE_NAMES.OrdersUpdateById
                                 ? "worker.ordersUpdateById.consume"
@@ -471,11 +463,14 @@ async function main() {
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
             },
             async (job: JobEnvelope<OrderUpsertPayload>) => {
-                if (job.kind === ORDERBOOK_JOB.Apply)
-                    return ordersDomain.settlePlacement(
-                        job as unknown as JobEnvelope<ChangeRef>,
-                        book,
-                    );
+                if (
+                    isPreviousPriceNotice(
+                        job,
+                        ORDERBOOK_JOB.Apply,
+                        config.chainId,
+                    )
+                )
+                    return;
                 if (job.kind !== ORDER_JOB_KIND.Upsert)
                     throw new UnsupportedJob(
                         "Unrecognized order upsert delivery",
@@ -492,7 +487,6 @@ async function main() {
                 apm: runtimeApm.apm,
                 admission: syncJobAdmission,
                 spanName: "worker.ordersUpsert.consume",
-                marketFailures: book,
             },
         );
 
@@ -716,7 +710,13 @@ async function main() {
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
             },
             async (job: JobEnvelope<ActivityUpsertPayload>) => {
-                if (job.kind !== ACTIVITY_JOB_KIND.Upsert) return;
+                if (
+                    job.kind !== ACTIVITY_JOB_KIND.Upsert ||
+                    job.chainId !== config.chainId ||
+                    !job.payload ||
+                    job.payload.chainId !== job.chainId
+                )
+                    throw new UnsupportedJob("Invalid activity upsert");
                 await activityDomain.handleActivityUpsert(job.payload);
             },
             {
@@ -757,6 +757,7 @@ async function main() {
             rpcAllocation.budget.stopWaiting();
 
             stopMaintenance();
+            await stopSettlement();
 
             logger.info("Domain worker shutting down", {
                 component: "IndexerDomainWorker",
@@ -797,6 +798,43 @@ async function main() {
 }
 
 main();
+
+async function connectDomainRpc(
+    config: ReturnType<typeof loadConfig>,
+    metrics: Metrics,
+) {
+    const rpcAllocation = await connectIndexerRpcBudget(config, {
+        owner: false,
+        metrics: config.metrics.enabled ? metrics : undefined,
+    });
+    const rpc = new ViemRpcProvider({
+        endpoints: config.rpc.endpoints,
+        logChunkSize: config.sync.logChunkSize,
+        metrics: metrics,
+        component: INDEXER_RPC_OBSERVABILITY_COMPONENT.DomainHttp,
+        endpointIdPrefix: INDEXER_RPC_ENDPOINT_ID_PREFIX.DomainHttp,
+        retryPolicy: config.rpc.retryPolicy,
+        resilience: config.rpc.resilience,
+        requestBudget: rpcAllocation.requestBudget,
+    });
+    const conduits = new SqliteConduitRegistry();
+    const validateOrder = (order: Parameters<typeof validateSeaportOrder>[3]) =>
+        validateSeaportOrder(rpc, conduits, config.seaport, order);
+    const createValidationBatch = createSeaportValidationBatchFactory({
+        chainId: config.chainId,
+        wethAddress: config.tokens.wethAddress,
+        rpc,
+        conduits,
+        conduitController: config.seaport.conduitController,
+    });
+    return {
+        rpcAllocation,
+        rpc,
+        conduits,
+        validateOrder,
+        createValidationBatch,
+    };
+}
 
 function deriveMetadataStatsReason(
     sourceJobId: string,

@@ -166,9 +166,9 @@ describe("offchain dispatch", () => {
                 expect(broker.published).toHaveLength(0);
                 const outbox = new SqliteQueueOutbox();
                 const pending = outbox.listDue(Date.now(), 10);
-                expect(pending.map((r) => r.queueName).sort()).toEqual(
-                    [destination, QUEUE_NAMES.OffchainOrdersRaw].sort(),
-                );
+                expect(pending.map((r) => r.queueName).sort()).toEqual([
+                    destination,
+                ]);
                 const side = pending.find((r) => r.queueName === destination)!;
                 expect(side.retryPolicy).toBe(
                     QUEUE_OUTBOX_RETRY_POLICY.Required,
@@ -198,9 +198,7 @@ describe("offchain dispatch", () => {
                         (row as { next_attempt_at: number }).next_attempt_at,
                     );
                 }
-                expect(broker.published.map((x) => x.queue)).toEqual([
-                    QUEUE_NAMES.OffchainOrdersRaw,
-                ]);
+                expect(broker.published).toHaveLength(0);
                 expect(warn).toHaveBeenCalledWith(
                     "OpenSea stream event handling failed",
                     expect.objectContaining({
@@ -288,7 +286,7 @@ describe("offchain dispatch", () => {
             await receive();
             expect(
                 new SqliteQueueOutbox().listDue(Date.now(), 10),
-            ).toHaveLength(2);
+            ).toHaveLength(1);
         });
 
         it("retains distinct listing activities through a stall, coalesces duplicates, and drains successive pages", async () => {
@@ -317,7 +315,7 @@ describe("offchain dispatch", () => {
                 ),
             ).toHaveLength(128);
             expect(await drainQueueOutbox(outbox, broker)).toBe(100);
-            expect(await drainQueueOutbox(outbox, broker)).toBe(29);
+            expect(await drainQueueOutbox(outbox, broker)).toBe(28);
             expect(outbox.listDue(Date.now(), 10)).toHaveLength(0);
             db.raw
                 .prepare("DELETE FROM collections WHERE collection_id=?")
@@ -399,7 +397,13 @@ describe("offchain dispatch", () => {
                 new SqliteQueueOutbox()
                     .listDue(Date.now(), 10)
                     .map((row) => row.queueName),
-            ).toEqual([QUEUE_NAMES.OffchainOrdersRaw]);
+            ).toEqual([]);
+            expect(
+                db.raw
+                    .prepare("SELECT present FROM orderbook_changes")
+                    .pluck()
+                    .all(),
+            ).toEqual([0]);
             expect(warn.mock.calls[0]?.[1]).toMatchObject({
                 eventType: OPENSEA_STREAM_EVENT_TYPE.ItemSold,
             });

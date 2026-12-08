@@ -1,3 +1,4 @@
+import { startOrderbookWork } from "../src/application/offchain/orderbook-work.js";
 import { resolveNatsJobStreamName } from "@artgod/shared/queue/nats-job-stream";
 import {
     getOpenSeaEventIdentifiers,
@@ -34,16 +35,15 @@ import {
 import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
 import { SqliteOrdersDomain } from "../src/infra/domain/orders.js";
 import { SqliteTokenSetRegistry } from "../src/infra/token-sets/sqlite.js";
-import { forwardPlacement } from "../src/application/offchain/placement-terms.js";
+import { preparePlacement } from "../src/application/offchain/placement-terms.js";
 import { OpenSeaOrderbookSync } from "../src/application/offchain/opensea-orderbook-sync.js";
 import { SqliteCollectionRegistry } from "../src/infra/collections/sqlite.js";
 import { runWorker } from "../src/application/worker-runner.js";
 import {
-    ORDERBOOK_JOB,
+    MARKET_WORK_STAGE,
     ORDERBOOK_POLICY,
     ORDERBOOK_VENUE,
     observeWithCapacity,
-    type ChangeRef,
 } from "../src/domain/orderbook.js";
 import { DEAD_LETTER_ARCHIVE_KIND } from "../src/domain/dead-letter.js";
 import { QUEUE_NAMES } from "../src/domain/queues.js";
@@ -66,7 +66,7 @@ import { SqliteOrderValidationDemand } from "../src/infra/orders/sqlite-order-va
 import { QUEUE_OUTBOX_STATUS } from "../src/domain/queue-outbox.js";
 
 it(
-    "recovers stream activity, seller recheck and both price changes through JetStream after a publisher restart",
+    "recovers both prices from SQLite and stream side jobs through JetStream after a publisher restart",
     { timeout: 30000 },
     async () => {
         const binary = parseRequiredString(
@@ -128,7 +128,7 @@ it(
                     );
             const outbox = new SqliteQueueOutbox();
             const captured = outbox.listDue(Date.now(), 10);
-            assert.equal(captured.length, 4);
+            assert.equal(captured.length, 2);
             const outstanding = () =>
                 inspectOrderProcessing({
                     databasePath: fixture.path,
@@ -165,12 +165,11 @@ it(
                     .prepare("SELECT COUNT(*) FROM queue_outbox WHERE status=?")
                     .pluck()
                     .get(QUEUE_OUTBOX_STATUS.FailedRetry),
-                4,
+                2,
             );
 
             setDbPath(fixture.path);
             queue = await NatsJetStreamQueue.connect(settings);
-            const liveQueue = queue;
             const book = new SqliteOrderbook(),
                 sets = new SqliteTokenSetRegistry();
             const weth = createBaseEnv().WETH_ADDRESS!;
@@ -198,25 +197,15 @@ it(
                 maxInFlight: 1,
             });
             stops.push(
-                await runWorker<ChangeRef>(
-                    queue,
-                    worker(QUEUE_NAMES.OffchainOrdersRaw),
-                    (job) => forwardPlacement(job, book, sets, liveQueue, weth),
+                startOrderbookWork(MARKET_WORK_STAGE.Prepare, 1, book, (work) =>
+                    preparePlacement(work, book, sets, weth),
                 ),
             );
-            for (const route of [
-                QUEUE_NAMES.OrdersUpsert,
-                QUEUE_NAMES.OrderLifecycle,
-            ] as const)
-                stops.push(
-                    await runWorker<ChangeRef>(
-                        queue,
-                        worker(route),
-                        async (job) => {
-                            orders.settlePlacement(job, book);
-                        },
-                    ),
-                );
+            stops.push(
+                startOrderbookWork(MARKET_WORK_STAGE.Settle, 1, book, (work) =>
+                    orders.settlePreparedPlacement(work, book),
+                ),
+            );
             stops.push(
                 await runWorker<ActivityUpsertPayload>(
                     queue,
@@ -390,76 +379,56 @@ it(
                     },
                 ),
             );
-            let stalledCollection: number | undefined,
-                held: Promise<void> | undefined;
-            const rawLane = await runWorker<ChangeRef>(
-                queue,
-                {
-                    queue: QUEUE_NAMES.OffchainOrdersRaw,
-                    consumerName: "raw",
-                    maxInFlight: 1,
-                },
-                async (job) => {
-                    await forwardPlacement(
-                        job,
-                        book,
-                        sets,
-                        queue,
-                        env.WETH_ADDRESS!,
-                    );
-                    rawCount++;
-                    if (backlog() > 100) normalizationsDuringBacklog++;
-                },
+            let stalledCollection: number | undefined;
+            stops.push(
+                startOrderbookWork(
+                    MARKET_WORK_STAGE.Prepare,
+                    1,
+                    book,
+                    async (work) => {
+                        await preparePlacement(
+                            work,
+                            book,
+                            sets,
+                            env.WETH_ADDRESS!,
+                        );
+                        rawCount++;
+                        if (backlog() > 100) normalizationsDuringBacklog++;
+                    },
+                ),
             );
-            stops.push(rawLane);
-            for (const lane of [
-                QUEUE_NAMES.OrdersUpsert,
-                QUEUE_NAMES.OrderLifecycle,
-            ])
-                stops.push(
-                    await runWorker<ChangeRef>(
-                        queue,
-                        {
-                            queue: lane,
-                            consumerName: lane,
-                            maxInFlight: 1,
-                            maxAttempts: 1,
-                            deadLetterQueue: QUEUE_NAMES.DeadLetter,
-                        },
-                        async (job) => {
-                            if (job.jobId === "large-inline")
-                                throw new Error("oversized failure envelope");
-                            if (job.collectionId === stalledCollection && held)
-                                await held;
-                            domain.settlePlacement(job, book);
-                            applied++;
-                        },
-                    ),
-                );
-            let ackBeforeBookkeeping = false;
-            stopPublisher = startQueueOutboxDrainer(new SqliteQueueOutbox(), {
-                onPublicationWake: (wake) => queue.onPublicationWake(wake),
-                publish: async (name, job) => {
-                    const stamp = await queue.publish(name, job);
-                    if (
-                        !ackBeforeBookkeeping &&
-                        job.kind === ORDERBOOK_JOB.Raw
-                    ) {
-                        await waitForFixture(
-                            () => applied > 0,
-                            "settlement before publication bookkeeping",
-                        );
-                        await waitForFixture(
-                            async () =>
-                                (await queue.getReplayBoundary("raw"))
-                                    .ackFloor >= stamp.sequence,
-                            "raw broker ACK before publisher confirmation",
-                        );
-                        ackBeforeBookkeeping = true;
-                    }
-                    return stamp;
-                },
-            });
+            stops.push(
+                startOrderbookWork(
+                    MARKET_WORK_STAGE.Settle,
+                    1,
+                    book,
+                    (work) => {
+                        if (work.collectionId === stalledCollection)
+                            throw Error("fixture settlement unavailable");
+                        domain.settlePreparedPlacement(work, book);
+                        applied++;
+                    },
+                ),
+            );
+            stops.push(
+                await runWorker(
+                    queue,
+                    {
+                        queue: QUEUE_NAMES.OrdersUpsert,
+                        consumerName: QUEUE_NAMES.OrdersUpsert,
+                        maxInFlight: 1,
+                        maxAttempts: 1,
+                        deadLetterQueue: QUEUE_NAMES.DeadLetter,
+                    },
+                    async (job) => {
+                        throw Error("unsupported inline delivery " + job.jobId);
+                    },
+                ),
+            );
+            stopPublisher = startQueueOutboxDrainer(
+                new SqliteQueueOutbox(),
+                queue,
+            );
             let releaseOffers!: () => void;
             const offers = new Promise<void>((resolve) => {
                 releaseOffers = resolve;
@@ -589,7 +558,7 @@ it(
                 winner = await publicPrice();
             assert.equal(winner.listingRoute.venue, ORDERBOOK_VENUE.Vvv);
             assert.ok(normalizationsDuringBacklog > 0);
-            assert.ok(ackBeforeBookkeeping);
+
             assert.ok(fetchDuringBacklog);
             console.log(
                 JSON.stringify({
@@ -603,7 +572,6 @@ it(
                     applied,
                     peakPending,
                     normalizationsDuringBacklog,
-                    ackBeforeBookkeeping,
                     fetchDuringBacklog,
                     winner: winner.listingPrice,
                 }),
@@ -777,10 +745,6 @@ it(
                 process.env.ORDERBOOK_MEASURE_LIMIT || 128,
             );
             stalledCollection = stressId;
-            let resume!: () => void;
-            held = new Promise((resolve) => {
-                resume = resolve;
-            });
             const stalled = book.beginRead(stress);
             try {
                 for (let n = 0; n < pageLimit; n++) stalled.observe(sample(n));
@@ -821,6 +785,7 @@ it(
                         resolveNatsJobStreamName("market-qualification"),
                     )
                 ).state;
+                assert.equal(brokerState.messages, 0);
                 assert.equal(
                     db.raw
                         .prepare(
@@ -862,7 +827,8 @@ it(
                 );
                 console.log(
                     JSON.stringify({
-                        deployment: "JetStream stalled Orders upsert",
+                        deployment:
+                            "SQLite settlement unavailable for one market",
                         counts,
                         brokerMessages: brokerState.messages,
                         brokerBytes: brokerState.bytes,
@@ -877,7 +843,6 @@ it(
             } finally {
                 stalled.close();
                 stalledCollection = undefined;
-                resume();
             }
             const catchup = performance.now(),
                 retry = book.beginRead(stress);
@@ -897,7 +862,7 @@ it(
             );
             console.log(
                 JSON.stringify({
-                    deployment: "JetStream resumed Orders",
+                    deployment: "SQLite settlement resumed",
                     additionalOrders: pageLimit,
                     catchupMs: Math.round(performance.now() - catchup),
                 }),

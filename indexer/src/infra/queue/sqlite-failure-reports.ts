@@ -17,7 +17,6 @@ export async function retainFailure(
     report: JobEnvelope<DeadLetterPayload>,
     maxPayload: number,
     original: OriginalDelivery,
-    parked?: () => boolean | void,
     forceArchive = false,
 ) {
     // All broker reads finish before the SQLite writer. A failed lookup/digest leaves the original unacknowledged.
@@ -83,11 +82,9 @@ export async function retainFailure(
                     error: report.payload.error.slice(0, 512),
                 },
             });
-            parked?.();
         } else {
             const job = { ...report, collectionId: collectionId ?? undefined };
-            if (parked?.() === true) outbox.enqueueDisposable(job);
-            else outbox.enqueueJob(job); // Keep the original inline evidence available to the repair operator.
+            outbox.enqueueJob(job); // Keep the original inline evidence available to the repair operator.
         }
     })();
 }

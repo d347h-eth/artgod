@@ -1,7 +1,7 @@
+import { UnsupportedJob } from "./unsupported-job.js";
 import type { OffchainOrderRawPayload } from "./offchain-jobs.js";
 import type { OrderUpsertPayload } from "./order-jobs.js";
 import type { JobEnvelope } from "./jobs.js";
-import { QUEUE_NAMES } from "./queues.js";
 import { ORDERBOOK_VENUE } from "@artgod/shared/market-data/orders";
 
 export { ORDERBOOK_VENUE };
@@ -14,13 +14,6 @@ export type MarketBinding = {
     contract: string;
 };
 export type Market = MarketBinding & { marketId: number };
-export function isMarketDeliveryQueue(queue: string) {
-    return (
-        queue === QUEUE_NAMES.OffchainOrdersRaw ||
-        queue === QUEUE_NAMES.OrdersUpsert ||
-        queue === QUEUE_NAMES.OrderLifecycle
-    );
-}
 export const ORDERBOOK_JOB = {
     Raw: "offchain.order.change",
     Apply: "orders.apply-placement",
@@ -29,7 +22,7 @@ export const ORDERBOOK_JOB = {
 export const ORDERBOOK_POLICY = {
     refreshMs: 15 * 60_000,
     attemptMs: 30_000,
-    deadlineMs: 15 * 60_000,
+    stalledMs: 15 * 60_000,
     receiptLifetimeMs: 24 * 60 * 60_000,
     receiptsPerMarket: 100000,
     receiptsTotal: 200000,
@@ -37,14 +30,45 @@ export const ORDERBOOK_POLICY = {
     pageRows: 100,
     fetchTimeoutMs: 5 * 60_000,
     idleMs: 5_000,
+    workPollMs: 100,
 } as const;
 export const MARKET_PENDING_LIMITS = { newOrders: 128, total: 256 } as const;
 export type MarketPendingLimits = { newOrders: number; total: number };
+export class InvalidMarketEvidence extends Error {}
 export class MarketIntakePaused extends Error {
-    constructor(readonly marketId: number) {
+    constructor(
+        readonly marketId: number,
+        readonly newOrderOnly = false,
+    ) {
         super(`Market ${marketId} is waiting for settlement`);
         this.name = "MarketIntakePaused";
     }
+}
+/** A refused introduction makes this read incomplete. Later entries may still be
+ * corrections or replacements which fit the market's reserved capacity. */
+export function pacedMarketRead(read: SourceRead, signal: AbortSignal) {
+    let skipped: MarketIntakePaused | undefined;
+    return {
+        async observe(raw: OffchainOrderRawPayload) {
+            signal.throwIfAborted();
+            try {
+                if (skipped) read.observe(raw);
+                else await observeWithCapacity(read, raw, signal);
+            } catch (error) {
+                if (
+                    !(error instanceof MarketIntakePaused) ||
+                    !error.newOrderOnly
+                )
+                    throw error;
+                skipped = error;
+            }
+        },
+        complete() {
+            if (skipped) throw skipped;
+            return read.complete();
+        },
+        close: () => read.close(),
+    };
 }
 export async function observeWithCapacity(
     read: SourceRead,
@@ -65,12 +89,45 @@ export async function observeWithCapacity(
     }
 }
 export type ChangeRef = { changeId: number; generation: number };
+export type MarketWork = ChangeRef & { chainId: number; collectionId: number };
+export const MARKET_WORK_STAGE = {
+    Prepare: "prepare",
+    Settle: "settle",
+} as const;
+export type MarketWorkStage =
+    (typeof MARKET_WORK_STAGE)[keyof typeof MARKET_WORK_STAGE];
+/** SQLite already owns these previously published references, including after a
+ * purge. Consume only correctly routed, identifiable notices as redundant wakes. */
+export function isPreviousPriceNotice(
+    job: JobEnvelope,
+    kind: typeof ORDERBOOK_JOB.Raw | typeof ORDERBOOK_JOB.Apply,
+    chainId: number,
+) {
+    if (job.kind !== kind) return false;
+    const ref = job.payload as Partial<ChangeRef> | null;
+    const validId = (id: unknown) =>
+        typeof id === "number" && Number.isSafeInteger(id) && id > 0;
+    if (
+        job.chainId !== chainId ||
+        !validId(job.collectionId) ||
+        !validId(ref?.changeId) ||
+        !validId(ref?.generation)
+    )
+        throw new UnsupportedJob("Invalid previous orderbook reference");
+    return true;
+}
 export type PlacementTerms = {
     unavailable?: boolean;
     order: OrderUpsertPayload | null;
     price: string | null;
     restricted: boolean;
     verifiedHash: string | null;
+};
+export const UNPRICED_PLACEMENT: PlacementTerms = {
+    order: null,
+    price: null,
+    restricted: false,
+    verifiedHash: null,
 };
 export type MarketChange = {
     change_id: number;
@@ -95,26 +152,6 @@ export type MarketChange = {
     settled_at: number | null;
     quarantined_at: number | null;
 };
-export function changeEnvelope(
-    change: MarketChange,
-    normalized: boolean,
-): JobEnvelope<ChangeRef> {
-    const queue = !normalized
-        ? QUEUE_NAMES.OffchainOrdersRaw
-        : change.present || change.replacement_id
-          ? QUEUE_NAMES.OrdersUpsert
-          : QUEUE_NAMES.OrderLifecycle;
-    return {
-        kind: normalized ? ORDERBOOK_JOB.Apply : ORDERBOOK_JOB.Raw,
-        queue,
-        payload: { changeId: change.change_id, generation: change.generation },
-        jobId: `${queue}:placement:${change.change_id}:${change.generation}`,
-        chainId: change.chain_id,
-        collectionId: change.collection_id,
-        scheduledAt: change.delivered_at,
-        attempt: 0,
-    };
-}
 export type SourceRead = {
     observe(raw: OffchainOrderRawPayload): void;
     complete(): Promise<number>;

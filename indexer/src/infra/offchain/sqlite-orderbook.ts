@@ -1,7 +1,7 @@
 import { MARKET_DATA_STORAGE_POLICY as storagePolicy } from "@artgod/shared/market-data/storage-policy";
 import { bindMarket } from "./sqlite-orderbook-markets.js";
 import { logger } from "@artgod/shared/utils";
-import { checkDeliveryDeadline } from "../../application/market-delivery-deadline.js";
+import { checkMarketAttemptDeadline } from "../../application/market-work-deadline.js";
 import type { JobEnvelope } from "../../domain/jobs.js";
 import { db } from "@artgod/shared/database";
 import {
@@ -10,12 +10,14 @@ import {
 } from "../../domain/offchain-jobs.js";
 import {
     MARKET_PENDING_LIMITS,
+    InvalidMarketEvidence,
+    MARKET_WORK_STAGE,
+    type MarketWorkStage,
+    type MarketWork,
     MarketIntakePaused,
     type MarketPendingLimits,
     ORDERBOOK_POLICY as POLICY,
     ORDERBOOK_VENUE,
-    changeEnvelope,
-    type ChangeRef,
     type Market,
     type MarketBinding,
     type MarketChange,
@@ -45,18 +47,33 @@ type SourceState = {
 const changeSelect = `SELECT c.*,m.chain_id,m.collection_id,m.venue,m.contract FROM orderbook_changes c
     JOIN orderbook_markets m USING(market_id)`;
 
-// Intake alone reads pending and applied state together. Handlers below resolve only an
-// explicitly delivered reference. A missing row after purge or settlement is obsolete.
+const outstanding = "settled_at IS NULL AND quarantined_at IS NULL";
+const stageCondition = {
+    [MARKET_WORK_STAGE.Prepare]: "c.present=1 AND c.terms_json IS NULL",
+    [MARKET_WORK_STAGE.Settle]: `(c.present=0 OR c.terms_json IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM orderbook_changes r WHERE r.change_id=c.replacement_id
+            AND r.settled_at IS NULL AND (r.terms_json IS NULL OR r.quarantined_at IS NOT NULL)
+            AND NOT EXISTS (SELECT 1 FROM orderbook_placements p WHERE p.market_id=r.market_id
+                AND p.native_id=r.native_id AND (p.position,p.change_id)>(r.position,r.change_id)))`,
+};
+
+// Intake compares pending and applied observations. Each processing stage owns only
+// its fenced row; a missing row after purge or settlement carries no work.
 export class SqliteOrderbook implements SourceIntake {
     private readonly conn = db.raw;
     private readonly outbox = new SqliteQueueOutbox();
-    private readonly latest = this.conn.prepare(`SELECT * FROM (
+    private readonly latest = this.conn
+        .prepare(`SELECT s.material_position,s.observed_at,s.position,s.present,s.fingerprint,
+        MAX(s.confirmed_at,CASE WHEN s.present AND s.position<=m.cutoff THEN m.confirmed_at ELSE 0 END) AS confirmed_at,
+        s.change_id,s.seller_target,s.pending FROM (
+        SELECT * FROM (
         SELECT material_position,observed_at,position,present,fingerprint,confirmed_at,change_id,seller_target,0 AS pending
         FROM orderbook_placements WHERE market_id=@marketId AND native_id=@nativeId
         UNION ALL SELECT material_position,observed_at,position,present,fingerprint,confirmed_at,change_id,seller_target,1
         FROM (SELECT * FROM orderbook_changes WHERE market_id=@marketId AND native_id=@nativeId AND settled_at IS NULL
               ORDER BY position DESC,change_id DESC LIMIT 1))
-        ORDER BY position DESC,change_id DESC,pending DESC LIMIT 1`);
+        ORDER BY position DESC,change_id DESC,pending DESC LIMIT 1) s
+        JOIN orderbook_markets m ON m.market_id=@marketId`);
     private readonly getChange = this.conn.prepare(
         changeSelect + " WHERE c.change_id=? AND m.collection_id=?",
     );
@@ -67,10 +84,103 @@ export class SqliteOrderbook implements SourceIntake {
     private readonly saturated = this.conn.prepare(
         "SELECT 1 FROM orderbook_changes WHERE market_id=? AND settled_at IS NULL LIMIT 1 OFFSET ?",
     );
+    private readonly activeSaturated = this.conn.prepare(
+        "SELECT 1 FROM orderbook_changes WHERE market_id=? AND settled_at IS NULL AND quarantined_at IS NULL LIMIT 1 OFFSET ?",
+    );
     constructor(
         private readonly now = Date.now,
         private readonly limits: MarketPendingLimits = MARKET_PENDING_LIMITS,
     ) {}
+
+    due(stage: MarketWorkStage, chainId: number): MarketWork[] {
+        return this.conn
+            .prepare(
+                `SELECT c.change_id AS changeId,c.generation,m.collection_id AS collectionId,m.chain_id AS chainId
+            FROM orderbook_changes c JOIN orderbook_markets m USING(market_id)
+            WHERE m.chain_id=? AND c.settled_at IS NULL AND c.quarantined_at IS NULL AND c.retry_at<=?
+            AND ${stageCondition[stage]} ORDER BY c.change_id LIMIT ?`,
+            )
+            .all(chainId, this.now(), POLICY.pageRows) as MarketWork[];
+    }
+
+    /** Reserve only the observation about to run. The generation fences a late
+     * preparer after replay, expiry or takeover. Crashes also spend an attempt. */
+    claim(stage: MarketWorkStage, work: MarketWork): MarketWork | undefined {
+        const now = this.now();
+        const row = this.conn
+            .prepare(
+                `UPDATE orderbook_changes AS c SET generation=generation+1,
+            retry_at=?,quarantined_at=CASE WHEN failed_attempts>=? THEN ? END,
+            last_error=CASE WHEN failed_attempts>=? THEN 'Orderbook attempt expired' ELSE last_error END,
+            failed_attempts=MIN(failed_attempts+1,?)
+            WHERE c.change_id=? AND c.generation=? AND ${outstanding} AND c.retry_at<=?
+            AND c.market_id IN (SELECT market_id FROM orderbook_markets WHERE chain_id=? AND collection_id=?) AND ${stageCondition[stage]} RETURNING generation,quarantined_at`,
+            )
+            .get(
+                now + POLICY.attemptMs,
+                POLICY.attempts,
+                now,
+                POLICY.attempts,
+                POLICY.attempts,
+                work.changeId,
+                work.generation,
+                now,
+                work.chainId,
+                work.collectionId,
+            ) as
+            | { generation: number; quarantined_at: number | null }
+            | undefined;
+        if (!row) return;
+        if (row.quarantined_at !== null) {
+            logger.warn("Orderbook work exhausted after worker interruption", {
+                ...work,
+                stage,
+            });
+            return;
+        }
+        return { ...work, generation: row.generation };
+    }
+
+    failAttempt(stage: MarketWorkStage, work: MarketWork, error: unknown) {
+        const invalid = error instanceof InvalidMarketEvidence;
+        const now = this.now();
+        const failure = this.conn
+            .prepare(
+                `UPDATE orderbook_changes AS c SET last_error=?, parked=?,
+            quarantined_at=CASE WHEN ? OR failed_attempts>=? THEN ? END,
+            retry_at=?+1000*(1 << MIN(5,MAX(0,failed_attempts-1)))
+            WHERE change_id=? AND generation=? AND ${outstanding} AND ${stageCondition[stage]} AND market_id IN (SELECT market_id FROM orderbook_markets WHERE chain_id=? AND collection_id=?) RETURNING quarantined_at,market_id,native_id,failed_attempts`,
+            )
+            .get(
+                String(error).slice(0, 512),
+                Number(invalid),
+                Number(invalid),
+                POLICY.attempts,
+                now,
+                now,
+                work.changeId,
+                work.generation,
+                work.chainId,
+                work.collectionId,
+            ) as
+            | {
+                  quarantined_at: number | null;
+                  market_id: number;
+                  native_id: string;
+                  failed_attempts: number;
+              }
+            | undefined;
+        if (
+            failure &&
+            (failure.failed_attempts === 1 || failure.quarantined_at !== null)
+        )
+            logger.warn("Orderbook change processing failed", {
+                ...work,
+                stage,
+                error: String(error),
+                ...failure,
+            });
+    }
 
     bind(binding: MarketBinding) {
         return bindMarket(binding);
@@ -90,96 +200,30 @@ export class SqliteOrderbook implements SourceIntake {
         return this.getChange.get(id, collectionId) as MarketChange | undefined;
     }
 
-    delivery(ref: ChangeRef, collectionId: number) {
-        if (
-            !Number.isSafeInteger(collectionId) ||
-            collectionId < 1 ||
-            !Number.isSafeInteger(ref?.changeId) ||
-            !Number.isSafeInteger(ref.generation)
-        )
-            throw new Error("Invalid orderbook change reference");
-        const change = this.change(ref.changeId, collectionId);
+    pendingChange(work: MarketWork) {
+        const change = this.change(work.changeId, work.collectionId);
         return change &&
+            change.chain_id === work.chainId &&
             change.settled_at === null &&
-            change.generation === ref.generation &&
+            change.generation === work.generation &&
             change.quarantined_at === null
             ? change
             : undefined;
     }
 
-    obsolete(job: JobEnvelope) {
-        const ref = job.payload as ChangeRef;
-        return (
-            Number.isSafeInteger(job.collectionId) &&
-            !!ref &&
-            Number.isSafeInteger(ref.changeId) &&
-            Number.isSafeInteger(ref.generation) &&
-            !this.delivery(ref, job.collectionId!)
-        );
-    }
-    fail(job: JobEnvelope) {
-        const ref = job.payload as ChangeRef;
-        if (
-            !Number.isSafeInteger(ref?.changeId) ||
-            !Number.isSafeInteger(ref.generation)
-        )
-            return job.attempt;
-        if (!this.matchesOriginalRouting(job, ref)) return job.attempt;
-        const row = this.conn
-            .prepare(
-                "UPDATE orderbook_changes SET failed_attempts=failed_attempts+1 WHERE change_id=? AND generation=? AND settled_at IS NULL RETURNING failed_attempts",
-            )
-            .get(ref.changeId, ref.generation) as
-            | { failed_attempts: number }
-            | undefined;
-        return row?.failed_attempts ?? POLICY.attempts;
-    }
-    park(job: JobEnvelope, error: unknown) {
-        const ref = job.payload as ChangeRef;
-        if (
-            !Number.isSafeInteger(ref?.changeId) ||
-            !Number.isSafeInteger(ref.generation)
-        )
-            return false;
-        if (!this.matchesOriginalRouting(job, ref)) return false;
-        return (
-            this.conn
-                .prepare(
-                    "UPDATE orderbook_changes SET quarantined_at=?,last_error=?,parked=? WHERE change_id=? AND generation=? AND settled_at IS NULL",
-                )
-                .run(
-                    this.now(),
-                    String(error).slice(0, 512),
-                    Number(
-                        error instanceof Error &&
-                            error.name === "InvalidMarketEvidence",
-                    ),
-                    ref.changeId,
-                    ref.generation,
-                ).changes > 0
-        );
-    }
-    private matchesOriginalRouting(job: JobEnvelope, ref: ChangeRef) {
-        return (
-            Number.isSafeInteger(job.collectionId) &&
-            this.change(ref.changeId, job.collectionId!)?.chain_id ===
-                job.chainId
-        );
-    }
-
     saveTerms(change: MarketChange, terms: PlacementTerms) {
         db.writeTransaction(() => {
-            checkDeliveryDeadline();
+            checkMarketAttemptDeadline();
             this.conn
                 .prepare(
-                    "UPDATE orderbook_changes SET terms_json=? WHERE change_id=? AND generation=? AND quarantined_at IS NULL AND settled_at IS NULL AND terms_json IS NULL",
+                    "UPDATE orderbook_changes SET terms_json=?,retry_at=0,failed_attempts=0,last_error=NULL WHERE change_id=? AND generation=? AND quarantined_at IS NULL AND settled_at IS NULL AND terms_json IS NULL",
                 )
                 .run(
                     JSON.stringify(terms),
                     change.change_id,
                     change.generation,
                 );
-            checkDeliveryDeadline();
+            checkMarketAttemptDeadline();
         })();
     }
 
@@ -284,7 +328,7 @@ export class SqliteOrderbook implements SourceIntake {
         const replacement = this.conn
             .prepare(`SELECT s.change_id FROM ${table} s LEFT JOIN orderbook_changes ch ON ch.change_id=s.change_id
             LEFT JOIN orderbook_placements p ON p.market_id=? AND p.native_id=s.native_id AND p.change_id=s.change_id
-            WHERE s.seller_target=? AND s.change_id IS NOT NULL AND ch.parked IS NOT 1 AND
+            WHERE s.seller_target=? AND s.change_id IS NOT NULL AND ch.quarantined_at IS NULL AND
               ((p.present=1 AND p.price IS NOT NULL) OR (ch.settled_at IS NULL AND ch.present=1 AND
                 (ch.terms_json IS NULL OR json_extract(ch.terms_json,'$.price') IS NOT NULL)))
             ORDER BY s.change_id DESC LIMIT 1`);
@@ -476,19 +520,6 @@ export class SqliteOrderbook implements SourceIntake {
             previous.present === present &&
             previous.fingerprint === description.fingerprint;
         if (same && !stream && !forceConfirmation) {
-            if (previous.pending) {
-                const due = this.conn
-                    .prepare(
-                        `UPDATE orderbook_changes SET generation=generation+1,failed_attempts=0,last_error=NULL,quarantined_at=NULL,delivered_at=?
-                    WHERE change_id=? AND delivered_at<=? AND parked=0 RETURNING change_id`,
-                    )
-                    .get(
-                        this.now(),
-                        previous.change_id,
-                        this.now() - (market.refreshMs ?? POLICY.refreshMs),
-                    );
-                if (due) this.publish(previous.change_id, market.collectionId);
-            }
             return previous.change_id;
         }
         const confirmation =
@@ -517,7 +548,15 @@ export class SqliteOrderbook implements SourceIntake {
             previous || !present || replacementCandidate
                 ? this.limits.total
                 : this.limits.newOrders;
-        if (this.saturated.get(market.marketId, limit - 1)) {
+        const full = !!this.saturated.get(
+            market.marketId,
+            this.limits.total - 1,
+        );
+        if (
+            full ||
+            (limit === this.limits.newOrders &&
+                this.activeSaturated.get(market.marketId, limit - 1))
+        ) {
             if (
                 this.now() - (this.warnedAt.get(market.marketId) ?? 0) >=
                 60000
@@ -529,7 +568,7 @@ export class SqliteOrderbook implements SourceIntake {
                     ...this.diagnostics(market.marketId),
                 });
             }
-            throw new MarketIntakePaused(market.marketId);
+            throw new MarketIntakePaused(market.marketId, !full);
         }
         const result = this.insert.run({
             marketId: market.marketId,
@@ -546,9 +585,7 @@ export class SqliteOrderbook implements SourceIntake {
             fingerprint: description.fingerprint,
             now: this.now(),
         });
-        const changeId = Number(result.lastInsertRowid);
-        this.publish(changeId, market.collectionId);
-        return changeId;
+        return Number(result.lastInsertRowid);
     }
     replayQuarantined(changeId: number, collectionId: number) {
         return db.writeTransaction(() => {
@@ -561,10 +598,9 @@ export class SqliteOrderbook implements SourceIntake {
                 return false;
             this.conn
                 .prepare(
-                    "UPDATE orderbook_changes SET generation=generation+1,terms_json=NULL,delivered_at=?,failed_attempts=0,last_error=NULL,quarantined_at=NULL,parked=0 WHERE change_id=?",
+                    "UPDATE orderbook_changes SET generation=generation+1,retry_at=0,delivered_at=?,failed_attempts=0,last_error=NULL,quarantined_at=NULL,parked=0 WHERE change_id=?",
                 )
                 .run(this.now(), changeId);
-            this.publish(changeId, collectionId);
             return true;
         })();
     }
@@ -641,7 +677,7 @@ export class SqliteOrderbook implements SourceIntake {
             if (
                 stats.quarantined ||
                 (stats.oldest !== null &&
-                    now - stats.oldest >= POLICY.deadlineMs)
+                    now - stats.oldest >= POLICY.stalledMs)
             )
                 logger.warn("Orderbook settlement needs attention", {
                     marketId: id,
@@ -678,10 +714,5 @@ export class SqliteOrderbook implements SourceIntake {
         this.maintenanceAfter = markets.length === batch ? markets.at(-1)! : 0;
         // The maintenance loop yields between calls and revisits a remaining page.
         return removed || Number(this.maintenanceAfter !== 0);
-    }
-    private publish(id: number, collectionId: number) {
-        this.outbox.enqueueDisposable(
-            changeEnvelope(this.change(id, collectionId)!, false),
-        );
     }
 }

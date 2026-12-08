@@ -1,3 +1,5 @@
+import { OpenSeaOrderbookSync } from "../src/application/offchain/opensea-orderbook-sync.js";
+import { SqliteCollectionRegistry } from "../src/infra/collections/sqlite.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
@@ -7,9 +9,14 @@ import { SqliteOrdersDomain } from "../src/infra/domain/orders.js";
 import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
 import { SqliteTokenSetRegistry } from "../src/infra/token-sets/sqlite.js";
 import { SqliteDailyListingPrices } from "../src/infra/storage/sqlite-daily-listing-prices.js";
-import { forwardPlacement } from "../src/application/offchain/placement-terms.js";
+import { preparePlacement } from "../src/application/offchain/placement-terms.js";
 import { describeSighting } from "../src/application/offchain/source-observation.js";
-import { ORDERBOOK_VENUE, type ChangeRef } from "../src/domain/orderbook.js";
+import {
+    ORDERBOOK_VENUE,
+    ORDERBOOK_POLICY,
+    MARKET_WORK_STAGE,
+    type MarketWork,
+} from "../src/domain/orderbook.js";
 import {
     OFFCHAIN_OBSERVATION_CHANNEL as channel,
     OPENSEA_REST_EVENT_TYPE,
@@ -17,7 +24,7 @@ import {
 } from "../src/domain/offchain-jobs.js";
 import { OPENSEA_STREAM_EVENT_TYPE as stream } from "@artgod/shared/opensea/payload";
 import { SqliteCurrentAsks } from "@artgod/shared/database/current-asks";
-import type { JobEnvelope } from "../src/domain/jobs.js";
+import { capturedMarketWork } from "./helpers/orderbook-work.js";
 
 const market = {
     chainId: 1,
@@ -94,27 +101,9 @@ describe("durable source observations", () => {
         vi.restoreAllMocks();
         db.raw.close();
     });
-    function messages() {
-        return db.raw
-            .prepare("SELECT job_json FROM queue_outbox ORDER BY outbox_id")
-            .pluck()
-            .all()
-            .map((row) => JSON.parse(String(row)) as JobEnvelope<ChangeRef>);
-    }
-    async function apply(job: JobEnvelope<ChangeRef>) {
-        await forwardPlacement(
-            job,
-            book,
-            sets,
-            {
-                publish: async (_, next) =>
-                    domain.settlePlacement(
-                        next as JobEnvelope<ChangeRef>,
-                        book,
-                    ),
-            },
-            zeroAddress,
-        );
+    async function apply(work: MarketWork) {
+        await preparePlacement(work, book, sets, zeroAddress);
+        domain.settlePreparedPlacement(work, book);
     }
     function placed(id: number) {
         return db.raw
@@ -123,73 +112,95 @@ describe("durable source observations", () => {
             )
             .get(hash(id));
     }
-    it("resends only unresolved evidence across restart after receipts are removed", async () => {
+    it("recovers both preparation and settlement from SQLite after downtime", async () => {
         const read = book.beginRead(market);
         read.observe(raw(1));
         read.observe(raw(2));
         await read.complete();
         read.close();
-        const [one, two] = messages();
-        await apply(one!);
-        let normalized!: JobEnvelope<ChangeRef>;
-        await forwardPlacement(
-            two!,
+        const [one, two] = book.due(MARKET_WORK_STAGE.Prepare, 1);
+        const interrupted = book.claim(MARKET_WORK_STAGE.Prepare, one!)!;
+        await preparePlacement(
+            book.claim(MARKET_WORK_STAGE.Prepare, two!)!,
             book,
             sets,
-            {
-                publish: async (_, next) => {
-                    normalized = next as JobEnvelope<ChangeRef>;
-                },
-            },
             zeroAddress,
         );
-        const facts = book.change(two!.payload.changeId, 99)!;
-        expect(facts.terms_json).not.toBeNull();
-        db.raw.exec("DELETE FROM queue_outbox");
+        expect(
+            db.raw.prepare("SELECT count(*) FROM queue_outbox").pluck().get(),
+        ).toBe(0);
         reconnect();
-        at += 15 * 60000 + 1;
+        at += 25 * 3600000;
+        const recovered = book.claim(
+            MARKET_WORK_STAGE.Prepare,
+            book.due(MARKET_WORK_STAGE.Prepare, 1)[0]!,
+        )!;
+        await preparePlacement(interrupted, book, sets, zeroAddress);
+        expect(book.change(one!.changeId, 99)?.terms_json).toBeNull();
+        await preparePlacement(recovered, book, sets, zeroAddress);
+        for (const row of book.due(MARKET_WORK_STAGE.Settle, 1)) {
+            domain.settlePreparedPlacement(
+                book.claim(MARKET_WORK_STAGE.Settle, row)!,
+                book,
+            );
+        }
+        expect(placed(1)).toMatchObject({ price: "800" });
+        expect(placed(2)).toMatchObject({ price: "800" });
+        expect(book.diagnostics(book.bind(market)!.marketId).pending).toBe(0);
+    });
+
+    it("settles 128 withdrawals without preparing their stranded introductions or reviving an old delivery", async () => {
+        const read = book.beginRead(market);
+        for (let i = 1; i <= 128; i++) read.observe(raw(i));
+        await read.complete();
+        read.close();
+        const old = book.claim(
+            MARKET_WORK_STAGE.Prepare,
+            book.due(MARKET_WORK_STAGE.Prepare, 1)[0]!,
+        )!;
+        reconnect();
+        at += 25 * 3600000;
+        const empty = book.beginRead(market);
+        await empty.complete();
+        empty.close();
+        let settled = 0;
+        while (true) {
+            const page = book.due(MARKET_WORK_STAGE.Settle, 1);
+            if (!page.length) break;
+            for (const row of page) {
+                domain.settlePreparedPlacement(
+                    book.claim(MARKET_WORK_STAGE.Settle, row)!,
+                    book,
+                );
+                settled++;
+            }
+        }
+        expect(settled).toBe(128);
+        await apply(old);
+        expect(placed(1)).toMatchObject({ present: 0, price: null });
+        expect(book.diagnostics(book.bind(market)!.marketId).pending).toBe(0);
         const next = book.beginRead(market);
-        next.observe(raw(1));
-        next.observe(raw(2));
-        await next.complete();
+        next.observe(raw(129));
         next.close();
-        const resend = messages();
-        expect(resend).toHaveLength(1);
-        expect(resend[0]!.payload).toEqual({
-            changeId: two!.payload.changeId,
-            generation: 2,
-        });
-        expect(book.change(two!.payload.changeId, 99)).toMatchObject({
-            position: facts.position,
-            observed_at: facts.observed_at,
-            terms_json: facts.terms_json,
-        });
-        domain.settlePlacement(normalized, book);
-        expect(placed(2)).toBeUndefined();
-        await apply(resend[0]!);
-        expect(placed(2)).toMatchObject({ present: 1, price: "800" });
-        expect(book.change(two!.payload.changeId, 99)).toMatchObject({
-            raw_json: null,
-            terms_json: null,
-        });
+        expect(book.due(MARKET_WORK_STAGE.Prepare, 1)).toHaveLength(1);
     });
     it("links an early seller replacement to its original ID, refreshing once and rolling back on failure", async () => {
         const first = book.beginRead(market);
         first.observe(raw(1));
         await first.complete();
         first.close();
-        await apply(messages()[0]!);
+        await apply(capturedMarketWork()[0]!);
         at += 1000;
         const second = book.beginRead(market);
         second.observe(raw(2, "700"));
-        const replacement = messages().at(-1)!;
+        const replacement = capturedMarketWork().at(-1)!;
         await apply(replacement);
         await second.complete();
         second.close();
-        const withdrawal = messages().at(-1)!;
-        expect(
-            book.change(withdrawal.payload.changeId, 99)?.replacement_id,
-        ).toBe(replacement.payload.changeId);
+        const withdrawal = capturedMarketWork().at(-1)!;
+        expect(book.change(withdrawal.changeId, 99)?.replacement_id).toBe(
+            replacement.changeId,
+        );
         const refresh = vi
             .spyOn(SqliteDailyListingPrices.prototype, "refreshSeller")
             .mockImplementationOnce(() => {
@@ -208,7 +219,7 @@ describe("durable source observations", () => {
         read.observe(raw(1));
         await read.complete();
         read.close();
-        await apply(messages()[0]!);
+        await apply(capturedMarketWork()[0]!);
         const overlapping = book.beginRead(market);
         at += 2000;
         const sighting = {
@@ -219,8 +230,8 @@ describe("durable source observations", () => {
         book.observeStream(market, sighting);
         expect(await overlapping.complete()).toBe(0);
         overlapping.close();
-        const latest = messages().at(-1)!;
-        expect(book.change(latest.payload.changeId, 99)?.confirmed_at).toBe(
+        const latest = capturedMarketWork().at(-1)!;
+        expect(book.change(latest.changeId, 99)?.confirmed_at).toBe(
             Math.floor(at / 1000) * 1000,
         );
         const purged = book.beginRead(market);
@@ -256,11 +267,11 @@ describe("durable source observations", () => {
         newer.observe(raw(1));
         await newer.complete();
         newer.close();
-        await apply(messages()[0]!);
+        await apply(capturedMarketWork()[0]!);
         older.observe(raw(2));
         expect(await older.complete()).toBe(0);
         older.close();
-        expect(messages()).toHaveLength(1);
+        expect(capturedMarketWork()).toHaveLength(1);
         expect(placed(1)).toMatchObject({ present: 1, price: "800" });
         expect(placed(2)).toBeUndefined();
     });
@@ -288,7 +299,7 @@ describe("durable source observations", () => {
             },
         });
         book.observeStream(market, event());
-        await apply(messages().at(-1)!);
+        await apply(capturedMarketWork().at(-1)!);
         const original = db.raw
             .prepare("SELECT material_position FROM orderbook_placements")
             .pluck()
@@ -298,7 +309,7 @@ describe("durable source observations", () => {
         book.observeStream(market, event());
         expect(await crawl.complete()).toBe(0);
         crawl.close();
-        await apply(messages().at(-1)!);
+        await apply(capturedMarketWork().at(-1)!);
         expect(placed(1)).toMatchObject({
             present: 1,
             price: "800",
@@ -321,6 +332,115 @@ describe("durable source observations", () => {
         ).toBe("800");
     });
 
+    it("uses the last complete poll to reject an older stream withdrawal and accepts a newer one", async () => {
+        const first = book.beginRead(market);
+        first.observe(raw(1));
+        await first.complete();
+        first.close();
+        await apply(capturedMarketWork()[0]!);
+        const firstTime = at;
+        at += 900000;
+        const repeat = book.beginRead(market);
+        repeat.observe(raw(1));
+        await repeat.complete();
+        repeat.close();
+        const withdraw = (when: number) =>
+            book.observeStream(market, {
+                ...raw(1),
+                channel: channel.Stream,
+                eventType: stream.OrderInvalidate,
+                sourceEventAt: Math.floor(when / 1000),
+            });
+        withdraw(firstTime + 30000);
+        expect(capturedMarketWork()).toHaveLength(1);
+        expect(placed(1)).toMatchObject({ present: 1, price: "800" });
+        at += 2000;
+        withdraw(at);
+        const [work] = book.due(MARKET_WORK_STAGE.Settle, 1);
+        domain.settlePreparedPlacement(work!, book);
+        expect(placed(1)).toMatchObject({ present: 0, price: null });
+    });
+
+    it("reads a later OpenSea page for corrections while deferring new orders and the absence cutoff", async () => {
+        book = new SqliteOrderbook(() => at, { newOrders: 2, total: 4 });
+        const orig = book.beginRead(market);
+        orig.observe(raw(1));
+        orig.observe(raw(4));
+        await orig.complete();
+        orig.close();
+        for (const row of capturedMarketWork()) await apply(row);
+        const cutoff = () =>
+            db.raw
+                .prepare("SELECT cutoff FROM orderbook_markets")
+                .pluck()
+                .get();
+        const previous = cutoff();
+        at += 1000;
+        const unrelated = (n: number) => ({
+            ...raw(n),
+            payload: { order_hash: hash(n) },
+        });
+        const pending = book.beginRead(market);
+        pending.observe(unrelated(7));
+        pending.observe(unrelated(8));
+        pending.close();
+        const sync = new OpenSeaOrderbookSync(
+            {
+                forEachListing: async (_slug, _contract, visit) => {
+                    for (const row of [unrelated(9), raw(1, "700")])
+                        await visit({
+                            ...row,
+                            orderId: row.orderId!,
+                            sourceEventAt: null,
+                            payload: row.payload as Record<string, unknown>,
+                        });
+                },
+                forEachOffer: async () => {},
+            },
+            book,
+        );
+        await expect(
+            sync.syncCollection(
+                new SqliteCollectionRegistry().getCollection(1, 99)!,
+                channel.Reconcile,
+                1,
+            ),
+        ).rejects.toThrow("waiting for settlement");
+        expect(cutoff()).toBe(previous);
+        await apply(capturedMarketWork().at(-1)!);
+        expect(placed(1)).toMatchObject({ price: "700" });
+        expect(placed(4)).toMatchObject({ present: 1, price: "800" });
+    });
+    it("bounds retries for the same input and allows fresh price changes while failed work is retained", async () => {
+        book = new SqliteOrderbook(() => at, { newOrders: 1, total: 3 });
+        const read = book.beginRead(market);
+        read.observe(raw(1));
+        read.close();
+        let last!: MarketWork;
+        for (let attempt = 0; attempt < ORDERBOOK_POLICY.attempts; attempt++) {
+            const [due] = book.due(MARKET_WORK_STAGE.Prepare, 1);
+            last = book.claim(MARKET_WORK_STAGE.Prepare, due!)!;
+            book.failAttempt(
+                MARKET_WORK_STAGE.Prepare,
+                last,
+                Error("temporary fixture error"),
+            );
+            expect(book.due(MARKET_WORK_STAGE.Prepare, 1)).toHaveLength(0);
+            at += 60000;
+        }
+        const again = book.beginRead(market);
+        again.observe(raw(1));
+        again.observe(raw(2));
+        again.close();
+        expect(
+            book.due(MARKET_WORK_STAGE.Prepare, 1).map((w) => w.changeId),
+        ).not.toContain(last.changeId);
+        expect(book.change(last.changeId, 99)?.raw_json).toBeTruthy();
+        expect(book.replayQuarantined(last.changeId, 99)).toBe(true);
+        expect(
+            book.due(MARKET_WORK_STAGE.Prepare, 1).map((w) => w.changeId),
+        ).toContain(last.changeId);
+    });
     it("paces one stalled market while corrections and other markets proceed, and reclaims only settled evidence", async () => {
         book = new SqliteOrderbook(() => at, { newOrders: 2, total: 4 });
         const read = book.beginRead(market);
@@ -356,14 +476,12 @@ describe("durable source observations", () => {
         });
         await other.complete();
         other.close();
-        const before = messages().at(-1)!;
+        const before = capturedMarketWork().at(-1)!;
         await apply(before);
-        expect(
-            book.change(before.payload.changeId, 99)?.settled_at,
-        ).not.toBeNull();
+        expect(book.change(before.changeId, 99)?.settled_at).not.toBeNull();
         at += 25 * 3600000;
         book.maintain(at);
-        expect(book.change(before.payload.changeId, 99)).toBeUndefined();
+        expect(book.change(before.changeId, 99)).toBeUndefined();
         expect(
             db.raw
                 .prepare(
@@ -417,21 +535,29 @@ describe("durable source observations", () => {
                 .get(),
         ).toBe(1);
     }, 30000);
-    it("cannot quarantine an unrelated change through a misrouted reference", async () => {
+    it("fences failed attempts by market identity, generation and settlement", async () => {
         const read = book.beginRead(market);
         read.observe(raw(1));
         read.close();
-        const job = messages()[0]!,
-            bad = { ...job, chainId: 2, attempt: 5 };
-        await expect(apply(bad)).rejects.toThrow("chain mismatch");
-        book.fail(bad);
-        book.park(bad, new Error("bad routing"));
-        expect(book.change(job.payload.changeId, 99)).toMatchObject({
-            quarantined_at: null,
-            failed_attempts: 0,
-        });
-        await apply(job);
+        const work = book.due(MARKET_WORK_STAGE.Prepare, 1)[0]!;
+        expect(
+            book.claim(MARKET_WORK_STAGE.Prepare, { ...work, chainId: 2 }),
+        ).toBeUndefined();
+        const owned = book.claim(MARKET_WORK_STAGE.Prepare, work)!;
+        book.failAttempt(
+            MARKET_WORK_STAGE.Prepare,
+            { ...owned, collectionId: 100 },
+            new Error("wrong collection"),
+        );
+        expect(book.change(work.changeId, 99)?.quarantined_at).toBeNull();
+        await apply(owned);
+        book.failAttempt(
+            MARKET_WORK_STAGE.Prepare,
+            owned,
+            new Error("late failure"),
+        );
         expect(placed(1)).toMatchObject({ price: "800" });
+        expect(book.change(work.changeId, 99)?.quarantined_at).toBeNull();
     });
 
     it("does no per-order work on a complete repeat read of 100,000 applied bids", async () => {

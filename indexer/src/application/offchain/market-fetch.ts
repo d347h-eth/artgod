@@ -51,7 +51,7 @@ export function fetchQueue(venue: string) {
 }
 export async function publishDueFetches(
     runs: MarketRunsPort,
-    queue: Pick<QueuePort, "publish">,
+    queue: Pick<QueuePort, "publish"> | undefined,
     chainId: number,
     venue: string,
     collectionId?: number,
@@ -73,7 +73,7 @@ export async function publishDueFetches(
             chainId,
             collectionId: market.collectionId,
         };
-        await queue.publish(wake.queue, wake);
+        await queue?.publish(wake.queue, wake);
     }
 }
 export type MarketReader = (
@@ -154,7 +154,7 @@ export function startVenueReaders(
     subscribe: (
         venue: string,
         reader: VenueReader,
-    ) => Promise<() => Promise<void>>,
+    ) => Promise<() => Promise<void>> | undefined,
     onReconnect: (wake: () => void) => () => void,
     idleMs: number = POLICY.idleMs,
     reconcileIntake?: (venue: string) => void,
@@ -167,7 +167,7 @@ export function startVenueReaders(
         for (const [venue, reader] of readers) {
             if (!stops.has(venue) && !starting.has(venue)) {
                 const attempt = subscribe(venue, reader)
-                    .then(async (stop) => {
+                    ?.then(async (stop) => {
                         if (stopped) await stop();
                         else stops.set(venue, stop);
                     })
@@ -178,7 +178,7 @@ export function startVenueReaders(
                         }),
                     )
                     .finally(() => starting.delete(venue));
-                starting.set(venue, attempt);
+                if (attempt) starting.set(venue, attempt);
             }
             void Promise.resolve()
                 .then(() => {

@@ -1,3 +1,6 @@
+import { SqliteQueueOutbox } from "../src/infra/queue/sqlite-queue-outbox.js";
+import { QUEUE_OUTBOX_STATUS } from "../src/domain/queue-outbox.js";
+import { ACTIVITY_JOB_KIND } from "../src/domain/activity-jobs.js";
 import { it, expect } from "vitest";
 import { mkdtemp, readdir, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -12,7 +15,11 @@ import { createTempDbPath } from "./helpers/test-helpers.js";
 import { SqliteOrdersDomain } from "../src/infra/domain/orders.js";
 import { SqliteMarketDataMaintenance } from "../src/infra/storage/sqlite-market-data-maintenance.js";
 import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
-import { ORDERBOOK_VENUE } from "../src/domain/orderbook.js";
+import {
+    ORDERBOOK_VENUE,
+    MARKET_WORK_STAGE,
+    ORDERBOOK_JOB,
+} from "../src/domain/orderbook.js";
 import {
     OFFCHAIN_OBSERVATION_CHANNEL as channel,
     OPENSEA_REST_EVENT_TYPE,
@@ -196,4 +203,90 @@ it("preserves pending inline work on upgrade and separately fences an intentiona
     expect(db.raw.prepare("SELECT count(*) FROM orders").pluck().get()).toBe(0);
     expect(db.raw.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     db.raw.close();
+});
+
+it("removes obsolete failed price publications while retaining their SQLite work and independently owed jobs", async () => {
+    const path = await createTempDbPath();
+    setDbPath(path);
+    try {
+        const old = await mkdtemp(join(dirname(path), "pre-local-work-"));
+        const migrations = resolveProjectPath("database/migrations");
+        for (const file of await readdir(migrations))
+            if (file.endsWith(".sql") && Number(file.slice(0, 3)) <= 81)
+                await symlink(join(migrations, file), join(old, file));
+        await new MigrationRunner(old).runMigrations();
+        const contract = "0x" + "1".repeat(40);
+        const collectionId = Number(
+            db.raw
+                .prepare(
+                    "INSERT INTO collections(chain_id,slug,address,standard,status,token_scope_kind,opensea_slug) VALUES(1,'cutover',?,'erc721','live','contract_all_tokens','cutover')",
+                )
+                .run(contract).lastInsertRowid,
+        );
+        const marketId = Number(
+            db.raw
+                .prepare(
+                    "INSERT INTO orderbook_markets(chain_id,collection_id,contract,slug,venue) VALUES(1,?,?,'cutover',?)",
+                )
+                .run(collectionId, contract, ORDERBOOK_VENUE.OpenSea)
+                .lastInsertRowid,
+        );
+        const changeId = Number(
+            db.raw
+                .prepare(
+                    "INSERT INTO orderbook_changes(market_id,native_id,position,present,fingerprint,observed_at,confirmed_at,delivered_at,raw_json) VALUES(?,'source-id',1,1,'',1,1,1,'{}')",
+                )
+                .run(marketId).lastInsertRowid,
+        );
+        const work = { chainId: 1, collectionId, changeId, generation: 1 };
+        const staleId = Number(
+            db.raw
+                .prepare(
+                    "INSERT INTO orderbook_changes(market_id,native_id,position,present,fingerprint,observed_at,confirmed_at,delivered_at,quarantined_at,raw_json) VALUES(?,'already-withdrawn',2,1,'',1,1,1,1,'unusable')",
+                )
+                .run(marketId).lastInsertRowid,
+        );
+        db.raw
+            .prepare(
+                "INSERT INTO orderbook_placements(market_id,collection_id,native_id,position,present,fingerprint,confirmed_at,observed_at,change_id) VALUES(?,?,'already-withdrawn',3,0,'',1,1,?)",
+            )
+            .run(marketId, collectionId, staleId + 1);
+        const store = new SqliteQueueOutbox();
+        for (const [queue, kind] of [
+            [QUEUE_NAMES.OffchainOrdersRaw, ORDERBOOK_JOB.Raw],
+            [QUEUE_NAMES.OrdersUpsert, ORDERBOOK_JOB.Apply],
+            [QUEUE_NAMES.ActivityUpsert, ACTIVITY_JOB_KIND.Upsert],
+        ] as const) {
+            store.enqueueDisposable({
+                queue,
+                kind,
+                payload: {
+                    changeId: work.changeId,
+                    generation: work.generation,
+                },
+                chainId: 1,
+                collectionId,
+                scheduledAt: Date.now(),
+                attempt: 0,
+                jobId: queue,
+            });
+        }
+        // Exercise the pre-cutover transport cleanup independently of later data migrations.
+        db.raw
+            .prepare("UPDATE queue_outbox SET status=?")
+            .run(QUEUE_OUTBOX_STATUS.FailedTerminal);
+        await createMigrationRunner().runMigrations();
+        const book = new SqliteOrderbook();
+        expect(
+            db.raw.prepare("SELECT queue_name FROM queue_outbox").pluck().all(),
+        ).toEqual([QUEUE_NAMES.ActivityUpsert]);
+        expect(book.due(MARKET_WORK_STAGE.Prepare, 1)).toEqual([work]);
+        expect(book.change(staleId, collectionId)).toMatchObject({
+            raw_json: null,
+            quarantined_at: null,
+        });
+        expect(book.diagnostics(marketId).pending).toBe(1);
+    } finally {
+        db.raw.close();
+    }
 });

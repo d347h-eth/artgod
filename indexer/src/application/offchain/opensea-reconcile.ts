@@ -34,7 +34,7 @@ export class OpenSeaMarketScheduling {
         private readonly interval: number,
     ) {}
     async schedule(
-        queue: Pick<QueuePort, "publish">,
+        queue: Pick<QueuePort, "publish"> | undefined,
         chainId: number,
         reason: OpenSeaReconcileReason,
         now = Date.now(),

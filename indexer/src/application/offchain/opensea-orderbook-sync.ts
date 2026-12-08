@@ -2,7 +2,7 @@ import type { CollectionRecord } from "../../domain/collections.js";
 import { OFFCHAIN_ORDER_SOURCE } from "../../domain/offchain-jobs.js";
 import {
     ORDERBOOK_POLICY,
-    observeWithCapacity,
+    pacedMarketRead,
     type SourceIntake,
 } from "../../domain/orderbook.js";
 import type { OpenSeaOrderbookRunKind } from "../../domain/opensea-jobs.js";
@@ -58,29 +58,28 @@ export class OpenSeaOrderbookSync {
         finish?: () => void,
     ) {
         const binding = openSeaBinding(collection);
-        const read = this.intake.beginRead(
-            binding,
-            () => !signal.aborted && (guard?.() ?? true),
-            finish,
+        const read = pacedMarketRead(
+            this.intake.beginRead(
+                binding,
+                () => !signal.aborted && (guard?.() ?? true),
+                finish,
+            ),
+            signal,
         );
         let activeOrders = 0;
         const observe = async (record: OpenSeaRestRecord) => {
             if (guard && !guard())
                 throw new Error("Orderbook fetch claim expired");
-            await observeWithCapacity(
-                read,
-                {
-                    source: binding.venue,
-                    chainId: binding.chainId,
-                    collectionId: collection.id,
-                    channel: kind,
-                    receivedAt: Date.now(),
-                    dedupeKey: `${kind}:${runId}:${record.orderId}`,
-                    runId,
-                    ...record,
-                },
-                signal,
-            );
+            await read.observe({
+                source: binding.venue,
+                chainId: binding.chainId,
+                collectionId: collection.id,
+                channel: kind,
+                receivedAt: Date.now(),
+                dedupeKey: `${kind}:${runId}:${record.orderId}`,
+                runId,
+                ...record,
+            });
             activeOrders++;
         };
         try {

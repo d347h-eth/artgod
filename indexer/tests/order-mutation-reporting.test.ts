@@ -156,6 +156,26 @@ describe("committed order observations", () => {
         seedHeavyMaker(0);
     });
 
+    it("reports no upsert when adoption fails inside the outer writer transaction", async () => {
+        const payload = upsert();
+        const observer = { upserted: vi.fn(), sourceUpdated: vi.fn() };
+        const domain = createDomain(observer);
+        db.raw.exec(
+            "CREATE TRIGGER reject_test_placement BEFORE INSERT ON orderbook_placements BEGIN SELECT RAISE(ABORT,'fixture rollback'); END",
+        );
+        try {
+            await expect(domain.handleOrderUpsert(payload)).rejects.toThrow(
+                "fixture rollback",
+            );
+            expect(stored(payload)).toBeUndefined();
+            expect(observer.upserted).not.toHaveBeenCalled();
+        } finally {
+            db.raw.exec("DROP TRIGGER reject_test_placement");
+        }
+        await domain.handleOrderUpsert(payload);
+        expect(observer.upserted).toHaveBeenCalledExactlyOnceWith(true);
+    });
+
     it("observes changed and unchanged results after their writer transaction has committed", async () => {
         const payload = upsert();
         const observer = {

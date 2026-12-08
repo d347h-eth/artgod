@@ -1,7 +1,8 @@
-import { forwardPlacement } from "../src/application/offchain/placement-terms.js";
+import {
+    capturedMarketWork,
+    prepareAvailable,
+} from "./helpers/orderbook-work.js";
 import { SqliteTokenSetRegistry } from "../src/infra/token-sets/sqlite.js";
-import type { ChangeRef } from "../src/domain/orderbook.js";
-import type { JobEnvelope } from "../src/domain/jobs.js";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import { createTempDbPath } from "./helpers/test-helpers.js";
@@ -30,7 +31,7 @@ import { MaintainMarketData } from "../src/application/storage/maintain-market-d
 import { ORDER_STATUS, ORDER_SOURCE_STATUS } from "../src/domain/orders.js";
 import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
 import { seedAppliedMarketOrder } from "@artgod/shared/testing/applied-market";
-import { changeEnvelope } from "../src/domain/orderbook.js";
+import { type MarketWork } from "../src/domain/orderbook.js";
 import { OFFCHAIN_ORDER_SOURCE } from "../src/domain/offchain-jobs.js";
 
 const ETH = "0x0000000000000000000000000000000000000000";
@@ -450,7 +451,15 @@ describe("permanent daily listings and current asks", () => {
             restricted: false,
             verifiedHash: null,
         });
-        orders.settlePlacement(changeEnvelope(change, true), book);
+        orders.settlePreparedPlacement(
+            {
+                changeId: change.change_id,
+                generation: change.generation,
+                chainId: change.chain_id,
+                collectionId: change.collection_id,
+            },
+            book,
+        );
         expect(list().items[0]).toMatchObject({
             id: pinned.id,
             occurredAt: pinned.occurredAt,
@@ -513,30 +522,15 @@ describe("permanent daily listings and current asks", () => {
         });
         await read.complete();
         read.close();
-        const jobs = db.raw
-            .prepare("SELECT job_json FROM queue_outbox ORDER BY outbox_id")
-            .pluck()
-            .all()
-            .map((row) => JSON.parse(String(row)));
-        const forward = async (job: JobEnvelope<ChangeRef>) =>
-            forwardPlacement(
-                job,
-                book,
-                new SqliteTokenSetRegistry(),
-                {
-                    publish: async (_, nextJob) =>
-                        orders.settlePlacement(
-                            nextJob as JobEnvelope<ChangeRef>,
-                            book,
-                        ),
-                },
-                WETH,
-            );
-        await forward(jobs[1]);
+        await prepareAvailable(book, new SqliteTokenSetRegistry(), WETH);
+        const jobs = capturedMarketWork();
+        const forward = (job: MarketWork) =>
+            orders.settlePreparedPlacement(job, book);
+        forward(jobs[1]!);
         expect(list().items[0]).toMatchObject({ orderId: next, price: "700" });
         now += 2;
         vi.setSystemTime(now * 1000);
-        await forward(jobs[0]);
+        forward(jobs[0]!);
         expect(list().items[0]).toMatchObject({ orderId: next, price: "700" });
     });
 

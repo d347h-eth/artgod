@@ -55,10 +55,9 @@ async function main() {
         });
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
-        const queue = await NatsJetStreamQueue.connect({
-            natsUrl: config.queue.natsUrl,
-            streamPrefix: config.queue.streamPrefix,
-        });
+        let queue: NatsJetStreamQueue | undefined;
+        let recover = () => {};
+        let unsubscribeReconnect: (() => void) | undefined;
         const collections = new SqliteCollectionRegistry();
         const runs = new SqliteOpenSeaOrderbookRuns(),
             book = new SqliteOrderbook();
@@ -148,6 +147,7 @@ async function main() {
         const stopReaders = startVenueReaders(
             readers,
             (venue, reader) =>
+                queue &&
                 runWorker<
                     { fetchId: number } | OpenSeaReconcileCollectionPayload
                 >(
@@ -188,7 +188,10 @@ async function main() {
                     },
                     { apm: runtimeApm.apm, spanName: "worker.orderbook.fetch" },
                 ),
-            (wake) => queue.onReconnect(wake),
+            (wake) => {
+                recover = wake;
+                return () => unsubscribeReconnect?.();
+            },
             ORDERBOOK_POLICY.idleMs,
             (venue) => book.promoteConfirmations(venue, config.chainId),
         );
@@ -197,12 +200,18 @@ async function main() {
             await vvv.close();
             await runtimeApm.stop();
             await runtimeMetrics.stop();
-            await queue.close();
+            await queue?.close();
             process.exit(0);
         };
 
         process.on("SIGINT", shutdown);
         process.on("SIGTERM", shutdown);
+        queue = await NatsJetStreamQueue.connect({
+            ...config.queue,
+            waitOnFirstConnect: true,
+        });
+        unsubscribeReconnect = queue.onReconnect(recover);
+        recover();
     } catch (error) {
         logger.error("OpenSea reconcile worker failed", {
             component: "OpenSeaReconcileWorker",

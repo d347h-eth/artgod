@@ -7,6 +7,9 @@ import type { CollectionRecord } from "../domain/collections.js";
 import { SqliteCollectionRegistry } from "../infra/collections/sqlite.js";
 import { OpenSeaStreamAdapter } from "../infra/offchain/opensea-stream.js";
 import { NatsJetStreamQueue } from "../infra/queue/nats.js";
+import { SqliteQueueOutbox } from "../infra/queue/sqlite-queue-outbox.js";
+import { QUEUE_OUTBOX_RETRY_POLICY } from "../domain/queue-outbox.js";
+import type { QueuePort } from "../ports/queue.js";
 import { initRuntimeMetrics } from "@artgod/shared/observability/metrics";
 import { initRuntimeApm } from "@artgod/shared/observability/apm";
 import { handleOpenSeaEvent } from "./opensea-stream-event.js";
@@ -38,10 +41,17 @@ async function main() {
         });
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
-        const queue = await NatsJetStreamQueue.connect({
-            natsUrl: config.queue.natsUrl,
-            streamPrefix: config.queue.streamPrefix,
-        });
+        let queue: NatsJetStreamQueue | undefined;
+        const outbox = new SqliteQueueOutbox();
+        const inlineEvents: Pick<QueuePort, "publish"> = {
+            publish: async (name, job) => {
+                if (queue) return queue.publish(name, job);
+                outbox.enqueueDisposable(
+                    job,
+                    QUEUE_OUTBOX_RETRY_POLICY.Required,
+                );
+            },
+        };
         const collections = new SqliteCollectionRegistry();
         const stream = new OpenSeaStreamAdapter(config.opensea.apiKey);
 
@@ -71,7 +81,7 @@ async function main() {
                 if (!existing) {
                     const unsubscribe = stream.subscribe(slug, (event) => {
                         void handleOpenSeaEvent(
-                            queue,
+                            inlineEvents,
                             book,
                             collections,
                             slug,
@@ -129,12 +139,16 @@ async function main() {
             stream.disconnect();
             await runtimeApm.stop();
             await runtimeMetrics.stop();
-            await queue.close();
+            await queue?.close();
             process.exit(0);
         };
 
         process.on("SIGINT", shutdown);
         process.on("SIGTERM", shutdown);
+        queue = await NatsJetStreamQueue.connect({
+            ...config.queue,
+            waitOnFirstConnect: true,
+        });
     } catch (error) {
         logger.error("OpenSea stream worker failed", {
             component: "OpenSeaStreamWorker",

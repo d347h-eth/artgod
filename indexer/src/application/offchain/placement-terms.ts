@@ -1,3 +1,5 @@
+import { MarketAttemptTimeout } from "../market-work-deadline.js";
+import type { OrderbookChangePort } from "../../ports/orderbook-changes.js";
 import { ceilWeiPerUnit } from "@artgod/shared/trading/open-sea-bidding-offers";
 import { OPENSEA_MAINNET_SECURITY_POLICY as openSeaPolicy } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import {
@@ -6,19 +8,17 @@ import {
     OPENSEA_STREAM_EVENT_TYPE,
 } from "@artgod/shared/opensea/payload";
 import { OPENSEA_REST_EVENT_TYPE } from "../../domain/offchain-jobs.js";
-import { checkDeliveryDeadline } from "../market-delivery-deadline.js";
 import { zeroAddress } from "viem";
 import { asRecord } from "@artgod/shared/offchain/normalizer-utils";
 import {
-    changeEnvelope,
+    type MarketWork,
+    UNPRICED_PLACEMENT,
+    InvalidMarketEvidence,
     ORDERBOOK_VENUE,
-    type ChangeRef,
     type MarketChange,
     type PlacementTerms,
 } from "../../domain/orderbook.js";
 import type { OffchainOrderRawPayload } from "../../domain/offchain-jobs.js";
-import type { JobEnvelope } from "../../domain/jobs.js";
-import type { QueuePort } from "../../ports/queue.js";
 import type { TokenSetRegistryPort } from "../../ports/token-sets.js";
 import type { OrderUpsertPayload } from "../../domain/order-jobs.js";
 import {
@@ -36,18 +36,30 @@ import {
     normalizeSeaportOrderData,
 } from "./seaport-order-data.js";
 
-export interface OrderbookChangePort {
-    delivery(ref: ChangeRef, collectionId: number): MarketChange | undefined;
-    change(id: number, collectionId: number): MarketChange | undefined;
-    saveTerms(change: MarketChange, terms: PlacementTerms): void;
+/** The ingest process owns this checkpoint. Orders discovers its committed
+ * terms independently; it can also consume a withdrawal without preparation. */
+export async function preparePlacement(
+    work: MarketWork,
+    changes: Pick<OrderbookChangePort, "pendingChange" | "saveTerms">,
+    sets: TokenSetRegistryPort,
+    weth: string,
+    recordRaw?: (raw: OffchainOrderRawPayload) => void,
+) {
+    const change = changes.pendingChange(work);
+    if (!change || !change.present || change.terms_json) return;
+    let terms: PlacementTerms;
+    try {
+        terms = await placementTerms(change, sets, weth, recordRaw);
+    } catch (error) {
+        if (
+            error instanceof MarketAttemptTimeout ||
+            String(error).includes("SQLITE_")
+        )
+            throw error;
+        throw new InvalidMarketEvidence(String(error));
+    }
+    changes.saveTerms(change, terms);
 }
-const unpriced = (): PlacementTerms => ({
-    order: null,
-    price: null,
-    restricted: false,
-    verifiedHash: null,
-});
-
 function vvvOrder(
     raw: OffchainOrderRawPayload,
     contract: string,
@@ -178,18 +190,18 @@ export async function placementTerms(
     weth: string,
     recordRaw?: (raw: OffchainOrderRawPayload) => void,
 ): Promise<PlacementTerms> {
-    if (!change.raw_json) return unpriced();
+    if (!change.raw_json) return UNPRICED_PLACEMENT;
     const raw = JSON.parse(change.raw_json) as OffchainOrderRawPayload;
     recordRaw?.(raw);
-    if (!change.present) return unpriced();
+    if (!change.present) return UNPRICED_PLACEMENT;
     const vvv = change.venue === ORDERBOOK_VENUE.Vvv;
     if (change.venue === ORDERBOOK_VENUE.OpenSea && !hasCashTerms(raw))
-        return unpriced();
+        return UNPRICED_PLACEMENT;
     const order = vvv
         ? vvvOrder(raw, change.contract)
         : normalizeOrderUpsert(sets, raw, change.observed_at, weth);
     if (!order || order.contract.toLowerCase() !== change.contract)
-        return unpriced();
+        return UNPRICED_PLACEMENT;
     const data = order.seaportData;
     const hash = await verifiedHash(data, change.native_id, change.chain_id);
     const currency = order.currency?.toLowerCase();
@@ -269,47 +281,4 @@ export async function placementTerms(
         unavailable:
             vvv && (body.fillable === false || body.status !== "active"),
     };
-}
-export async function forwardPlacement(
-    job: JobEnvelope<ChangeRef>,
-    changes: OrderbookChangePort,
-    sets: TokenSetRegistryPort,
-    queue: Pick<QueuePort, "publish">,
-    weth: string,
-    recordRaw?: (raw: OffchainOrderRawPayload) => void,
-) {
-    const change = changes.delivery(job.payload, job.collectionId!);
-    if (!change) return;
-    if (change.chain_id !== job.chainId)
-        throw new Error("Orderbook reference chain mismatch");
-    const normalize = async (part: MarketChange | undefined) => {
-        if (part && part.settled_at === null && !part.terms_json) {
-            let terms: PlacementTerms;
-            try {
-                terms = await placementTerms(part, sets, weth, recordRaw);
-            } catch (error) {
-                if (String(error).includes("SQLITE_")) throw error;
-                const invalid = new Error(String(error));
-                invalid.name = "InvalidMarketEvidence";
-                throw invalid;
-            }
-            changes.saveTerms(part, terms);
-        }
-    };
-    if (change.replacement_id) {
-        const replacement = changes.change(
-            change.replacement_id,
-            change.collection_id,
-        );
-        if (replacement && replacement.market_id !== change.market_id)
-            throw new Error(
-                "Orderbook replacement belongs to a different market",
-            );
-        await normalize(replacement);
-    }
-    await normalize(change);
-    if (!changes.delivery(job.payload, job.collectionId!)) return;
-    const next = changeEnvelope(change, true);
-    checkDeliveryDeadline();
-    await queue.publish(next.queue, next);
 }
