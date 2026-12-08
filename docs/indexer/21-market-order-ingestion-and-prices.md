@@ -125,7 +125,9 @@ yarn workspace @artgod/indexer inspect:orders --db "$ARTGOD_DB_PATH" --chain-id 
 yarn workspace @artgod/indexer replay:market-change --db "$ARTGOD_DB_PATH" --collection 7 --change 42
 ```
 
-Successful settlement releases raw and normalized payloads. Indexed cleanup
+Successful settlement releases raw and normalized payloads. The domain worker starts
+SQLite maintenance alongside settlement, including when its first NATS connection
+is still pending. Indexed cleanup
 retains settled receipts for up to 24 hours within targets of 100,000 per
 market and 200,000 overall. Pending changes are excluded from receipt pruning.
 The order inspection shows changes awaiting preparation and settlement, distinct IDs,
