@@ -198,9 +198,14 @@ test('matches the grid links and clips a large ask without moving preview contro
 	await context.route(href, (route) =>
 		route.fulfill({ contentType: 'text/plain', body: 'fixture' })
 	);
-	const [market] = await Promise.all([page.waitForEvent('popup'), price.click()]);
+	const restingPriceColor = await price.evaluate((node) => getComputedStyle(node).color);
+	const [market] = await Promise.all([
+		page.waitForEvent('popup'),
+		isMobile ? price.tap() : price.click()
+	]);
 	await expect(market).toHaveURL(href);
 	await market.close();
+	if (isMobile) await expect(price).toHaveCSS('color', restingPriceColor);
 	await page.keyboard.press('ArrowLeft');
 	const neighbor = links.getByRole('link', { name: `#${TOKEN.Few}`, exact: true });
 	await expect(neighbor).toHaveAttribute('href', neighborHref);
@@ -215,6 +220,65 @@ test('matches the grid links and clips a large ask without moving preview contro
 	await neighbor.click();
 	await expect(page).toHaveURL(new URL(neighborHref, page.url()).href);
 	await expect(dialog(page)).toHaveCount(0);
+});
+
+test('highlights preview controls for a hovering cursor or keyboard focus and releases taps', async ({
+	page,
+	isMobile
+}, info) => {
+	await openPreview(page, TOKEN.Many);
+	const traits = traitsButton(page);
+	const resting = await traits.evaluate((node) => getComputedStyle(node).color);
+	if (isMobile) {
+		await traits.tap();
+		await expect(rows(page)).toHaveCount(TOKEN_PREVIEW_TRAITS_LIMITS.RowsPerPage);
+		await expect(traits).not.toBeFocused();
+		await surface(page, info, 'traits-after-tap');
+		await expect(traits).toHaveCSS('color', resting);
+	}
+
+	// Drive a mouse on the touch layout too, as on a tablet with a trackpad.
+	for (const control of await dialog(page).getByRole('button', { disabled: false }).all()) {
+		const idle = await control.evaluate((node) => {
+			const { color, borderTopColor } = getComputedStyle(node);
+			return { color, borderTopColor };
+		});
+		await control.hover();
+		await expect(control).not.toHaveCSS('color', idle.color);
+		await expect(control).not.toHaveCSS('border-top-color', idle.borderTopColor);
+		await page.mouse.move(1, 1);
+		await expect(control).toHaveCSS('color', idle.color);
+		await expect(control).toHaveCSS('border-top-color', idle.borderTopColor);
+	}
+
+	await traits.hover();
+	const highlighted = await traits.evaluate((node) => getComputedStyle(node).color);
+	if (isMobile) {
+		await traits.tap();
+		await expect(traits).toHaveCSS('color', resting);
+	} else {
+		await traits.click();
+		await expect(traits).toHaveCSS('color', highlighted);
+		await surface(page, info, 'traits-under-cursor');
+	}
+	await page.mouse.move(1, 1);
+	await page.keyboard.press('Tab');
+	await traits.focus();
+	await page.keyboard.press('Enter');
+	await expect(traits).toBeFocused();
+	await expect(traits).toHaveCSS('color', highlighted);
+	await page.keyboard.press('Tab');
+	await expect(traits).toHaveCSS('color', resting);
+
+	if (!isMobile) {
+		const next = dialog(page).getByRole('button', { name: 'Next token preview' });
+		await next.click();
+		await expect(next).toBeDisabled();
+		await page.mouse.move(1, 1);
+		await page.keyboard.press('ArrowLeft');
+		await expect(next).toBeEnabled();
+		await expect(next).toHaveCSS('color', resting);
+	}
 });
 
 test('cycles summary, three bounded pages, empty and summary without moving media', async ({

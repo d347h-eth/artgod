@@ -255,6 +255,10 @@ outside the control stack's layout. Neither long traits nor template text can
 resize or reposition the centered media or its controls. Trait links inherit the
 muted text color and use the normal yellow hover/focus treatment.
 
+Preview buttons and links highlight under a cursor and return to their resting
+colors when it leaves. A touch tap clears hover, including on devices with a
+trackpad. Keyboard focus remains visible as the user tabs through the controls.
+
 The display mode and exact zero-based trait page are a global browser preference,
 registered in `local-storage-keys.ts`. Opening another token restores that
 preference and clamps a remembered page to the token's last available page;

@@ -35,12 +35,11 @@
 		lastY: number;
 		startMs: number;
 	} | null>(null);
-	let hoveredPreviewControl = $state<string | null>(null);
+	let cursorHover = $state(false);
 	let isTouchLikePreviewEnvironment = $state(false);
 	let swipeHintDismissed = $state(false);
 	let touchModeButtonsFit = $state(false);
 	let wasOpen = $state(false);
-	const TRAITS_CONTROL_ID = 'traits';
 
 	function traitHref(trait: ApiTokenAttribute): string | null {
 		if (!$tokenPreviewState.chainRef || !$tokenPreviewState.collectionRef) return null;
@@ -101,39 +100,24 @@
 		cancelTouchGesture(event);
 	}
 
-	function blurPreviewControl(event: MouseEvent): void {
-		if (!(event.currentTarget instanceof HTMLButtonElement)) return;
-		event.currentTarget.blur();
+	function trackPreviewPointer(event: PointerEvent): void {
+		// A browser can keep :hover matched after a tap, even on a device with a mouse.
+		cursorHover =
+			event.pointerType === 'mouse' || (event.pointerType === 'pen' && event.buttons === 0);
 	}
 
-	function shouldSuppressPreviewHoverForEnvironment(): boolean {
-		if (!browser) return false;
-		return (
+	function clearCursorHover(): void {
+		cursorHover = false;
+	}
+
+	function syncTouchLikePreviewEnvironment(): void {
+		isTouchLikePreviewEnvironment =
 			window.matchMedia('(hover: none)').matches ||
 			window.matchMedia('(pointer: coarse)').matches ||
 			window.matchMedia('(any-hover: none)').matches ||
 			window.matchMedia('(any-pointer: coarse)').matches ||
 			navigator.maxTouchPoints > 0 ||
-			'ontouchstart' in window
-		);
-	}
-
-	function onPreviewControlPointerenter(controlId: string, event: PointerEvent): void {
-		if (event.pointerType !== 'mouse' || shouldSuppressPreviewHoverForEnvironment()) return;
-		hoveredPreviewControl = controlId;
-	}
-
-	function onPreviewControlPointerleave(controlId: string): void {
-		if (hoveredPreviewControl !== controlId) return;
-		hoveredPreviewControl = null;
-	}
-
-	function previewSourceControlId(sourceKey: string): string {
-		return `mode:${sourceKey}`;
-	}
-
-	function previewVariantControlId(variantKey: string): string {
-		return `variant:${variantKey}`;
+			'ontouchstart' in window;
 	}
 
 	function beginTouchGesture(event: TouchEvent, source: 'backdrop' | 'hint'): void {
@@ -221,10 +205,6 @@
 			}
 		}
 		return null;
-	}
-
-	function syncTouchLikePreviewEnvironment(): void {
-		isTouchLikePreviewEnvironment = shouldSuppressPreviewHoverForEnvironment();
 	}
 
 	function readSwipeHintDismissed(): boolean {
@@ -389,7 +369,7 @@
 			queueMicrotask(() => overlayElement?.focus());
 		}
 		if (!isOpen) {
-			hoveredPreviewControl = null;
+			clearCursorHover();
 		}
 		wasOpen = isOpen;
 	});
@@ -453,10 +433,13 @@
 	});
 </script>
 
+<svelte:window onblur={clearCursorHover} />
+
 {#if $tokenPreviewState.open}
 	<div
 		bind:this={overlayElement}
 		class:token-preview-overlay-touch={isTouchLikePreviewEnvironment}
+		class:token-preview-cursor-hover={cursorHover}
 		class="token-preview-overlay"
 		style={tokenPreviewStyle($tokenPreviewState)}
 		role="dialog"
@@ -465,6 +448,11 @@
 		tabindex="-1"
 		onclick={onBackdropClick}
 		onkeydown={onBackdropKeydown}
+		onpointerover={trackPreviewPointer}
+		onpointermove={trackPreviewPointer}
+		onpointerdown={trackPreviewPointer}
+		onpointerleave={clearCursorHover}
+		onpointercancel={clearCursorHover}
 	>
 		{#if shouldRenderCornerControls()}
 			<div
@@ -479,9 +467,6 @@
 						customizationHref={customizationHref()}
 						onCycle={() => tokenPreview.cycleTokenPreviewTraits()}
 						onNavigate={onInternalLinkClick}
-						hovered={hoveredPreviewControl === TRAITS_CONTROL_ID}
-						onpointerenter={(event) => onPreviewControlPointerenter(TRAITS_CONTROL_ID, event)}
-						onpointerleave={() => onPreviewControlPointerleave(TRAITS_CONTROL_ID)}
 					/>
 					<div class="token-preview-links mono">
 						{#if $tokenPreviewState.links}
@@ -501,25 +486,19 @@
 					<div class="token-preview-navigation-buttons" aria-label="Preview navigation">
 						<button
 							type="button"
-							class="token-preview-media-mode-button token-preview-navigation-button"
+							class="token-preview-media-mode-button"
 							disabled={!$tokenPreviewState.canNavigatePrevious}
 							aria-label="Previous token preview"
-							onclick={(event) => {
-								blurPreviewControl(event);
-								void tokenPreview.navigatePreviousTokenPreview();
-							}}
+							onclick={() => void tokenPreview.navigatePreviousTokenPreview()}
 						>
 							←
 						</button>
 						<button
 							type="button"
-							class="token-preview-media-mode-button token-preview-navigation-button"
+							class="token-preview-media-mode-button"
 							disabled={!$tokenPreviewState.canNavigateNext}
 							aria-label="Next token preview"
-							onclick={(event) => {
-								blurPreviewControl(event);
-								void tokenPreview.navigateNextTokenPreview();
-							}}
+							onclick={() => void tokenPreview.navigateNextTokenPreview()}
 						>
 							→
 						</button>
@@ -537,17 +516,9 @@
 							<button
 								type="button"
 								class:token-preview-media-mode-button-active={mode.key === $tokenPreviewState.selectedMediaMode}
-								class:token-preview-media-mode-button-hovered={hoveredPreviewControl === previewSourceControlId(mode.key)}
 								class="token-preview-media-mode-button"
 								disabled={mode.key === $tokenPreviewState.selectedMediaMode}
-								onpointerenter={(event) =>
-									onPreviewControlPointerenter(previewSourceControlId(mode.key), event)}
-								onpointerleave={() =>
-									onPreviewControlPointerleave(previewSourceControlId(mode.key))}
-								onclick={(event) => {
-									blurPreviewControl(event);
-									void tokenPreview.setTokenPreviewMediaMode(mode.key);
-								}}
+								onclick={() => void tokenPreview.setTokenPreviewMediaMode(mode.key)}
 							>
 								{mode.label}
 							</button>
@@ -561,17 +532,9 @@
 							<button
 								type="button"
 								class:token-preview-media-mode-button-active={variant.key === $tokenPreviewState.selectedMediaVariant}
-								class:token-preview-media-mode-button-hovered={hoveredPreviewControl === previewVariantControlId(variant.key)}
 								class="token-preview-media-mode-button"
 								disabled={variant.key === $tokenPreviewState.selectedMediaVariant}
-								onpointerenter={(event) =>
-									onPreviewControlPointerenter(previewVariantControlId(variant.key), event)}
-								onpointerleave={() =>
-									onPreviewControlPointerleave(previewVariantControlId(variant.key))}
-								onclick={(event) => {
-									blurPreviewControl(event);
-									void tokenPreview.setTokenPreviewMediaVariant(variant.key);
-								}}
+								onclick={() => void tokenPreview.setTokenPreviewMediaVariant(variant.key)}
 							>
 								{variant.label}
 							</button>
@@ -611,10 +574,7 @@
 								class:token-preview-media-mode-button-active={mode.key === $tokenPreviewState.selectedMediaMode}
 								class="token-preview-media-mode-button"
 								disabled={mode.key === $tokenPreviewState.selectedMediaMode}
-								onclick={(event) => {
-									blurPreviewControl(event);
-									void tokenPreview.setTokenPreviewMediaMode(mode.key);
-								}}
+								onclick={() => void tokenPreview.setTokenPreviewMediaMode(mode.key)}
 							>
 								{mode.label}
 							</button>
@@ -630,10 +590,7 @@
 								class:token-preview-media-mode-button-active={variant.key === $tokenPreviewState.selectedMediaVariant}
 								class="token-preview-media-mode-button"
 								disabled={variant.key === $tokenPreviewState.selectedMediaVariant}
-								onclick={(event) => {
-									blurPreviewControl(event);
-									void tokenPreview.setTokenPreviewMediaVariant(variant.key);
-								}}
+								onclick={() => void tokenPreview.setTokenPreviewMediaVariant(variant.key)}
 							>
 								{variant.label}
 							</button>

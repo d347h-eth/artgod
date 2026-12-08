@@ -1389,7 +1389,7 @@ button:disabled {
 	opacity: 0.62;
 }
 
-button:not(:disabled):hover {
+button:not(:disabled, .token-preview-media-mode-button):hover {
 	border-color: var(--c-yellow);
 	color: var(--c-yellow);
 }
@@ -3257,7 +3257,10 @@ a.bid-book-own-status:focus-visible {
 	width: min(26ch, var(--token-preview-available-width));
 	max-height: max(
 		0px,
-		calc(var(--token-preview-available-height) - 4 * (var(--token-preview-control-height) + 0.3rem) - var(--token-preview-links-height) - 0.3rem)
+		calc(
+			var(--token-preview-available-height) - 4 * (var(--token-preview-control-height) + 0.3rem) -
+				var(--token-preview-links-height) - 0.3rem
+		)
 	);
 	margin: 0;
 	overflow: hidden;
@@ -3315,9 +3318,9 @@ a.bid-book-own-status:focus-visible {
 	text-decoration: none;
 }
 
-.token-preview-traits-output a:hover,
+.token-preview-cursor-hover .token-preview-traits-output a:hover,
 .token-preview-traits-output a:focus-visible,
-.token-preview-links a:hover,
+.token-preview-cursor-hover .token-preview-links a:hover,
 .token-preview-links a:focus-visible {
 	color: var(--c-yellow);
 	outline: none;
@@ -3355,31 +3358,17 @@ a.bid-book-own-status:focus-visible {
 	cursor: default;
 }
 
-.token-preview-navigation-button:hover {
-	color: color-mix(in srgb, var(--c-sand) 58%, transparent);
-	border-color: color-mix(in srgb, var(--c-sand) 42%, transparent);
-}
-
 .token-preview-swipe-hint-button {
 	border-radius: 999px;
 	padding-inline: 0.7rem;
 	touch-action: none;
 }
 
-.token-preview-media-mode-button-hovered {
-	color: var(--c-yellow);
-	border-color: var(--c-yellow);
-}
-
-.token-preview-media-mode-button:focus-visible {
+.token-preview-cursor-hover .token-preview-media-mode-button:enabled:hover,
+.token-preview-media-mode-button:enabled:focus-visible {
 	color: var(--c-yellow);
 	border-color: var(--c-yellow);
 	outline: none;
-}
-
-.token-preview-media-mode-button:disabled:focus-visible {
-	color: color-mix(in srgb, var(--c-sand) 35%, transparent);
-	border-color: color-mix(in srgb, var(--c-sand) 28%, transparent);
 }
 
 .token-preview-frame {

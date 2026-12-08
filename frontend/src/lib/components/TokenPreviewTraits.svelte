@@ -16,19 +16,13 @@
 		traitHref,
 		customizationHref,
 		onCycle,
-		onNavigate,
-		hovered,
-		onpointerenter,
-		onpointerleave
+		onNavigate
 	}: {
 		state: Pick<TokenPreviewState, 'attributes' | 'traitSummary' | 'traitDisplay' | 'status'>;
 		traitHref: (trait: ApiTokenAttribute) => string | null;
 		customizationHref: string | null;
 		onCycle: () => void;
 		onNavigate: (event: MouseEvent) => void;
-		hovered: boolean;
-		onpointerenter: (event: PointerEvent) => void;
-		onpointerleave: () => void;
 	} = $props();
 
 	const rows = $derived(tokenPreviewTraitPage(state.attributes, state.traitDisplay));
@@ -69,10 +63,7 @@
 	<button
 		type="button"
 		class="token-preview-media-mode-button"
-		class:token-preview-media-mode-button-hovered={hovered}
 		disabled={state.status !== TOKEN_PREVIEW_STATUS.Ready}
-		{onpointerenter}
-		{onpointerleave}
 		onclick={onCycle}
 	>
 		traits
