@@ -1,5 +1,6 @@
 import { VvvBrowserReader } from "../src/infra/offchain/vvv-browser.js";
 import type { Browser } from "playwright-core";
+import { insertFillFixture } from "@artgod/shared/testing/fills";
 import { beforeEach, afterEach, it, expect } from "vitest";
 import { zeroAddress, zeroHash, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -261,6 +262,163 @@ it("retains a matching protocol cancellation observed before either venue lists"
             .get(),
     ).toBe(1);
 });
+it("keeps a cancelled source-only order retired across weaker data without applying that cancellation to another exchange", async () => {
+    const order = await signed("buy");
+    order.data.signature = null;
+    await settle(ORDERBOOK_VENUE.OpenSea, order, "buy");
+    await domain.handleOrderUpdateById({
+        chainId: 1,
+        collectionId,
+        reason: ORDER_UPDATE_REASON.Cancel,
+        orderId: order.hash,
+        blockNumber: 10,
+        blockHash: "block",
+        protocolAddress: SEAPORT_V16_ADDRESS,
+    });
+    const visible = () =>
+        db.raw
+            .prepare(
+                "SELECT protocol_address FROM orderbook_routes WHERE fillability_status='fillable'",
+            )
+            .pluck()
+            .all();
+    await settle(
+        ORDERBOOK_VENUE.OpenSea,
+        { ...order, data: { ...order.data, salt: "1234567" } },
+        "buy",
+        true,
+    );
+    expect(visible()).toEqual([]);
+    const independent = await signed("buy", secondExchange);
+    expect(independent.hash).toBe(order.hash);
+    await settle(ORDERBOOK_VENUE.OpenSea, independent, "buy");
+    expect(visible()).toEqual([secondExchange.toLowerCase()]);
+});
+it.each(["before", "after"] as const)(
+    "applies exchange cancellations %s an unsigned OpenSea sighting without linking its execution",
+    async (timing) => {
+        const order = await signed("buy");
+        const unsigned = { ...order, data: { ...order.data, signature: null } };
+        const cancel = (protocolAddress: string, orderId = order.hash) =>
+            domain.handleOrderUpdateById({
+                chainId: 1,
+                orderId,
+                protocolAddress,
+                blockNumber: 10,
+                blockHash: "block",
+                reason: ORDER_UPDATE_REASON.Cancel,
+            });
+        if (timing === "before") await cancel(SEAPORT_V16_ADDRESS);
+        await settle(ORDERBOOK_VENUE.OpenSea, unsigned, "buy");
+        const stored = () =>
+            db.raw
+                .prepare(
+                    "SELECT fillability_status,execution_hash FROM orders WHERE id=?",
+                )
+                .get(order.hash);
+        if (timing === "after") {
+            await cancel(secondExchange);
+            expect(stored()).toEqual({
+                fillability_status: "fillable",
+                execution_hash: null,
+            });
+            await cancel(SEAPORT_V16_ADDRESS);
+        }
+        expect(stored()).toEqual({
+            fillability_status: "cancelled",
+            execution_hash: null,
+        });
+        const fabricated = {
+            ...unsigned,
+            hash: ("0x" + "7".repeat(64)) as typeof order.hash,
+        };
+        await settle(ORDERBOOK_VENUE.OpenSea, fabricated, "buy");
+        await cancel(SEAPORT_V16_ADDRESS, fabricated.hash);
+        expect(
+            db.raw
+                .prepare("SELECT fillability_status FROM orders WHERE id=?")
+                .pluck()
+                .get(fabricated.hash),
+        ).toBe("fillable");
+    },
+);
+
+it.each(["before", "after"] as const)(
+    "recognizes a captured full fill %s an unsigned OpenSea sighting",
+    async (timing) => {
+        const order = await signed("buy");
+        order.data.signature = null;
+        const recordFill = async () => {
+            const execution = insertFillFixture({
+                chainId: 1,
+                collectionId,
+                contract,
+                tokenId: "42",
+                txHash: "filled",
+                logIndex: 1,
+                blockNumber: 10,
+                blockTimestamp: Math.floor(Date.now() / 1000),
+                orderId: order.hash,
+                blockHash: "block",
+            });
+            db.raw
+                .prepare(
+                    "UPDATE fill_executions SET protocol_address=? WHERE id=?",
+                )
+                .run(SEAPORT_V16_ADDRESS, execution);
+            await domain.handleOrderUpdateById({
+                chainId: 1,
+                collectionId,
+                orderId: order.hash,
+                reason: ORDER_UPDATE_REASON.Fill,
+                blockHash: "block",
+                blockNumber: 10,
+                protocolAddress: SEAPORT_V16_ADDRESS,
+            });
+        };
+        if (timing === "before") await recordFill();
+        await settle(ORDERBOOK_VENUE.OpenSea, order, "buy");
+        if (timing === "after") await recordFill();
+        expect(
+            db.raw
+                .prepare(
+                    "SELECT fillability_status,execution_hash FROM orders WHERE id=?",
+                )
+                .get(order.hash),
+        ).toEqual({ fillability_status: "filled", execution_hash: null });
+    },
+);
+
+it("quotes inline bids net at the same per-NFT scale as live sightings", async () => {
+    const order = await signed("buy", SEAPORT_V16_ADDRESS, "3", false, "2");
+    const gross = "45704750000000000",
+        net = "45295250000000000";
+    await domain.handleOrderUpsert({
+        chainId: 1,
+        collectionId,
+        orderId: order.hash,
+        kind: "seaport",
+        side: "buy",
+        source: ORDERBOOK_VENUE.OpenSea,
+        sourceScopeKind: "token",
+        maker: order.data.offerer,
+        contract,
+        tokenId: "42",
+        quantity: "2",
+        currency: weth,
+        price: gross,
+        seaportData: order.data,
+        observedAt: Math.floor(Date.now() / 1000),
+    });
+    const prices = () =>
+        db.raw
+            .prepare(
+                "SELECT o.price AS gross,p.price AS proceeds FROM orders o JOIN orderbook_placements p ON p.order_id=o.id WHERE o.id=?",
+            )
+            .get(order.hash);
+    expect(prices()).toEqual({ gross, proceeds: net });
+});
+
 it("prices cash by net seller proceeds, keeps gross funding and derives restrictions only from signed data", async () => {
     const open = await signed("buy");
     await settle(ORDERBOOK_VENUE.Vvv, open, "buy");

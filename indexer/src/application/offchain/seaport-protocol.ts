@@ -157,6 +157,21 @@ export function computeSeaportOrderHash(seaportData: SeaportOrderData): Hex {
     return deriveSeaportOrderHash(buildSeaportOrderComponents(seaportData));
 }
 
+/** Components identify a protocol cancellation or fill without a signature.
+ * Linking two venues additionally requires a verified signer. */
+export function matchingSeaportOrderHash(
+    data: SeaportOrderData | null | undefined,
+    expected: string,
+) {
+    if (!data) return null;
+    try {
+        const hash = computeSeaportOrderHash(data).toLowerCase();
+        return hash === expected.toLowerCase() ? hash : null;
+    } catch {
+        return null;
+    }
+}
+
 export async function recoverSeaportSigner(
     chainId: number,
     seaportData: SeaportOrderData,

@@ -27,7 +27,12 @@ import {
 } from "../tests/helpers/isolated-nats.js";
 import { NatsJetStreamQueue } from "../src/infra/queue/nats.js";
 import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
+import { SqliteOrdersDomain } from "../src/infra/domain/orders.js";
+import { SqliteTokenSetRegistry } from "../src/infra/token-sets/sqlite.js";
+import { preparePlacement } from "../src/application/offchain/placement-terms.js";
+import { normalizeOrderUpsert } from "../src/application/offchain/dispatch.js";
 import {
+    MARKET_WORK_STAGE,
     ORDERBOOK_POLICY,
     ORDERBOOK_VENUE,
 } from "../src/domain/orderbook.js";
@@ -35,6 +40,7 @@ import {
     OFFCHAIN_OBSERVATION_CHANNEL,
     OPENSEA_REST_EVENT_TYPE,
 } from "../src/domain/offchain-jobs.js";
+import { ORDER_UPDATE_REASON } from "../src/domain/order-jobs.js";
 import { QUEUE_NAMES } from "../src/domain/queues.js";
 
 it(
@@ -306,3 +312,176 @@ it(
         }
     },
 );
+
+it("quotes the captured unsigned OpenSea bid net on inline and fresh reads, then honors its exchange cancellation", async () => {
+    const parsed = JSON.parse(
+        await readFile(
+            parseRequiredString(
+                process.env.ORDERBOOK_OPENSEA_CAPTURE,
+                "ORDERBOOK_OPENSEA_CAPTURE",
+            ),
+            "utf8",
+        ),
+    );
+    const offer = parsed.offers.find(
+        (o: {
+            criteria?: unknown;
+            protocol_data: {
+                parameters: { consideration: { itemType: number }[] };
+            };
+        }) =>
+            !o.criteria &&
+            Number(o.protocol_data.parameters.consideration[0].itemType) === 2,
+    );
+    assert.ok(offer && !offer.protocol_data.signature);
+    const parameters = offer.protocol_data.parameters,
+        nft = parameters.consideration[0],
+        contract = nft.token.toLowerCase(),
+        token = String(nft.identifierOrCriteria);
+    const gross = BigInt(parameters.offer[0].startAmount),
+        fee = parameters.consideration
+            .filter((i: { itemType: number }) => Number(i.itemType) < 2)
+            .reduce(
+                (a: bigint, i: { startAmount: string }) =>
+                    a + BigInt(i.startAmount),
+                0n,
+            );
+    assert.ok(fee > 1n);
+    const net = gross - fee,
+        competitor = gross - fee / 2n;
+    const fixture = await createBlockspaceFixture(),
+        env = createBaseEnv(),
+        id = fixture.collectionId,
+        slug = BLOCKSPACE_FIXTURE_SLUG;
+    const app = createBackendApp(
+        loadBackendConfig({
+            ...env,
+            ARTGOD_DB_PATH: fixture.path,
+            BACKEND_QUERY_CACHE_PROVIDER: "disabled",
+        }),
+    );
+    const time = (Number(parameters.startTime) + 60) * 1000;
+    mock.method(Date, "now", () => time);
+    try {
+        db.raw
+            .prepare(
+                "UPDATE collections SET address=?,opensea_slug=? WHERE collection_id=?",
+            )
+            .run(contract, slug, id);
+        db.raw
+            .prepare(
+                "INSERT INTO tokens(chain_id,collection_id,contract_address,token_id) VALUES(1,?,?,?)",
+            )
+            .run(id, contract, token);
+        db.raw
+            .prepare(
+                "INSERT INTO blocks(chain_id,block_number,block_hash,parent_hash,timestamp) VALUES(1,101,'block101','parent100',?)",
+            )
+            .run(time / 1000);
+        const sets = new SqliteTokenSetRegistry(),
+            orders = new SqliteOrdersDomain(env.WETH_ADDRESS!, async () => {
+                throw Error("unexpected validation");
+            });
+        const raw = {
+            source: ORDERBOOK_VENUE.OpenSea,
+            chainId: 1,
+            collectionId: id,
+            channel: OFFCHAIN_OBSERVATION_CHANNEL.Reconcile,
+            eventType: OPENSEA_REST_EVENT_TYPE.ItemOffer,
+            receivedAt: time,
+            orderId: offer.order_hash,
+            dedupeKey: offer.order_hash,
+            payload: offer,
+        };
+        const payload = normalizeOrderUpsert(
+            sets,
+            raw,
+            time,
+            env.WETH_ADDRESS!,
+        )!;
+        await orders.handleOrderUpsert(payload);
+        const alternateId = "fee-free-competitor";
+        const alternate = {
+            ...payload,
+            orderId: alternateId,
+            price: competitor.toString(),
+            seaportData: {
+                ...payload.seaportData!,
+                offer: payload.seaportData!.offer.map((i) => ({
+                    ...i,
+                    startAmount: competitor.toString(),
+                    endAmount: competitor.toString(),
+                })),
+                consideration: payload.seaportData!.consideration.filter(
+                    (i) => Number(i.itemType) >= 2,
+                ),
+            },
+        };
+        await orders.handleOrderUpsert(alternate);
+        async function bids() {
+            const res = await app.inject({
+                url: "/api/ethereum/" + slug + "/" + token + "/bidding/bids",
+            });
+            assert.equal(res.statusCode, 200, res.body);
+            return res
+                .json()
+                .bidBook.bids.map(
+                    (b: { orderId: string; price: { wei: string } }) => [
+                        b.orderId,
+                        b.price.wei,
+                    ],
+                );
+        }
+        const expected = [
+            [alternateId, competitor.toString()],
+            [offer.order_hash, net.toString()],
+        ];
+        assert.deepEqual(await bids(), expected);
+        const book = new SqliteOrderbook();
+        const read = book.beginRead({
+            chainId: 1,
+            collectionId: id,
+            venue: ORDERBOOK_VENUE.OpenSea,
+            slug,
+            contract,
+        });
+        read.observe(raw);
+        read.close();
+        for (const candidate of book.due(MARKET_WORK_STAGE.Prepare, 1))
+            await preparePlacement(
+                book.claim(MARKET_WORK_STAGE.Prepare, candidate)!,
+                book,
+                sets,
+                env.WETH_ADDRESS!,
+            );
+        for (const candidate of book.due(MARKET_WORK_STAGE.Settle, 1))
+            orders.settlePreparedPlacement(
+                book.claim(MARKET_WORK_STAGE.Settle, candidate)!,
+                book,
+            );
+        assert.deepEqual(await bids(), expected);
+        await orders.handleOrderUpdateById({
+            chainId: 1,
+            collectionId: id,
+            orderId: offer.order_hash,
+            reason: ORDER_UPDATE_REASON.Cancel,
+            blockNumber: 101,
+            blockHash: "block101",
+            protocolAddress: offer.protocol_address,
+        });
+        assert.deepEqual(await bids(), expected.slice(0, 1));
+        console.log(
+            JSON.stringify({
+                token,
+                gross: gross.toString(),
+                proceeds: net.toString(),
+                competingProceeds: competitor.toString(),
+                cancelledOfferRemoved: true,
+            }),
+        );
+    } finally {
+        mock.restoreAll();
+        await app.close();
+        fixture.close();
+    }
+});
