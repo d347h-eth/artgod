@@ -131,7 +131,7 @@ export function inspectOrderProcessing(
                                       SUM(octet_length(job_json)) AS envelopeBytes,
                                       MAX(0, ? - unixepoch(MIN(created_at))*1000) AS oldestAgeMs
                                    FROM queue_outbox WHERE chain_id=? AND disposable=1 AND retry_policy=?
-                                   AND queue_name IN (?,?) GROUP BY queue_name ORDER BY queue_name`,
+                                   AND queue_name IN (?,?,?) GROUP BY queue_name ORDER BY queue_name`,
                                   )
                                   .all(
                                       now,
@@ -139,6 +139,7 @@ export function inspectOrderProcessing(
                                       QUEUE_OUTBOX_RETRY_POLICY.Required,
                                       QUEUE_NAMES.ActivityUpsert,
                                       QUEUE_NAMES.OrdersUpdateByToken,
+                                      QUEUE_NAMES.OffchainOrdersRaw,
                                   ),
                           }),
                           demands: conn

@@ -1,3 +1,4 @@
+import { OFFCHAIN_JOB_KIND } from "../src/domain/offchain-jobs.js";
 import { capturedOpenSeaNumericStreamOffer } from "@artgod/shared/testing/opensea-offers";
 import { TOKEN_SET_SCHEMA_KIND } from "@artgod/shared/types/token-sets";
 import {
@@ -145,6 +146,39 @@ describe("offchain dispatch", () => {
                 );
             return { broker, book, receive, event, identifiers, id, slug };
         }
+
+        it("identifies an inline stream publication retained during broker startup", async () => {
+            const { event, id, identifiers } = await streamFixture(
+                OPENSEA_STREAM_EVENT_TYPE.ItemSold,
+            );
+            const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+            const raw = {
+                source: OFFCHAIN_ORDER_SOURCE.OpenSea,
+                channel: OFFCHAIN_OBSERVATION_CHANNEL.Stream,
+                dedupeKey: "startup-sale",
+                payload: event,
+            };
+            const job = {
+                jobId: "raw-startup-sale",
+                kind: OFFCHAIN_JOB_KIND.OrderRaw,
+                queue: QUEUE_NAMES.OffchainOrdersRaw,
+                payload: raw,
+                scheduledAt: Date.now(),
+                attempt: 0,
+                chainId: 1,
+                collectionId: id,
+            };
+            warnStreamOutboxFailure(job, new Error("broker unavailable"), 1);
+            warnStreamOutboxFailure(job, new Error("broker unavailable"), 2);
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(warn.mock.calls[0]?.[1]).toMatchObject({
+                ...identifiers,
+                sourceEventKey: "startup-sale",
+                destinationQueue: QUEUE_NAMES.OffchainOrdersRaw,
+                destinationWorker: "indexer-offchain-ingest-worker",
+                collectionId: id,
+            });
+        });
 
         it.each([
             [OPENSEA_STREAM_EVENT_TYPE.ItemListed, QUEUE_NAMES.ActivityUpsert],
