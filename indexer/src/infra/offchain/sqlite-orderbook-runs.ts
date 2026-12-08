@@ -14,6 +14,10 @@ import {
 } from "../../domain/orderbook.js";
 import { bindMarket } from "./sqlite-orderbook-markets.js";
 import { db } from "@artgod/shared/database";
+import {
+    BOOK_BACKLOG,
+    type BookHealth,
+} from "../../application/offchain/orderbook-observability.js";
 import type {
     OpenSeaOrderbookRunInput,
     OpenSeaOrderbookRunsPort,
@@ -24,6 +28,40 @@ export class SqliteOpenSeaOrderbookRuns
 {
     private readonly conn = db.raw;
     readonly bind = bindMarket;
+    /** Sample unfinished changes through the partial outstanding index. Receipt
+     * history and the full set of open orders are outside this query. */
+    health(chainId: number, venue: string): BookHealth {
+        const fresh = this.conn
+            .prepare(
+                `SELECT min(nullif(m.successful_at,0)) AS oldestSuccess,
+                count(*) FILTER(WHERE m.successful_at=0) AS unread
+            FROM orderbook_markets m JOIN collections c USING(chain_id,collection_id)
+            WHERE m.chain_id=? AND m.venue=? AND c.status=?
+            AND (m.venue<>? OR (m.slug=c.opensea_slug AND c.opensea_status IS NOT NULL))`,
+            )
+            .get(
+                chainId,
+                venue,
+                COLLECTION_STATUS.Live,
+                ORDERBOOK_VENUE.OpenSea,
+            ) as Pick<BookHealth, "oldestSuccess" | "unread">;
+        const pending = this.conn
+            .prepare(
+                `SELECT CASE WHEN c.quarantined_at IS NOT NULL THEN ?
+                WHEN c.present AND c.terms_json IS NULL THEN ? ELSE ? END AS stage,
+                count(*) AS count,min(c.delivered_at) AS oldest
+            FROM orderbook_markets m JOIN orderbook_changes c USING(market_id)
+            WHERE m.chain_id=? AND m.venue=? AND c.settled_at IS NULL GROUP BY stage`,
+            )
+            .all(
+                BOOK_BACKLOG.Quarantined,
+                BOOK_BACKLOG.Prepare,
+                BOOK_BACKLOG.Settle,
+                chainId,
+                venue,
+            ) as BookHealth["pending"];
+        return { ...fresh, pending };
+    }
     activateCompleted(chainId: number, collectionId?: number) {
         for (const definition of embeddedPassiveMarkets(chainId)) {
             const rows = this.conn
@@ -136,7 +174,7 @@ export class SqliteOpenSeaOrderbookRuns
             const row = this.conn
                 .prepare(
                     `SELECT m.market_id AS marketId,m.chain_id AS chainId,m.collection_id AS collectionId,m.venue,m.slug,m.contract,
-                r.run_id AS fetchId,r.attempt FROM opensea_orderbook_runs r JOIN orderbook_markets m USING(market_id)
+                r.run_id AS fetchId,r.attempt,r.retry_at AS eligibleAt FROM opensea_orderbook_runs r JOIN orderbook_markets m USING(market_id)
                 JOIN collections c ON c.collection_id=m.collection_id WHERE m.venue=? AND m.chain_id=? AND c.status=?
                 AND (m.venue<>? OR (m.slug=c.opensea_slug AND c.opensea_status IS NOT NULL))
                 AND r.status IN (?,?) AND r.retry_at<=? AND (? IS NULL OR r.run_id=?) ORDER BY r.retry_at,r.run_id LIMIT 1`,
@@ -152,7 +190,11 @@ export class SqliteOpenSeaOrderbookRuns
                     id ?? null,
                     id ?? null,
                 ) as
-                | (Market & { fetchId: number; attempt: number })
+                | (Market & {
+                      fetchId: number;
+                      attempt: number;
+                      eligibleAt: number;
+                  })
                 | undefined;
             if (!row) return;
             if (row.attempt >= POLICY.attempts) {
@@ -178,6 +220,7 @@ export class SqliteOpenSeaOrderbookRuns
                 fetchId: row.fetchId,
                 market: row,
                 attempt: row.attempt + 1,
+                eligibleAt: row.eligibleAt,
                 expiresAt,
             };
         })();
@@ -210,6 +253,11 @@ export class SqliteOpenSeaOrderbookRuns
                     ? FETCH_STATUS.Exhausted
                     : FETCH_STATUS.Pending
                 : FETCH_STATUS.Completed;
+            const retryAt =
+                now +
+                (status === FETCH_STATUS.Exhausted
+                    ? interval
+                    : Math.min(60000, 1000 * 2 ** (claim.attempt - 1)));
             const updated = this.conn
                 .prepare(
                     `UPDATE opensea_orderbook_runs SET status=?,retry_at=?,error_message=?,attempt=attempt-?,completed_at=CASE WHEN ? THEN CURRENT_TIMESTAMP END
@@ -217,10 +265,7 @@ export class SqliteOpenSeaOrderbookRuns
                 )
                 .run(
                     status,
-                    now +
-                        (status === FETCH_STATUS.Exhausted
-                            ? interval
-                            : Math.min(60000, 1000 * 2 ** (claim.attempt - 1))),
+                    retryAt,
                     error ?? null,
                     Number(paused),
                     Number(status !== FETCH_STATUS.Pending),
@@ -236,7 +281,9 @@ export class SqliteOpenSeaOrderbookRuns
                         "UPDATE orderbook_markets SET next_fetch_at=? WHERE market_id=?",
                     )
                     .run(now + interval, claim.market.marketId);
-            return updated.changes > 0;
+            return updated.changes
+                ? { status, nextEligibleAt: error ? retryAt : now + interval }
+                : undefined;
         })();
     }
     private insertRun = db.prepare<{

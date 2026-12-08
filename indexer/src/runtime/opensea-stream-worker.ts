@@ -1,3 +1,4 @@
+import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -39,6 +40,10 @@ async function main() {
             worker: "opensea-stream-worker",
             chainId: config.chainId,
         });
+        const bookTelemetry = new OrderbookTelemetry(
+            runtimeApm.apm,
+            runtimeMetrics.metrics,
+        );
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
         let queue: NatsJetStreamQueue | undefined;
@@ -55,7 +60,7 @@ async function main() {
         const collections = new SqliteCollectionRegistry();
         const stream = new OpenSeaStreamAdapter(config.opensea.apiKey);
 
-        const book = new SqliteOrderbook();
+        const book = new SqliteOrderbook(undefined, undefined, bookTelemetry);
         const subscriptions = new Map<string, SubscriptionRecord>();
         let routedCollections = new Map<string, CollectionRecord[]>();
         let stopped = false;

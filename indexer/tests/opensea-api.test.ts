@@ -6,6 +6,17 @@ import {
 } from "../src/infra/offchain/opensea-api.js";
 import { normalizeOpenSeaRestOrder } from "../src/application/offchain/opensea-rest-normalize.js";
 import { OPENSEA_REST_EVENT_TYPE } from "../src/domain/offchain-jobs.js";
+import {
+    BOOK_FEED,
+    BOOK_OPERATION,
+    BOOK_RESULT,
+    type OrderbookObserver,
+} from "../src/application/offchain/orderbook-observability.js";
+import {
+    BOOK_METRIC,
+    OrderbookTelemetry,
+} from "../src/infra/observability/orderbook-telemetry.js";
+import { processingTelemetry } from "./helpers/processing-observability.js";
 
 const CONTRACT = "0x5af0d9827e0c53e4799bb226655a1de152a425a5";
 const SEAPORT = "0x0000000000000068f116a894984e2db1123eb395";
@@ -16,6 +27,59 @@ const ZERO_BYTES32 =
     "0x0000000000000000000000000000000000000000000000000000000000000000";
 
 describe("OpenSeaApiAdapter", () => {
+    it("separates GET credits, each remote attempt, retry sleep and page intake without exporting cursor or error details", async () => {
+        const telemetry = await processingTelemetry();
+        const adapter = createAdapter({
+            observer: new OrderbookTelemetry(telemetry.apm, telemetry.metrics),
+            attempts: 2,
+        });
+        let calls = 0;
+        const cursor = "private-test-cursor";
+        adapter.api = {
+            getAllListings: async () => {
+                if (++calls === 2) throw Error(cursor);
+                return {
+                    listings: [buildListingRecord(), { status: "INACTIVE" }],
+                    next: calls === 1 ? cursor : null,
+                };
+            },
+        };
+        const accepted: string[] = [];
+        await adapter.instance.forEachListing(
+            "sample",
+            CONTRACT,
+            async (record) => {
+                accepted.push(record.orderId);
+            },
+        );
+        expect(accepted).toHaveLength(2);
+        expect(
+            await telemetry.value(BOOK_METRIC.Rows, {
+                feed: BOOK_FEED.Listings,
+            }),
+        ).toBe(4);
+        for (const [operation, result, count] of [
+            [BOOK_OPERATION.RateLimit, BOOK_RESULT.Success, 2],
+            [BOOK_OPERATION.Request, BOOK_RESULT.Success, 2],
+            [BOOK_OPERATION.Request, BOOK_RESULT.Failed, 1],
+            [BOOK_OPERATION.RetryWait, BOOK_RESULT.Success, 1],
+            [BOOK_OPERATION.Intake, BOOK_RESULT.Success, 2],
+        ] as const)
+            expect(
+                await telemetry.value(BOOK_METRIC.Duration + "_count", {
+                    operation,
+                    result,
+                }),
+            ).toBe(count);
+        expect(
+            telemetry.apm.spans.every(
+                (s) =>
+                    s.finished &&
+                    !JSON.stringify(s.attributes).includes(cursor) &&
+                    !String(s.error).includes(cursor),
+            ),
+        ).toBe(true);
+    });
     it("resolves collections through the shared contract lookup client", async () => {
         const requests: string[] = [];
         const adapter = createAdapter({
@@ -186,6 +250,8 @@ describe("OpenSeaApiAdapter", () => {
 
 type CreateAdapterOptions = {
     contractLookup?: OpenSeaContractLookupPort;
+    observer?: OrderbookObserver;
+    attempts?: number;
 };
 
 function createAdapter(options: CreateAdapterOptions = {}): {
@@ -197,7 +263,7 @@ function createAdapter(options: CreateAdapterOptions = {}): {
             apiKey: "test-api-key",
             snapshotPageSize: 50,
             retryPolicy: {
-                maxAttempts: 1,
+                maxAttempts: options.attempts ?? 1,
                 baseDelayMs: 1,
                 maxDelayMs: 1,
                 jitterRatio: 0,
@@ -210,6 +276,7 @@ function createAdapter(options: CreateAdapterOptions = {}): {
             },
         },
         options.contractLookup,
+        options.observer,
     ) as OpenSeaApiAdapter & { api: Record<string, unknown> };
 
     return {

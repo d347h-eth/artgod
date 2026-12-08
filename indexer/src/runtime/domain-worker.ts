@@ -1,3 +1,4 @@
+import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
 import type { Metrics } from "@artgod/shared/observability/metrics";
 import { mapWithConcurrency } from "../application/bounded-workers.js";
 import {
@@ -155,6 +156,10 @@ async function main() {
             apm: runtimeApm.apm,
             observer: processingMetrics,
         };
+        const bookTelemetry = new OrderbookTelemetry(
+            runtimeApm.apm,
+            runtimeMetrics.metrics,
+        );
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
         const book = new SqliteOrderbook();
@@ -180,7 +185,9 @@ async function main() {
             MARKET_WORK_STAGE.Settle,
             config.chainId,
             book,
-            (work) => ordersDomain.settlePreparedPlacement(work, book),
+            (work) =>
+                ordersDomain.settlePreparedPlacement(work, book, bookTelemetry),
+            bookTelemetry,
         );
         const [queue, { rpc, rpcAllocation, conduits }] = await Promise.all([
             queueReady,

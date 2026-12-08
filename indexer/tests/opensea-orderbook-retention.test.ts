@@ -25,6 +25,17 @@ import {
 import { OPENSEA_STREAM_EVENT_TYPE as stream } from "@artgod/shared/opensea/payload";
 import { SqliteCurrentAsks } from "@artgod/shared/database/current-asks";
 import { capturedMarketWork } from "./helpers/orderbook-work.js";
+import { processingTelemetry } from "./helpers/processing-observability.js";
+import { startOrderbookWork } from "../src/application/offchain/orderbook-work.js";
+import {
+    BOOK_BACKLOG,
+    BOOK_OPERATION,
+} from "../src/application/offchain/orderbook-observability.js";
+import {
+    BOOK_METRIC,
+    OrderbookTelemetry,
+} from "../src/infra/observability/orderbook-telemetry.js";
+import { SqliteOpenSeaOrderbookRuns } from "../src/infra/offchain/sqlite-orderbook-runs.js";
 
 const market = {
     chainId: 1,
@@ -69,6 +80,27 @@ describe("durable source observations", () => {
                         { itemType: 0, token: zeroAddress, startAmount: price },
                     ],
                 },
+            },
+        },
+    });
+    const streamListing = () => ({
+        source: market.venue,
+        chainId: 1,
+        collectionId: 99,
+        orderId: hash(1),
+        eventType: stream.ItemListed,
+        receivedAt: at,
+        sourceEventAt: Math.floor(at / 1000),
+        dedupeKey: String(at),
+        channel: channel.Stream,
+        payload: {
+            event_type: stream.ItemListed,
+            payload: {
+                order_hash: hash(1),
+                maker,
+                base_price: "800",
+                payment_token: { address: zeroAddress },
+                item: { nft_id: `ethereum/${market.contract}/42` },
             },
         },
     });
@@ -147,6 +179,102 @@ describe("durable source observations", () => {
         expect(placed(1)).toMatchObject({ price: "800" });
         expect(placed(2)).toMatchObject({ price: "800" });
         expect(book.diagnostics(book.bind(market)!.marketId).pending).toBe(0);
+    });
+
+    it("reports a stopped price worker from SQLite and correlates the committed stream, preparation and settlement", async () => {
+        const recording = await processingTelemetry();
+        const observer = new OrderbookTelemetry(
+            recording.apm,
+            recording.metrics,
+        );
+        const runs = new SqliteOpenSeaOrderbookRuns();
+        const { venue } = market;
+        book = new SqliteOrderbook(() => at, undefined, observer);
+        const sample = () => observer.health(venue, runs.health(1, venue), at);
+        db.raw
+            .prepare(
+                "UPDATE collections SET opensea_status='ready' WHERE collection_id=?",
+            )
+            .run(market.collectionId);
+        book.observeStream(market, streamListing());
+        sample();
+        const prepared = { venue, stage: BOOK_BACKLOG.Prepare },
+            settled = { venue, stage: BOOK_BACKLOG.Settle };
+        expect(await recording.value(BOOK_METRIC.Unread, { venue })).toBe(1);
+        expect(await recording.value(BOOK_METRIC.Outstanding, prepared)).toBe(
+            1,
+        );
+        at += 2500;
+        sample();
+        expect(await recording.value(BOOK_METRIC.Oldest, prepared)).toBe(2.5);
+        const stopPrepare = startOrderbookWork(
+            MARKET_WORK_STAGE.Prepare,
+            1,
+            book,
+            (work) => preparePlacement(work, book, sets, zeroAddress),
+            observer,
+        );
+        try {
+            await vi.waitFor(() =>
+                expect(book.due(MARKET_WORK_STAGE.Settle, 1)).toHaveLength(1),
+            );
+        } finally {
+            await stopPrepare();
+        }
+        sample();
+        expect(await recording.value(BOOK_METRIC.Outstanding, prepared)).toBe(
+            0,
+        );
+        expect(await recording.value(BOOK_METRIC.Outstanding, settled)).toBe(1);
+        const [candidate] = book.due(MARKET_WORK_STAGE.Settle, 1);
+        db.raw.exec(
+            "CREATE TEMP TRIGGER fail_settlement BEFORE UPDATE OF settled_at ON orderbook_changes BEGIN SELECT RAISE(ABORT,'rollback fixture'); END",
+        );
+        try {
+            expect(() =>
+                domain.settlePreparedPlacement(candidate!, book, observer),
+            ).toThrow("rollback fixture");
+            expect(await recording.metrics.metricsText()).not.toContain(
+                BOOK_METRIC.Settlement,
+            );
+        } finally {
+            db.raw.exec("DROP TRIGGER fail_settlement");
+        }
+        const stopSettle = startOrderbookWork(
+            MARKET_WORK_STAGE.Settle,
+            1,
+            book,
+            (work) => domain.settlePreparedPlacement(work, book, observer),
+            observer,
+        );
+        try {
+            await vi.waitFor(() =>
+                expect(placed(1)).toMatchObject({ price: "800" }),
+            );
+        } finally {
+            await stopSettle();
+        }
+        sample();
+        expect(await recording.value(BOOK_METRIC.Outstanding, settled)).toBe(0);
+        expect(await recording.value(BOOK_METRIC.Oldest, settled)).toBe(0);
+        expect(
+            await recording.value(BOOK_METRIC.Settlement + "_count", { venue }),
+        ).toBe(1);
+        const [streamSpan, prepareSpan, settleSpan] = recording.apm.spans;
+        expect(streamSpan?.name).toBe(BOOK_OPERATION.Stream);
+        expect(prepareSpan?.name).toBe(
+            BOOK_OPERATION[MARKET_WORK_STAGE.Prepare],
+        );
+        expect(settleSpan?.name).toBe(BOOK_OPERATION[MARKET_WORK_STAGE.Settle]);
+        expect(prepareSpan?.attributes.observedAt).toBe(
+            streamSpan?.attributes.observedAt,
+        );
+        expect(settleSpan?.attributes.changeId).toBe(
+            prepareSpan?.attributes.changeId,
+        );
+        expect(await recording.metrics.metricsText()).not.toMatch(
+            /changeId|fetchId|collectionId|generation|observedAt|position/,
+        );
     });
 
     it("settles 128 withdrawals without preparing their stranded introductions or reviving an old delivery", async () => {
@@ -277,28 +405,7 @@ describe("durable source observations", () => {
     });
 
     it("extends an undated applied stream quote without changing its material position in an older crawl", async () => {
-        const event = () => ({
-            source: market.venue,
-            chainId: 1,
-            collectionId: 99,
-            orderId: hash(1),
-            eventType: stream.ItemListed,
-            receivedAt: at,
-            sourceEventAt: Math.floor(at / 1000),
-            dedupeKey: String(at),
-            channel: channel.Stream,
-            payload: {
-                event_type: stream.ItemListed,
-                payload: {
-                    order_hash: hash(1),
-                    maker,
-                    base_price: "800",
-                    payment_token: { address: zeroAddress },
-                    item: { nft_id: `ethereum/${market.contract}/42` },
-                },
-            },
-        });
-        book.observeStream(market, event());
+        book.observeStream(market, streamListing());
         await apply(capturedMarketWork().at(-1)!);
         const original = db.raw
             .prepare("SELECT material_position FROM orderbook_placements")
@@ -306,7 +413,7 @@ describe("durable source observations", () => {
             .get();
         const crawl = book.beginRead(market);
         at += 23 * 3600000;
-        book.observeStream(market, event());
+        book.observeStream(market, streamListing());
         expect(await crawl.complete()).toBe(0);
         crawl.close();
         await apply(capturedMarketWork().at(-1)!);

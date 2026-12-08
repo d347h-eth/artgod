@@ -128,6 +128,10 @@ oldest observation and quarantined changes. Intake reports pressure per market. 
 infrastructure health measures WAL allocation and filesystem headroom.
 Offline recovery owns physical compaction.
 
+Grafana and Tempo expose reader throttling, fetch failures, unfinished changes
+and intake-to-settlement latency. The Passive orderbooks section in
+`docs/indexer/10-observability-and-metrics.md` lists the signals and queries.
+
 On `activity-upsert` and `order-updates-by-token`, a malformed envelope is archived
 by stream identity and sequence before the final ACK. The next valid job can then run.
 The generic failure reporter retains original inline evidence. If a failure

@@ -15,8 +15,57 @@ import {
 } from "../src/infra/observability/domain-processing-metric-contract.js";
 import { FairOrderValidationAdmission } from "../src/infra/orders/fair-validation-admission.js";
 import { processingTelemetry } from "./helpers/processing-observability.js";
+import type { ApmPort } from "@artgod/shared/observability/apm";
+import { BOOK_OPERATION } from "../src/application/offchain/orderbook-observability.js";
+import { OrderbookTelemetry } from "../src/infra/observability/orderbook-telemetry.js";
+import {
+    ORDERBOOK_VENUE,
+    MarketIntakePaused,
+} from "../src/domain/orderbook.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+it("preserves one market operation and its original result when telemetry fails before or after the write", async () => {
+    const ctx = { venue: ORDERBOOK_VENUE.Vvv };
+    const fail = (): never => {
+        throw Error("telemetry unavailable");
+    };
+    for (const before of [true, false]) {
+        const tracer: ApmPort = {
+            async withSpan(_name, _attrs, run) {
+                if (!before) await run();
+                return fail();
+            },
+            withSyncSpan(_name, _attrs, run) {
+                if (!before) run();
+                return fail();
+            },
+        };
+        const observer = new OrderbookTelemetry(tracer, {
+            increment: fail,
+            gauge: fail,
+            histogram: fail,
+        });
+        const commit = vi.fn(() => false);
+        observer.streamPrice(ctx, commit);
+        expect(commit).toHaveBeenCalledTimes(1);
+        const work = vi.fn(async () => 42);
+        await expect(
+            observer.measure(BOOK_OPERATION.Fetch, ctx, work),
+        ).resolves.toBe(42);
+        expect(work).toHaveBeenCalledTimes(1);
+        const paused = new MarketIntakePaused(1);
+        const refuse = vi.fn(() => {
+            throw paused;
+        });
+        await expect(
+            observer.measure(BOOK_OPERATION.Finalize, ctx, refuse),
+        ).rejects.toBe(paused);
+        expect(refuse).toHaveBeenCalledTimes(1);
+        expect(() => observer.streamPrice(ctx, refuse)).toThrow(paused);
+        expect(refuse).toHaveBeenCalledTimes(2);
+    }
+});
 
 it("exports overlapping work and errors with correct duration units, bounded labels and balanced gauges", async () => {
     let now = 1_000;

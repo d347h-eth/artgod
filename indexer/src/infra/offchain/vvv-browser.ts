@@ -1,25 +1,40 @@
 import { existsSync } from "node:fs";
 import { resolveProjectPath } from "@artgod/shared/utils/paths";
-import { type Browser, type Page } from "playwright-core";
+import { type Browser, type Page, type Request } from "playwright-core";
+import { logger } from "@artgod/shared/utils";
+import { observeBestEffort } from "../../application/processing-observability.js";
 import {
     asRecord,
     tryParseHash,
 } from "@artgod/shared/offchain/normalizer-utils";
 import {
-    pacedMarketRead,
+    type Market,
     ORDERBOOK_POLICY,
     type SourceIntake,
 } from "../../domain/orderbook.js";
-import { OFFCHAIN_OBSERVATION_CHANNEL } from "../../domain/offchain-jobs.js";
-import type { MarketReader } from "../../application/offchain/market-fetch.js";
+import {
+    OFFCHAIN_OBSERVATION_CHANNEL,
+    type OffchainOrderRawPayload,
+} from "../../domain/offchain-jobs.js";
+import { collectMarketSnapshot } from "../../application/offchain/market-snapshot.js";
+import {
+    BOOK_FEED,
+    BOOK_OPERATION,
+    NOOP_ORDERBOOK_OBSERVER,
+} from "../../application/offchain/orderbook-observability.js";
+import type {
+    FetchClaim,
+    MarketReader,
+} from "../../application/offchain/market-fetch.js";
 
 const origin = "https://www.vvv.so";
+type ReaderBrowser = Pick<Browser, "isConnected" | "newPage" | "close">;
 export class VvvBrowserReader {
-    private browser?: Browser;
+    private browser?: ReaderBrowser;
     private page?: Page;
     constructor(
         private readonly intake: SourceIntake,
-        private readonly launch: () => Promise<Browser> = async () => {
+        private readonly launch: () => Promise<ReaderBrowser> = async () => {
             const packaged = resolveProjectPath(
                 `indexer/orderbook-browser/${process.platform}-${process.arch}`,
             );
@@ -30,141 +45,231 @@ export class VvvBrowserReader {
                 timeout: ORDERBOOK_POLICY.attemptMs,
             });
         },
+        private readonly observer = NOOP_ORDERBOOK_OBSERVER,
     ) {}
-    readonly read: MarketReader = async (
-        { market, fetchId },
-        current,
-        signal,
-        finish,
-    ) => {
-        const read = pacedMarketRead(
-            this.intake.beginRead(market, current, finish),
-            signal,
-        );
+    readonly read: MarketReader = async (claim, current, signal, finish) => {
+        const { market, fetchId } = claim;
         const stop = () => {
             void this.close();
         };
         signal.addEventListener("abort", stop, { once: true });
         try {
-            signal.throwIfAborted();
-            if (!current()) throw new Error("Orderbook fetch claim expired");
-            if (!this.browser?.isConnected()) {
-                this.browser = await this.launch();
-                this.page = undefined;
-            }
-            signal.throwIfAborted();
-            if (!this.page || this.page.isClosed()) {
-                this.page = await this.browser.newPage();
-                const seed = await this.page.goto(
-                    `${origin}/api/${encodeURIComponent(market.slug)}/artists`,
-                    {
-                        waitUntil: "domcontentloaded",
-                        timeout: ORDERBOOK_POLICY.attemptMs,
-                    },
-                );
-                if (!seed?.ok() || new URL(this.page.url()).origin !== origin) {
-                    await this.page.close();
-                    this.page = undefined;
-                    throw new Error(
-                        `VVV origin returned HTTP ${seed?.status()}`,
-                    );
-                }
-            }
-            const orders = await this.page.evaluateHandle(
-                async ({ path, timeout, chainId, contract, maxBytes }) => {
-                    const response = await fetch(path, {
-                        headers: { Accept: "application/json" },
-                        cache: "no-store",
-                        signal: AbortSignal.timeout(timeout),
-                    });
-                    if (!response.ok)
-                        throw new Error(
-                            `VVV orderbook returned HTTP ${response.status}`,
-                        );
-                    if (!response.body)
-                        throw new Error("VVV returned an empty response");
-                    // Limit decompressed bytes, including chunked responses. Keep the full
-                    // array in the browser so only one page crosses into the worker at a time.
-                    const reader = response.body.getReader(),
-                        decoder = new TextDecoder();
-                    let bytes = 0,
-                        text = "";
-                    for (;;) {
-                        const chunk = await reader.read();
-                        if (chunk.done) break;
-                        bytes += chunk.value.byteLength;
-                        if (bytes > maxBytes) {
-                            await reader.cancel();
-                            throw new Error(
-                                "VVV response exceeded its read limit",
-                            );
-                        }
-                        text += decoder.decode(chunk.value, { stream: true });
-                    }
-                    const state = JSON.parse(text + decoder.decode());
-                    if (
-                        Number(state.chainId) !== chainId ||
-                        String(state.contract).toLowerCase() !== contract ||
-                        !Array.isArray(state.orders)
-                    )
-                        throw new Error(
-                            "VVV returned an incomplete or mismatched orderbook",
-                        );
-                    return state.orders as unknown[];
-                },
-                {
-                    path: `/api/${encodeURIComponent(market.slug)}/state?orders=1`,
-                    timeout: ORDERBOOK_POLICY.attemptMs,
-                    chainId: market.chainId,
-                    contract: market.contract,
-                    maxBytes: 64 * 1024 * 1024,
-                },
+            await collectMarketSnapshot(
+                this.intake,
+                market,
+                fetchId,
+                current,
+                signal,
+                finish,
+                this.observer,
+                (observe) => this.collectPages(claim, current, signal, observe),
             );
-            try {
-                for (let offset = 0; ; offset += ORDERBOOK_POLICY.pageRows) {
-                    signal.throwIfAborted();
-                    if (!current())
-                        throw new Error("Orderbook fetch claim expired");
-                    const page = await orders.evaluate(
-                        (rows, { from, count }) =>
-                            rows.slice(from, from + count),
-                        { from: offset, count: ORDERBOOK_POLICY.pageRows },
-                    );
-                    for (const entry of page) {
-                        const body = asRecord(entry),
-                            nativeId = tryParseHash(body.hash);
-                        if (!nativeId)
-                            throw new Error(
-                                "VVV order missing a venue identity",
-                            );
-                        await read.observe({
-                            source: market.venue,
-                            chainId: market.chainId,
-                            collectionId: market.collectionId,
-                            receivedAt: Date.now(),
-                            channel: OFFCHAIN_OBSERVATION_CHANNEL.Reconcile,
-                            orderId: nativeId,
-                            dedupeKey: `${fetchId}:${nativeId}`,
-                            eventType: String(body.side),
-                            runId: fetchId,
-                            payload: body,
-                        });
-                    }
-                    if (page.length < ORDERBOOK_POLICY.pageRows) break;
-                }
-            } finally {
-                await orders.dispose();
-            }
-            await read.complete();
         } finally {
             signal.removeEventListener("abort", stop);
-            read.close();
         }
     };
+    private async collectPages(
+        { market, fetchId, attempt }: FetchClaim,
+        current: () => boolean,
+        signal: AbortSignal,
+        observe: (raw: OffchainOrderRawPayload) => Promise<void>,
+    ) {
+        const ctx = {
+            venue: market.venue,
+            fetchId,
+            attempt,
+            marketId: market.marketId,
+            collectionId: market.collectionId,
+        };
+        signal.throwIfAborted();
+        if (!current()) throw new Error("Orderbook fetch claim expired");
+        const browserPage = await this.observer.measure(
+            BOOK_OPERATION.BrowserReady,
+            ctx,
+            () => this.readyPage(market, signal),
+        );
+        const path = `/api/${encodeURIComponent(market.slug)}/state?orders=1`;
+        const reportFailure = (request: Request) => {
+            if (request.url() !== origin + path) return;
+            const reason = request.failure()?.errorText;
+            observeBestEffort(() =>
+                logger.warn("VVV orderbook browser request failed", {
+                    ...ctx,
+                    operation: BOOK_OPERATION.BrowserRead,
+                    browserError:
+                        reason?.match(/^net::ERR_[A-Z0-9_]+\b/)?.[0] ??
+                        "unknown",
+                }),
+            );
+        };
+        const orders = await this.observer.measure(
+            BOOK_OPERATION.BrowserRead,
+            ctx,
+            async () => {
+                browserPage.on("requestfailed", reportFailure);
+                try {
+                    return await browserPage.evaluateHandle(fetchVvvState, {
+                        path,
+                        timeout: ORDERBOOK_POLICY.attemptMs,
+                        chainId: market.chainId,
+                        contract: market.contract,
+                        maxBytes: 64 * 1024 * 1024,
+                    });
+                } finally {
+                    browserPage.off("requestfailed", reportFailure);
+                }
+            },
+        );
+        try {
+            for (let offset = 0; ; offset += ORDERBOOK_POLICY.pageRows) {
+                signal.throwIfAborted();
+                if (!current())
+                    throw new Error("Orderbook fetch claim expired");
+                const pageCtx = {
+                    ...ctx,
+                    page: 1 + offset / ORDERBOOK_POLICY.pageRows,
+                };
+                const { page, response } = await this.observer.measure(
+                    BOOK_OPERATION.BrowserTransfer,
+                    pageCtx,
+                    () =>
+                        orders.evaluate(
+                            ({ rows, response }, { from, count }) => ({
+                                page: rows.slice(from, from + count),
+                                response: from === 0 ? response : undefined,
+                            }),
+                            { from: offset, count: ORDERBOOK_POLICY.pageRows },
+                        ),
+                );
+                if (response)
+                    this.observer.responseBytes(
+                        market.venue,
+                        response.responseBytes,
+                    );
+                this.observer.rows(market.venue, BOOK_FEED.Orders, page.length);
+                await this.observer.measure(
+                    BOOK_OPERATION.Intake,
+                    { ...pageCtx, ...response, rows: page.length },
+                    async () => {
+                        for (const entry of page) {
+                            const body = asRecord(entry),
+                                nativeId = tryParseHash(body.hash);
+                            if (!nativeId)
+                                throw new Error(
+                                    "VVV order missing a venue identity",
+                                );
+                            await observe({
+                                source: market.venue,
+                                chainId: market.chainId,
+                                collectionId: market.collectionId,
+                                receivedAt: Date.now(),
+                                channel: OFFCHAIN_OBSERVATION_CHANNEL.Reconcile,
+                                orderId: nativeId,
+                                dedupeKey: `${fetchId}:${nativeId}`,
+                                eventType: String(body.side),
+                                runId: fetchId,
+                                payload: body,
+                            });
+                        }
+                    },
+                );
+                if (page.length < ORDERBOOK_POLICY.pageRows) break;
+            }
+        } finally {
+            await orders.dispose();
+        }
+    }
+    private async readyPage(
+        market: Market,
+        signal: AbortSignal,
+    ): Promise<Page> {
+        if (!this.browser?.isConnected()) {
+            this.browser = await this.launch();
+            this.page = undefined;
+        }
+        signal.throwIfAborted();
+        if (!this.page || this.page.isClosed()) {
+            this.page = await this.browser.newPage();
+            const seed = await this.page.goto(
+                `${origin}/api/${encodeURIComponent(market.slug)}/artists`,
+                {
+                    waitUntil: "domcontentloaded",
+                    timeout: ORDERBOOK_POLICY.attemptMs,
+                },
+            );
+            if (!seed?.ok() || new URL(this.page.url()).origin !== origin) {
+                await this.page.close();
+                this.page = undefined;
+                throw new Error(`VVV origin returned HTTP ${seed?.status()}`);
+            }
+        }
+        return this.page;
+    }
     async close() {
         const browser = this.browser;
         this.page = undefined;
         this.browser = undefined;
         await browser?.close();
     }
+}
+
+// Playwright serializes this function into the browser. Keep it self-contained.
+async function fetchVvvState({
+    path,
+    timeout,
+    chainId,
+    contract,
+    maxBytes,
+}: {
+    path: string;
+    timeout: number;
+    chainId: number;
+    contract: string;
+    maxBytes: number;
+}) {
+    const started = performance.now();
+    const response = await fetch(path, {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+        signal: AbortSignal.timeout(timeout),
+    });
+    const headersAt = performance.now();
+    if (!response.ok)
+        throw new Error(`VVV orderbook returned HTTP ${response.status}`);
+    if (!response.body) throw new Error("VVV returned an empty response");
+    // Limit decompressed bytes, including chunked responses. Keep the full
+    // array in the browser so only one page crosses into the worker at a time.
+    const reader = response.body.getReader(),
+        decoder = new TextDecoder();
+    let bytes = 0,
+        text = "";
+    for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        bytes += chunk.value.byteLength;
+        if (bytes > maxBytes) {
+            await reader.cancel();
+            throw new Error("VVV response exceeded its read limit");
+        }
+        text += decoder.decode(chunk.value, { stream: true });
+    }
+    text += decoder.decode();
+    const parseAt = performance.now();
+    const state = JSON.parse(text);
+    const parseMs = performance.now() - parseAt;
+    if (
+        Number(state.chainId) !== chainId ||
+        String(state.contract).toLowerCase() !== contract ||
+        !Array.isArray(state.orders)
+    )
+        throw new Error("VVV returned an incomplete or mismatched orderbook");
+    return {
+        rows: state.orders as unknown[],
+        response: {
+            responseBytes: bytes,
+            headersMs: headersAt - started,
+            bodyMs: parseAt - headersAt,
+            parseMs,
+        },
+    };
 }

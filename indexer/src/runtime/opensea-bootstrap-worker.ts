@@ -1,3 +1,4 @@
+import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -53,6 +54,10 @@ async function main() {
             worker: "opensea-bootstrap-worker",
             chainId: config.chainId,
         });
+        const bookTelemetry = new OrderbookTelemetry(
+            runtimeApm.apm,
+            runtimeMetrics.metrics,
+        );
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
         const queue = await NatsJetStreamQueue.connect({
@@ -63,13 +68,17 @@ async function main() {
         const orderbookRuns = new SqliteOpenSeaOrderbookRuns();
         const sourceState = new SqliteOrderbook();
         const bootstrapSteps = new SqliteBootstrapSteps();
-        const api = new OpenSeaApiAdapter({
-            apiKey: config.opensea.apiKey,
-            snapshotPageSize: config.opensea.snapshotPageSize,
-            retryPolicy: config.opensea.retryPolicy,
-            rateLimiter: config.opensea.rateLimiter,
-        });
-        const sync = new OpenSeaOrderbookSync(api, sourceState);
+        const api = new OpenSeaApiAdapter(
+            {
+                apiKey: config.opensea.apiKey,
+                snapshotPageSize: config.opensea.snapshotPageSize,
+                retryPolicy: config.opensea.retryPolicy,
+                rateLimiter: config.opensea.rateLimiter,
+            },
+            undefined,
+            bookTelemetry,
+        );
+        const sync = new OpenSeaOrderbookSync(api, sourceState, bookTelemetry);
 
         const stopWorker = await runWorker(
             queue,
