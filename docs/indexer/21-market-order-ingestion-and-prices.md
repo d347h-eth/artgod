@@ -17,8 +17,11 @@ The shared reconciler has one reader per eligible venue. The market schedule
 and `opensea_orderbook_runs` own each logical fetch. A broker wake, startup,
 reconnect and a five-second idle check enter the same claim operation. A
 successful read commits its cutoff and completion for the claimed attempt.
-Failures back off under that fetch ID. The normal VVV refresh interval is 15
-minutes. A browser starts on first use and closes with the reconciler. The VVV
+Venue failures back off under that fetch ID. When local intake pauses for
+settlement, the same fetch becomes eligible again after one second. The next
+wake or idle check can reclaim it. The pause preserves the count of earlier
+venue failures. The normal VVV refresh interval is 15 minutes. A browser
+starts on first use and closes with the reconciler. The VVV
 reader checks the complete public orders array and transfers it from Chromium
 in pages of 100. Its 64 MiB decompressed response limit allows over four times
 the 15,121,020-byte captured response used for qualification.

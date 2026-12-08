@@ -253,11 +253,14 @@ export class SqliteOpenSeaOrderbookRuns
                     ? FETCH_STATUS.Exhausted
                     : FETCH_STATUS.Pending
                 : FETCH_STATUS.Completed;
+            // Settlement pressure uses the first retry delay even when earlier
+            // attempts to read this venue failed. Those failures still count.
+            const backoffAttempt = paused ? 1 : claim.attempt;
             const retryAt =
                 now +
                 (status === FETCH_STATUS.Exhausted
                     ? interval
-                    : Math.min(60000, 1000 * 2 ** (claim.attempt - 1)));
+                    : Math.min(60000, 1000 * 2 ** (backoffAttempt - 1)));
             const updated = this.conn
                 .prepare(
                     `UPDATE opensea_orderbook_runs SET status=?,retry_at=?,error_message=?,attempt=attempt-?,completed_at=CASE WHEN ? THEN CURRENT_TIMESTAMP END
