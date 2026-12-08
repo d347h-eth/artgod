@@ -18,8 +18,10 @@ import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
 import {
     VenueReader,
     startVenueReaders,
+    FETCH_STATUS,
 } from "../src/application/offchain/market-fetch.js";
 import {
+    MarketIntakePaused,
     ORDERBOOK_POLICY as policy,
     ORDERBOOK_VENUE,
 } from "../src/domain/orderbook.js";
@@ -98,6 +100,74 @@ it("schedules exact slugs independently, including missed wakes, and skips fresh
     await reader.check();
     expect(read).toHaveBeenCalledTimes(2);
 });
+it.each([
+    [ORDERBOOK_VENUE.Vvv, FETCH_STATUS.Completed],
+    [ORDERBOOK_VENUE.OpenSea, FETCH_STATUS.Exhausted],
+] as const)(
+    "retries a %s capacity pause on the short delay while preserving previous fetch failures",
+    async (venue, finalStatus) => {
+        seed(91, "scope", null);
+        const market = book.bind({
+            chainId: 1,
+            collectionId: 91,
+            venue,
+            slug: "scope",
+            contract: "0xcollection",
+        })!;
+        let now = Date.now();
+        const [{ fetchId }] = runs.schedule(1, venue, now);
+        const durable = db.raw.prepare(
+            "SELECT status,attempt,retry_at FROM opensea_orderbook_runs WHERE run_id=?",
+        );
+        const remoteError = new Error("venue unavailable");
+        const read = vi.fn(async () => {}).mockRejectedValue(remoteError);
+        const reader = new VenueReader(
+            1,
+            venue,
+            runs,
+            read,
+            policy.refreshMs,
+            () => now,
+        );
+        const firstDelay = 1000;
+        for (let attempt = 1; attempt < policy.attempts; attempt++) {
+            await reader.check(fetchId);
+            const due = now + firstDelay * 2 ** (attempt - 1);
+            expect(durable.get(fetchId)).toEqual({
+                status: FETCH_STATUS.Pending,
+                attempt,
+                retry_at: due,
+            });
+            now = due;
+        }
+
+        read.mockRejectedValue(new MarketIntakePaused(market.marketId));
+        for (let pause = 0; pause < 2; pause++) {
+            await reader.check(fetchId);
+            const due = now + firstDelay;
+            expect(durable.get(fetchId)).toEqual({
+                status: FETCH_STATUS.Pending,
+                attempt: policy.attempts - 1,
+                retry_at: due,
+            });
+            const calls = read.mock.calls.length;
+            now = due - 1;
+            await reader.check(fetchId);
+            expect(read).toHaveBeenCalledTimes(calls);
+            now = due;
+        }
+
+        if (finalStatus === FETCH_STATUS.Completed)
+            read.mockResolvedValue(undefined);
+        else read.mockRejectedValue(remoteError);
+        await reader.check(fetchId);
+        expect(durable.get(fetchId)).toMatchObject({
+            status: finalStatus,
+            attempt: policy.attempts,
+        });
+    },
+);
+
 it("promotes a legacy manual wake even when fresh, and its duplicate cannot reopen the completed read", async () => {
     seed(91, "manual", 0);
     const now = Date.now(),
