@@ -36,10 +36,7 @@ async function main() {
         });
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
-        const queue = await NatsJetStreamQueue.connect({
-            natsUrl: config.queue.natsUrl,
-            streamPrefix: config.queue.streamPrefix,
-        });
+        let queue: NatsJetStreamQueue | undefined;
         const collections = new SqliteCollectionRegistry();
         const runs = new SqliteOpenSeaOrderbookRuns();
         if (config.openSeaError)
@@ -94,12 +91,16 @@ async function main() {
             clearInterval(timer);
             await runtimeApm.stop();
             await runtimeMetrics.stop();
-            await queue.close();
+            await queue?.close();
             process.exit(0);
         };
 
         process.on("SIGINT", shutdown);
         process.on("SIGTERM", shutdown);
+        queue = await NatsJetStreamQueue.connect({
+            ...config.queue,
+            waitOnFirstConnect: true,
+        });
     } catch (error) {
         logger.error("OpenSea reconcile scheduler worker failed", {
             component: "OpenSeaReconcileSchedulerWorker",

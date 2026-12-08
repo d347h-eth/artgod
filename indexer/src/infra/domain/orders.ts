@@ -1,14 +1,14 @@
 import { SqliteCollectionRegistry } from "../collections/sqlite.js";
-import { checkDeliveryDeadline } from "../../application/market-delivery-deadline.js";
+import { checkMarketAttemptDeadline } from "../../application/market-work-deadline.js";
 import { ORDER_SIDE } from "../../domain/orders.js";
 import {
     ORDERBOOK_VENUE,
-    type ChangeRef,
+    UNPRICED_PLACEMENT,
+    type MarketWork,
     type MarketChange,
     type PlacementTerms,
 } from "../../domain/orderbook.js";
-import type { OrderbookChangePort } from "../../application/offchain/placement-terms.js";
-import type { JobEnvelope } from "../../domain/jobs.js";
+import type { OrderbookChangePort } from "../../ports/orderbook-changes.js";
 import type { OrderMutationObserver } from "../../application/orders/observability.js";
 import { observeBestEffort } from "../../application/processing-observability.js";
 import { ORDER_DOMAIN_LOG_COMPONENT } from "./orders-reporting.js";
@@ -1020,7 +1020,7 @@ export class SqliteOrdersDomain
         validationNeeded: boolean;
         validationRevision: number;
     }> {
-        return db.writeTransaction(() => {
+        const outcome = db.writeTransaction(() => {
             const obsolete = db.raw
                 .prepare(
                     `SELECT 1 FROM orderbook_markets m JOIN collections c USING(collection_id)
@@ -1059,11 +1059,7 @@ export class SqliteOrdersDomain
                         (payload.observedAt ?? this.nowSeconds()) * 1000 <=
                             committed.observed_at))
             )
-                return {
-                    changed: false,
-                    validationNeeded: false,
-                    validationRevision: 0,
-                };
+                return undefined;
             const result = this.admitOrderUpsert(payload);
             this.adoptInlineOrder(payload);
             this.listingPrices.refreshOrder(
@@ -1073,6 +1069,15 @@ export class SqliteOrdersDomain
             );
             return result;
         })();
+        if (outcome)
+            observeBestEffort(() => this.mutations?.upserted(outcome.changed));
+        return (
+            outcome ?? {
+                changed: false,
+                validationNeeded: false,
+                validationRevision: 0,
+            }
+        );
     }
 
     /** Bridge for inline deliveries already in JetStream at upgrade. A later
@@ -1155,16 +1160,15 @@ export class SqliteOrdersDomain
 
     /** Compare each delivered position to its committed placement and refresh
      * the seller once after every part of a ready replacement is visible. */
-    settlePlacement(
-        job: JobEnvelope<ChangeRef>,
-        changes: Pick<OrderbookChangePort, "delivery" | "change">,
+    settlePreparedPlacement(
+        work: MarketWork,
+        changes: Pick<OrderbookChangePort, "pendingChange" | "change">,
     ) {
-        db.writeTransaction(() => {
-            checkDeliveryDeadline();
-            const change = changes.delivery(job.payload, job.collectionId!);
-            if (!change) return;
-            if (change.chain_id !== job.chainId)
-                throw new Error("Orderbook reference chain mismatch");
+        const committed = db.writeTransaction(() => {
+            const upserts: boolean[] = [];
+            checkMarketAttemptDeadline();
+            const change = changes.pendingChange(work);
+            if (!change) return upserts;
             const sellers = new Map<string, PlacementSeller>();
             const rememberSeller = (id: string | null) => {
                 if (!id) return;
@@ -1178,14 +1182,21 @@ export class SqliteOrdersDomain
                     change.replacement_id,
                     change.collection_id,
                 );
-                if (replacement && replacement.market_id === change.market_id)
-                    this.applyPlacement(replacement, rememberSeller);
+                if (replacement && replacement.market_id !== change.market_id)
+                    throw new Error(
+                        "Orderbook replacement belongs to a different market",
+                    );
+                if (replacement)
+                    this.applyPlacement(replacement, rememberSeller, upserts);
             }
-            this.applyPlacement(change, rememberSeller);
+            this.applyPlacement(change, rememberSeller, upserts);
             for (const seller of sellers.values())
                 this.listingPrices.refreshSeller(seller, this.nowSeconds());
-            checkDeliveryDeadline();
+            checkMarketAttemptDeadline();
+            return upserts;
         })();
+        for (const changed of committed)
+            observeBestEffort(() => this.mutations?.upserted(changed));
     }
 
     private readonly placementSeller = db.raw.prepare(
@@ -1195,11 +1206,12 @@ export class SqliteOrdersDomain
     private applyPlacement(
         part: MarketChange,
         collectSeller: (id: string | null) => void,
+        upserts: boolean[],
     ) {
         if (part.settled_at !== null) return;
         const existing = db.raw
             .prepare(
-                `SELECT p.position,p.change_id,p.order_id,p.price,p.restricted,p.seller_target,o.execution_hash FROM orderbook_placements p
+                `SELECT p.position,p.change_id,p.order_id,p.price,p.restricted,p.seller_target,o.execution_hash,o.fillability_status FROM orderbook_placements p
                     LEFT JOIN orders o ON o.id=p.order_id WHERE p.market_id=? AND p.native_id=?`,
             )
             .get(part.market_id, part.native_id) as
@@ -1211,6 +1223,7 @@ export class SqliteOrdersDomain
                   restricted: number;
                   seller_target: string | null;
                   execution_hash: string | null;
+                  fillability_status: OrderStatus | null;
               }
             | undefined;
         if (
@@ -1219,9 +1232,11 @@ export class SqliteOrdersDomain
             (part.position === existing.position &&
                 part.change_id > existing.change_id)
         ) {
-            if (!part.terms_json)
+            if (part.present && !part.terms_json)
                 throw new Error("Orderbook change awaits normalized terms");
-            const terms = JSON.parse(part.terms_json) as PlacementTerms;
+            const terms: PlacementTerms = part.terms_json
+                ? JSON.parse(part.terms_json)
+                : UNPRICED_PLACEMENT;
             let orderId = existing?.order_id ?? null;
             let price = terms.price;
             let restricted = Number(terms.restricted);
@@ -1256,8 +1271,15 @@ export class SqliteOrdersDomain
                               terms.verifiedHash,
                           ) as { id: string } | undefined)
                     : undefined;
-                if (existing?.execution_hash && !terms.verifiedHash) {
-                    // A weaker report can confirm the venue, but cannot overwrite its signed execution.
+                if (
+                    existing &&
+                    !terms.verifiedHash &&
+                    (existing.execution_hash ||
+                        existing.fillability_status === ORDER_STATUS.Filled ||
+                        existing.fillability_status === ORDER_STATUS.Cancelled)
+                ) {
+                    // A weaker venue report can confirm presence. A new execution needs
+                    // proof before replacing a verified link or an observed terminal outcome.
                     price = terms.unavailable ? null : existing.price;
                     restricted = existing.restricted;
                 } else {
@@ -1268,6 +1290,7 @@ export class SqliteOrdersDomain
                             order,
                             protocol,
                             terms.verifiedHash,
+                            upserts,
                         );
                     if (terms.verifiedHash && protocol)
                         this.applyKnownExecutionOutcome(
@@ -1359,6 +1382,22 @@ export class SqliteOrdersDomain
                 "UPDATE orderbook_changes SET settled_at=?,last_error=NULL,raw_json=NULL,terms_json=NULL WHERE change_id=?",
             )
             .run(this.nowSeconds() * 1000, part.change_id);
+        // The committed placement has overtaken these price-only observations.
+        // A group still owed a seller/day effect keeps its original evidence.
+        db.raw
+            .prepare(
+                `UPDATE orderbook_changes AS c SET settled_at=?,raw_json=NULL,terms_json=NULL,last_error=NULL,quarantined_at=NULL,parked=0
+            WHERE c.market_id=? AND c.native_id=? AND c.settled_at IS NULL
+            AND (c.position,c.change_id)<(?,?) AND c.replacement_id IS NULL
+            AND NOT EXISTS (SELECT 1 FROM orderbook_changes g WHERE g.replacement_id=c.change_id AND g.settled_at IS NULL)`,
+            )
+            .run(
+                this.nowSeconds() * 1000,
+                part.market_id,
+                part.native_id,
+                part.position,
+                part.change_id,
+            );
     }
 
     /** Hydration can link a provisional OpenSea row to an execution already
@@ -1409,6 +1448,7 @@ export class SqliteOrdersDomain
         order: OrderUpsertPayload,
         protocol: string | null,
         hash: string | null,
+        upserts: boolean[],
     ) {
         const collision = db.raw
             .prepare(
@@ -1427,18 +1467,20 @@ export class SqliteOrdersDomain
             !collision ||
             (collision.collection_id === part.collection_id &&
                 collision.source === part.venue &&
-                (!collision.execution_hash ||
+                (!collision.protocol_address ||
+                    !protocol ||
                     collision.protocol_address === protocol));
         const orderId =
             sameLocal && part.venue === ORDERBOOK_VENUE.OpenSea
                 ? part.native_id
                 : `${part.market_id}:${protocol ?? part.venue}:${part.native_id}`;
 
-        this.admitOrderUpsert({
+        const outcome = this.admitOrderUpsert({
             ...order,
             orderId,
             observedAt: Math.floor(part.confirmed_at / 1000),
         });
+        upserts.push(outcome.changed);
         if (hash)
             db.raw
                 .prepare(
@@ -1450,7 +1492,7 @@ export class SqliteOrdersDomain
     }
 
     private applyKnownExecutionOutcome(
-        part: MarketChange,
+        part: Pick<MarketChange, "chain_id" | "collection_id">,
         orderId: string,
         protocol: string,
         hash: string,
@@ -1463,7 +1505,7 @@ export class SqliteOrdersDomain
         const fill = db.raw
             .prepare(
                 `SELECT f.block_number FROM fills f JOIN fill_executions e ON e.id=f.execution_id
-                                    WHERE f.chain_id=? AND f.collection_id=? AND f.order_id=? AND e.protocol_address=? LIMIT 1`,
+                                    WHERE f.chain_id=? AND f.collection_id=? AND f.order_id=? AND e.protocol_address=? COLLATE NOCASE LIMIT 1`,
             )
             .get(part.chain_id, part.collection_id, hash, protocol) as
             | { block_number: number }
@@ -1515,7 +1557,6 @@ export class SqliteOrdersDomain
                 now,
             );
         }
-        observeBestEffort(() => this.mutations?.upserted(outcome.changed));
         return outcome;
     }
 

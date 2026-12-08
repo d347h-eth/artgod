@@ -1,3 +1,7 @@
+import {
+    capturedMarketWork,
+    prepareAvailable,
+} from "../../indexer/tests/helpers/orderbook-work.js";
 import { NFT111K_MAINNET_CONTRACT_ADDRESS as nftContract } from "@artgod/shared/extensions/111k";
 import { seedAppliedMarketOrder } from "@artgod/shared/testing/applied-market";
 import { SqliteCollectionPurgeRepository } from "../src/infra/collections/sqlite-collection-purge-repository.js";
@@ -14,20 +18,16 @@ import {
 } from "../src/testing/blockspace-fixture.js";
 import { SqliteOrderbook } from "../../indexer/src/infra/offchain/sqlite-orderbook.js";
 import { SqliteOrdersDomain } from "../../indexer/src/infra/domain/orders.js";
-import { SqliteQueueOutbox } from "../../indexer/src/infra/queue/sqlite-queue-outbox.js";
 import { SqliteTokenSetRegistry } from "../../indexer/src/infra/token-sets/sqlite.js";
-import { drainQueueOutbox } from "../../indexer/src/application/queue-outbox/drainer.js";
-import { forwardPlacement } from "../../indexer/src/application/offchain/placement-terms.js";
+import { preparePlacement } from "../../indexer/src/application/offchain/placement-terms.js";
 import {
     OFFCHAIN_OBSERVATION_CHANNEL,
     OPENSEA_REST_EVENT_TYPE,
 } from "../../indexer/src/domain/offchain-jobs.js";
 import {
-    ORDERBOOK_JOB,
+    MARKET_WORK_STAGE,
     ORDERBOOK_VENUE,
-    type ChangeRef,
 } from "../../indexer/src/domain/orderbook.js";
-import type { JobEnvelope } from "../../indexer/src/domain/jobs.js";
 
 it("publishes the listing before the last cursor and converges after an overlapping omission", async () => {
     const fixture = await createBlockspaceFixture();
@@ -63,17 +63,10 @@ it("publishes the listing before the last cursor and converges after an overlapp
             contract,
         };
         const book = new SqliteOrderbook(),
-            sets = new SqliteTokenSetRegistry(),
-            outbox = new SqliteQueueOutbox();
+            sets = new SqliteTokenSetRegistry();
         const orders = new SqliteOrdersDomain(env.WETH_ADDRESS!, async () => {
             throw Error("Unexpected validation RPC");
         });
-        const handoffs: JobEnvelope<ChangeRef>[] = [];
-        const queue = {
-            publish: async <T>(_: unknown, job: JobEnvelope<T>) => {
-                handoffs.push(job as JobEnvelope<ChangeRef>);
-            },
-        };
         const raw = {
             source: binding.venue,
             chainId,
@@ -110,19 +103,8 @@ it("publishes the listing before the last cursor and converges after an overlapp
             },
         };
         const normalize = async () => {
-            await drainQueueOutbox(outbox, queue);
-            const jobs = handoffs.splice(0);
-            for (const job of jobs) {
-                expect(job.kind).toBe(ORDERBOOK_JOB.Raw);
-                await forwardPlacement(
-                    job,
-                    book,
-                    sets,
-                    queue,
-                    env.WETH_ADDRESS!,
-                );
-            }
-            return handoffs.splice(0);
+            await prepareAvailable(book, sets, env.WETH_ADDRESS!);
+            return capturedMarketWork().at(-1)!;
         };
         const price = async () => {
             const response = await app.inject({
@@ -133,8 +115,8 @@ it("publishes the listing before the last cursor and converges after an overlapp
         };
         const first = book.beginRead(binding);
         first.observe(raw);
-        const [created] = await normalize();
-        orders.settlePlacement(created!, book);
+        const created = await normalize();
+        orders.settlePreparedPlacement(created!, book);
         expect(await price()).toBe("800");
         first.close(); // offers endpoint failed
         expect(
@@ -146,20 +128,20 @@ it("publishes the listing before the last cursor and converges after an overlapp
         const missing = book.beginRead(binding);
         await missing.complete();
         missing.close();
-        const [withdrawal] = await normalize();
-        orders.settlePlacement(withdrawal!, book);
+        const withdrawal = await normalize();
+        orders.settlePreparedPlacement(withdrawal!, book);
         expect(await price()).toBeNull();
 
         const later = book.beginRead(binding);
         later.observe(raw);
         later.close();
-        const [relisted] = await normalize();
+        const relisted = await normalize();
         const empty = book.beginRead(binding);
         await empty.complete();
         empty.close();
-        const [again] = await normalize();
+        const again = await normalize();
         for (const job of [again!, relisted!, again!, relisted!])
-            orders.settlePlacement(job, book);
+            orders.settlePreparedPlacement(job, book);
         expect(await price()).toBeNull();
         expect(
             db.raw
@@ -305,22 +287,8 @@ it("selects a route per token before paging and falls back to the remaining venu
         const read = book.beginRead(vvv);
         await read.complete();
         read.close();
-        const raw = db.raw
-            .prepare(
-                "SELECT job_json FROM queue_outbox ORDER BY outbox_id DESC LIMIT 1",
-            )
-            .pluck()
-            .get();
-        await forwardPlacement(
-            JSON.parse(String(raw)),
-            book,
-            new SqliteTokenSetRegistry(),
-            {
-                publish: async (_, j) =>
-                    domain.settlePlacement(j as JobEnvelope<ChangeRef>, book),
-            },
-            env.WETH_ADDRESS!,
-        );
+        for (const work of book.due(MARKET_WORK_STAGE.Settle, 1))
+            domain.settlePreparedPlacement(work, book);
         expect((await get(base + "/1/card")).token).toMatchObject({
             listingPrice: "1000000000000000000",
             listingRoute: { venue: ORDERBOOK_VENUE.OpenSea, confirmedAt: at },
@@ -430,16 +398,7 @@ it("selects a route per token before paging and falls back to the remaining venu
             payload: {},
         });
         later.close();
-        const ref = JSON.parse(
-            String(
-                db.raw
-                    .prepare(
-                        "SELECT job_json FROM queue_outbox ORDER BY outbox_id DESC LIMIT 1",
-                    )
-                    .pluck()
-                    .get(),
-            ),
-        );
+        const ref = capturedMarketWork().at(-1)!;
         const other = Number(
             db.raw
                 .prepare(
@@ -501,17 +460,13 @@ it("selects a route per token before paging and falls back to the remaining venu
                 ).lastInsertRowid,
         );
         expect(replacement).not.toBe(id);
-        await forwardPlacement(
+        await preparePlacement(
             ref,
             book,
             new SqliteTokenSetRegistry(),
-            {
-                publish: async () => {
-                    throw Error("purged delivery forwarded");
-                },
-            },
             env.WETH_ADDRESS!,
         );
+        domain.settlePreparedPlacement(ref, book);
         expect(
             db.raw
                 .prepare(

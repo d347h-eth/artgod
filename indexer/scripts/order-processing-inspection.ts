@@ -79,6 +79,8 @@ export function inspectOrderProcessing(
                       .prepare(
                           `SELECT m.market_id AS marketId,m.collection_id AS collectionId,m.venue,m.slug,m.successful_at AS lastCompleteMs,
                 count(c.change_id) AS pendingChanges,count(DISTINCT c.native_id) AS pendingIds,MIN(c.observed_at) AS oldestObservedMs,
+                count(CASE WHEN c.present=1 AND c.terms_json IS NULL AND c.quarantined_at IS NULL THEN 1 END) AS awaitingPreparation,
+                count(CASE WHEN c.change_id IS NOT NULL AND (c.present=0 OR c.terms_json IS NOT NULL) AND c.quarantined_at IS NULL THEN 1 END) AS awaitingSettlement,
                 sum(c.quarantined_at IS NOT NULL) AS quarantined
                 FROM orderbook_markets m LEFT JOIN orderbook_changes c ON c.market_id=m.market_id AND c.settled_at IS NULL
                 WHERE m.chain_id=? GROUP BY m.market_id ORDER BY m.market_id LIMIT ?`,

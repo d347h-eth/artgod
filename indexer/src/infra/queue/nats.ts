@@ -1,12 +1,10 @@
 import {
     DEAD_LETTER_ARCHIVE_KIND,
     DEAD_LETTER_KIND,
+    retainsOrderbookFailure,
     type DeadLetterPayload,
 } from "../../domain/dead-letter.js";
-import {
-    isMarketDeliveryQueue,
-    ORDERBOOK_POLICY,
-} from "../../domain/orderbook.js";
+import { ORDERBOOK_POLICY } from "../../domain/orderbook.js";
 import { createHash } from "node:crypto";
 import { retainFailure } from "./sqlite-failure-reports.js";
 import { registerPublicationWake } from "../../application/queue-outbox/wake.js";
@@ -53,6 +51,8 @@ import type {
 export type NatsQueueConfig = {
     natsUrl: string;
     streamPrefix: string;
+    /** SQLite market loops can start before this process attaches its broker consumers. */
+    waitOnFirstConnect?: boolean;
 };
 
 type DesiredConsumerConfig = {
@@ -102,7 +102,13 @@ export class NatsJetStreamQueue implements QueuePort {
     }
 
     static async connect(config: NatsQueueConfig): Promise<NatsJetStreamQueue> {
-        const nc = await connect({ servers: config.natsUrl });
+        const nc = await connect({
+            servers: config.natsUrl,
+            ...(config.waitOnFirstConnect && {
+                waitOnFirstConnect: true,
+                maxReconnectAttempts: -1,
+            }),
+        });
         const js = nc.jetstream();
         const jsm = await nc.jetstreamManager();
         const queue = new NatsJetStreamQueue(nc, js, jsm, config);
@@ -137,7 +143,6 @@ export class NatsJetStreamQueue implements QueuePort {
         msg: JsMsg,
         consumerName: string,
         report: JobEnvelope<DeadLetterPayload>,
-        parked?: () => boolean | void,
         forceArchive = false,
     ) {
         const origin = {
@@ -173,7 +178,6 @@ export class NatsJetStreamQueue implements QueuePort {
                     return message.data;
                 },
             },
-            parked,
             forceArchive,
         );
     }
@@ -203,8 +207,8 @@ export class NatsJetStreamQueue implements QueuePort {
         }
 
         const sub = await this.js.subscribe(subject, opts);
-        const marketQueue =
-            isMarketDeliveryQueue(queue) ||
+        const archiveFailures =
+            retainsOrderbookFailure(queue) ||
             queue === QUEUE_NAMES.OrdersUpdateById;
         const tasks = new Set<Promise<void>>();
         const limiter = createLimiter(options.maxInFlight ?? 1);
@@ -260,7 +264,7 @@ export class NatsJetStreamQueue implements QueuePort {
                             reason: String(error),
                         });
                         if (
-                            marketQueue &&
+                            archiveFailures &&
                             msg.info.deliveryCount >= ORDERBOOK_POLICY.attempts
                         ) {
                             const at = Date.now(),
@@ -293,7 +297,6 @@ export class NatsJetStreamQueue implements QueuePort {
                                     msg,
                                     options.consumerName,
                                     report,
-                                    undefined,
                                     true,
                                 );
                                 msg.ack();
@@ -320,17 +323,15 @@ export class NatsJetStreamQueue implements QueuePort {
                             consumerName: options.consumerName,
                             sequence: msg.info.streamSequence,
                         },
-                        ...(marketQueue
+                        ...(archiveFailures
                             ? {
                                   retainFailure: (
                                       report: JobEnvelope<DeadLetterPayload>,
-                                      parked?: () => boolean | void,
                                   ) =>
                                       this.retainFailure(
                                           msg,
                                           options.consumerName,
                                           report,
-                                          parked,
                                       ),
                               }
                             : {}),

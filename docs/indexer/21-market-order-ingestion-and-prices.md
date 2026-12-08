@@ -31,22 +31,29 @@ material change position have independent meanings. A completed poll can
 confirm many placements with one market timestamp. An omitted placement
 cannot gain a new confirmation while its withdrawal is in flight.
 
-Intake writes the change and a reference publication in one SQLite transaction.
-The offchain ingest worker normalizes the named change, retains the terms and
-forwards its reference directly to Orders. A plain withdrawal uses
-`order-lifecycle-updates`. Other changes and ready seller replacements use
-`orders-upsert`. Orders checks the delivered positions against committed
-placements and settles each group with its seller price update. Activities
-creates permanent daily rows. Publication receipts can be removed after
-broker acceptance, including when a consumer has already acknowledged.
+The source workers record an accepted observation in `orderbook_changes` with its local
+collection, market, original position, time and evidence. `indexer-offchain-ingest-worker`
+reads unprepared positive observations directly from SQLite, verifies the marketplace terms
+and stores `terms_json`. `indexer-domain-worker` reads prepared rows and plain withdrawals
+directly. In one SQLite transaction Orders applies the current parts, updates the canonical
+order, admits any validation demand, refreshes the existing seller/day row in `activities`
+and marks the change settled. Activities owns creation of daily rows. A replacement group
+waits for its applicable parts. Committing a newer position can finish older price-only
+work for the same venue order without ever preparing or resending it.
+
+Both workers discover outstanding rows on startup and yield between individual changes.
+They can prepare and settle during a JetStream outage. A fenced attempt which finishes
+after replay, supersession or collection purge cannot write the price. The scheduler and
+venue readers discover and claim durable fetches independently of their optional broker
+wakes. The initial OpenSea bootstrap request still travels via `opensea-bootstrap`.
 
 For an identified OpenSea stream listing or sale, the stream worker commits
 the applicable listing activity or seller recheck to the SQLite outbox in the
 same transaction as price intake. An unchanged price still permits the event
 job. If price intake is full, the stream worker queues the event job and makes
 a new price read due. The domain worker publishes the queued envelopes to
-JetStream. The offchain ingest worker normalizes the price reference, and the
-domain worker handles the activity, seller recheck, and final price separately.
+JetStream on `activity-upsert` or `order-updates-by-token`. The domain worker owns both consumers.
+These durable stream obligations can outlive a superseded price.
 
 The outbox keeps one compact event envelope per source event and destination
 until JetStream accepts it. The publisher retries with backoff across restarts
@@ -88,19 +95,18 @@ signed restriction.
 
 ## Admission and recovery
 
-Intake checks durable unfinished **changes per market**. The first 128 admit
-unrelated new orders. Corrections, withdrawals and candidate replacements can
-use the remaining capacity up to 256. Duplicate evidence creates no new
-obligation. A reader under pressure waits briefly for settlement, then releases
-the attempt with a short backoff. An incomplete read keeps its previous
-cutoff. Other markets have independent admission. Live orders have no count
-ceiling.
+Intake paces each market at 128 active changes for unrelated introductions and 256 total
+outstanding changes including retained failures. Corrections, withdrawals and ready
+replacements can use the reserve. If an introduction must wait, the pollers keep
+examining the remaining source pages for corrections. A skipped introduction makes the
+read incomplete and keeps its previous absence cutoff. Live orders have no count limit.
 
-A short delivery has a 30-second attempt deadline and a shared generation
-budget of five failures or 15 minutes. A fresh confirmation can resend an
-unresolved change once per market interval, preserving its original ID, time
-and position. Deterministic malformed evidence stays parked. After an operator
-repairs the cause, a single quarantined change can be replayed explicitly.
+Each stage has a 30-second attempt deadline and five attempts with durable backoff.
+A crash spends an attempt and makes the row reclaimable after its reservation expires.
+Deterministic invalid input or exhausted attempts retain the evidence for explicit
+repair. An identical poll never renews the retry budget. After repairing the cause an
+operator can replay the same observation and position. The domain worker can settle
+a newer withdrawal even if the ingest worker is down.
 
 ```sh
 yarn workspace @artgod/indexer inspect:orders --db "$ARTGOD_DB_PATH" --chain-id 1
@@ -110,11 +116,13 @@ yarn workspace @artgod/indexer replay:market-change --db "$ARTGOD_DB_PATH" --col
 Successful settlement releases raw and normalized payloads. Indexed cleanup
 retains settled receipts for up to 24 hours within targets of 100,000 per
 market and 200,000 overall. Pending changes are excluded from receipt pruning.
-The order inspection shows pending changes, distinct IDs, oldest observation
-and quarantined references. Intake reports pressure per market. Backend
+The order inspection shows changes awaiting preparation and settlement, distinct IDs,
+oldest observation and quarantined changes. Intake reports pressure per market. Backend
 infrastructure health measures WAL allocation and filesystem headroom.
 Offline recovery owns physical compaction.
 
+On `activity-upsert` and `order-updates-by-token`, a malformed envelope is archived
+by stream identity and sequence before the final ACK. The next valid job can then run.
 The generic failure reporter retains original inline evidence. If a failure
 envelope would exceed the NATS limit, it looks up the original stream
 incarnation and sequence and verifies SHA-256 before committing its bytes and
@@ -148,7 +156,7 @@ existing durables requires a separate scope decision.
 ## Upgrade and explicit alpha reset
 
 Ordinary migrations retain tracked collections and adopt their existing
-OpenSea orders into applied placements. Pending queue delivery and validation
+OpenSea orders into applied placements. Previously queued price references can drain as redundant notices. Pending inline delivery and validation
 remain recoverable. For an intentional offline rebuild of passive market
 state, stop the writers and invoke the existing maintenance entry point with
 the reset flag.
@@ -173,40 +181,18 @@ retained. OpenSea used 11,317,248 and 17,575,936 bytes on the same two
 measurements. These are database page allocations including indexes. The WAL
 was measured separately at about 4 MiB.
 
-At the selected limits, the VVV revision workload stopped at 256 changes for
-one ID. It used 1,236,992 additional database bytes before normalization and
-2,146,304 bytes with the terms retained. The pending raw outbox held 55,848
-bytes of references. OpenSea used 692,224 and 1,077,248 database bytes. The
-larger candidate retained 512 revisions and used 4,308,992 and 2,183,168 bytes
-after normalization for VVV and OpenSea respectively. Unrelated new orders
-stopped at 128 IDs with the selected setting. After normalization those orders
-used 1,069,056 bytes on VVV and 536,576 bytes on OpenSea.
+The real-worker outage test starts the domain process without JetStream or an ingest
+process. It accepts withdrawals for 128 stranded introductions, closes the superseded
+prices, then restarts the domain process and settles terms prepared in its absence.
 
-A Linux replay used a private NATS 2.14.9 WorkQueue stream, SQLite, the
-production normalization and settlement handlers and the public token-card
-handler. The workload contained 2,316 captured VVV listings. The comparison
-target was settlement within 30 seconds with arrivals continuing. Limits of
-128 and 256 unrelated pending changes settled the same workload in 17.24 and
-18.27 seconds respectively. The smaller setting used less storage under a
-stall. These individual measurements have run-to-run variation. The earlier
-15.35-second result in the design came from a different implementation and
-deployment.
-
-With settlement stopped and normalization still running, the real broker test
-held 256 changes for 128 IDs. SQLite retained 192,914 bytes of source evidence
-and 202,898 bytes of normalized terms. JetStream held 256 references occupying
-87,040 bytes and zero publications were waiting in the outbox. The other
-collection's withdrawal settled during the stall. After settlement resumed,
-128 further orders arrived and the book caught up in 766 ms. Source acquisition
-and each short handler used one active slot per subscription.
-
-A separate run delivered the first OpenSea fixture price over the public API in
-56 ms while its offers cursor was held open. The first captured VVV price appeared at 127 ms and all 2,316 listings
-settled in 15.38 seconds. The first captured OpenSea seller quote appeared at
-70 ms and all 998 offers settled in 2.91 seconds. The publisher
-observed the raw broker ACK before recording its own confirmation. An
-independent fetch wake and 2,216 normalized updates published while more than
-100 changes were outstanding.
+The Linux integration replay exercised public HTTP reads, SQLite price processing and
+JetStream stream-side jobs. A held OpenSea offers cursor still allowed the first listing
+to appear in 120 ms. The 2,316 captured VVV listings settled in 15.62 seconds and the
+998 captured OpenSea offers in 2.84 seconds. During a settlement stall, 256 accepted
+changes for 128 IDs occupied 192,914 raw bytes and 202,898 normalized bytes. JetStream
+held zero price messages. An independent withdrawal settled during the stall and the
+market caught up with 128 additional orders in 1.34 seconds. These timings describe
+one disposable replay.
 
 The real-broker failure check archived 1,048,480 original bytes on a broker
 with a 1,048,576-byte limit. It checked the stored digest and the original
@@ -229,7 +215,11 @@ yarn workspace @artgod/indexer test:passive-markets
 ```
 
 
-On Linux, the Compose image and the extracted Debian and AppImage bundles
+With the SQLite processing stages, the staged Linux desktop runtime and freshly built
+worker bundles in the cached Compose image both returned 301,350,000,000,000 wei
+for VVV token 12112 without an OpenSea key, with 2,068 priceable routes.
+
+In earlier Linux qualification, the Compose image and the extracted Debian and AppImage bundles
 ran their scheduler, reconciler, raw ingest worker, Orders worker and public
 HTTP server on disposable SQLite. VVV was live. With OpenSea explicitly
 enabled and its key absent, the public token-card endpoint returned

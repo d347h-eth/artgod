@@ -6,7 +6,7 @@ import {
     tryParseHash,
 } from "@artgod/shared/offchain/normalizer-utils";
 import {
-    observeWithCapacity,
+    pacedMarketRead,
     ORDERBOOK_POLICY,
     type SourceIntake,
 } from "../../domain/orderbook.js";
@@ -37,7 +37,10 @@ export class VvvBrowserReader {
         signal,
         finish,
     ) => {
-        const read = this.intake.beginRead(market, current, finish);
+        const read = pacedMarketRead(
+            this.intake.beginRead(market, current, finish),
+            signal,
+        );
         const stop = () => {
             void this.close();
         };
@@ -134,22 +137,18 @@ export class VvvBrowserReader {
                             throw new Error(
                                 "VVV order missing a venue identity",
                             );
-                        await observeWithCapacity(
-                            read,
-                            {
-                                source: market.venue,
-                                chainId: market.chainId,
-                                collectionId: market.collectionId,
-                                receivedAt: Date.now(),
-                                channel: OFFCHAIN_OBSERVATION_CHANNEL.Reconcile,
-                                orderId: nativeId,
-                                dedupeKey: `${fetchId}:${nativeId}`,
-                                eventType: String(body.side),
-                                runId: fetchId,
-                                payload: body,
-                            },
-                            signal,
-                        );
+                        await read.observe({
+                            source: market.venue,
+                            chainId: market.chainId,
+                            collectionId: market.collectionId,
+                            receivedAt: Date.now(),
+                            channel: OFFCHAIN_OBSERVATION_CHANNEL.Reconcile,
+                            orderId: nativeId,
+                            dedupeKey: `${fetchId}:${nativeId}`,
+                            eventType: String(body.side),
+                            runId: fetchId,
+                            payload: body,
+                        });
                     }
                     if (page.length < ORDERBOOK_POLICY.pageRows) break;
                 }
