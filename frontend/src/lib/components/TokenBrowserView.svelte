@@ -2,6 +2,7 @@
 	import { useCollectionView } from '$lib/collection-view-context';
 	import { appendCatalogScope, selectedCollectionScope } from '$lib/collection-view';
 	import { browser } from '$app/env';
+	import { useTokenGridMedia } from './token-grid-feedback';
 	import { goto } from '$app/navigation';
 	import type {
 		ApiChain,
@@ -103,6 +104,7 @@
 	} = $props();
 
 	const TRAIT_COLUMN_PRIORITY = ['Mode', 'Zone', 'Biome', 'x', 'y', 'Level', 'Chroma', '???'];
+	const gridMedia = useTokenGridMedia();
 	const tokenPreview = getTokenPreviewController();
 	const tokenPreviewState = tokenPreview.state;
 	const traitFacetPanelState = traitFacetPanel.state;
@@ -587,9 +589,10 @@
 						<div class="empty-cell">{emptyMessage}</div>
 					{:else}
 						<div class="token-grid">
-							{#each visibleTokens as token}
+							{#each visibleTokens as token (`${collectionBasePath}/${token.tokenId}`)}
 								{@const ask = tokenAsk(token)}
 								<TokenCardTile
+									observeImage={gridMedia?.observe}
 									{chain}
 									{collection}
 									{token}
@@ -642,7 +645,7 @@
 									>
 								</tr>
 							{:else}
-								{#each visibleTokens as token}
+								{#each visibleTokens as token (`${collectionBasePath}/${token.tokenId}`)}
 									{@const ask = tokenAsk(token)}
 									<tr>
 										<td class="mono token-id-cell">
@@ -652,6 +655,7 @@
 										</td>
 										<td class="token-image-cell">
 											<TokenMediaPreviewTrigger
+												observeImage={gridMedia?.observe}
 												chainRef={chain?.slug ?? null}
 												collectionRef={collection?.slug ?? null}
 												tokenId={token.tokenId}

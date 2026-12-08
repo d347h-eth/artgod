@@ -6,6 +6,7 @@
 	import type { BiddingCompetitionPresetInventory } from '$lib/bidding-competition-presets';
 	import BiddingCompetitionPresetPanel from './BiddingCompetitionPresetPanel.svelte';
 	import { browser } from '$app/env';
+	import { useTokenGridMedia } from './token-grid-feedback';
 	import { goto } from '$app/navigation';
 	import { bidScopeSupportsOwnStateFilter } from '@artgod/shared/trading/bid-book-own-state';
 	import { onMount, tick, untrack } from 'svelte';
@@ -220,6 +221,7 @@
 		blockExplorer?: BlockExplorerConfig;
 	} = $props();
 
+	const gridMedia = useTokenGridMedia();
 	const tokenPreview = getTokenPreviewController();
 	const tokenPreviewState = tokenPreview.state;
 	const biddingAutomation = createBiddingAutomationController(() =>
@@ -1376,8 +1378,9 @@
 								{:else}
 									<div class="token-grid-wrap">
 										<div class="token-grid">
-											{#each visibleTokenOfferCards as token}
+											{#each visibleTokenOfferCards as token (`${basePath}/${token.tokenId}`)}
 												<TokenCardTile
+													observeImage={gridMedia?.observe}
 													{chain}
 													{collection}
 													token={token}

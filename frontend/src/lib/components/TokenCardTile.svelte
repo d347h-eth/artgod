@@ -8,6 +8,7 @@
 	} from '$lib/api-types';
 	import MarketPriceIcon from '$lib/components/MarketPriceIcon.svelte';
 	import TokenMediaPreviewTrigger from '$lib/components/TokenMediaPreviewTrigger.svelte';
+	import type { TokenGridMedia } from './token-grid-feedback';
 	import type { BidBookOwnStatusBadge } from '$lib/bidding-bid-book-own-status';
 	import type { MarketPriceItem } from '$lib/market-price';
 	import type {
@@ -41,7 +42,9 @@
 		metaLabel = null,
 		showMeta = true,
 		ownStatusBadges = [],
-		selection = null
+		selection = null,
+		observeImage,
+		mediaPending = false
 	}: {
 		chain: ApiChain | null;
 		collection: ApiCollection | null;
@@ -61,6 +64,8 @@
 		showMeta?: boolean;
 		ownStatusBadges?: BidBookOwnStatusBadge[];
 		selection?: TokenCardSelectionProps | null;
+		observeImage?: TokenGridMedia['observe'];
+		mediaPending?: boolean;
 	} = $props();
 
 	const selectionShortcutActive = $derived(
@@ -130,6 +135,8 @@
 		{tokenPreview}
 		{adjacentTokenResolver}
 		resolveLinks={cardPreviewLinks}
+		{observeImage}
+		{mediaPending}
 		mode="grid"
 		containerClass="token-grid-media"
 		imageClass="token-grid-thumb"

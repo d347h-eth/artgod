@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { prefersReducedMotion } from 'svelte/motion';
 	import {
 		buildLoadingBladeRail,
 		DEFAULT_LOADING_BLADE_BAR_LENGTH,
@@ -20,25 +20,23 @@
 		blade?: string;
 	} = $props();
 
-	let rail = $state<string[]>(buildLoadingBladeRail(blade, barLength));
+	const rail = $derived(buildLoadingBladeRail(blade, barLength));
+	const firstGlyph = $derived(Math.max(0, rail.findIndex((glyph) => glyph.trim())));
 	let offset = $state(0);
 	let frame = $derived(
 		renderLoadingBladeBarFrame({
 			rail,
 			barLength,
-			offset
+			offset: prefersReducedMotion.current ? firstGlyph : offset
 		})
 	);
 
 	$effect(() => {
-		rail = buildLoadingBladeRail(blade, barLength);
-		offset = 0;
-	});
-
-	onMount(() => {
+		const length = rail.length;
+		offset = firstGlyph;
+		if (prefersReducedMotion.current || !length) return;
 		const intervalId = window.setInterval(() => {
-			if (rail.length === 0) return;
-			offset = (offset + 1) % rail.length;
+			offset = (offset + 1) % length;
 		}, Math.max(1, Math.floor(tickMs)));
 
 		return () => {
