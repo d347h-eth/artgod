@@ -118,15 +118,12 @@ it("traces VVV reads and emits a single fetch warning only when a read fails", a
         }
         return route.abort("connectionreset");
     });
-    const vvv = new VvvBrowserReader(
-        book,
-        async () => ({
-            isConnected: () => browser.isConnected(),
-            newPage: () => context.newPage(),
-            close: () => browser.close(),
-        }),
-        observer,
-    );
+    const launch = t.mock.fn(async () => ({
+        isConnected: () => browser.isConnected(),
+        newPage: () => context.newPage(),
+        close: () => browser.close(),
+    }));
+    const vvv = new VvvBrowserReader(book, launch, observer);
     const runs = new SqliteOpenSeaOrderbookRuns();
     let now = Date.now();
     const reader = new VenueReader(
@@ -210,6 +207,7 @@ it("traces VVV reads and emits a single fetch warning only when a read fails", a
             "further state reads reuse the healthy page",
         );
         assert.equal(context.pages().length, 1);
+        assert.equal(launch.mock.callCount(), 1);
     } finally {
         await apm.stop();
     }

@@ -43,8 +43,10 @@ order, admits any validation demand, refreshes the existing seller/day row in `a
 and marks the change settled. Activities owns creation of daily rows. A paired withdrawal
 waits while its replacement can still be prepared. If that replacement enters quarantine,
 Orders settles the confirmed withdrawal and retains the replacement for correction or replay.
-A ready pair commits together and refreshes the existing seller/day row once. Committing
-a newer position can finish older price-only work for the same venue order.
+A ready pair commits together and refreshes the existing seller/day row once.
+A replacement recovered on a later UTC day updates the current price and that day's
+existing seller row. Earlier days retain their recorded prices. Committing a newer
+position can finish older price-only work for the same venue order.
 
 Both workers discover outstanding rows on startup and yield between individual changes.
 They can prepare and settle during a JetStream outage. A fenced attempt which finishes
@@ -127,8 +129,8 @@ yarn workspace @artgod/indexer replay:market-change --db "$ARTGOD_DB_PATH" --col
 
 Successful settlement releases raw and normalized payloads. The domain worker starts
 SQLite maintenance alongside settlement, including when its first NATS connection
-is still pending. Indexed cleanup
-retains settled receipts for up to 24 hours within targets of 100,000 per
+is still pending. Indexed cleanup retains settled receipts for up to 24 hours
+within targets of 100,000 per
 market and 200,000 overall. Pending changes are excluded from receipt pruning.
 The order inspection shows changes awaiting preparation and settlement, distinct IDs,
 oldest observation and quarantined changes. Intake reports pressure per market. Backend
