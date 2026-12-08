@@ -183,26 +183,38 @@ export class VvvBrowserReader {
         signal: AbortSignal,
     ): Promise<Page> {
         if (!this.browser?.isConnected()) {
-            this.browser = await this.launch();
+            const browser = await this.launch();
+            if (signal.aborted) {
+                await browser.close();
+                signal.throwIfAborted();
+            }
+            this.browser = browser;
             this.page = undefined;
         }
         signal.throwIfAborted();
-        if (!this.page || this.page.isClosed()) {
-            this.page = await this.browser.newPage();
-            const seed = await this.page.goto(
+        if (this.page && !this.page.isClosed()) return this.page;
+
+        const page = await this.browser.newPage();
+        try {
+            signal.throwIfAborted();
+            const seed = await page.goto(
                 `${origin}/api/${encodeURIComponent(market.slug)}/artists`,
                 {
                     waitUntil: "domcontentloaded",
                     timeout: ORDERBOOK_POLICY.attemptMs,
                 },
             );
-            if (!seed?.ok() || new URL(this.page.url()).origin !== origin) {
-                await this.page.close();
-                this.page = undefined;
+            signal.throwIfAborted();
+            if (!seed?.ok() || new URL(page.url()).origin !== origin)
                 throw new Error(`VVV origin returned HTTP ${seed?.status()}`);
-            }
+            // Only a page at the verified origin can service subsequent relative fetches.
+            this.page = page;
+            return page;
+        } catch (error) {
+            // A concurrent browser shutdown can already have disposed this page.
+            await page.close().catch(() => {});
+            throw error;
         }
-        return this.page;
     }
     async close() {
         const browser = this.browser;
