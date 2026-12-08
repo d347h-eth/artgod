@@ -3,6 +3,7 @@ import { SqliteCollectionRegistry } from "../src/infra/collections/sqlite.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
+import { asRecord } from "@artgod/shared/offchain/normalizer-utils";
 import { zeroAddress } from "viem";
 import { createTempDbPath } from "./helpers/test-helpers.js";
 import { SqliteOrdersDomain } from "../src/infra/domain/orders.js";
@@ -10,11 +11,13 @@ import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
 import { SqliteTokenSetRegistry } from "../src/infra/token-sets/sqlite.js";
 import { SqliteDailyListingPrices } from "../src/infra/storage/sqlite-daily-listing-prices.js";
 import { preparePlacement } from "../src/application/offchain/placement-terms.js";
+import { MarketAttemptTimeout } from "../src/application/market-work-deadline.js";
 import { describeSighting } from "../src/application/offchain/source-observation.js";
 import {
     ORDERBOOK_VENUE,
     ORDERBOOK_POLICY,
     MARKET_WORK_STAGE,
+    InvalidMarketEvidence,
     type MarketWork,
 } from "../src/domain/orderbook.js";
 import {
@@ -144,6 +147,136 @@ describe("durable source observations", () => {
             )
             .get(hash(id));
     }
+    async function captureReplacement(replacement: OffchainOrderRawPayload) {
+        const first = book.beginRead(market);
+        first.observe(raw(1));
+        await first.complete();
+        first.close();
+        await apply(capturedMarketWork()[0]!);
+        at += 1000;
+        const next = book.beginRead(market);
+        next.observe(replacement);
+        await next.complete();
+        next.close();
+        const [, positive, withdrawal] = capturedMarketWork();
+        expect(
+            book.change(withdrawal!.changeId, market.collectionId)
+                ?.replacement_id,
+        ).toBe(positive!.changeId);
+        return { positive: positive!, withdrawal: withdrawal! };
+    }
+
+    it.each(["invalid", "exhausted"] as const)(
+        "settles a proven withdrawal when its replacement is %s and preserves recovery",
+        async (failure) => {
+            const replacement = raw(2, "700");
+            if (failure === "invalid")
+                replacement.payload = {
+                    ...asRecord(replacement.payload),
+                    taker: "invalid-address",
+                };
+            const { positive, withdrawal } =
+                await captureReplacement(replacement);
+            const prepare = MARKET_WORK_STAGE.Prepare,
+                settle = MARKET_WORK_STAGE.Settle;
+            const attempts =
+                failure === "invalid" ? 1 : ORDERBOOK_POLICY.attempts;
+            for (let attempt = 0; attempt < attempts; attempt++) {
+                expect(book.due(settle, 1)).toHaveLength(0);
+                expect(placed(1)).toMatchObject({ price: "800" });
+                const work = book.claim(prepare, book.due(prepare, 1)[0]!)!;
+                if (failure === "invalid") {
+                    const error = await preparePlacement(
+                        work,
+                        book,
+                        sets,
+                        zeroAddress,
+                    ).catch((e) => e);
+                    expect(error).toBeInstanceOf(InvalidMarketEvidence);
+                    book.failAttempt(prepare, work, error);
+                } else {
+                    book.failAttempt(
+                        prepare,
+                        work,
+                        new MarketAttemptTimeout("interrupted preparation"),
+                    );
+                }
+                at += 60_000;
+            }
+            expect(book.due(settle, 1).map((w) => w.changeId)).toEqual([
+                withdrawal.changeId,
+            ]);
+            domain.settlePreparedPlacement(
+                book.claim(settle, withdrawal)!,
+                book,
+            );
+            expect(placed(1)).toMatchObject({ present: 0, price: null });
+            expect(placed(2)).toBeUndefined();
+            expect(
+                book.change(positive.changeId, market.collectionId)?.raw_json,
+            ).toBeTruthy();
+
+            const repeat = book.beginRead(market);
+            repeat.observe(replacement);
+            await repeat.complete();
+            repeat.close();
+            expect(book.due(prepare, 1)).toHaveLength(0);
+            at += 24 * 3600000;
+            if (failure === "invalid") {
+                const corrected = book.beginRead(market);
+                corrected.observe(raw(2, "700"));
+                await corrected.complete();
+                corrected.close();
+            } else {
+                expect(
+                    book.replayQuarantined(
+                        positive.changeId,
+                        market.collectionId,
+                    ),
+                ).toBe(true);
+            }
+            const ready = book.claim(prepare, book.due(prepare, 1)[0]!)!;
+            await preparePlacement(ready, book, sets, zeroAddress);
+            domain.settlePreparedPlacement(
+                book.claim(settle, book.due(settle, 1)[0]!)!,
+                book,
+            );
+            expect(placed(2)).toMatchObject({ price: "700" });
+            expect(
+                book.change(positive.changeId, market.collectionId)?.raw_json,
+            ).toBeNull();
+        },
+    );
+
+    it("releases a quarantined replacement already overtaken before the withdrawal commits", async () => {
+        const { positive, withdrawal } = await captureReplacement(
+            raw(2, "700"),
+        );
+        book.failAttempt(
+            MARKET_WORK_STAGE.Prepare,
+            book.claim(MARKET_WORK_STAGE.Prepare, positive)!,
+            new InvalidMarketEvidence("invalid replacement"),
+        );
+        const corrected = book.beginRead(market);
+        corrected.observe(raw(2, "600"));
+        await corrected.complete();
+        corrected.close();
+        await apply(capturedMarketWork().at(-1)!);
+        expect(
+            book.change(positive.changeId, market.collectionId)?.settled_at,
+        ).toBeNull();
+        domain.settlePreparedPlacement(
+            book.claim(MARKET_WORK_STAGE.Settle, withdrawal)!,
+            book,
+        );
+        expect(placed(2)).toMatchObject({ price: "600" });
+        expect(
+            book.change(positive.changeId, market.collectionId),
+        ).toMatchObject({
+            raw_json: null,
+            quarantined_at: null,
+        });
+    });
     it("recovers both preparation and settlement from SQLite after downtime", async () => {
         const read = book.beginRead(market);
         read.observe(raw(1));

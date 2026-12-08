@@ -54,7 +54,7 @@ const stageCondition = {
     [MARKET_WORK_STAGE.Prepare]: "c.present=1 AND c.terms_json IS NULL",
     [MARKET_WORK_STAGE.Settle]: `(c.present=0 OR c.terms_json IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM orderbook_changes r WHERE r.change_id=c.replacement_id
-            AND r.settled_at IS NULL AND (r.terms_json IS NULL OR r.quarantined_at IS NOT NULL)
+            AND r.settled_at IS NULL AND r.quarantined_at IS NULL AND r.terms_json IS NULL
             AND NOT EXISTS (SELECT 1 FROM orderbook_placements p WHERE p.market_id=r.market_id
                 AND p.native_id=r.native_id AND (p.position,p.change_id)>(r.position,r.change_id)))`,
 };

@@ -1307,6 +1307,10 @@ export class SqliteOrdersDomain
             (part.position === existing.position &&
                 part.change_id > existing.change_id)
         ) {
+            // A confirmed withdrawal can settle alone once its companion stops
+            // retrying. Keep that evidence for replay unless a newer placement
+            // already overtook it, in which case the receipt can finish below.
+            if (part.quarantined_at !== null) return;
             if (part.present && !part.terms_json)
                 throw new Error("Orderbook change awaits normalized terms");
             const terms: PlacementTerms = part.terms_json
@@ -1464,7 +1468,7 @@ export class SqliteOrdersDomain
         }
         db.raw
             .prepare(
-                "UPDATE orderbook_changes SET settled_at=?,last_error=NULL,raw_json=NULL,terms_json=NULL WHERE change_id=?",
+                "UPDATE orderbook_changes SET settled_at=?,quarantined_at=NULL,parked=0,last_error=NULL,raw_json=NULL,terms_json=NULL WHERE change_id=?",
             )
             .run(this.nowSeconds() * 1000, part.change_id);
         // The committed placement has overtaken these price-only observations.

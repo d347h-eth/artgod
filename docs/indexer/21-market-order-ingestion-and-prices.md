@@ -40,9 +40,11 @@ reads unprepared positive observations directly from SQLite, verifies the market
 and stores `terms_json`. `indexer-domain-worker` reads prepared rows and plain withdrawals
 directly. In one SQLite transaction Orders applies the current parts, updates the canonical
 order, admits any validation demand, refreshes the existing seller/day row in `activities`
-and marks the change settled. Activities owns creation of daily rows. A replacement group
-waits for its applicable parts. Committing a newer position can finish older price-only
-work for the same venue order without ever preparing or resending it.
+and marks the change settled. Activities owns creation of daily rows. A paired withdrawal
+waits while its replacement can still be prepared. If that replacement enters quarantine,
+Orders settles the confirmed withdrawal and retains the replacement for correction or replay.
+A ready pair commits together and refreshes the existing seller/day row once. Committing
+a newer position can finish older price-only work for the same venue order.
 
 Both workers discover outstanding rows on startup and yield between individual changes.
 They can prepare and settle during a JetStream outage. A fenced attempt which finishes
