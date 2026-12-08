@@ -118,6 +118,7 @@
         "./observability/log-reporting": "./observability/log-reporting.ts",
         "./queue/nats-job-stream": "./queue/nats-job-stream.ts",
         "./database": "./database/db.ts",
+        "./database/sqlite-errors": "./database/sqlite-errors.ts",
         "./database/current-asks": "./database/current-asks.ts",
         "./database/storage-policy": "./database/storage-policy.ts",
         "./market-data/route": "./market-data/route.ts",

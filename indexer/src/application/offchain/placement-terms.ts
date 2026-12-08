@@ -1,4 +1,5 @@
 import { MarketAttemptTimeout } from "../market-work-deadline.js";
+import { getSqliteErrorCode } from "@artgod/shared/database/sqlite-errors";
 import type { OrderbookChangePort } from "../../ports/orderbook-changes.js";
 import { sellerProceeds } from "@artgod/shared/market-data/seller-proceeds";
 import { ceilWeiPerUnit } from "@artgod/shared/trading/open-sea-bidding-offers";
@@ -54,7 +55,7 @@ export async function preparePlacement(
     } catch (error) {
         if (
             error instanceof MarketAttemptTimeout ||
-            String(error).includes("SQLITE_")
+            getSqliteErrorCode(error) !== undefined
         )
             throw error;
         throw new InvalidMarketEvidence(String(error));
