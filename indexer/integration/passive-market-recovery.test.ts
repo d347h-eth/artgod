@@ -6,7 +6,8 @@ import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import { AckPolicy, DeliverPolicy, createInbox, nanos } from "nats";
-import { zeroAddress } from "viem";
+import { zeroAddress, type Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import { db } from "@artgod/shared/database";
 import {
     resolveNatsJobStreamName,
@@ -32,6 +33,12 @@ import { SqliteTokenSetRegistry } from "../src/infra/token-sets/sqlite.js";
 import { preparePlacement } from "../src/application/offchain/placement-terms.js";
 import { normalizeOrderUpsert } from "../src/application/offchain/dispatch.js";
 import {
+    buildSeaportOrderComponents,
+    buildSeaportTypedDataDomain,
+    computeSeaportOrderHash,
+    EIP_712_ORDER_TYPE,
+} from "../src/application/offchain/seaport-protocol.js";
+import {
     MARKET_WORK_STAGE,
     ORDERBOOK_POLICY,
     ORDERBOOK_VENUE,
@@ -41,6 +48,7 @@ import {
     OPENSEA_REST_EVENT_TYPE,
 } from "../src/domain/offchain-jobs.js";
 import { ORDER_UPDATE_REASON } from "../src/domain/order-jobs.js";
+import { ORDER_SOURCE_SCOPE_KIND } from "../src/domain/orders.js";
 import { QUEUE_NAMES } from "../src/domain/queues.js";
 
 it(
@@ -436,7 +444,59 @@ it("quotes the captured unsigned OpenSea bid net on inline and fresh reads, then
             [alternateId, competitor.toString()],
             [offer.order_hash, net.toString()],
         ];
-        assert.deepEqual(await bids(), expected);
+        const signer = privateKeyToAccount(("0x" + "35".repeat(32)) as Hex);
+        const maker = signer.address.toLowerCase();
+        const privateTerms = {
+            ...payload.seaportData!,
+            offerer: maker,
+            zone: maker,
+            consideration: payload.seaportData!.consideration.map((item) =>
+                item.itemType === "2"
+                    ? {
+                          ...item,
+                          itemType: "4",
+                          identifierOrCriteria: "0",
+                          recipient: maker,
+                      }
+                    : item,
+            ),
+        };
+        privateTerms.signature = await signer.signTypedData({
+            domain: buildSeaportTypedDataDomain(
+                1,
+                privateTerms.protocolAddress,
+            ),
+            types: EIP_712_ORDER_TYPE,
+            primaryType: "OrderComponents",
+            message: buildSeaportOrderComponents(privateTerms),
+        });
+        const privateBid = {
+            ...payload,
+            maker,
+            tokenId: null,
+            sourceScopeKind: ORDER_SOURCE_SCOPE_KIND.Collection,
+            orderId: computeSeaportOrderHash(privateTerms),
+            seaportData: privateTerms,
+            rawPayload: undefined,
+        };
+        await orders.handleOrderUpsert(privateBid);
+        assert.deepEqual(
+            await bids(),
+            expected,
+            "a private inline offer is excluded from the seller quote",
+        );
+        const collectionBook = await app.inject({
+            url: "/api/ethereum/" + slug + "/bidding/bids?bid_scope=collection",
+        });
+        assert.equal(collectionBook.statusCode, 200, collectionBook.body);
+        assert.ok(
+            collectionBook
+                .json()
+                .bidBook.bids.some(
+                    (b: { orderId: string }) =>
+                        b.orderId === privateBid.orderId,
+                ),
+        );
         const book = new SqliteOrderbook();
         const read = book.beginRead({
             chainId: 1,
