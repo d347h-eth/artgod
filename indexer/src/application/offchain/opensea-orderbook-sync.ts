@@ -1,11 +1,9 @@
 import type { CollectionRecord } from "../../domain/collections.js";
 import { OFFCHAIN_ORDER_SOURCE } from "../../domain/offchain-jobs.js";
-import {
-    ORDERBOOK_POLICY,
-    pacedMarketRead,
-    type SourceIntake,
-} from "../../domain/orderbook.js";
+import { ORDERBOOK_POLICY, type SourceIntake } from "../../domain/orderbook.js";
 import type { OpenSeaOrderbookRunKind } from "../../domain/opensea-jobs.js";
+import { collectMarketSnapshot } from "./market-snapshot.js";
+import { NOOP_ORDERBOOK_OBSERVER } from "./orderbook-observability.js";
 
 type OpenSeaRestRecord = {
     eventType: string;
@@ -45,6 +43,7 @@ export class OpenSeaOrderbookSync {
     constructor(
         private readonly api: OpenSeaOrderbookApiPort,
         private readonly intake: SourceIntake,
+        private readonly observer = NOOP_ORDERBOOK_OBSERVER,
     ) {}
 
     async syncCollection(
@@ -58,51 +57,49 @@ export class OpenSeaOrderbookSync {
         finish?: () => void,
     ) {
         const binding = openSeaBinding(collection);
-        const read = pacedMarketRead(
-            this.intake.beginRead(
-                binding,
-                () => !signal.aborted && (guard?.() ?? true),
-                finish,
-            ),
-            signal,
-        );
         let activeOrders = 0;
-        const observe = async (record: OpenSeaRestRecord) => {
-            if (guard && !guard())
-                throw new Error("Orderbook fetch claim expired");
-            await read.observe({
-                source: binding.venue,
-                chainId: binding.chainId,
-                collectionId: collection.id,
-                channel: kind,
-                receivedAt: Date.now(),
-                dedupeKey: `${kind}:${runId}:${record.orderId}`,
-                runId,
-                ...record,
-            });
-            activeOrders++;
-        };
-        try {
-            if (guard && !guard())
-                throw new Error("Orderbook fetch claim expired");
-            await this.api.forEachListing(
-                binding.slug,
-                binding.contract,
-                observe,
-                signal,
-            );
-            if (guard && !guard())
-                throw new Error("Orderbook fetch claim expired");
-            await this.api.forEachOffer(
-                binding.slug,
-                binding.contract,
-                observe,
-                signal,
-            );
-            const deactivatedOrders = await read.complete();
-            return { activeOrders, deactivatedOrders };
-        } finally {
-            read.close();
-        }
+        const deactivatedOrders = await collectMarketSnapshot(
+            this.intake,
+            binding,
+            runId,
+            () => !signal.aborted && (guard?.() ?? true),
+            signal,
+            finish,
+            this.observer,
+            async (accept) => {
+                const observe = async (record: OpenSeaRestRecord) => {
+                    if (guard && !guard())
+                        throw new Error("Orderbook fetch claim expired");
+                    await accept({
+                        source: binding.venue,
+                        chainId: binding.chainId,
+                        collectionId: collection.id,
+                        channel: kind,
+                        receivedAt: Date.now(),
+                        dedupeKey: `${kind}:${runId}:${record.orderId}`,
+                        runId,
+                        ...record,
+                    });
+                    activeOrders++;
+                };
+                if (guard && !guard())
+                    throw new Error("Orderbook fetch claim expired");
+                await this.api.forEachListing(
+                    binding.slug,
+                    binding.contract,
+                    observe,
+                    signal,
+                );
+                if (guard && !guard())
+                    throw new Error("Orderbook fetch claim expired");
+                await this.api.forEachOffer(
+                    binding.slug,
+                    binding.contract,
+                    observe,
+                    signal,
+                );
+            },
+        );
+        return { activeOrders, deactivatedOrders };
     }
 }

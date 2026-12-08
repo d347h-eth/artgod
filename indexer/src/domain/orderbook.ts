@@ -46,14 +46,18 @@ export class MarketIntakePaused extends Error {
 }
 /** A refused introduction makes this read incomplete. Later entries may still be
  * corrections or replacements which fit the market's reserved capacity. */
-export function pacedMarketRead(read: SourceRead, signal: AbortSignal) {
+export function pacedMarketRead(
+    read: SourceRead,
+    signal: AbortSignal,
+    waited?: (ms: number) => void,
+) {
     let skipped: MarketIntakePaused | undefined;
     return {
         async observe(raw: OffchainOrderRawPayload) {
             signal.throwIfAborted();
             try {
                 if (skipped) read.observe(raw);
-                else await observeWithCapacity(read, raw, signal);
+                else await observeWithCapacity(read, raw, signal, waited);
             } catch (error) {
                 if (
                     !(error instanceof MarketIntakePaused) ||
@@ -74,6 +78,7 @@ export async function observeWithCapacity(
     read: SourceRead,
     raw: OffchainOrderRawPayload,
     signal?: AbortSignal,
+    waited?: (ms: number) => void,
 ) {
     const until = Date.now() + 1000;
     for (;;) {
@@ -84,12 +89,21 @@ export async function observeWithCapacity(
         } catch (error) {
             if (!(error instanceof MarketIntakePaused) || Date.now() >= until)
                 throw error;
+            const start = performance.now();
             await new Promise<void>((resolve) => setTimeout(resolve, 25));
+            waited?.(performance.now() - start);
         }
     }
 }
 export type ChangeRef = { changeId: number; generation: number };
 export type MarketWork = ChangeRef & { chainId: number; collectionId: number };
+export type DueMarketWork = MarketWork & {
+    venue: string;
+    marketId: number;
+    position: number;
+    deliveredAt: number;
+    observedAt: number;
+};
 export const MARKET_WORK_STAGE = {
     Prepare: "prepare",
     Settle: "settle",
@@ -154,6 +168,7 @@ export type MarketChange = {
     quarantined_at: number | null;
 };
 export type SourceRead = {
+    readonly position?: number;
     observe(raw: OffchainOrderRawPayload): void;
     complete(): Promise<number>;
     close(): void;

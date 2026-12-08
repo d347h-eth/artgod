@@ -1,3 +1,4 @@
+import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
 import { QUEUE_NAMES } from "../domain/queues.js";
 import { embeddedPassiveMarkets } from "@artgod/shared/extensions/built-ins";
 import { createMigrationRunner } from "@artgod/shared/migrations";
@@ -53,6 +54,10 @@ async function main() {
             worker: "opensea-reconcile-worker",
             chainId: config.chainId,
         });
+        const bookTelemetry = new OrderbookTelemetry(
+            runtimeApm.apm,
+            runtimeMetrics.metrics,
+        );
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
         let queue: NatsJetStreamQueue | undefined;
@@ -61,7 +66,7 @@ async function main() {
         const collections = new SqliteCollectionRegistry();
         const runs = new SqliteOpenSeaOrderbookRuns(),
             book = new SqliteOrderbook();
-        const vvv = new VvvBrowserReader(book);
+        const vvv = new VvvBrowserReader(book, undefined, bookTelemetry);
         const readers = new Map<string, VenueReader>();
         if (
             embeddedPassiveMarkets(config.chainId).some(
@@ -76,6 +81,8 @@ async function main() {
                     runs,
                     vvv.read,
                     ORDERBOOK_POLICY.refreshMs,
+                    undefined,
+                    bookTelemetry,
                 ),
             );
         let os: OpenSeaMarketScheduling | undefined;
@@ -93,8 +100,9 @@ async function main() {
                     settings.reconcileIntervalMs,
                 );
                 const sync = new OpenSeaOrderbookSync(
-                    new OpenSeaApiAdapter(settings),
+                    new OpenSeaApiAdapter(settings, undefined, bookTelemetry),
                     book,
+                    bookTelemetry,
                 );
                 readers.set(
                     ORDERBOOK_VENUE.OpenSea,
@@ -136,6 +144,8 @@ async function main() {
                             );
                         },
                         settings.reconcileIntervalMs,
+                        undefined,
+                        bookTelemetry,
                     ),
                 );
             } catch (error) {

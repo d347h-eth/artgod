@@ -19,6 +19,15 @@ import {
 } from "../src/application/offchain/market-fetch.js";
 import { COLLECTION_STATUS } from "@artgod/shared/types";
 import { BOOTSTRAP_RUN_STATUS } from "@artgod/shared/bootstrap/pipeline";
+import { processingTelemetry } from "./helpers/processing-observability.js";
+import {
+    BOOK_METRIC,
+    OrderbookTelemetry,
+} from "../src/infra/observability/orderbook-telemetry.js";
+import {
+    BOOK_OPERATION,
+    BOOK_RESULT,
+} from "../src/application/offchain/orderbook-observability.js";
 it("recovers a lost wake, retries the original fetch and fences an expired reader", async () => {
     setDbPath(
         join(mkdtempSync(join(tmpdir(), "market-fetch-")), "fixture.sqlite"),
@@ -52,6 +61,7 @@ it("recovers a lost wake, retries the original fetch and fences an expired reade
         .fn()
         .mockRejectedValueOnce(Error("temporary"))
         .mockResolvedValue(undefined);
+    const telemetry = await processingTelemetry();
     const reader = new VenueReader(
         chain,
         venue,
@@ -59,6 +69,7 @@ it("recovers a lost wake, retries the original fetch and fences an expired reade
         read,
         policy.refreshMs,
         () => time,
+        new OrderbookTelemetry(telemetry.apm, telemetry.metrics),
     );
     await reader.check();
     await reader.check(due!.fetchId);
@@ -67,6 +78,24 @@ it("recovers a lost wake, retries the original fetch and fences an expired reade
     await reader.check();
     await reader.check(due!.fetchId);
     expect(read).toHaveBeenCalledTimes(2);
+    expect(
+        telemetry.apm.spans.map((s) => [
+            s.name,
+            s.attributes.fetchId,
+            s.attributes.attempt,
+        ]),
+    ).toEqual([
+        [BOOK_OPERATION.Fetch, due!.fetchId, 1],
+        [BOOK_OPERATION.Fetch, due!.fetchId, 2],
+    ]);
+    expect(
+        await telemetry.value(BOOK_METRIC.ClaimDelay + "_count", { venue }),
+    ).toBe(2);
+    expect(
+        await telemetry.value(BOOK_METRIC.Duration + "_count", {
+            result: BOOK_RESULT.Failed,
+        }),
+    ).toBe(1);
     expect(read.mock.calls.map((args) => args[0].fetchId)).toEqual([
         due!.fetchId,
         due!.fetchId,

@@ -280,7 +280,7 @@ it("removes obsolete failed price publications while retaining their SQLite work
         expect(
             db.raw.prepare("SELECT queue_name FROM queue_outbox").pluck().all(),
         ).toEqual([QUEUE_NAMES.ActivityUpsert]);
-        expect(book.due(MARKET_WORK_STAGE.Prepare, 1)).toEqual([work]);
+        expect(book.due(MARKET_WORK_STAGE.Prepare, 1)).toMatchObject([work]);
         expect(book.change(staleId, collectionId)).toMatchObject({
             raw_json: null,
             quarantined_at: null,

@@ -1,3 +1,4 @@
+import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
 import { UnsupportedJob } from "../domain/unsupported-job.js";
 import {
     MARKET_WORK_STAGE,
@@ -55,6 +56,10 @@ async function main() {
             worker: "offchain-ingest-worker",
             chainId: config.chainId,
         });
+        const bookTelemetry = new OrderbookTelemetry(
+            runtimeApm.apm,
+            runtimeMetrics.metrics,
+        );
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
         const collections = new SqliteCollectionRegistry();
@@ -80,6 +85,7 @@ async function main() {
                     config.tokens.wethAddress,
                     recordRaw,
                 ),
+            bookTelemetry,
         );
         const queue = await NatsJetStreamQueue.connect({
             ...config.queue,

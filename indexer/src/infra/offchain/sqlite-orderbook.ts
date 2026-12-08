@@ -14,6 +14,7 @@ import {
     MARKET_WORK_STAGE,
     type MarketWorkStage,
     type MarketWork,
+    type DueMarketWork,
     MarketIntakePaused,
     type MarketPendingLimits,
     ORDERBOOK_POLICY as POLICY,
@@ -30,6 +31,7 @@ import {
     isPlacementWithdrawal,
 } from "../../application/offchain/source-observation.js";
 import { SqliteQueueOutbox } from "../queue/sqlite-queue-outbox.js";
+import { NOOP_ORDERBOOK_OBSERVER } from "../../application/offchain/orderbook-observability.js";
 import { QUEUE_OUTBOX_RETRY_POLICY } from "../../domain/queue-outbox.js";
 
 let nextRead = 0;
@@ -90,17 +92,19 @@ export class SqliteOrderbook implements SourceIntake {
     constructor(
         private readonly now = Date.now,
         private readonly limits: MarketPendingLimits = MARKET_PENDING_LIMITS,
+        private readonly observer = NOOP_ORDERBOOK_OBSERVER,
     ) {}
 
-    due(stage: MarketWorkStage, chainId: number): MarketWork[] {
+    due(stage: MarketWorkStage, chainId: number): DueMarketWork[] {
         return this.conn
             .prepare(
-                `SELECT c.change_id AS changeId,c.generation,m.collection_id AS collectionId,m.chain_id AS chainId
+                `SELECT c.change_id AS changeId,c.generation,m.collection_id AS collectionId,m.chain_id AS chainId,
+                    m.venue,c.market_id AS marketId,c.position,c.delivered_at AS deliveredAt,c.observed_at AS observedAt
             FROM orderbook_changes c JOIN orderbook_markets m USING(market_id)
             WHERE m.chain_id=? AND c.settled_at IS NULL AND c.quarantined_at IS NULL AND c.retry_at<=?
             AND ${stageCondition[stage]} ORDER BY c.change_id LIMIT ?`,
             )
-            .all(chainId, this.now(), POLICY.pageRows) as MarketWork[];
+            .all(chainId, this.now(), POLICY.pageRows) as DueMarketWork[];
     }
 
     /** Reserve only the observation about to run. The generation fences a late
@@ -250,14 +254,16 @@ export class SqliteOrderbook implements SourceIntake {
                 withdrawal,
             );
         });
-        db.writeTransaction(() => {
+        const commit = db.writeTransaction(() => {
             const market = this.bind(binding);
-            if (!market) return;
+            if (!market) return false;
+            let deferred = false;
             try {
                 acceptPrice(market);
             } catch (error) {
                 if (!(error instanceof MarketIntakePaused)) throw error;
                 this.refreshWhenReady(market.marketId);
+                deferred = true;
             }
             // A snapshot can recover the price. It cannot reconstruct a stream-only
             // activity or seller recheck. Keep its outgoing job until JetStream accepts it.
@@ -266,7 +272,16 @@ export class SqliteOrderbook implements SourceIntake {
                     eventJob,
                     QUEUE_OUTBOX_RETRY_POLICY.Required,
                 );
-        })();
+            return deferred;
+        });
+        this.observer.streamPrice(
+            {
+                venue: binding.venue,
+                collectionId: binding.collectionId,
+                observedAt: raw.receivedAt,
+            },
+            commit,
+        );
     }
 
     /** Intake can promote a successful read's confirmation once its outstanding
@@ -333,6 +348,7 @@ export class SqliteOrderbook implements SourceIntake {
                 (ch.terms_json IS NULL OR json_extract(ch.terms_json,'$.price') IS NOT NULL)))
             ORDER BY s.change_id DESC LIMIT 1`);
         return {
+            position,
             observe: (raw) => {
                 if (!raw.orderId)
                     throw new Error(
@@ -564,7 +580,9 @@ export class SqliteOrderbook implements SourceIntake {
                 this.warnedAt.set(market.marketId, this.now());
                 logger.warn("Orderbook intake waiting for settlement", {
                     marketId: market.marketId,
-                    limit,
+                    venue: market.venue,
+                    collectionId: market.collectionId,
+                    limit: full ? this.limits.total : limit,
                     ...this.diagnostics(market.marketId),
                 });
             }

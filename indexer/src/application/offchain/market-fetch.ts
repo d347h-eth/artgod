@@ -9,14 +9,26 @@ import {
 import type { QueuePort } from "../../ports/queue.js";
 import { QUEUE_NAMES } from "../../domain/queues.js";
 import type { JobEnvelope } from "../../domain/jobs.js";
+import {
+    BOOK_OPERATION,
+    NOOP_ORDERBOOK_OBSERVER,
+} from "./orderbook-observability.js";
 export const FETCH_STATUS = {
     Pending: "pending",
     Running: "running",
     Completed: "completed",
     Exhausted: "exhausted",
 } as const;
+export type FetchOutcome = {
+    status: (typeof FETCH_STATUS)[keyof typeof FETCH_STATUS];
+    nextEligibleAt: number;
+};
 export type MarketFetch = { fetchId: number; market: Market };
-export type FetchClaim = MarketFetch & { attempt: number; expiresAt: number };
+export type FetchClaim = MarketFetch & {
+    attempt: number;
+    expiresAt: number;
+    eligibleAt?: number;
+};
 export interface MarketRunsPort {
     schedule(
         chainId: number,
@@ -37,7 +49,7 @@ export interface MarketRunsPort {
         interval: number,
         error?: string,
         paused?: boolean,
-    ): boolean;
+    ): FetchOutcome | undefined;
 }
 export function fetchQueue(venue: string) {
     switch (venue) {
@@ -94,6 +106,7 @@ export class VenueReader {
         private readonly read: MarketReader,
         private readonly interval: number,
         private readonly now = Date.now,
+        private readonly observer = NOOP_ORDERBOOK_OBSERVER,
     ) {}
     async check(id?: number) {
         if (this.active) return;
@@ -107,36 +120,61 @@ export class VenueReader {
         );
         const current = () =>
             !controller.signal.aborted && this.runs.current(claim, this.now());
+        const context = {
+            venue: this.venue,
+            marketId: claim.market.marketId,
+            collectionId: claim.market.collectionId,
+            fetchId: claim.fetchId,
+            attempt: claim.attempt,
+            eligibleAt: claim.eligibleAt,
+        };
+        if (claim.eligibleAt !== undefined)
+            this.observer.claimDelay(this.venue, this.now() - claim.eligibleAt);
         try {
-            await Promise.race([
-                this.read(claim, current, controller.signal, () => {
-                    if (
-                        controller.signal.aborted ||
-                        !this.runs.finish(claim, this.now(), this.interval)
-                    )
-                        throw new Error("Orderbook fetch claim expired");
-                }),
-                new Promise<never>((_, reject) => {
-                    controller.signal.addEventListener(
-                        "abort",
-                        () => reject(controller.signal.reason),
-                        { once: true },
-                    );
-                }),
-            ]);
-            if (current()) this.runs.finish(claim, this.now(), this.interval);
+            await this.observer.measure(
+                BOOK_OPERATION.Fetch,
+                context,
+                async () => {
+                    await Promise.race([
+                        this.read(claim, current, controller.signal, () => {
+                            if (
+                                controller.signal.aborted ||
+                                !this.runs.finish(
+                                    claim,
+                                    this.now(),
+                                    this.interval,
+                                )
+                            )
+                                throw new Error(
+                                    "Orderbook fetch claim expired",
+                                );
+                        }),
+                        new Promise<never>((_, reject) => {
+                            controller.signal.addEventListener(
+                                "abort",
+                                () => reject(controller.signal.reason),
+                                { once: true },
+                            );
+                        }),
+                    ]);
+                    if (current())
+                        this.runs.finish(claim, this.now(), this.interval);
+                },
+            );
         } catch (error) {
-            this.runs.finish(
+            const failedAt = this.now();
+            const outcome = this.runs.finish(
                 claim,
-                this.now(),
+                failedAt,
                 this.interval,
                 String(error),
                 error instanceof MarketIntakePaused,
             );
             logger.warn("Orderbook fetch failed", {
-                venue: this.venue,
-                fetchId: claim.fetchId,
-                attempt: claim.attempt,
+                ...context,
+                status: outcome?.status,
+                nextEligibleAt: outcome?.nextEligibleAt,
+                retryInMs: outcome && outcome.nextEligibleAt - failedAt,
                 error: String(error),
             });
         } finally {

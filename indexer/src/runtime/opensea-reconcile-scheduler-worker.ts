@@ -1,3 +1,5 @@
+import { observeBestEffort } from "../application/processing-observability.js";
+import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
 import { embeddedPassiveMarkets } from "@artgod/shared/extensions/built-ins";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
@@ -34,6 +36,10 @@ async function main() {
             worker: "opensea-reconcile-scheduler-worker",
             chainId: config.chainId,
         });
+        const bookTelemetry = new OrderbookTelemetry(
+            runtimeApm.apm,
+            runtimeMetrics.metrics,
+        );
         const migrations = createMigrationRunner();
         await migrations.runMigrations();
         let queue: NatsJetStreamQueue | undefined;
@@ -69,6 +75,14 @@ async function main() {
         const active = new Set<string>();
         const tick = () => {
             for (const venue of venues) {
+                if (bookTelemetry.metricsEnabled)
+                    observeBestEffort(() =>
+                        bookTelemetry.health(
+                            venue,
+                            runs.health(config.chainId, venue),
+                            Date.now(),
+                        ),
+                    );
                 if (active.has(venue)) continue;
                 active.add(venue);
                 void schedule(venue)

@@ -3,12 +3,17 @@ import { logger } from "@artgod/shared/utils";
 import {
     ORDERBOOK_POLICY,
     type MarketWork,
+    type DueMarketWork,
     type MarketWorkStage,
 } from "../../domain/orderbook.js";
 import { withinMarketAttempt } from "../market-work-deadline.js";
+import {
+    BOOK_OPERATION,
+    NOOP_ORDERBOOK_OBSERVER,
+} from "./orderbook-observability.js";
 
 type MarketWorkStore = {
-    due(stage: MarketWorkStage, chainId: number): MarketWork[];
+    due(stage: MarketWorkStage, chainId: number): DueMarketWork[];
     claim(stage: MarketWorkStage, work: MarketWork): MarketWork | undefined;
     failAttempt(stage: MarketWorkStage, work: MarketWork, error: unknown): void;
 };
@@ -20,6 +25,7 @@ export function startOrderbookWork(
     chainId: number,
     store: MarketWorkStore,
     handle: (work: MarketWork) => void | Promise<void>,
+    observer = NOOP_ORDERBOOK_OBSERVER,
 ) {
     let stopped = false;
     let resume: (() => void) | undefined;
@@ -34,7 +40,31 @@ export function startOrderbookWork(
                     const work = store.claim(stage, candidate);
                     if (!work) continue;
                     try {
-                        await withinMarketAttempt(async () => handle(work));
+                        const {
+                            venue,
+                            marketId,
+                            position,
+                            observedAt,
+                            deliveredAt,
+                        } = candidate;
+                        observer.changeAge(
+                            venue,
+                            stage,
+                            Date.now() - deliveredAt,
+                        );
+                        await observer.measure(
+                            BOOK_OPERATION[stage],
+                            {
+                                venue,
+                                marketId,
+                                position,
+                                observedAt,
+                                collectionId: work.collectionId,
+                                changeId: work.changeId,
+                                generation: work.generation,
+                            },
+                            () => withinMarketAttempt(async () => handle(work)),
+                        );
                     } catch (error) {
                         store.failAttempt(stage, work, error);
                     }

@@ -11,6 +11,7 @@ import {
     type PlacementTerms,
 } from "../../domain/orderbook.js";
 import type { OrderbookChangePort } from "../../ports/orderbook-changes.js";
+import type { OrderbookObserver } from "../../application/offchain/orderbook-observability.js";
 import type { OrderMutationObserver } from "../../application/orders/observability.js";
 import { observeBestEffort } from "../../application/processing-observability.js";
 import { ORDER_DOMAIN_LOG_COMPONENT } from "./orders-reporting.js";
@@ -1228,12 +1229,13 @@ export class SqliteOrdersDomain
     settlePreparedPlacement(
         work: MarketWork,
         changes: Pick<OrderbookChangePort, "pendingChange" | "change">,
+        observer?: Pick<OrderbookObserver, "settled">,
     ) {
         const committed = db.writeTransaction(() => {
             const upserts: boolean[] = [];
             checkMarketAttemptDeadline();
             const change = changes.pendingChange(work);
-            if (!change) return upserts;
+            if (!change) return;
             const sellers = new Map<string, PlacementSeller>();
             const rememberSeller = (id: string | null) => {
                 if (!id) return;
@@ -1258,9 +1260,17 @@ export class SqliteOrdersDomain
             for (const seller of sellers.values())
                 this.listingPrices.refreshSeller(seller, this.nowSeconds());
             checkMarketAttemptDeadline();
-            return upserts;
+            return {
+                upserts,
+                venue: change.venue,
+                deliveredAt: change.delivered_at,
+            };
         })();
-        for (const changed of committed)
+        if (!committed) return;
+        observeBestEffort(() =>
+            observer?.settled(committed.venue, committed.deliveredAt),
+        );
+        for (const changed of committed.upserts)
             observeBestEffort(() => this.mutations?.upserted(changed));
     }
 

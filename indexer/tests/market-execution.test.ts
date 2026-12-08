@@ -1,4 +1,13 @@
 import { VvvBrowserReader } from "../src/infra/offchain/vvv-browser.js";
+import { processingTelemetry } from "./helpers/processing-observability.js";
+import {
+    BOOK_OPERATION,
+    BOOK_RESULT,
+} from "../src/application/offchain/orderbook-observability.js";
+import {
+    BOOK_METRIC,
+    OrderbookTelemetry,
+} from "../src/infra/observability/orderbook-telemetry.js";
 import type { Browser } from "playwright-core";
 import { insertFillFixture } from "@artgod/shared/testing/fills";
 import { beforeEach, afterEach, it, expect } from "vitest";
@@ -554,15 +563,28 @@ it("continues across VVV browser pages to accept a fillability correction while 
         ...Array.from({ length: ORDERBOOK_POLICY.pageRows }, () => newOrder),
         correction,
     ];
+    const telemetry = await processingTelemetry();
+    const bytes = Buffer.byteLength(JSON.stringify(rows));
+    const response = {
+        responseBytes: bytes,
+        headersMs: 20,
+        bodyMs: 100,
+        parseMs: 5,
+    };
     const page = {
+        on() {},
+        off() {},
         isClosed: () => false,
         goto: async () => ({ ok: () => true }),
         url: () => "https://www.vvv.so/api/111k/artists",
         evaluateHandle: async () => ({
             evaluate: async (
-                _fn: unknown,
-                { from, count }: { from: number; count: number },
-            ) => rows.slice(from, from + count),
+                slice: (
+                    state: { rows: typeof rows; response: typeof response },
+                    input: { from: number; count: number },
+                ) => unknown,
+                input: { from: number; count: number },
+            ) => slice({ rows, response }, input),
             dispose: async () => {},
         }),
     };
@@ -574,6 +596,7 @@ it("continues across VVV browser pages to accept a fillability correction while 
                 newPage: async () => page,
                 close: async () => {},
             }) as unknown as Browser,
+        new OrderbookTelemetry(telemetry.apm, telemetry.metrics),
     );
     try {
         await expect(
@@ -591,6 +614,24 @@ it("continues across VVV browser pages to accept a fillability correction while 
                 },
             ),
         ).rejects.toThrow("waiting for settlement");
+        expect(
+            await telemetry.value(BOOK_METRIC.Rows, { venue: market.venue }),
+        ).toBe(rows.length);
+        expect(await telemetry.value(BOOK_METRIC.Bytes)).toBe(bytes);
+        expect(await telemetry.value(BOOK_METRIC.CapacityWait)).toBeGreaterThan(
+            0,
+        );
+        expect(
+            await telemetry.value(BOOK_METRIC.Duration + "_count", {
+                operation: BOOK_OPERATION.Snapshot,
+                result: BOOK_RESULT.Paused,
+            }),
+        ).toBe(1);
+        expect(
+            telemetry.apm.spans.filter(
+                (s) => s.name === BOOK_OPERATION.BrowserTransfer,
+            ),
+        ).toHaveLength(2);
         expect(
             db.raw
                 .prepare(
