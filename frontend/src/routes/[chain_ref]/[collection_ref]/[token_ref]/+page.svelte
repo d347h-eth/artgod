@@ -696,9 +696,12 @@
 		const anchor = captureBiddingLiveRefreshAnchor(tokenBiddingContentElement);
 
 		try {
-			// Refresh the token-scoped job and bid book together so the panel and rows stay coherent.
+			// Standard mode refreshes the job and bid book together. Public mode exposes only the book.
+			const includeJob = !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT;
 			const [jobResponse, bidBookResponse] = await Promise.all([
-				getTokenBiddingJob(fetch, data.chain.slug, data.collection.slug, activeTokenId),
+				includeJob
+					? getTokenBiddingJob(fetch, data.chain.slug, data.collection.slug, activeTokenId)
+					: null,
 				getTokenBiddingBidBook(
 					fetch,
 					data.chain.slug,
@@ -710,12 +713,12 @@
 			if (
 				tokenBiddingRefreshRequestId !== requestId ||
 				displayedToken?.tokenId !== activeTokenId ||
-				jobResponse.tokenId !== activeTokenId ||
+				(includeJob && jobResponse?.tokenId !== activeTokenId) ||
 				bidBookResponse.tokenId !== activeTokenId
 			) {
 				return;
 			}
-			tokenBiddingJob = jobResponse.job;
+			tokenBiddingJob = jobResponse?.job ?? null;
 			tokenBiddingBidBook = bidBookResponse.bidBook;
 			await tick();
 			if (tokenBiddingRefreshRequestId === requestId) {
