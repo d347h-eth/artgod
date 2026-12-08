@@ -12,6 +12,7 @@ import type { JobEnvelope } from "../../domain/jobs.js";
 import {
     BOOK_OPERATION,
     NOOP_ORDERBOOK_OBSERVER,
+    type BookOperation,
 } from "./orderbook-observability.js";
 export const FETCH_STATUS = {
     Pending: "pending",
@@ -95,6 +96,19 @@ export type MarketReader = (
     finish: () => void,
 ) => Promise<void>;
 
+/** A source can attach diagnostics to the warning owned by the fetch attempt. */
+export class MarketReadError extends Error {
+    constructor(
+        cause: unknown,
+        readonly logFields: { operation: BookOperation; browserError: string },
+    ) {
+        super(cause instanceof Error ? cause.message : String(cause), {
+            cause,
+        });
+        if (cause instanceof Error) this.name = cause.name;
+    }
+}
+
 /** A wake, reconnect and idle check all compete for the same venue reader.
  * Wakes can be dropped while it is occupied because the run owns the obligation. */
 export class VenueReader {
@@ -172,6 +186,7 @@ export class VenueReader {
             );
             logger.warn("Orderbook fetch failed", {
                 ...context,
+                ...(error instanceof MarketReadError ? error.logFields : {}),
                 status: outcome?.status,
                 nextEligibleAt: outcome?.nextEligibleAt,
                 retryInMs: outcome && outcome.nextEligibleAt - failedAt,

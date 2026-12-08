@@ -68,9 +68,10 @@ measurements use the existing optional indexer metrics and APM exporters.
   page transfer, and intake. The first page's intake span gives the browser's
   time to response headers, time reading and decoding the body, and JSON parse
   time (`headersMs`, `bodyMs`, `parseMs`). Its byte counter measures the decompressed body
-  once per downloaded book that reaches the first transfer. A failed state
-  request also reports Chromium's network error in Loki when Chromium supplies
-  one. Source row counters include repeat sightings and filtered rows. The
+  once per downloaded book that reaches the first transfer. When a VVV state
+  read fails, the `Orderbook fetch failed` warning in Loki includes
+  `browserError` if Chromium supplied a network code for that request.
+  Source row counters include repeat sightings and filtered rows. The
   capacity-wait counter measures sleep within page intake.
 - `indexer-opensea-stream-worker` traces the price and associated event-job
   transaction as `orderbook.stream.price`. A committed deferral under capacity
