@@ -2,6 +2,7 @@
 	import { useCollectionView } from '$lib/collection-view-context';
 	import { appendCatalogScope, selectedCollectionScope } from '$lib/collection-view';
 	import { browser } from '$app/env';
+	import type { readTokenGridRefresh } from '$lib/token-grid-navigation';
 	import { useTokenGridMedia } from './token-grid-feedback';
 	import { goto } from '$app/navigation';
 	import type {
@@ -50,6 +51,7 @@
 	import { appendCollectionMediaParams, nextMediaMode } from '$lib/media-mode';
 
 	const collectionViewPage = useCollectionView();
+	const gridMedia = useTokenGridMedia();
 
 	type MaybePromise<T> = T | Promise<T>;
 
@@ -64,7 +66,8 @@
 		collectionBasePath,
 		browserBasePath,
 		requestCursor,
-		onResetTraits,
+		gridRefresh,
+		onSelectedFiltersChange,
 		traitFacetPanel,
 		keyboardShortcutsHelp,
 		collectionNavigation = null,
@@ -86,7 +89,8 @@
 		collectionBasePath: string;
 		browserBasePath: string;
 		requestCursor: string | null;
-		onResetTraits: () => MaybePromise<void>;
+		gridRefresh: ReturnType<typeof readTokenGridRefresh>;
+		onSelectedFiltersChange: (traits: ApiTokenAttribute[], ranges: ApiTraitRangeFilter[]) => MaybePromise<void>;
 		traitFacetPanel: TraitFacetPanelController;
 		keyboardShortcutsHelp: KeyboardShortcutsHelpController;
 		collectionNavigation?: CollectionNavigation | null;
@@ -104,14 +108,13 @@
 	} = $props();
 
 	const TRAIT_COLUMN_PRIORITY = ['Mode', 'Zone', 'Biome', 'x', 'y', 'Level', 'Chroma', '???'];
-	const gridMedia = useTokenGridMedia();
 	const tokenPreview = getTokenPreviewController();
 	const tokenPreviewState = tokenPreview.state;
 	const traitFacetPanelState = traitFacetPanel.state;
 	const keyboardShortcutsHelpState = keyboardShortcutsHelp.state;
 
-	let activeTraits = $state<ApiTokenAttribute[]>(selectedTraits);
-	let activeTraitRanges = $state<ApiTraitRangeFilter[]>(selectedTraitRanges);
+	const activeTraits = $derived(gridRefresh?.traits ?? selectedTraits);
+	const activeTraitRanges = $derived(gridRefresh?.ranges ?? selectedTraitRanges);
 	let visibleTokens = $state<ApiTokenCard[]>(tokens.items);
 	let visibleRangeStart = $state(tokens.rangeStart);
 	let visibleRangeEnd = $state(tokens.rangeEnd);
@@ -146,14 +149,6 @@
 
 	$effect(() => {
 		onVisibleBiddableTokenIdsChange?.(visibleBiddableTokenIds);
-	});
-
-	$effect(() => {
-		activeTraits = selectedTraits;
-	});
-
-	$effect(() => {
-		activeTraitRanges = selectedTraitRanges;
 	});
 
 	$effect(() => {
@@ -408,11 +403,7 @@
 		exclusiveMode: boolean
 	): Promise<void> {
 		const nextTraits = nextSelectedTraits(activeTraits, key, value, checked, exclusiveMode);
-		activeTraits = nextTraits;
-		await goto(buildFiltersHref(nextTraits, activeTraitRanges), {
-			invalidateAll: true,
-			reset: false
-		});
+		await onSelectedFiltersChange(nextTraits, activeTraitRanges);
 	}
 
 	async function onApplyTraitRange(
@@ -421,11 +412,7 @@
 		toValue: string | null
 	): Promise<void> {
 		const nextRanges = setTraitRangeFilter(activeTraitRanges, key, fromValue, toValue);
-		activeTraitRanges = nextRanges;
-		await goto(buildFiltersHref(activeTraits, nextRanges), {
-			invalidateAll: true,
-			reset: false
-		});
+		await onSelectedFiltersChange(activeTraits, nextRanges);
 	}
 
 	async function onLoadPrevious(event: MouseEvent): Promise<void> {
@@ -501,7 +488,7 @@
 		}
 
 		traitFacetPanel.onWindowKeydown(event, {
-			onReset: onResetTraits
+			onReset: () => onSelectedFiltersChange([], [])
 		});
 	}
 </script>
@@ -521,6 +508,8 @@
 	<div class="token-panel">
 		<CursorPaginationControls
 			resultsSummary={browserResultsSummary()}
+			resultsPending={gridRefresh?.results}
+			readFailed={gridRefresh?.failed}
 			totalItems={tokens.totalItems}
 			rangeStart={visibleRangeStart}
 			rangeEnd={visibleRangeEnd}
@@ -593,13 +582,14 @@
 								{@const ask = tokenAsk(token)}
 								<TokenCardTile
 									observeImage={gridMedia?.observe}
+									mediaPending={gridRefresh?.media}
 									{chain}
 									{collection}
 									{token}
 									href={tokenDetailHref(token.tokenId)}
-								selectedMediaMode={media.selectedMode}
-								availableMediaModes={media.availableModes}
-								mediaPreference={media.preference}
+									selectedMediaMode={media.selectedMode}
+									availableMediaModes={media.availableModes}
+									mediaPreference={media.preference}
 									{tokenPreview}
 									adjacentTokenResolver={resolveAdjacentPreviewTokenId}
 									resolveLinks={previewLinks}
@@ -656,6 +646,7 @@
 										<td class="token-image-cell">
 											<TokenMediaPreviewTrigger
 												observeImage={gridMedia?.observe}
+												mediaPending={gridRefresh?.media}
 												chainRef={chain?.slug ?? null}
 												collectionRef={collection?.slug ?? null}
 												tokenId={token.tokenId}

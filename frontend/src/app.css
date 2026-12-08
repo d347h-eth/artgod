@@ -3442,6 +3442,12 @@ a.bid-book-own-status:focus-visible {
 	visibility: hidden;
 }
 
+.token-grid-retry {
+	display: flex;
+	align-items: center;
+	gap: var(--control-button-gap);
+}
+
 .token-detail-panel {
 	--token-detail-section-gap: 3rem;
 	--token-detail-section-gap-half: 1.5rem;

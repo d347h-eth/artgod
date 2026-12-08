@@ -9,6 +9,8 @@ declare global {
 		// interface Locals {}
 		interface PageData {
 			collectionViewPage?: import('$lib/collection-view').CollectionViewPage | null;
+			/** Query that supplied the retained grid data when a later read failed. */
+			tokenGridLastSuccessfulQuery?: string;
 		}
 		// interface PageState {}
 		// interface Platform {}

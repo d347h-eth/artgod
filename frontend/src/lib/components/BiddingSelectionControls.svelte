@@ -6,6 +6,7 @@
 	let {
 		summary,
 		showTraitAction = false,
+		traitActionDisabled = false,
 		showTokenAction = true,
 		showCollectionAction = false,
 		showTierAction = false,
@@ -25,6 +26,7 @@
 	}: {
 		summary: string | null;
 		showTraitAction?: boolean;
+		traitActionDisabled?: boolean;
 		showTokenAction?: boolean;
 		showCollectionAction?: boolean;
 		showTierAction?: boolean;
@@ -92,6 +94,7 @@
 			type="button"
 			class="facet-panel-action-button bidding-select-all-button"
 			onclick={handleBidOnTraits}
+			disabled={traitActionDisabled}
 		>
 			{BIDDING_SELECTION_ACTION_LABEL.BidOnTraits}
 		</button>

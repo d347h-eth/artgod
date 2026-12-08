@@ -1,3 +1,4 @@
+import { withTokenGridRecovery } from '$lib/token-grid-load';
 import { error, redirect } from '@sveltejs/kit';
 import type { PageLoad } from './$types';
 import { BackendApiError, getCollectionBiddingBidBook, getRuntimeConfig } from '$lib/backend-api';
@@ -16,7 +17,7 @@ import {
 	publicCollectionTokensPath
 } from '$lib/runtime/public-deployment';
 
-export const load: PageLoad = async ({ parent, fetch, url }) => {
+const loadPage = async ({ parent, fetch, url }: Parameters<PageLoad>[0]) => {
 	await parent();
 	if (!IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT || !PUBLIC_COLLECTION_SCOPE) {
 		throw error(404, 'Not found');
@@ -68,6 +69,8 @@ export const load: PageLoad = async ({ parent, fetch, url }) => {
 		toKitError(cause);
 	}
 };
+
+export const load = withTokenGridRecovery(loadPage);
 
 function toKitError(cause: unknown): never {
 	if (cause instanceof BackendApiError) {

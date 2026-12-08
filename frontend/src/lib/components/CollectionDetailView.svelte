@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { useCollectionView } from '$lib/collection-view-context';
 	import { selectedCollectionScope } from '$lib/collection-view';
+	import { readTokenGridRefresh } from '$lib/token-grid-navigation';
 	import type { BiddingCompetitionPresetInventory } from '$lib/bidding-competition-presets';
 	import BiddingCompetitionPresetPanel from './BiddingCompetitionPresetPanel.svelte';
 	import { browser } from '$app/env';
@@ -114,6 +115,9 @@
 	} = $props();
 
 	const BOOTSTRAP_POLL_INTERVAL_MS = 5_000;
+	const gridRefresh = $derived(readTokenGridRefresh(media));
+	const activeTraits = $derived(gridRefresh?.traits ?? selectedTraits);
+	const activeRanges = $derived(gridRefresh?.ranges ?? selectedTraitRanges);
 	const traitFacetPanel = createTraitFacetPanelController();
 	const traitFacetPanelState = traitFacetPanel.state;
 	const keyboardShortcutsHelp = createKeyboardShortcutsHelpController();
@@ -227,8 +231,8 @@
 			basePath,
 			mediaMode: media.selectedMode,
 			mediaPreference: media.preference,
-			selectedTraits,
-			selectedTraitRanges,
+			selectedTraits: activeTraits,
+			selectedTraitRanges: activeRanges,
 			token: {
 				limit: tokens.limit,
 				displayMode
@@ -242,20 +246,6 @@
 			bidding: {
 				...collectionBiddingNavigationVisibilityForDeployment()
 			}
-		});
-	}
-
-	function resetTraitsHref(): string {
-		return buildTokenBrowserHref({
-			catalogScope: selectedCollectionScope(collectionViewPage()),
-			basePath,
-			limit: tokens.limit,
-			displayMode,
-			tokenStatus,
-			selectedTraits: [],
-			selectedTraitRanges: [],
-			mediaMode: media.selectedMode,
-			mediaPreference: media.preference
 		});
 	}
 
@@ -284,10 +274,7 @@
 	}
 
 	async function onResetTraits(): Promise<void> {
-		await goto(resetTraitsHref(), {
-			invalidateAll: true,
-			reset: false
-		});
+		await applyTraitFilters([], []);
 	}
 
 	async function applyTraitFilters(
@@ -453,12 +440,12 @@
 		{#if collection}
 			<div class="panel-top-actions-row">
 				<TraitFacetPanelControls
-					hasActiveFilters={selectedTraits.length > 0 || selectedTraitRanges.length > 0}
+					hasActiveFilters={activeTraits.length > 0 || activeRanges.length > 0}
 					collapsed={$traitFacetPanelState.collapsed}
 					onToggleCollapsed={traitFacetPanel.toggle}
 					onReset={onResetTraits}
-					{selectedTraits}
-					selectedRanges={selectedTraitRanges}
+					selectedTraits={activeTraits}
+					selectedRanges={activeRanges}
 					onSelectedFiltersChange={applyTraitFilters}
 				/>
 			</div>
@@ -471,7 +458,10 @@
 						showTierAction={biddingSelectionControlPolicy.showTierAction}
 						tierActionActive={priceTierPanelOpen}
 						tokenActionLabel={tokenActionLabel}
-						tokenActionDisabled={tokens.marketplaceBiddingSupportedTotalItems === 0}
+						traitActionDisabled={gridRefresh?.results}
+						tokenActionDisabled={
+							gridRefresh?.results || tokens.marketplaceBiddingSupportedTotalItems === 0
+						}
 						onToggleTiers={togglePriceTierPanel}
 						onBidOnTraits={bidOnFilteredTraits}
 						onBidOnTokens={() => bidOnFilteredTokens(visibleBiddableBrowserTokenIds)}
@@ -530,7 +520,8 @@
 		collectionBasePath={normalizeBasePath(basePath)}
 		browserBasePath={normalizeBasePath(basePath)}
 		requestCursor={requestCursor}
-		onResetTraits={onResetTraits}
+		{gridRefresh}
+		onSelectedFiltersChange={applyTraitFilters}
 		{traitFacetPanel}
 		{keyboardShortcutsHelp}
 		collectionNavigation={collectionNavigation()}

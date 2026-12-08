@@ -1,12 +1,15 @@
 <script lang="ts">
-	import { navigating } from '$app/state';
+	import { navigating, page } from '$app/state';
 	import { isTokenGridRoute } from '$lib/token-grid-navigation';
 	import LoadingBladeBar from './LoadingBladeBar.svelte';
 	import { TOKEN_GRID_FEEDBACK, type TokenGridMedia } from './token-grid-feedback';
 
 	let { media }: { media: TokenGridMedia } = $props();
 	const REVEAL_DELAY_MS = 120;
-	const busy = $derived(!!(navigating.to && isTokenGridRoute(navigating.to)) || media.loading);
+	const busy = $derived(
+		!!(navigating.to && isTokenGridRoute(navigating.to)) ||
+			(page.data.tokenGridLastSuccessfulQuery === undefined && media.loading)
+	);
 	let visible = $state(false);
 
 	$effect(() => {
