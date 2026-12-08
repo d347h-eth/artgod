@@ -147,9 +147,10 @@ context; the complete parsed criteria determine the persisted scope.
 
 The demand executor corrects `fillability_status` after protocol checks run.
 
-Unchanged payloads and statuses are SQL no-ops. Observation-only writes and
-repeat validation have a five-minute freshness interval; explicit maker/state
-change triggers still revalidate. A changed canonical upsert clears `validated_at`
+Unchanged payloads and statuses are SQL no-ops. An inline sighting can advance
+the observation timestamp after five minutes. A repeat sighting retains the
+completed validation verdict. Explicit maker and chain-state triggers can request
+another validation. A change to canonical validation inputs clears `validated_at`
 in the same write that advances `state_revision` and commits its validation demand.
 There is no post-commit broker publication on this path. An unchanged upsert retry
 retains its original observation requirement instead of advancing it to retry time.
@@ -407,15 +408,12 @@ These rules follow the
 Contract-wallet ERC-1271 verification remains unsupported. Successful signature
 recovery still requires every later fillability check to pass.
 
-Previously rejected bulk-signed orders can recover through ordinary validation
-demand. A fresh active source observation requests validation after the existing
-five-minute freshness interval; REST observations without signatures retain the
-canonical stream signature. Full validation commits the corrected fillability
-and demand coverage together, restoring current-ask eligibility only when all
-checks pass. Concurrent source cancellation still prevents publication. This
-uses the existing schema and reconciliation flow. Orders omitted by the source
-or already expired/terminal have no guaranteed recovery schedule; the fix does
-not establish current onchain fillability for the captured regression fixture.
+An upgrade preserves a completed verdict from the earlier bulk-signature verifier.
+If the signed terms change or a chain event creates validation demand, Orders
+checks the current revision with the current verifier. A REST sighting that omits
+the signature retains the canonical stream signature. Successful validation commits
+fillability and demand coverage together. Concurrent cancellation still prevents
+publication.
 
 Singleton RPC-dependent validation retains its existing `try/catch` behavior:
 hard RPC/helper failures are logged and converted into `invalid`.
@@ -512,12 +510,11 @@ fallback for unknown/stale facts, and tests for trigger races, rollback and
 funding recovery after cancellation. It must not introduce a per-message facts
 archive: current facts are bounded by current orders and shared wallet scopes.
 
-Periodic OpenSea reconciliation remains enabled. Its fresh ordinary observations
-request full validation once the existing five-minute validation freshness
-interval has elapsed; maker hints also retain full validation. This is not a
-source-independent periodic sweep or a guarantee that all stored orders refresh
-on a fixed schedule. Orders omitted by a source, unavailable RPC and backlog can
-still delay coverage. WETH Deposit/Withdrawal are not decoded yet (`BKL-033`), so
+Periodic OpenSea reconciliation confirms venue presence. First admission, changes
+to validation inputs, and independent maker or chain-state signals can request
+full validation. Repeated sightings of an unchanged, validated order retain its
+verdict. Unavailable RPC and backlog can delay coverage.
+WETH Deposit/Withdrawal are not decoded yet (`BKL-033`), so
 Transfer/Approval alone cannot justify indefinite reuse of funding facts.
 
 An immutable hash/signature cache is also deferred. The current 9,339-order
