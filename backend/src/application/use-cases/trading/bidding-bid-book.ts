@@ -93,6 +93,8 @@ export type BiddingBidBookRowMaterialization =
 // Market rows always carry the marketplace maker used for address filtering.
 export type PersistedBiddingMarketBidRow = PersistedBiddingBidBookRowBase & {
     materialization: BiddingMarketBidMaterialization;
+    /** The settled route's payment to the seller, at the same unit scale as price. */
+    sellerProceedsWei?: string;
     maker: string;
     isOwn: boolean;
 };
@@ -220,6 +222,7 @@ type BiddingBidBookRowViewBase = {
 // Presents an observed market bid with its marketplace maker identity.
 export type BiddingMarketBidBookRowView = BiddingBidBookRowViewBase & {
     materialization: BiddingMarketBidMaterialization;
+    sellerProceedsWei?: string;
     maker: {
         address: string;
         label: string;
@@ -369,6 +372,9 @@ function mapPersistedBidRowToView(
     return {
         ...row,
         materialization: bid.materialization,
+        ...(bid.sellerProceedsWei !== undefined
+            ? { sellerProceedsWei: bid.sellerProceedsWei }
+            : {}),
         maker: {
             address: bid.maker,
             label: bid.isOwn ? "You" : bid.maker,

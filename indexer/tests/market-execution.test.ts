@@ -398,7 +398,7 @@ it.each(["before", "after"] as const)(
     },
 );
 
-it("quotes inline bids net at the same per-NFT scale as live sightings", async () => {
+it("exposes the original inline bid and seller proceeds at the same per-NFT scale", async () => {
     const order = await signed("buy", SEAPORT_V16_ADDRESS, "3", false, "2");
     const gross = "45704750000000000",
         net = "45295250000000000";
@@ -422,7 +422,7 @@ it("quotes inline bids net at the same per-NFT scale as live sightings", async (
     const prices = () =>
         db.raw
             .prepare(
-                "SELECT o.price AS gross,p.price AS proceeds FROM orders o JOIN orderbook_placements p ON p.order_id=o.id WHERE o.id=?",
+                "SELECT gross_price AS gross,price AS proceeds FROM orderbook_routes WHERE id=?",
             )
             .get(order.hash);
     expect(prices()).toEqual({ gross, proceeds: net });
@@ -508,16 +508,23 @@ it("merges provisional OpenSea hydration without stranding chain-triggered valid
     ).toEqual([10]);
 });
 
-it("compares the same per-NFT seller proceeds on both venues for a multi-unit cash offer", async () => {
+it("exposes the same gross bid and seller proceeds on both venues for a multi-unit cash offer", async () => {
     const order = await signed("buy", SEAPORT_V16_ADDRESS, "3", false, "2");
     await settle(ORDERBOOK_VENUE.Vvv, order, "buy");
     await settle(ORDERBOOK_VENUE.OpenSea, order, "buy");
     const rows = db.raw
-        .prepare("SELECT price,quantity FROM orderbook_routes ORDER BY venue")
+        .prepare(
+            "SELECT venue,gross_price,price,quantity FROM orderbook_routes ORDER BY venue",
+        )
         .all();
+    const unitPrices = {
+        gross_price: "45704750000000000",
+        price: "45295250000000000",
+        quantity: "2",
+    };
     expect(rows).toEqual([
-        { price: "45295250000000000", quantity: "2" },
-        { price: "45295250000000000", quantity: "2" },
+        { venue: ORDERBOOK_VENUE.OpenSea, ...unitPrices },
+        { venue: ORDERBOOK_VENUE.Vvv, ...unitPrices },
     ]);
 });
 

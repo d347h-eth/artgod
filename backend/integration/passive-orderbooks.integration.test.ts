@@ -347,11 +347,13 @@ it("selects a route per token before paging and falls back to the remaining venu
             {
                 orderId: "fee-free",
                 price: { wei: "91000000000000000" },
+                sellerProceedsWei: "91000000000000000",
                 route: { venue: ORDERBOOK_VENUE.OpenSea, href: null },
             },
             {
                 orderId: "with-fees",
-                price: { wei: "90590500000000000" },
+                price: { wei: "91409500000000000" },
+                sellerProceedsWei: "90590500000000000",
                 route: {
                     venue: ORDERBOOK_VENUE.Vvv,
                     nativeId: "with-fees",
@@ -364,6 +366,11 @@ it("selects a route per token before paging and falls back to the remaining venu
                 price: { wei: "70000000000000000" },
                 route: { href: null },
             },
+        ]);
+        const tokenOffers = await get(base + "/bidding/bids?bid_scope=token");
+        expect(tokenOffers.bidBook.bids).toMatchObject([
+            { orderId: "with-fees", price: { wei: "91409500000000000" } },
+            { orderId: "fee-free", price: { wei: "91000000000000000" } },
         ]);
         const secondToken = await get(base + "/2/bidding/bids");
         expect(secondToken.bidBook.bids).toMatchObject([
