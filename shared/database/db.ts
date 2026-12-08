@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveProjectPath } from "@artgod/shared/utils/paths";
 import { SQLITE_STORAGE_POLICY } from "./storage-policy.js";
+import { getSqliteErrorCode } from "./sqlite-errors.js";
 
 export type BetterSqlite3Database = Database.Database;
 // better-sqlite3 types only model positional (tuple) bind parameters.
@@ -60,14 +61,10 @@ function applyPragmas(conn: BetterSqlite3Database): void {
 }
 
 function isSqliteBusyError(error: unknown): boolean {
-    if (typeof error !== "object" || error === null || !("code" in error)) {
-        return false;
-    }
-    const code = Reflect.get(error, "code");
+    const code = getSqliteErrorCode(error);
     return (
-        typeof code === "string" &&
-        (code === SQLITE_BUSY_ERROR_CODE ||
-            code.startsWith(`${SQLITE_BUSY_ERROR_CODE}_`))
+        code === SQLITE_BUSY_ERROR_CODE ||
+        code?.startsWith(`${SQLITE_BUSY_ERROR_CODE}_`) === true
     );
 }
 

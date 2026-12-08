@@ -1,4 +1,7 @@
 import { OFFCHAIN_JOB_KIND } from "../src/domain/offchain-jobs.js";
+import Database from "better-sqlite3";
+import { preparePlacement } from "../src/application/offchain/placement-terms.js";
+import { MARKET_WORK_STAGE } from "../src/domain/orderbook.js";
 import { capturedOpenSeaNumericStreamOffer } from "@artgod/shared/testing/opensea-offers";
 import { TOKEN_SET_SCHEMA_KIND } from "@artgod/shared/types/token-sets";
 import {
@@ -525,6 +528,74 @@ describe("offchain dispatch", () => {
             ),
         ).rejects.toThrow();
         expect(rejectedQueue.published).toHaveLength(0);
+    });
+
+    it("retries the same collection offer after contention writing its token set", async () => {
+        const collectionId = ensureCollection(1, CONTRACT);
+        seedBalance(1, collectionId, CONTRACT, "10");
+        db.raw
+            .prepare(
+                "UPDATE collections SET opensea_slug=slug WHERE collection_id=?",
+            )
+            .run(collectionId);
+        const collection = new SqliteCollectionRegistry().getCollection(
+            1,
+            collectionId,
+        )!;
+        const market = {
+            chainId: 1,
+            collectionId,
+            contract: CONTRACT,
+            slug: collection.openseaSlug!,
+            venue: OFFCHAIN_ORDER_SOURCE.OpenSea,
+        };
+        const payload = buildRestCollectionOfferRecord();
+        const orderId = String(payload.order_hash);
+        const raw: OffchainOrderRawPayload = {
+            source: market.venue,
+            chainId: 1,
+            collectionId,
+            receivedAt: Date.now(),
+            channel: OFFCHAIN_OBSERVATION_CHANNEL.Reconcile,
+            eventType: OPENSEA_REST_EVENT_TYPE.CollectionOffer,
+            orderId,
+            dedupeKey: orderId,
+            payload,
+        };
+        const book = new SqliteOrderbook();
+        const sets = new SqliteTokenSetRegistry();
+        const read = book.beginRead(market);
+        read.observe(raw);
+        await read.complete();
+        read.close();
+        const stage = MARKET_WORK_STAGE.Prepare;
+        const work = book.claim(stage, book.due(stage, 1)[0]!)!;
+        const lock = new Database(db.raw.name, { fileMustExist: true });
+        const timeout = db.raw.pragma("busy_timeout", { simple: true });
+        let error: unknown;
+        try {
+            db.raw.pragma("busy_timeout = 5");
+            lock.exec("BEGIN IMMEDIATE");
+            error = await preparePlacement(work, book, sets, WETH).catch(
+                (err) => err,
+            );
+        } finally {
+            lock.close();
+            db.raw.pragma(`busy_timeout = ${timeout}`);
+        }
+        expect(error).toMatchObject({ code: "SQLITE_BUSY" });
+        book.failAttempt(stage, work, error);
+        expect(
+            book.change(work.changeId, collectionId)?.quarantined_at,
+        ).toBeNull();
+        expect(book.due(stage, 1)).toHaveLength(0);
+        vi.setSystemTime(Date.now() + 60_000);
+        const retry = book.claim(stage, book.due(stage, 1)[0]!)!;
+        expect(retry.changeId).toBe(work.changeId);
+        await preparePlacement(retry, book, sets, WETH);
+        expect(
+            book.change(work.changeId, collectionId)?.terms_json,
+        ).toBeTruthy();
     });
 
     it("persists REST collection offers even when source criteria root is zero", async () => {
