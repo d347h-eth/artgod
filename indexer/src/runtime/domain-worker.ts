@@ -130,6 +130,7 @@ import { startOrderbookWork } from "../application/offchain/orderbook-work.js";
 const ORDER_UPDATE_BY_MAKER_LEASE_EXTENSION_MS = 10_000;
 
 async function main() {
+    let stopping = false;
     try {
         const config = loadConfig();
         setDbPath(config.dbPath);
@@ -189,10 +190,63 @@ async function main() {
                 ordersDomain.settlePreparedPlacement(work, book, bookTelemetry),
             bookTelemetry,
         );
+        const listingCurrencies = [zeroAddress, config.tokens.wethAddress];
+        const listingPrices = new SqliteDailyListingPrices(
+            db,
+            listingCurrencies,
+        );
+        const marketDataMaintenance = new SqliteMarketDataMaintenance(db);
+        const storageObservability = new MarketDataObservability(
+            runtimeMetrics.metrics,
+        );
+
+        const stopMaintenance = startMarketDataMaintenanceLoop({
+            removeObsoleteOrders: (now) =>
+                marketDataMaintenance.maintainBatch(now) +
+                book.maintain(now * 1000),
+            refreshListingPrices: (now) => listingPrices.refreshBatch(now),
+            onPass: (duration) =>
+                storageObservability.observeMaintenance(duration),
+            onError: (error) => {
+                logger.warn("Market data maintenance batch failed", {
+                    component: "IndexerDomainWorker",
+                    action: MARKET_DATA_MAINTENANCE_ACTION,
+                    error: String(error),
+                });
+            },
+        });
+
+        let stopConnected: (() => Promise<void>) | undefined;
+        const shutdown = async () => {
+            if (stopping) return;
+            stopping = true;
+            logger.info("Domain worker shutting down", {
+                component: "IndexerDomainWorker",
+                action: "shutdown",
+            });
+            stopMaintenance();
+            await stopSettlement();
+            await stopConnected?.();
+            flushPendingLogReports();
+            await runtimeApm.stop();
+            await runtimeMetrics.stop();
+            process.exit(0);
+        };
+        process.on("SIGINT", shutdown);
+        process.on("SIGTERM", shutdown);
+
         const [queue, { rpc, rpcAllocation, conduits }] = await Promise.all([
             queueReady,
             rpcReady,
         ]);
+        if (stopping) return;
+        let stopConsumers: (() => Promise<void>) | undefined;
+        stopConnected = async () => {
+            rpcAllocation.budget.stopWaiting();
+            await stopConsumers?.();
+            await rpcAllocation.budget.close();
+            await queue.close();
+        };
         const orderValidationStore = new SqliteOrderValidationDemand(
             ordersDomain,
         );
@@ -258,12 +312,7 @@ async function main() {
             config.debugPayloads,
         );
         const metadataStatsDomain = new SqliteMetadataStatsDomain();
-        const listingCurrencies = [zeroAddress, config.tokens.wethAddress];
         const activityDomain = new SqliteActivityDomain(listingCurrencies);
-        const listingPrices = new SqliteDailyListingPrices(
-            db,
-            listingCurrencies,
-        );
         const collectionExtensions = new SqliteCollectionExtensions(
             config.debugPayloads,
         );
@@ -739,37 +788,7 @@ async function main() {
             action: "main",
         });
 
-        const marketDataMaintenance = new SqliteMarketDataMaintenance(db);
-        const storageObservability = new MarketDataObservability(
-            runtimeMetrics.metrics,
-        );
-
-        const stopMaintenance = startMarketDataMaintenanceLoop({
-            removeObsoleteOrders: (now) =>
-                marketDataMaintenance.maintainBatch(now) +
-                book.maintain(now * 1000),
-            refreshListingPrices: (now) => listingPrices.refreshBatch(now),
-            onPass: (duration) =>
-                storageObservability.observeMaintenance(duration),
-            onError: (error) => {
-                logger.warn("Market data maintenance batch failed", {
-                    component: "IndexerDomainWorker",
-                    action: MARKET_DATA_MAINTENANCE_ACTION,
-                    error: String(error),
-                });
-            },
-        });
-
-        const shutdown = async () => {
-            rpcAllocation.budget.stopWaiting();
-
-            stopMaintenance();
-            await stopSettlement();
-
-            logger.info("Domain worker shutting down", {
-                component: "IndexerDomainWorker",
-                action: "shutdown",
-            });
+        stopConsumers = async () => {
             await stopMakerRecovery();
             await stopOrderValidation();
             await stopMetadataPending();
@@ -784,17 +803,9 @@ async function main() {
             await stopActivity();
             await stopActivityUpsert();
             await stopQueueOutboxDrainer();
-            flushPendingLogReports();
-            await runtimeApm.stop();
-            await runtimeMetrics.stop();
-            await rpcAllocation.budget.close();
-            await queue.close();
-            process.exit(0);
         };
-
-        process.on("SIGINT", shutdown);
-        process.on("SIGTERM", shutdown);
     } catch (error) {
+        if (stopping) return;
         logger.error("Domain worker startup failed", {
             component: "IndexerDomainWorker",
             action: "main",

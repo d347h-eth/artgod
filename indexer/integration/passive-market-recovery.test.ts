@@ -97,10 +97,15 @@ it(
             }),
         );
         const workers: ChildProcess[] = [];
-        const start = (name: string) => {
+        const start = (name: string, ...extraNodeArgs: string[]) => {
             const child = spawn(
                 process.execPath,
-                ["--import", "tsx", "src/runtime/" + name + ".ts"],
+                [
+                    "--import",
+                    "tsx",
+                    ...extraNodeArgs,
+                    "src/runtime/" + name + ".ts",
+                ],
                 { env, stdio: ["ignore", log.fd, log.fd] },
             );
             workers.push(child);
@@ -189,6 +194,15 @@ it(
             );
             assert.equal(await price(), null);
             await stopFixtureChild(domain);
+            const expiredAt =
+                Date.now() - ORDERBOOK_POLICY.receiptLifetimeMs - 60_000;
+            const aged = db.raw
+                .prepare(
+                    `UPDATE orderbook_changes SET settled_at=?
+                WHERE change_id IN (SELECT change_id FROM orderbook_changes WHERE settled_at IS NOT NULL ORDER BY change_id LIMIT 40)`,
+                )
+                .run(expiredAt);
+            assert.equal(aged.changes, 40);
             capture(129);
             const ingest = start("offchain-ingest-worker");
             await waitForFixture(
@@ -201,12 +215,35 @@ it(
                 "prepared terms with domain offline",
             );
             await stopFixtureChild(ingest);
-            start("domain-worker");
+            const restarted = start(
+                "domain-worker",
+                "--import",
+                "./tests/helpers/fast-market-maintenance.mjs",
+            );
             await waitForFixture(
                 () => pending() === 0,
                 "independent settlement after domain restart",
             );
             assert.equal(await price(), "800");
+            await waitForFixture(
+                () =>
+                    !db.raw
+                        .prepare(
+                            "SELECT 1 FROM orderbook_changes WHERE settled_at=? LIMIT 1",
+                        )
+                        .get(expiredAt),
+                "expired receipts pruned while the local broker is unavailable",
+                5000,
+            );
+            assert.ok(
+                db.raw
+                    .prepare(
+                        "SELECT 1 FROM orderbook_changes WHERE settled_at>? LIMIT 1",
+                    )
+                    .get(expiredAt),
+            );
+            await stopFixtureChild(restarted);
+            assert.equal(restarted.exitCode, 0, "offline shutdown completed");
             assert.equal(
                 db.raw
                     .prepare("SELECT count(*) FROM queue_outbox")
