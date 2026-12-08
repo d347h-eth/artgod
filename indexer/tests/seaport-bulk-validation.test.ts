@@ -172,7 +172,7 @@ describe.each(["scalar", "snapshot"] as const)(
     },
 );
 
-describe("stored bulk listing recovery", () => {
+describe("current bulk listing validation", () => {
     loadTestEnv();
     beforeAll(async () => {
         setDbPath(await createTempDbPath());
@@ -180,7 +180,7 @@ describe("stored bulk listing recovery", () => {
     });
     beforeEach(() => db.exec("DELETE FROM orders; DELETE FROM collections;"));
 
-    async function staleListing() {
+    async function listingAwaitingApprovalRecheck() {
         const order = capturedBulkOrder();
         const rpc = new BulkListingRpc();
         const domain = new SqliteOrdersDomain(HEAVY_MAKER.weth, async () => {
@@ -216,18 +216,17 @@ describe("stored bulk listing recovery", () => {
         await domain.handleOrderUpsert(payload);
         const claim = store.claimBatch(
             order.chainId,
-            "old-verifier",
+            "first-validation",
             oldTime * 1_000,
         ).claims[0]!;
-        // Persist the former verifier's verdict and completed coverage, so the
-        // regression includes the real freshness/admission/revision rules.
+        // An actual approval loss is independent of venue presence.
         store.completeBatch(
             [
                 {
                     claim,
                     result: {
-                        status: ORDER_STATUS.Invalid,
-                        reason: "signature-error:Error: invalid signature length",
+                        status: ORDER_STATUS.NoApproval,
+                        reason: "no-approval",
                     },
                 },
             ],
@@ -251,20 +250,30 @@ describe("stored bulk listing recovery", () => {
         expect(ask()).toBeUndefined();
         vi.mocked(Date.now).mockReturnValue(BULK_ORDER_OBSERVED_AT * 1_000);
         // REST reconciliation often omits signatures. Canonical merging must
-        // retain the stream's proof and admit its revalidation.
+        // retain the stream's proof. Only a new chain signal reopens validation.
         await domain.handleOrderUpsert({
             ...payload,
             rawSourceKind: ORDER_SEAPORT_DATA_SOURCE_KIND.Rest,
             seaportData: { ...order.seaportData!, signature: null },
             observedAt: BULK_ORDER_OBSERVED_AT,
         });
+        expect(store.get(order.chainId, order.id)?.pending).toBe(false);
+        store.admit(
+            {
+                chainId: order.chainId,
+                orderId: order.id,
+                requiredAt: Date.now(),
+                minimumBlock: rpc.blockNumber,
+            },
+            Date.now(),
+        );
         expect(store.get(order.chainId, order.id)?.pending).toBe(true);
         expect(ask()).toBeUndefined();
         return { order, rpc, domain, store, processor, ask };
     }
 
-    it("restores a previously invalid listing through fresh reconciliation demand and the shared current-ask selector", async () => {
-        const work = await staleListing();
+    it("publishes the listing after a chain-triggered approval recheck using the retained stream proof", async () => {
+        const work = await listingAwaitingApprovalRecheck();
         expect(await work.processor.executeBatch()).toMatchObject({
             applied: 1,
             covered: 1,
@@ -294,7 +303,7 @@ describe("stored bulk listing recovery", () => {
     });
 
     it("keeps an RPC failure pending without publishing an ask", async () => {
-        const work = await staleListing();
+        const work = await listingAwaitingApprovalRecheck();
         work.rpc.onRead = () => {
             throw new Error("synthetic RPC outage");
         };
@@ -308,8 +317,8 @@ describe("stored bulk listing recovery", () => {
         expect(work.ask()).toBeUndefined();
     });
 
-    it("preserves a source cancellation received while the recovered listing is being validated", async () => {
-        const work = await staleListing();
+    it("preserves a source cancellation received during the bulk listing recheck", async () => {
+        const work = await listingAwaitingApprovalRecheck();
         work.rpc.onRead = async ({ functionName }) => {
             if (functionName === "getOrderStatus")
                 await work.domain.handleOrderUpdateById({

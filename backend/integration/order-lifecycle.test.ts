@@ -1,3 +1,4 @@
+import { seedAppliedMarketOrder } from "@artgod/shared/testing/applied-market";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -54,6 +55,7 @@ it("removes a processed sale from current asks through HTTP while preserving own
     const app = Fastify();
     try {
         const { sale } = seedHeavyMaker(1);
+        seedAppliedMarketOrder(sale.id);
         // Represent the already-applied onchain projection from the reported incident.
         // The order queue must not erase these independent durable facts.
         db.prepare(
