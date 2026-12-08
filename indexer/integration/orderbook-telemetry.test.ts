@@ -96,13 +96,16 @@ it("traces VVV reads and emits a single fetch warning only when a read fails", a
         "unavailable",
     ] as const;
     let requestIndex = 0;
+    let seedRequests = 0;
     await context.route("**/*", (route) => {
         const path = new URL(route.request().url()).pathname;
-        if (path === "/api/111k/artists")
+        if (path === "/api/111k/artists") {
+            if (++seedRequests === 1) return route.abort("connectionreset");
             return route.fulfill({
                 contentType: "application/json",
                 body: "[]",
             });
+        }
         if (path === "/api/111k/state") {
             const response = responses[requestIndex++];
             if (response === "unavailable")
@@ -137,21 +140,32 @@ it("traces VVV reads and emits a single fetch warning only when a read fails", a
     );
     const warnings = t.mock.method(logger, "warn", () => {});
     try {
-        assert.equal(runs.schedule(1, venue, now).length, 1);
+        const [initial] = runs.schedule(1, venue, now);
+        assert.ok(initial);
+        await reader.check(initial.fetchId);
+        assert.equal(
+            context.pages().length,
+            0,
+            "discard the failed navigation",
+        );
+        assert.equal(requestIndex, 0);
+        const seedFailure = warnings.mock.calls.at(-1)!.arguments[1]!;
+        assert.match(String(seedFailure.error), /ERR_CONNECTION_RESET/);
+        now = Number(seedFailure.nextEligibleAt);
         const [aborted] = await Promise.all([
             context.waitForEvent("requestfailed", {
                 predicate: (request) =>
                     new URL(request.url()).pathname === "/api/111k/state",
                 timeout: ORDERBOOK_POLICY.attemptMs,
             }),
-            reader.check(),
+            reader.check(initial.fetchId),
         ]);
         assert.equal(aborted.failure()?.errorText, "net::ERR_ABORTED");
         assert.equal(book.diagnostics(market.marketId).pending, 1);
         assert.equal(
             warnings.mock.callCount(),
-            0,
-            "a validated book must not report a download failure",
+            1,
+            "only the failed initial navigation should be reported",
         );
         db.raw
             .prepare(
@@ -190,6 +204,12 @@ it("traces VVV reads and emits a single fetch warning only when a read fails", a
             else assert.match(persisted.error, /HTTP 503/);
             now = persisted.nextEligibleAt;
         }
+        assert.equal(
+            seedRequests,
+            2,
+            "further state reads reuse the healthy page",
+        );
+        assert.equal(context.pages().length, 1);
     } finally {
         await apm.stop();
     }
@@ -207,7 +227,7 @@ it("traces VVV reads and emits a single fetch warning only when a read fails", a
             );
         assert.equal(attempts.length, 1);
         assert.ok(
-            attempts[0]!.endsWith(result === BOOK_RESULT.Success ? " 1" : " 3"),
+            attempts[0]!.endsWith(result === BOOK_RESULT.Success ? " 1" : " 4"),
         );
     }
     const bytes = scrape
@@ -246,8 +266,8 @@ it("traces VVV reads and emits a single fetch warning only when a read fails", a
     );
     const attempts = spans.filter((s) => s.name === BOOK_OPERATION.Fetch);
     const snapshots = spans.filter((s) => s.name === BOOK_OPERATION.Snapshot);
-    assert.equal(attempts.length, 4);
-    assert.equal(snapshots.length, 4);
+    assert.equal(attempts.length, 5);
+    assert.equal(snapshots.length, 5);
     const intake = spans.find((s) => s.name === BOOK_OPERATION.Intake);
     assert.ok(intake);
     for (const key of ["headersMs", "bodyMs", "parseMs", "responseBytes"]) {
