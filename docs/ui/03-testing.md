@@ -68,6 +68,10 @@ to their owning deterministic suites and optional manual fixtures.
 blocks, individual blocks, the scope controls above the section tabs, the scoped gallery,
 trait bid review, rebuild controls and token detail at 1920 × 1080, 1267 × 712
 and the Pixel 7 viewport. The Plane of Existence fixture uses the 111K mapper.
+The grid refresh cases hold the query and image responses separately. They cover
+rapid trait switches, retry, holder pagination, media failures and late Offers
+polls. The public bidding suite covers a delayed collection-view switch on the
+public root route.
 Screenshots are written to `tmp/collection-views-playwright/`. To review local
 artwork, set `ARTGOD_E2E_PLANE_MEDIA_DIR` to a directory containing `585.webp`,
 `1880.webp`, `34273.webp` and the Film Clips still `31815.webp`. An optional

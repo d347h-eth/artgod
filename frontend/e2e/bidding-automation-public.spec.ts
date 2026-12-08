@@ -22,6 +22,7 @@ import {
 	type PageDiagnosticsRegistry
 } from './attached-app';
 import { installBiddingAutomationApiMock } from './helpers/bidding-automation-api';
+import { TOKEN_GRID_FEEDBACK } from '../src/lib/components/token-grid-feedback';
 
 const COLLECTION_PATH = '/e2e-harness/collection';
 const BIDDING_PATH = `${COLLECTION_PATH}/bidding`;
@@ -191,6 +192,7 @@ test('public collection entry opens All and preserves read-only browsing in a se
 		classified: 1
 	};
 	const reads: string[] = [];
+	const selectedViewRead = Promise.withResolvers<void>();
 	const identity = buildBiddingE2eCollectionDetailData(new URLSearchParams()).collection;
 	const collection = { ...identity, extensions: [], activityEventFeeds: [] };
 	await page.route('**/api/**', (route) =>
@@ -214,24 +216,28 @@ test('public collection entry opens All and preserves read-only browsing in a se
 	await page.route('**/api/runtime/config', (route) => route.fulfill({ json: {} }));
 	await page.route(
 		(url) => url.pathname === path,
-		(route) => {
+		async (route) => {
 			const query = new URL(route.request().url()).searchParams;
-			reads.push(query.get(TRAIT_CATALOG_QUERY.View) ?? '');
+			const viewId = query.get(TRAIT_CATALOG_QUERY.View);
+			reads.push(viewId ?? '');
+			if (viewId) await selectedViewRead.promise;
 			const fixture = buildBiddingE2eCollectionDetailData(query);
 			return route.fulfill({
 				json: {
 					...fixture,
 					collection,
-					tokens: {
-						...fixture.tokens,
-						items: [],
-						totalItems: 0,
-						totalPages: 0,
-						rangeStart: 0,
-						rangeEnd: 0,
-						prevCursor: null,
-						nextCursor: null
-					},
+					tokens: viewId
+						? {
+								...fixture.tokens,
+								items: [],
+								totalItems: 0,
+								totalPages: 0,
+								rangeStart: 0,
+								rangeEnd: 0,
+								prevCursor: null,
+								nextCursor: null
+							}
+						: fixture.tokens,
 					traits: { facets: [], selected: [], selectedRanges: [] }
 				}
 			});
@@ -284,6 +290,11 @@ test('public collection entry opens All and preserves read-only browsing in a se
 	await expect(page.getByRole('link', { name: 'offers', exact: true })).toBeVisible();
 	await page.screenshot({ path: info.outputPath('public-all.png') });
 	await kinds.getByRole('link', { name: 'Eggs' }).click();
+	await expect(page.getByRole('img', { name: TOKEN_GRID_FEEDBACK.loading })).toBeVisible();
+	await expect(page.getByTestId(TEST_IDS.TokenCard).first()).toBeHidden();
+	await expect(page.getByText('no tokens match current filters')).toBeHidden();
+	selectedViewRead.resolve();
+	await expect(page.getByText('no tokens match current filters')).toBeVisible();
 	await expect(kinds.locator('[aria-current="true"]')).toHaveText('Eggs');
 	await expect(page).toHaveURL(
 		(url) => url.pathname === '/' && url.searchParams.get(TRAIT_CATALOG_QUERY.View) === view.id
