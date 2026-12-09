@@ -24,6 +24,7 @@ Changes since
 - More reliable market data, bidding, and desktop startup.
 - Fixed the eMudhra certificate trust issue and other security vulnerabilities
   reported in October 2026.
+- Host multiple collections with one public web deployment.
 
 ### Upgrade notes
 
@@ -56,6 +57,8 @@ automatically when it starts.
 - Suggested token ranges for recognized Art Blocks projects.
 - Extra targets presets let trait-scoped bidding jobs consider competing offers
   for additional traits.
+- The public web build can serve multiple read-only collection sites, each on
+  its own hostname.
 
 ### Changed
 
