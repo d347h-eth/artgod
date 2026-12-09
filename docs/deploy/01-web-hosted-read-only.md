@@ -247,21 +247,32 @@ docker compose --env-file .env.deploy -f docker-compose.deploy.yml logs -f backe
 docker compose --env-file .env.deploy -f docker-compose.deploy.yml logs -f indexer-sync-worker
 ```
 
-Because `frontend-web` and `backend` are not published to host ports, verify
-them from inside their containers:
+Verify SSR from inside `frontend-web`. Run this once per published hostname,
+using its exact DNS name as the final argument:
 
 ```sh
 docker compose --env-file .env.deploy -f docker-compose.deploy.yml exec -T frontend-web \
-    node -e "fetch('http://127.0.0.1:42700/', { headers: { Host: 'terraforms.artgod.network' } }).then((response) => { console.log(response.status); process.exit(response.ok ? 0 : 1); })"
+    node -e 'const host = process.argv[1];
+      require("node:http").get("http://127.0.0.1:42700/", { headers: { Host: host } }, res => {
+        console.log(host, res.statusCode);
+        res.resume();
+        process.exitCode = res.statusCode === 200 ? 0 : 1;
+      }).on("error", err => { console.error(err.message); process.exitCode = 1; });' terraforms.artgod.network
+```
+
+Expect the hostname and `200`. The HTTP request connects over loopback and
+sends the published Host for collection selection. Check backend health separately:
+
+```sh
 docker compose --env-file .env.deploy -f docker-compose.deploy.yml exec -T backend \
     node -e "fetch('http://127.0.0.1:42710/health/runtime').then((response) => { console.log(response.status); process.exit(response.ok ? 0 : 1); })"
 ```
 
-Both commands must print `200`. Repeat the frontend probe for every configured
-hostname and representative section, token and cached-media paths. A successful root response also proves the SSR
-frontend can reach the backend through `INTERNAL_BACKEND_ORIGIN`; it is a
-stronger deployment probe than checking only that the frontend port accepts a
-connection.
+Expect `200`. Open a token through each public hostname and verify the collection
+and token displayed. For cached media, request an actual `/media/token-images/...`
+URL from the page **through the public hostname** and verify its image response.
+To isolate a proxy problem, request the same path directly from the backend
+inside its container at `http://127.0.0.1:42710`.
 
 ## SQLite Storage Upgrade
 
