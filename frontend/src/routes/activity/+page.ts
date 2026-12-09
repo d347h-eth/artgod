@@ -1,3 +1,4 @@
+import { publicCollectionScopeForLoad } from '$lib/runtime/public-site-context';
 import { error } from '@sveltejs/kit';
 import { DEFAULT_PAGE_LIMIT } from '@artgod/shared/config/pagination';
 import { BackendApiError, getCollectionActivities, getRuntimeConfig } from '$lib/backend-api';
@@ -12,17 +13,14 @@ import {
 	parseCollectionActivityExtensionEvent,
 	parseCollectionActivityKind
 } from '$lib/activity-query';
-import {
-	IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
-	PUBLIC_COLLECTION_SCOPE
-} from '$lib/runtime/public-deployment';
+import { IS_PUBLIC_DEPLOYMENT } from '$lib/runtime/public-deployment';
 import type { PageLoad } from './$types';
 
 export const load: PageLoad = async ({ parent, fetch, url }) => {
-	await parent();
-	if (!IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT || !PUBLIC_COLLECTION_SCOPE) {
+	if (!IS_PUBLIC_DEPLOYMENT) {
 		throw error(404, 'Not found');
 	}
+	const publicScope = publicCollectionScopeForLoad(await parent());
 
 	const extensionEvent = parseCollectionActivityExtensionEvent(
 		url.searchParams.get(ACTIVITY_EXTENSION_EVENT_QUERY_PARAM)
@@ -38,12 +36,7 @@ export const load: PageLoad = async ({ parent, fetch, url }) => {
 
 	try {
 		const [response, runtimeConfigResponse] = await Promise.all([
-			getCollectionActivities(
-				fetch,
-				PUBLIC_COLLECTION_SCOPE.chainRef,
-				PUBLIC_COLLECTION_SCOPE.collectionRef,
-				query
-			),
+			getCollectionActivities(fetch, publicScope.chainRef, publicScope.collectionRef, query),
 			getRuntimeConfig(fetch)
 		]);
 		return {

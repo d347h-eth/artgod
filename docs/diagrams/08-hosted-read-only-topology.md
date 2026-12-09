@@ -1,6 +1,6 @@
 # Hosted Read-Only Topology
 
-The hosted deployment is a self-operated, fixed-collection read surface. Only
+The hosted deployment is a self-operated, explicitly published collection read surface. Only
 the reverse proxy is public; application services remain on Docker networks and
 state remains in private volumes.
 
@@ -10,8 +10,8 @@ flowchart TB
     Proxy[Existing or bundled Caddy<br/>ports 80 and 443]
 
     subgraph Edge[public-edge network]
-        Frontend[frontend-web<br/>SvelteKit SSR :42700]
-        Backend[backend<br/>public_single_collection :42710]
+        Frontend[frontend-web<br/>SvelteKit SSR :42700<br/>request-local hostname scope]
+        Backend[backend<br/>public read-only :42710]
     end
 
     subgraph Internal[private compose services and storage]
@@ -33,8 +33,8 @@ flowchart TB
     Metadata[Metadata HTTP and IPFS]
 
     Visitor --> Proxy
-    Proxy -->|all page routes| Frontend
-    Proxy -->|/api/* and /health/*| Backend
+    Proxy -->|page routes, original Host| Frontend
+    Proxy -->|API, health, cached media| Backend
     Frontend -->|INTERNAL_BACKEND_ORIGIN| Backend
 
     Backend --> Data
@@ -59,6 +59,10 @@ flowchart TB
 - Public mode keeps health, default-chain, and runtime-config reads plus
   scope-guarded collection and chain reads. It omits collection listing,
   bootstrap, customization routes, trading mutations, and CSRF issuance.
+- `PUBLIC_APP_SITES` binds each hostname to its prepared chain/collection.
+  Unknown hosts return 404. The backend admits the union of published scopes;
+  aliases share cache owners, and an unavailable scope cannot replace another's
+  state. Legacy `public_single_collection` retains compiled singleton routing.
 - The frontend server uses `INTERNAL_BACKEND_ORIGIN` for SSR. Browser API reads
   use the public same-origin proxy path.
 - Grafana is published only on the explicitly configured private host address;

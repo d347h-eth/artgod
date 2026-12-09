@@ -8,6 +8,7 @@ Generated artifacts are committed so runtime packages and operators do not parse
 
 - `.env.example`
 - `.env.deploy.example`
+- `Caddyfile.deploy` (the backend media prefix comes from its shared path contract)
 - `shared/config/generated-settings-defaults.ts`
 - `shared/config/generated-settings-validation-rules.ts`
 - `frontend/src/lib/e2e/generated-desktop-admin-config.ts`
@@ -50,7 +51,7 @@ artifact paths, and package-local dependency paths are owned by the desktop
 build/runtime contract and must not be exposed through this manifest or
 persisted Admin overrides.
 
-Public web deployment still manages public-hosting-only values directly through deployment env files. Those settings remain in the manifest for `.env.example` and generated defaults, but should be marked `desktop_managed = false` when they do not belong in the desktop Admin UI or desktop-rendered `.env`.
+Public web deployment manages public-hosting-only values directly through deployment env files. `PUBLIC_APP_SITES` is backend runtime publication configuration for `public_read_only`; the web artifact compiles its permission mode but resolves the hostname scope from runtime configuration. Those settings remain in the manifest for `.env.example` and generated defaults, but should be marked `desktop_managed = false` when they do not belong in the desktop Admin UI or desktop-rendered `.env`.
 
 The root manifest `default` is the local developer `.env.example` baseline.
 Use the nested `defaults` table when a setting needs context-specific values.

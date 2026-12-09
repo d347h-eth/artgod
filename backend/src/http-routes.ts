@@ -1,3 +1,11 @@
+import type { PublicCollectionScope } from "@artgod/shared/config/deployment";
+import { matchesPublicCollectionScope } from "@artgod/shared/config/deployment";
+import {
+    BLOCKSPACE_CONTEXT_ANY,
+    BLOCKSPACE_QUERY_PARAMS,
+} from "@artgod/shared/config/blockspace";
+import { ReadModelBadRequestError } from "@artgod/shared/read-models/errors";
+import { getSearchParams } from "./http/common/request-query.js";
 import type {
     CollectionViewsHttpAdapter,
     CollectionViewsRoute,
@@ -249,13 +257,9 @@ import {
     type BackendRouteSpanAttributesResolver,
 } from "./http/common/observability.js";
 
-type PublicCollectionScope = {
-    chainRef: string;
-    collectionRef: string;
-} | null;
-
 type ApiRouteRegistrationOptions = {
-    publicCollectionScope: PublicCollectionScope;
+    publicCollectionScopes: readonly PublicCollectionScope[] | null;
+    fixedPublicCollectionRef: string | null;
     includeAdminRoutes: boolean;
     includeCsrfRoute: boolean;
     observability: BackendHttpObservability;
@@ -358,10 +362,15 @@ export function registerApiRoutes(
     collectionViewsAdapter: CollectionViewsHttpAdapter | null = null,
 ): void {
     const publicCollectionScopeGuard = createPublicCollectionScopeGuard(
-        options.publicCollectionScope,
+        options.publicCollectionScopes,
     );
     const publicChainScopeGuard = createPublicChainScopeGuard(
-        options.publicCollectionScope,
+        options.publicCollectionScopes,
+    );
+
+    const publicBlockspaceScopeGuard = createPublicBlockspaceScopeGuard(
+        options.publicCollectionScopes,
+        options.fixedPublicCollectionRef,
     );
 
     registerObservedGet(app, options, "/health", async () => ({
@@ -396,7 +405,7 @@ export function registerApiRoutes(
         },
     );
     if (
-        options.publicCollectionScope &&
+        options.publicCollectionScopes &&
         publicGetBlockspaceStateAdapter &&
         publicGetBlockspaceRangeSummaryAdapter
     ) {
@@ -406,7 +415,7 @@ export function registerApiRoutes(
             "/api/:chain_ref/blockspace",
             publicGetBlockspaceStateAdapter.handle,
             {
-                preHandler: publicChainScopeGuard,
+                preHandler: publicBlockspaceScopeGuard,
             },
         );
         registerObservedGet<GetBlockspaceRangeSummaryRoute>(
@@ -415,7 +424,7 @@ export function registerApiRoutes(
             "/api/:chain_ref/blockspace/range",
             publicGetBlockspaceRangeSummaryAdapter.handle,
             {
-                preHandler: publicChainScopeGuard,
+                preHandler: publicBlockspaceScopeGuard,
             },
         );
     }
@@ -935,8 +944,10 @@ function registerObservedRoute<Route extends RouteGenericInterface>(
     app.options<Route>(route, routeSettings, observedHandler);
 }
 
-function createPublicChainScopeGuard(scope: PublicCollectionScope) {
-    if (!scope) {
+function createPublicChainScopeGuard(
+    scopes: readonly PublicCollectionScope[] | null,
+) {
+    if (!scopes) {
         return undefined;
     }
 
@@ -949,14 +960,21 @@ function createPublicChainScopeGuard(scope: PublicCollectionScope) {
             return;
         }
 
-        if (normalizeSlugRef(params.chain_ref) !== scope.chainRef) {
+        if (
+            !scopes.some(
+                (scope) =>
+                    normalizeSlugRef(params.chain_ref!) === scope.chainRef,
+            )
+        ) {
             await reply.callNotFound();
         }
     };
 }
 
-function createPublicCollectionScopeGuard(scope: PublicCollectionScope) {
-    if (!scope) {
+function createPublicCollectionScopeGuard(
+    scopes: readonly PublicCollectionScope[] | null,
+) {
+    if (!scopes) {
         return undefined;
     }
 
@@ -972,8 +990,48 @@ function createPublicCollectionScopeGuard(scope: PublicCollectionScope) {
         }
 
         if (
-            normalizeSlugRef(params.chain_ref) !== scope.chainRef ||
-            normalizeSlugRef(params.collection_ref) !== scope.collectionRef
+            !scopes.some((scope) =>
+                matchesPublicCollectionScope(
+                    scope,
+                    params.chain_ref!,
+                    params.collection_ref!,
+                ),
+            )
+        ) {
+            await reply.callNotFound();
+        }
+    };
+}
+
+function createPublicBlockspaceScopeGuard(
+    scopes: readonly PublicCollectionScope[] | null,
+    fixedCollectionRef: string | null,
+) {
+    if (!scopes) return undefined;
+    return async (
+        request: FastifyRequest,
+        reply: FastifyReply,
+    ): Promise<void> => {
+        const { chain_ref: chainRef } = request.params as { chain_ref: string };
+        if (
+            !scopes.some(
+                (scope) => scope.chainRef === normalizeSlugRef(chainRef),
+            )
+        ) {
+            await reply.callNotFound();
+            return;
+        }
+        // The legacy mode deliberately ignores the caller's selection.
+        const collectionRef =
+            fixedCollectionRef ??
+            getSearchParams(request).get(BLOCKSPACE_QUERY_PARAMS.Collection);
+        if (!collectionRef?.trim())
+            throw new ReadModelBadRequestError("collection is required");
+        if (
+            normalizeSlugRef(collectionRef) === BLOCKSPACE_CONTEXT_ANY ||
+            !scopes.some((scope) =>
+                matchesPublicCollectionScope(scope, chainRef, collectionRef),
+            )
         ) {
             await reply.callNotFound();
         }

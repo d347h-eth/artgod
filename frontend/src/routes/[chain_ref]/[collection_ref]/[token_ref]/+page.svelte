@@ -78,7 +78,7 @@
 		nextMediaOption
 	} from '$lib/media-mode';
 	import {
-		IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
+		IS_PUBLIC_DEPLOYMENT,
 		publicCollectionOwnerTokensPath,
 		publicCollectionTokensPath
 	} from '$lib/runtime/public-deployment';
@@ -198,7 +198,7 @@
 
 	function holderHref(): string | null {
 		if (!data?.chain || !data.collection || !displayedToken?.currentHolder) return null;
-		if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) {
+		if (IS_PUBLIC_DEPLOYMENT) {
 			const query = appendCatalogScope(
 				new URLSearchParams(),
 				selectedCollectionView(collectionViewPage())
@@ -241,7 +241,7 @@
 		if (!data?.chain || !data.collection) return 'back';
 		if (data.backPath?.endsWith('/' + COLLECTION_CHART_PATH)) return 'back to chart';
 		const collectionPath = `/${data.chain.slug}/${data.collection.slug}`;
-		if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) {
+		if (IS_PUBLIC_DEPLOYMENT) {
 			return data.backPath && data.backPath.endsWith('/bidding')
 				? 'back to bidding'
 				: data.backPath && data.backPath !== publicCollectionTokensPath()
@@ -290,7 +290,7 @@
 	}
 
 	function shouldShowTokenBiddingAutomation(): boolean {
-		return !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT && !!data?.chain && !!data.collection && !!displayedToken;
+		return !IS_PUBLIC_DEPLOYMENT && !!data?.chain && !!data.collection && !!displayedToken;
 	}
 
 	function onTokenBiddingJobChange(nextJob: ApiBiddingJob | null): void {
@@ -488,7 +488,7 @@
 	}
 
 	function collectionTokensBasePath(): string {
-		if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) {
+		if (IS_PUBLIC_DEPLOYMENT) {
 			return publicCollectionTokensPath();
 		}
 		if (!data?.chain || !data.collection) return '/';
@@ -697,7 +697,7 @@
 
 		try {
 			// Standard mode refreshes the job and bid book together. Public mode exposes only the book.
-			const includeJob = !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT;
+			const includeJob = !IS_PUBLIC_DEPLOYMENT;
 			const [jobResponse, bidBookResponse] = await Promise.all([
 				includeJob
 					? getTokenBiddingJob(fetch, data.chain.slug, data.collection.slug, activeTokenId)
@@ -955,7 +955,7 @@
 				makerBidHref={bidBookMakerHref}
 				onFilterTraitDemandGroup={onBidBookTraitFilter}
 				canSelectBid={canSelectTokenDetailBidBookBid}
-				onSelectBid={IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT ? null : onBidBookSelectBid}
+				onSelectBid={IS_PUBLIC_DEPLOYMENT ? null : onBidBookSelectBid}
 				showRowActions={false}
 			/>
 		{/if}

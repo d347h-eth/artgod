@@ -270,7 +270,7 @@ paths:
                 - name: collection
                   in: query
                   required: false
-                  description: "`any` for global block coverage, or a live collection slug for collection-specific coverage"
+                  description: "Standard mode accepts `any` or a live collection slug. public_read_only requires an explicit published collection (missing 400; any/unpublished 404). Legacy public_single_collection ignores this query and forces its configured scope."
                   schema:
                       type: string
                       default: any
@@ -314,7 +314,7 @@ paths:
                 - name: collection
                   in: query
                   required: false
-                  description: "`any` for global block coverage, or a live collection slug for collection-specific coverage"
+                  description: "Standard mode accepts `any` or a live collection slug. public_read_only requires an explicit published collection (missing 400; any/unpublished 404). Legacy public_single_collection ignores this query and forces its configured scope."
                   schema:
                       type: string
                       default: any
@@ -6594,11 +6594,49 @@ components:
                     type: integer
                     minimum: 1
 
+        AppDeploymentConfig:
+            type: object
+            required: [mode, publicCollectionScope]
+            additionalProperties: false
+            description: Nonsecret startup publication configuration. Public site bindings do not imply collection readiness or API tenant isolation.
+            properties:
+                mode:
+                    type: string
+                    enum: [standard, public_single_collection, public_read_only]
+                publicCollectionScope:
+                    type: object
+                    nullable: true
+                    description: Configured only in legacy singleton mode; null in other modes.
+                    required: [chainRef, collectionRef]
+                    additionalProperties: false
+                    properties:
+                        chainRef:
+                            type: string
+                        collectionRef:
+                            type: string
+                publicSites:
+                    type: array
+                    minItems: 1
+                    description: Required in public_read_only. Normalized DNS hostnames bind to explicit references; aliases share scope caches.
+                    items:
+                        type: object
+                        required: [hostname, chainRef, collectionRef]
+                        additionalProperties: false
+                        properties:
+                            hostname:
+                                type: string
+                            chainRef:
+                                type: string
+                            collectionRef:
+                                type: string
+
         GetRuntimeConfigResponse:
             type: object
-            required: [integrations, blockExplorer, bidding]
+            required: [deployment, integrations, blockExplorer, bidding]
             additionalProperties: false
             properties:
+                deployment:
+                    $ref: "#/components/schemas/AppDeploymentConfig"
                 integrations:
                     type: object
                     required: [opensea]

@@ -987,3 +987,46 @@ it("keeps filtered reads fresh without caching a subset or reusing unfiltered sa
     expect(ids(request)).toEqual(["1", "2"]);
     expect(set).toHaveBeenCalledTimes(1);
 });
+
+it("retains distinct snapshots while alternating two collections with matching token IDs", () => {
+    const second = collectionId + 1000;
+    fill({ token: "1", price: "1000000000000000000" });
+    fill({ collection: second, token: "1", price: "2000000000000000000" });
+    const source = vi.spyOn(reader, "iterateObservations");
+    const cached = new CachedPriceHistoryRead(
+        reader,
+        new MemoryQueryCache({ maxEntries: 2 }),
+        30000,
+    );
+    try {
+        const read = (id: number) =>
+            Array.from(
+                cached.iterateObservations({
+                    chainId: 1,
+                    collectionId: id,
+                    from: 0,
+                    to: TIME + 1,
+                    limit: 10,
+                }),
+            );
+        const first = read(collectionId),
+            other = read(second);
+        expect(first).toHaveLength(1);
+        expect(other).toHaveLength(1);
+        expect(first[0]).toMatchObject({
+            tokenId: "1",
+            executionTotalWei: "1000000000000000000",
+        });
+        expect(other[0]).toMatchObject({
+            tokenId: "1",
+            executionTotalWei: "2000000000000000000",
+        });
+        for (let i = 0; i < 3; i++) {
+            expect(read(collectionId)).toEqual(first);
+            expect(read(second)).toEqual(other);
+        }
+        expect(source).toHaveBeenCalledTimes(2);
+    } finally {
+        source.mockRestore();
+    }
+});

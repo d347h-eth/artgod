@@ -1,3 +1,4 @@
+import type { AppDeploymentConfig } from '@artgod/shared/config/deployment';
 import type {
 	TradingBiddingBidBookPriceTierCounts,
 	TradingBiddingBidBookOwnJob
@@ -901,6 +902,7 @@ export type BootstrapOpenSeaSlugProbeApiResponse = {
 };
 
 export type RuntimeConfigApiResponse = {
+	deployment: AppDeploymentConfig;
 	integrations: {
 		opensea: ApiOpenSeaIntegrationStatus;
 	};

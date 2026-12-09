@@ -235,9 +235,10 @@ bucket table is maintained.
    indicators. Drawing and hit testing visit visible buckets; the sidebar renders
    fifty rows. Media cards load separately through their bounded cache.
 
-In `public_single_collection` mode with `BACKEND_QUERY_CACHE_PROVIDER=memory`,
-the fills reader retains one collection snapshot of prepared observations and
-exclusions, capped at 100,000 items. It loads the unfiltered collection even if
+In either public read-only mode with `BACKEND_QUERY_CACHE_PROVIDER=memory`,
+the fills reader retains one snapshot per distinct published collection of
+prepared observations and exclusions, capped at 100,000 items each. Host aliases
+share an entry; alternating collections no longer evicts a one-entry cache. It loads the unfiltered collection even if
 the first request selects one token. Range, bucket, and token requests reuse it until expiry. The existing
 `BACKEND_PUBLIC_COLLECTION_CACHE_REFRESH_MS` setting controls its TTL (default
 30 seconds). Expiry reloads current SQLite facts, including historical changes

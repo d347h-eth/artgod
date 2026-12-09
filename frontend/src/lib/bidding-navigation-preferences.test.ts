@@ -25,7 +25,7 @@ vi.mock('$app/env', () => ({
 	}
 }));
 vi.mock('$lib/runtime/public-deployment', () => ({
-	get IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT() {
+	get IS_PUBLIC_DEPLOYMENT() {
 		return deployment.isPublic;
 	}
 }));

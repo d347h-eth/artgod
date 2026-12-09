@@ -1,4 +1,5 @@
 import { withTokenGridRecovery } from '$lib/token-grid-load';
+import { publicCollectionScopeForLoad } from '$lib/runtime/public-site-context';
 import { error } from '@sveltejs/kit';
 import { normalizeAddressRef } from '@artgod/shared/utils/ref-resolver';
 import type { PageLoad } from './$types';
@@ -9,17 +10,14 @@ import {
 	getRuntimeConfig
 } from '$lib/backend-api';
 import { forwardQueryCacheResponseHeaders } from '$lib/query-cache-response-headers';
-import {
-	IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
-	PUBLIC_COLLECTION_SCOPE
-} from '$lib/runtime/public-deployment';
+import { IS_PUBLIC_DEPLOYMENT } from '$lib/runtime/public-deployment';
 import { normalizeTokenBrowserParams, parseDisplayMode } from '$lib/token-browser-query';
 
 const loadPage = async ({ parent, fetch, params, setHeaders, url }: Parameters<PageLoad>[0]) => {
-	await parent();
-	if (!IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT || !PUBLIC_COLLECTION_SCOPE) {
+	if (!IS_PUBLIC_DEPLOYMENT) {
 		throw error(404, 'Not found');
 	}
+	const publicScope = publicCollectionScopeForLoad(await parent());
 
 	const owner = normalizeAddressRef(params.owner_ref);
 	const query = normalizeTokenBrowserParams(url.searchParams, 'listed_then_unlisted');
@@ -28,12 +26,7 @@ const loadPage = async ({ parent, fetch, params, setHeaders, url }: Parameters<P
 
 	try {
 		const [responseWithHeaders, runtimeConfigResponse] = await Promise.all([
-			getCollectionDetailWithHeaders(
-				fetch,
-				PUBLIC_COLLECTION_SCOPE.chainRef,
-				PUBLIC_COLLECTION_SCOPE.collectionRef,
-				query
-			),
+			getCollectionDetailWithHeaders(fetch, publicScope.chainRef, publicScope.collectionRef, query),
 			getRuntimeConfig(fetch)
 		]);
 		forwardQueryCacheResponseHeaders(setHeaders, responseWithHeaders.headers);

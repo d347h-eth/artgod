@@ -23,7 +23,7 @@
 	import { createKeyboardShortcutsHelpController } from '$lib/components/keyboard-shortcuts-help-controller';
 	import {
 		collectionBiddingNavigationVisibilityForDeployment,
-		IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
+		IS_PUBLIC_DEPLOYMENT,
 		publicCollectionTokensPath
 	} from '$lib/runtime/public-deployment';
 
@@ -71,7 +71,7 @@
 	}
 
 	function collectionsHref(): string {
-		if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) return publicCollectionTokensPath();
+		if (IS_PUBLIC_DEPLOYMENT) return publicCollectionTokensPath();
 		if (!chain) return '/';
 		return `/${chain.slug}`;
 	}
@@ -116,13 +116,13 @@
 	activeSection="extension-page"
 	{activeExtensionPage}
 	collectionAvailable={chain !== null && collection !== null}
-	showCustomization={!IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT}
+	showCustomization={!IS_PUBLIC_DEPLOYMENT}
 	headerActions={extensionHeaderActions}
 	topActions={resolvedPage?.TopActions ? extensionTopActions : undefined}
 >
 	{#snippet breadcrumbs()}
 		{#if collection}
-			{#if IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT}
+			{#if IS_PUBLIC_DEPLOYMENT}
 				<a href={collectionHref()}>{collection.slug}</a>
 			{:else}
 				<a href={collectionsHref()}>collections</a>

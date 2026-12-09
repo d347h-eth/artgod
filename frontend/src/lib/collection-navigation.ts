@@ -34,7 +34,7 @@ import type { CollectionExtensionNavigationPageTarget } from '$lib/collection-ex
 import { appendCollectionMediaParams, type CollectionMediaPreferenceInput } from '$lib/media-mode';
 import { joinPath, normalizeBasePath, withQuery } from '$lib/route-paths';
 import {
-	IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
+	IS_PUBLIC_DEPLOYMENT,
 	publicCollectionBlockspacePath
 } from '$lib/runtime/public-deployment';
 import { TOKEN_STATUS_QUERY_PARAM, type CollectionTokenStatus } from '$lib/token-browser-query';
@@ -251,7 +251,7 @@ export function buildCollectionNavigation(state: CollectionNavigationState): Col
 }
 
 function resolveBlockspaceHref(basePath: string): string | null {
-	if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) {
+	if (IS_PUBLIC_DEPLOYMENT) {
 		return publicCollectionBlockspacePath();
 	}
 

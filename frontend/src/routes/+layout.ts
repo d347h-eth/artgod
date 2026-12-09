@@ -15,10 +15,8 @@ import {
 	selectedCollectionScope
 } from '$lib/collection-view';
 import { IS_ADMIN_FRONTEND_TARGET } from '$lib/runtime/frontend-target';
-import {
-	IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
-	PUBLIC_COLLECTION_SCOPE
-} from '$lib/runtime/public-deployment';
+import { IS_PUBLIC_DEPLOYMENT } from '$lib/runtime/public-deployment';
+import { loadPublicSiteContext } from '$lib/runtime/public-site-context';
 import { withQuery } from '$lib/route-paths';
 
 // Keep web mode SSR-enabled by default; admin/userland desktop builds run as static SPAs.
@@ -26,12 +24,13 @@ const target = (import.meta.env.VITE_FRONTEND_BUILD_TARGET as string | undefined
 export const ssr = target === 'web';
 
 export const load: LayoutLoad = async ({ route, params, url, fetch }) => {
+	const { publicCollectionScope } = await loadPublicSiteContext(fetch, url);
 	const id = route.id ?? '';
-	const publicRoute = IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT && isPublicCollectionViewRoute(id);
+	const publicRoute = IS_PUBLIC_DEPLOYMENT && isPublicCollectionViewRoute(id);
 	const pickerRoute = isCollectionViewPickerRoute(id);
-	let scope = publicRoute ? PUBLIC_COLLECTION_SCOPE : null;
+	let scope = publicRoute ? publicCollectionScope : null;
 	if (
-		!IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT &&
+		!IS_PUBLIC_DEPLOYMENT &&
 		id.startsWith('/[chain_ref]/[collection_ref]') &&
 		params.chain_ref &&
 		params.collection_ref
@@ -40,7 +39,7 @@ export const load: LayoutLoad = async ({ route, params, url, fetch }) => {
 	}
 	if (IS_ADMIN_FRONTEND_TARGET || !scope) {
 		if (pickerRoute) throw error(404, 'This collection has no views.');
-		return { collectionViewPage: null };
+		return { publicCollectionScope, collectionViewPage: null };
 	}
 
 	const query = new URLSearchParams();
@@ -59,7 +58,7 @@ export const load: LayoutLoad = async ({ route, params, url, fetch }) => {
 		const discovery = await getCollectionViews(fetch, scope.chainRef, scope.collectionRef, query);
 		if (!discovery.required) {
 			if (pickerRoute) throw error(404, 'This collection has no views.');
-			return { collectionViewPage: null };
+			return { publicCollectionScope, collectionViewPage: null };
 		}
 		const context = { ...scope, basePath, discovery };
 		if (pickerRoute) {
@@ -89,7 +88,7 @@ export const load: LayoutLoad = async ({ route, params, url, fetch }) => {
 			next.delete(PAGINATION_QUERY_PARAMS.Cursor);
 			throw redirect(307, withQuery(url.pathname, next));
 		}
-		return { collectionViewPage: context };
+		return { publicCollectionScope, collectionViewPage: context };
 	} catch (cause) {
 		if (cause instanceof BackendApiError) throw error(cause.status, cause.message);
 		throw cause;

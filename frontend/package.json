@@ -17,6 +17,7 @@
 		"check:watch": "yarn prepare && svelte-check --tsconfig ./tsconfig.json --watch",
 		"format": "prettier --write .",
 		"lint": "prettier --check . && eslint .",
+		"test:public:web": "playwright test -c playwright.public-web.config.ts",
 		"test:unit": "vitest",
 		"test": "vitest --run",
 		"test:preview:attached": "yarn prepare && playwright test -c playwright.attached.config.ts",

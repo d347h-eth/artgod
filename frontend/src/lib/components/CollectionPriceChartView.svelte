@@ -16,7 +16,7 @@
 		buildCollectionNavigation,
 		handleCollectionSectionShortcut
 	} from '$lib/collection-navigation';
-	import { IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT } from '$lib/runtime/public-deployment';
+	import { IS_PUBLIC_DEPLOYMENT } from '$lib/runtime/public-deployment';
 	import CollectionPageLayout from './CollectionPageLayout.svelte';
 	import CollectionJumpForm from './CollectionJumpForm.svelte';
 	import KeyboardShortcutsHelp from './KeyboardShortcutsHelp.svelte';
@@ -99,9 +99,9 @@
 
 <svelte:window onkeydown={onWindowKeydown} />
 
-<CollectionPageLayout {navigation} activeSection="chart" showCustomization={!IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT}>
+<CollectionPageLayout {navigation} activeSection="chart" showCustomization={!IS_PUBLIC_DEPLOYMENT}>
 	{#snippet breadcrumbs()}
-		{#if !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT}<a href={'/' + chain.slug}>collections</a><span class="breadcrumbs-separator">/</span>{/if}
+		{#if !IS_PUBLIC_DEPLOYMENT}<a href={'/' + chain.slug}>collections</a><span class="breadcrumbs-separator">/</span>{/if}
 		<a href={navigation.hrefs.asks}>{collection.slug}</a><span class="breadcrumbs-separator">/</span><span class="breadcrumbs-current">chart</span>
 	{/snippet}
 	{#snippet headerActions()}

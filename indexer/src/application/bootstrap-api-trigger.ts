@@ -15,7 +15,7 @@ import {
 } from "@artgod/shared/media/token-image-cache";
 import { COLLECTION_CUSTOMIZATION_SOURCE_KIND } from "@artgod/shared/types";
 import {
-    BOOTSTRAP_COLLECTION_SLUG_MAX_LENGTH,
+    isBootstrapCollectionSlug,
     BOOTSTRAP_IMAGE_CACHE_MIN_DIMENSION,
     BOOTSTRAP_IMAGE_CACHE_MAX_DIMENSION,
 } from "@artgod/shared/config/bootstrap";
@@ -666,13 +666,7 @@ function normalizeAddress(raw: string): string {
 
 function normalizeSlug(raw: string): string {
     const value = raw.trim().toLowerCase();
-    if (!value) {
-        throw new Error(`Invalid ${BOOTSTRAP_TRIGGER_CLI_FLAG.Slug}`);
-    }
-    if (
-        !/^[a-z0-9-]+$/.test(value) ||
-        value.length > BOOTSTRAP_COLLECTION_SLUG_MAX_LENGTH
-    ) {
+    if (!isBootstrapCollectionSlug(value)) {
         throw new Error(`Invalid ${BOOTSTRAP_TRIGGER_CLI_FLAG.Slug}`);
     }
     return value;

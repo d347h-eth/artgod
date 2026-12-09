@@ -1,4 +1,5 @@
 import { copyCatalogScope } from '$lib/collection-view';
+import { publicCollectionScopeForLoad } from '$lib/runtime/public-site-context';
 import { error } from '@sveltejs/kit';
 import type { PageLoad } from './$types';
 import { BackendApiError, getTokenBiddingBidBook, getTokenDetail } from '$lib/backend-api';
@@ -12,16 +13,13 @@ import {
 	normalizeMediaPreferenceValue
 } from '$lib/media-mode';
 import { defaultTraitFilterPresentationState } from '$lib/trait-filter-presentation';
-import {
-	IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
-	PUBLIC_COLLECTION_SCOPE
-} from '$lib/runtime/public-deployment';
+import { IS_PUBLIC_DEPLOYMENT } from '$lib/runtime/public-deployment';
 
 export const load: PageLoad = async ({ parent, fetch, params, url }) => {
-	await parent();
-	if (!IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT || !PUBLIC_COLLECTION_SCOPE) {
+	if (!IS_PUBLIC_DEPLOYMENT) {
 		throw error(404, 'Not found');
 	}
+	const publicScope = publicCollectionScopeForLoad(await parent());
 
 	const { backPath, backQuery } = normalizeReturnState(url.searchParams);
 	const mediaMode = normalizeMediaMode(url.searchParams.get(MEDIA_MODE_QUERY_PARAM));
@@ -35,8 +33,8 @@ export const load: PageLoad = async ({ parent, fetch, params, url }) => {
 		const [response, biddingBidBookResponse] = await Promise.all([
 			getTokenDetail(
 				fetch,
-				PUBLIC_COLLECTION_SCOPE.chainRef,
-				PUBLIC_COLLECTION_SCOPE.collectionRef,
+				publicScope.chainRef,
+				publicScope.collectionRef,
 				params.token_ref,
 				copyCatalogScope(
 					buildTokenMediaQuery({ mediaMode, mediaPreference, mediaVariant }),
@@ -45,8 +43,8 @@ export const load: PageLoad = async ({ parent, fetch, params, url }) => {
 			),
 			getTokenBiddingBidBook(
 				fetch,
-				PUBLIC_COLLECTION_SCOPE.chainRef,
-				PUBLIC_COLLECTION_SCOPE.collectionRef,
+				publicScope.chainRef,
+				publicScope.collectionRef,
 				params.token_ref,
 				copyCatalogScope(new URLSearchParams(), url.searchParams)
 			)

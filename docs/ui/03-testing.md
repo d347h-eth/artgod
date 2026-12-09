@@ -160,6 +160,25 @@ Important boundaries:
 - fixture amounts and assertion names use human-readable Ether; persistence/EVM
   conversion remains backend/trading coverage.
 
+## Built Public Web Verification
+
+`yarn test:public:web` builds the web artifact in `public_read_only` mode, then
+runs Playwright against its adapter-node handler and the production backend with
+a disposable SQLite/media fixture. Two prepared generic collections share token
+IDs and have separate owners, media, activity and coverage; a third remains unpublished.
+The maintained edge forwards API, health and cached-image paths and preserves
+Host for page requests. No live collection, queue, bootstrap or marketplace is
+required. The edge listens on loopback `42709`; other fixture listeners use
+assigned ephemeral ports. An installed Playwright Chromium is required.
+
+The suite covers concurrent Host-specific SSR, flat page sections, scoped aliases
+and queries, hydration, same-origin media/navigation, public control suppression,
+and unknown/missing collection failures. Screenshots and traces live under
+`tmp/public-web-playwright/`. This qualifies the built handler and controlled
+edge, not a Docker image, real Caddy, production traffic or target collection
+readiness. Existing public bidding guardrails separately exercise the legacy
+singleton at desktop and narrow mobile viewports.
+
 ## Attached-App Smoke Tests
 
 Attached suites run against an already-started local application. They are kept

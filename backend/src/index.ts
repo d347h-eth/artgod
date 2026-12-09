@@ -12,7 +12,12 @@ import type { FastifyInstance } from "fastify";
 import { db, setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { DEFAULT_PAGE_LIMIT } from "@artgod/shared/config/pagination";
-import { isPublicSingleCollectionDeployment } from "@artgod/shared/config/deployment";
+import {
+    getPublicCollectionScopes,
+    isPublicDeployment,
+    type PublicCollectionScope,
+} from "@artgod/shared/config/deployment";
+import { PublicMediaAdmission } from "./application/use-cases/collections/public-media-admission.js";
 import { OpenSeaContractLookupClient } from "@artgod/shared/network/opensea-contract-lookup";
 import { initRuntimeApm } from "@artgod/shared/observability/apm";
 import {
@@ -44,6 +49,8 @@ import {
 } from "./application/use-cases/collections/cached-get-token-preview.js";
 import {
     PublicCollectionDetailCache,
+    PublicCollectionDetailCaches,
+    type PublicCollectionDefaultMediaModePort,
     isCollectionDetailDefaultQueryCacheEligible,
 } from "./application/use-cases/collections/cached-get-collection-detail.js";
 import {
@@ -79,6 +86,7 @@ import {
 } from "./application/use-cases/sync-backfill/get-sync-backfill-state.js";
 import {
     CachedGetPublicBlockspace,
+    PublicBlockspaceCaches,
     PUBLIC_BLOCKSPACE_CACHE_LIMITS,
 } from "./application/use-cases/sync-backfill/cached-get-public-blockspace.js";
 import { ScheduleSyncBackfillUseCase } from "./application/use-cases/sync-backfill/schedule-sync-backfill.js";
@@ -414,6 +422,7 @@ export function createBackendApp(
         config.blockExplorer,
         config.bidding.bidBookLiveRefresh,
         config.bidding.trustOpenSeaSignedZoneTraitOffers,
+        config.deployment,
     );
     const listCollectionsUseCase = new ListCollectionsUseCase(
         config.defaultChainId,
@@ -505,11 +514,14 @@ export function createBackendApp(
         config.defaultChainId,
         chainsReadModel,
         extensionAwareCollectionsReadModel,
-        isPublicSingleCollectionDeployment(config.deployment.mode) &&
+        isPublicDeployment(config.deployment.mode) &&
             config.queryCache.provider === QUERY_CACHE_PROVIDERS.Memory
             ? new CachedPriceHistoryRead(
                   priceHistoryRead,
-                  new MemoryQueryCache({ maxEntries: 1 }),
+                  new MemoryQueryCache({
+                      maxEntries: getPublicCollectionScopes(config.deployment)
+                          .length,
+                  }),
                   config.queryCache.publicCollection.detailRefreshMs,
               )
             : priceHistoryRead,
@@ -847,13 +859,24 @@ export function createBackendApp(
             extensionAwareCollectionsReadModel,
             { requestTraitCatalogRebuild, getTraitCatalogRebuild },
         ),
+        isPublicDeployment(config.deployment.mode)
+            ? new PublicMediaAdmission(
+                  getPublicCollectionScopes(config.deployment),
+                  config.defaultChainId,
+                  chainsReadModel,
+                  collectionsReadModel,
+              )
+            : null,
     );
     collectionDetail.lifecycle?.start();
     app.addHook("preClose", async () => {
-        await publicGetSyncBackfillStateUseCase?.stop();
+        await Promise.all([
+            publicGetSyncBackfillStateUseCase?.stop(),
+            collectionDetail.lifecycle?.stop(),
+            tokenPreview.lifecycle?.stop(),
+        ]);
     });
     app.addHook("onClose", async () => {
-        collectionDetail.lifecycle?.stop();
         await tradingJobCommandSignalPublisher.close();
     });
     return app;
@@ -865,52 +888,48 @@ function maybeCreatePublicBlockspaceUseCase(
     chainRefResolverPort: ChainRefResolverPort,
     head: ChainHeadPort,
     apm: BackendHttpObservability["apm"],
-): CachedGetPublicBlockspace | null {
+): PublicBlockspaceCaches | null {
     if (
-        !isPublicSingleCollectionDeployment(config.deployment.mode) ||
-        !config.deployment.publicCollectionScope ||
+        !isPublicDeployment(config.deployment.mode) ||
         config.queryCache.provider === QUERY_CACHE_PROVIDERS.Disabled
-    ) {
+    )
         return null;
-    }
-
-    const publicChain = chainRefResolverPort.resolveChainRef(
-        config.deployment.publicCollectionScope.chainRef,
-        config.defaultChainId,
-    );
-    return new CachedGetPublicBlockspace(
-        {
-            chainId: publicChain.publicChainId,
-            collectionRef:
-                config.deployment.publicCollectionScope.collectionRef,
-        },
-        config.queryCache.publicBlockspace.refreshMs,
-        chainRefResolverPort,
-        new SqlitePublicBlockspaceCoverage(config.dbPath, port, apm),
-        head,
-        () =>
-            new MemoryQueryCache({
-                maxEntries: PUBLIC_BLOCKSPACE_CACHE_LIMITS.maxResponses,
-            }),
-        apm,
+    return new PublicBlockspaceCaches(
+        getPublicCollectionScopes(config.deployment).map((scope) => ({
+            scope,
+            cache: new CachedGetPublicBlockspace(
+                {
+                    chainId: chainRefResolverPort.resolveChainRef(
+                        scope.chainRef,
+                        config.defaultChainId,
+                    ).publicChainId,
+                    collectionRef: scope.collectionRef,
+                },
+                config.queryCache.publicBlockspace.refreshMs,
+                chainRefResolverPort,
+                new SqlitePublicBlockspaceCoverage(config.dbPath, port, apm),
+                head,
+                () =>
+                    new MemoryQueryCache({
+                        maxEntries: PUBLIC_BLOCKSPACE_CACHE_LIMITS.maxResponses,
+                    }),
+                apm,
+            ),
+        })),
     );
 }
 
 function maybeCreateCollectionDetailPort(
     config: BackendConfig,
     port: GetCollectionDetailPort,
-    defaultMediaModePort: {
-        getDefaultMediaMode(): string | Promise<string>;
-        requiresView(): boolean;
-    },
+    defaultMediaModePort: PublicCollectionDefaultMediaModePort,
     tokenPreviewWarmupPort: TokenPreviewWarmupPort | null,
 ): {
     port: GetCollectionDetailPort;
-    lifecycle: PublicCollectionDetailCache | null;
+    lifecycle: PublicCollectionDetailCaches | null;
 } {
     if (
-        !isPublicSingleCollectionDeployment(config.deployment.mode) ||
-        !config.deployment.publicCollectionScope ||
+        !isPublicDeployment(config.deployment.mode) ||
         config.queryCache.provider === QUERY_CACHE_PROVIDERS.Disabled
     ) {
         return {
@@ -919,18 +938,23 @@ function maybeCreateCollectionDetailPort(
         };
     }
 
-    const cachedPort = new PublicCollectionDetailCache(
+    const cachedPort = new PublicCollectionDetailCaches(
         port,
-        defaultMediaModePort,
-        tokenPreviewWarmupPort,
-        {
-            defaultInput: createPublicCollectionDetailCacheInput(
-                config.deployment.publicCollectionScope,
+        getPublicCollectionScopes(config.deployment).map((scope) => ({
+            scope,
+            cache: new PublicCollectionDetailCache(
+                port,
+                defaultMediaModePort,
+                tokenPreviewWarmupPort,
+                {
+                    defaultInput: createPublicCollectionDetailCacheInput(scope),
+                    refreshMs:
+                        config.queryCache.publicCollection.detailRefreshMs,
+                    previewWarmRefreshMs:
+                        config.queryCache.publicCollection.previewWarmRefreshMs,
+                },
             ),
-            refreshMs: config.queryCache.publicCollection.detailRefreshMs,
-            previewWarmRefreshMs:
-                config.queryCache.publicCollection.previewWarmRefreshMs,
-        },
+        })),
     );
 
     return {
@@ -942,19 +966,21 @@ function maybeCreateCollectionDetailPort(
 function maybeCreateCachedGetTokenPreviewPort(
     config: BackendConfig,
     port: GetTokenPreviewPort,
-    requiresView: () => boolean,
+    requiresView: (scope: PublicCollectionScope) => boolean,
 ): {
     port: GetTokenPreviewPort;
     warmup: TokenPreviewWarmupPort | null;
+    lifecycle: CachedGetTokenPreview | null;
 } {
     const cache = createQueryCache(
         config.queryCache.provider,
         config.queryCache.tokenPreview.maxEntries,
     );
-    if (!isPublicSingleCollectionDeployment(config.deployment.mode) || !cache) {
+    if (!isPublicDeployment(config.deployment.mode) || !cache) {
         return {
             port,
             warmup: null,
+            lifecycle: null,
         };
     }
 
@@ -968,6 +994,7 @@ function maybeCreateCachedGetTokenPreviewPort(
     return {
         port: cachedPort,
         warmup: cachedPort,
+        lifecycle: cachedPort,
     };
 }
 
@@ -1006,11 +1033,7 @@ function createPublicCollectionDefaultMediaModePort(
         }): { defaultMode: string };
     },
 ) {
-    const resolveCollection = () => {
-        const scope = config.deployment.publicCollectionScope;
-        if (!scope) {
-            throw new Error("Missing public collection scope");
-        }
+    const resolveCollection = (scope: PublicCollectionScope) => {
         const chain = chainRefResolverPort.resolveChainRef(
             scope.chainRef,
             config.defaultChainId,
@@ -1022,14 +1045,14 @@ function createPublicCollectionDefaultMediaModePort(
         return { chain, collection };
     };
     return {
-        requiresView(): boolean {
-            const { collection } = resolveCollection();
+        requiresView(scope: PublicCollectionScope): boolean {
+            const { collection } = resolveCollection(scope);
             return Boolean(
                 resolveCollectionTraitMapper(collection.extensions ?? []),
             );
         },
-        getDefaultMediaMode(): string {
-            const { chain, collection } = resolveCollection();
+        getDefaultMediaMode(scope: PublicCollectionScope): string {
+            const { chain, collection } = resolveCollection(scope);
             const media = collectionDetailReadPort.getCollectionMediaState({
                 chainId: chain.publicChainId,
                 collectionId: collection.collectionId,

@@ -157,7 +157,7 @@
 	import { buildTokenDetailHref } from '$lib/token-browser-query';
 	import {
 		collectionBiddingNavigationVisibilityForDeployment,
-		IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
+		IS_PUBLIC_DEPLOYMENT,
 		publicCollectionTokensPath
 	} from '$lib/runtime/public-deployment';
 	import {
@@ -347,7 +347,7 @@
 	);
 	const biddingSelectionControlPolicy = $derived(
 		resolveCollectionBiddingSelectionControlPolicy({
-			publicSingleCollection: IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
+			publicDeployment: IS_PUBLIC_DEPLOYMENT,
 			bidScope,
 			canBidOnTraits,
 			hasSelectionSummary: biddingSelectionSummary !== null
@@ -463,7 +463,7 @@
 	});
 
 	function collectionsHref(): string {
-		if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) return publicCollectionTokensPath();
+		if (IS_PUBLIC_DEPLOYMENT) return publicCollectionTokensPath();
 		if (!chain) return '/';
 		return `/${chain.slug}`;
 	}
@@ -1022,7 +1022,7 @@
 			!isKeyboardTextEntryTarget(event.target, { allowCheckboxAndRadio: true })
 		) {
 			const key = event.key.toLowerCase();
-			if (!IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT && key === 't') {
+			if (!IS_PUBLIC_DEPLOYMENT && key === 't') {
 				event.preventDefault();
 				togglePriceTierPanel();
 				return;
@@ -1065,7 +1065,7 @@
 {/snippet}
 
 {#snippet ownStateFilterRow()}
-	{#if !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT && bidScopeSupportsOwnStateFilter(bidScope) && activeOwnBidStateCounts}
+	{#if !IS_PUBLIC_DEPLOYMENT && bidScopeSupportsOwnStateFilter(bidScope) && activeOwnBidStateCounts}
 		<BidBookFilterTabs
 			tabs={ownBidStateFilterTabs(activeOwnBidStateCounts, ownStateFilter)}
 			maxInlineSize="67rem"
@@ -1074,7 +1074,7 @@
 			trailingActions={ownStateFilter ? ownStateReset : undefined}
 		/>
 	{/if}
-	{#if !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT && bidScopeSupportsOwnStateFilter(bidScope) && activeOwnPriceTierCounts && (activeOwnPriceTierCounts.tiers.length > 0 || priceTierFilter)}
+	{#if !IS_PUBLIC_DEPLOYMENT && bidScopeSupportsOwnStateFilter(bidScope) && activeOwnPriceTierCounts && (activeOwnPriceTierCounts.tiers.length > 0 || priceTierFilter)}
 		<BidBookFilterTabs
 			tabs={ownBidPriceTierFilterTabs(activeOwnPriceTierCounts, priceTierFilter)}
 			maxInlineSize="67rem"
@@ -1103,7 +1103,7 @@
 		makerFilterHref={makerFilterHref}
 		onSelectTraitDemandBid={onBidBookTraitDemandBid}
 		onFilterTraitDemandGroup={onBidBookTraitDemandFilter}
-		onSelectBid={IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT ||
+		onSelectBid={IS_PUBLIC_DEPLOYMENT ||
 			bidScope === COLLECTION_BIDDING_BID_SCOPE_FILTER.Collection
 			? null
 			: onBidBookSelectBid}
@@ -1115,11 +1115,11 @@
 	navigation={collectionNavigation()}
 	activeSection="bidding"
 	collectionAvailable={collection !== null}
-	showCustomization={!IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT}
+	showCustomization={!IS_PUBLIC_DEPLOYMENT}
 >
 	{#snippet breadcrumbs()}
 		{#if collection}
-			{#if IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT}
+			{#if IS_PUBLIC_DEPLOYMENT}
 				<a href={collectionNavigation().hrefs.asks}>{collection.slug}</a>
 				<span class="breadcrumbs-separator">/</span>
 				<span class="breadcrumbs-current">bidding</span>
@@ -1152,7 +1152,7 @@
 					onApply={onMakerFilterApply}
 					onClear={onMakerFilterClear}
 				/>
-				{#if !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT}
+				{#if !IS_PUBLIC_DEPLOYMENT}
 					<div class="secondary-tabs" aria-label="Own bid filter">
 						{#if isShowingOwnBids()}
 							<button type="button" class="secondary-tab-active" disabled>{BID_BOOK_FILTER_LABEL.OwnBids}</button>
@@ -1206,7 +1206,7 @@
 					/>
 				</div>
 			{/if}
-			{#if !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT && biddingSelectionControlPolicy.renderRow && !biddingSelectionControlPolicy.showCollectionAction}
+			{#if !IS_PUBLIC_DEPLOYMENT && biddingSelectionControlPolicy.renderRow && !biddingSelectionControlPolicy.showCollectionAction}
 				<div class="panel-top-actions-row">
 					<BiddingSelectionControls
 						summary={biddingSelectionSummary}
@@ -1230,7 +1230,7 @@
 						onClear={clearBiddingSelection}
 					/>
 				</div>
-			{:else if !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT && biddingSelectionControlPolicy.renderRow && biddingSelectionControlPolicy.showCollectionAction}
+			{:else if !IS_PUBLIC_DEPLOYMENT && biddingSelectionControlPolicy.renderRow && biddingSelectionControlPolicy.showCollectionAction}
 				<div class="panel-top-actions-row">
 					<BiddingSelectionControls
 						summary={biddingSelectionSummary}
@@ -1250,7 +1250,7 @@
 		{/if}
 	{/snippet}
 
-	{#if !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT && collection}
+	{#if !IS_PUBLIC_DEPLOYMENT && collection}
 		<BiddingCompetitionPresetPanel
 			{chain}
 			{collection}
@@ -1266,7 +1266,7 @@
 			}}
 		/>
 	{/if}
-	{#if priceTierPanelOpen && collection && !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT}
+	{#if priceTierPanelOpen && collection && !IS_PUBLIC_DEPLOYMENT}
 		<BiddingPriceTierPanel
 			{chain}
 			{collection}
@@ -1407,7 +1407,7 @@
 			{@render bidBookPanel()}
 		</div>
 	{/if}
-	{#if !IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT && collection}
+	{#if !IS_PUBLIC_DEPLOYMENT && collection}
 		<BiddingAutomationPanel
 			open={biddingAutomationPanelOpen}
 			{chain}

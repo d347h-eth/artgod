@@ -1,4 +1,5 @@
 import { withTokenGridRecovery } from '$lib/token-grid-load';
+import { publicCollectionScopeForLoad } from '$lib/runtime/public-site-context';
 import { error, redirect } from '@sveltejs/kit';
 import type { PageLoad } from './$types';
 import { COLLECTION_MEDIA_MODE_OPTIONS, COLLECTION_MEDIA_MODES } from '@artgod/shared/extensions';
@@ -23,8 +24,7 @@ import {
 import { MEDIA_MODE_QUERY_PARAM, normalizeMediaMode } from '$lib/media-mode';
 import { withQuery } from '$lib/route-paths';
 import {
-	IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
-	PUBLIC_COLLECTION_SCOPE,
+	IS_PUBLIC_DEPLOYMENT,
 	matchesPublicCollectionRoute,
 	publicCollectionBiddingPath
 } from '$lib/runtime/public-deployment';
@@ -32,12 +32,10 @@ import { IS_ADMIN_FRONTEND_TARGET } from '$lib/runtime/frontend-target';
 import { parseSelectedTraitRanges, parseSelectedTraits } from '$lib/trait-filters';
 
 const loadPage = async ({ parent, fetch, params, url }: Parameters<PageLoad>[0]) => {
-	await parent();
-	if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) {
-		if (!PUBLIC_COLLECTION_SCOPE) {
-			throw error(500, 'Public collection scope is not configured');
-		}
-		if (!matchesPublicCollectionRoute(params.chain_ref, params.collection_ref)) {
+	const layout = await parent();
+	if (IS_PUBLIC_DEPLOYMENT) {
+		const publicScope = publicCollectionScopeForLoad(layout);
+		if (!matchesPublicCollectionRoute(publicScope, params.chain_ref, params.collection_ref)) {
 			throw error(404, 'Not found');
 		}
 		throw redirect(307, withQuery(publicCollectionBiddingPath(), url.searchParams));

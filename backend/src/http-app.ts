@@ -1,9 +1,13 @@
 import type { CollectionViewsUseCase } from "./application/use-cases/collections/collection-views.js";
 import { CollectionViewsHttpAdapter } from "./http/handlers/collections/collection-views.js";
+import type { PublicMediaAdmissionPort } from "./application/use-cases/collections/public-media-admission.js";
 import type { InspectBootstrapSampleUseCase } from "./application/use-cases/bootstrap/inspect-bootstrap-sample.js";
 import { InspectBootstrapSampleHttpAdapter } from "./http/handlers/bootstrap/inspect-bootstrap-sample.js";
 import Fastify, { type FastifyInstance } from "fastify";
-import { isPublicSingleCollectionDeployment } from "@artgod/shared/config/deployment";
+import {
+    isPublicDeployment,
+    getPublicCollectionScopes,
+} from "@artgod/shared/config/deployment";
 import type { CreateBootstrapRunUseCase } from "./application/use-cases/bootstrap/create-bootstrap-run.js";
 import type { StartPreparedCollectionBootstrapUseCase } from "./application/use-cases/bootstrap/start-prepared-collection-bootstrap.js";
 import type { ApplyBootstrapRunStepActionUseCase } from "./application/use-cases/bootstrap/apply-bootstrap-run-step-action.js";
@@ -228,11 +232,10 @@ export function createApiApp(
     competitionPresetsPort: BiddingCompetitionPresetsPort | null = null,
     competitionPresetReapplyPort: BiddingCompetitionPresetReapplyPort | null = null,
     collectionViews: CollectionViewsUseCase | null = null,
+    publicMediaAdmission: PublicMediaAdmissionPort | null = null,
 ): FastifyInstance {
-    const isPublicSingleCollection = isPublicSingleCollectionDeployment(
-        deploymentConfig.mode,
-    );
-    const includePrivateBiddingContext = !isPublicSingleCollection;
+    const isPublic = isPublicDeployment(deploymentConfig.mode);
+    const includePrivateBiddingContext = !isPublic;
 
     const app = Fastify({
         logger: false,
@@ -306,14 +309,14 @@ export function createApiApp(
         deploymentConfig.publicCollectionScope?.collectionRef ?? null;
     const publicBlockspaceStatePort =
         publicGetSyncBackfillStateUseCase ?? getSyncBackfillStateUseCase;
-    const publicGetBlockspaceStateAdapter = publicCollectionRef
+    const publicGetBlockspaceStateAdapter = isPublic
         ? new GetBlockspaceStateHttpAdapter(
               publicBlockspaceStatePort,
               publicCollectionRef,
               "selected",
           )
         : null;
-    const publicGetBlockspaceRangeSummaryAdapter = publicCollectionRef
+    const publicGetBlockspaceRangeSummaryAdapter = isPublic
         ? new GetBlockspaceRangeSummaryHttpAdapter(
               publicBlockspaceStatePort,
               publicCollectionRef,
@@ -508,9 +511,12 @@ export function createApiApp(
         archiveCollectionBiddingPriceTierAdapter,
         getRuntimeHealthAdapter,
         {
-            publicCollectionScope: deploymentConfig.publicCollectionScope,
-            includeAdminRoutes: !isPublicSingleCollection,
-            includeCsrfRoute: !isPublicSingleCollection,
+            publicCollectionScopes: isPublic
+                ? getPublicCollectionScopes(deploymentConfig)
+                : null,
+            fixedPublicCollectionRef: publicCollectionRef,
+            includeAdminRoutes: !isPublic,
+            includeCsrfRoute: !isPublic,
             observability,
         },
         competitionPresetsPort
@@ -522,13 +528,16 @@ export function createApiApp(
               )
             : null,
         collectionViews
-            ? new CollectionViewsHttpAdapter(
-                  collectionViews,
-                  !isPublicSingleCollection,
-              )
+            ? new CollectionViewsHttpAdapter(collectionViews, !isPublic)
             : null,
     );
-    registerTokenImageCacheStaticRoutes(app, tokenImageCacheDir);
+    registerTokenImageCacheStaticRoutes(
+        app,
+        tokenImageCacheDir,
+        isPublic
+            ? (publicMediaAdmission ?? { isPublished: () => false })
+            : null,
+    );
     if (userlandUiDistDir) {
         registerUserlandStaticRoutes(app, userlandUiDistDir);
     }

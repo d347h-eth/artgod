@@ -13,11 +13,11 @@ export type BiddingSelectionControlPolicy = {
 
 // Resolves bidding action-row visibility for normal token-browser pages.
 export function resolveTokenBrowserBiddingSelectionControlPolicy(params: {
-	publicSingleCollection: boolean;
+	publicDeployment: boolean;
 	canBidOnTraits: boolean;
 }): BiddingSelectionControlPolicy {
 	return {
-		renderRow: !params.publicSingleCollection,
+		renderRow: !params.publicDeployment,
 		showTraitAction: params.canBidOnTraits,
 		showTokenAction: true,
 		showCollectionAction: false,
@@ -27,14 +27,14 @@ export function resolveTokenBrowserBiddingSelectionControlPolicy(params: {
 
 // Resolves bidding action-row visibility for collection offers/bid-book pages.
 export function resolveCollectionBiddingSelectionControlPolicy(params: {
-	publicSingleCollection: boolean;
+	publicDeployment: boolean;
 	bidScope: CollectionBiddingBidScopeFilter;
 	canBidOnTraits: boolean;
 	hasSelectionSummary: boolean;
 }): BiddingSelectionControlPolicy {
 	if (params.bidScope === COLLECTION_BIDDING_BID_SCOPE_FILTER.Collection) {
 		return {
-			renderRow: !params.publicSingleCollection,
+			renderRow: !params.publicDeployment,
 			showTraitAction: false,
 			showTokenAction: false,
 			showCollectionAction: true,
@@ -43,7 +43,7 @@ export function resolveCollectionBiddingSelectionControlPolicy(params: {
 	}
 
 	const showTokenAction = params.bidScope === COLLECTION_BIDDING_BID_SCOPE_FILTER.Token;
-	const showTierAction = !params.publicSingleCollection;
+	const showTierAction = !params.publicDeployment;
 	return {
 		renderRow:
 			showTierAction || showTokenAction || params.canBidOnTraits || params.hasSelectionSummary,

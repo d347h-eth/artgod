@@ -28,7 +28,7 @@ import {
 	writeQueryControlPreference
 } from '$lib/query-control-preferences';
 import { LOCAL_STORAGE_KEYS } from '$lib/local-storage-keys';
-import { IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT } from '$lib/runtime/public-deployment';
+import { IS_PUBLIC_DEPLOYMENT } from '$lib/runtime/public-deployment';
 
 export type CollectionBiddingNavigationPreference = {
 	bidScope: CollectionBiddingBidScopeFilter;
@@ -74,7 +74,7 @@ function ownStateNavigationPreference(
 	current: Pick<CollectionBiddingNavigationPreference, 'bidScope' | 'ownStateFilter'>,
 	previous: Partial<CollectionBiddingNavigationPreference> | null
 ): CollectionBiddingBidBookOwnStateFilter | null | undefined {
-	if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) return undefined;
+	if (IS_PUBLIC_DEPLOYMENT) return undefined;
 	return bidScopeSupportsOwnStateFilter(current.bidScope)
 		? current.ownStateFilter
 		: previous?.ownStateFilter;
@@ -86,7 +86,7 @@ export function writeCollectionBiddingNavigationPreference(
 	current: CollectionBiddingNavigationPreference,
 	previous: Partial<CollectionBiddingNavigationPreference> | null = readCollectionBiddingNavigationPreference()
 ): CollectionBiddingNavigationPreference {
-	const preference = IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT
+	const preference = IS_PUBLIC_DEPLOYMENT
 		? { bidScope: current.bidScope }
 		: {
 				bidScope: current.bidScope,
@@ -110,7 +110,7 @@ export function rememberCollectionBiddingPriceTierFilter(
 ): void {
 	if (
 		browser &&
-		!IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT &&
+		!IS_PUBLIC_DEPLOYMENT &&
 		bidScopeSupportsOwnStateFilter(current.bidScope ?? COLLECTION_BIDDING_BID_SCOPE_FILTER.Token)
 	) {
 		suspendedPriceTierFilters.set(current.basePath, current.priceTierFilter ?? null);
@@ -129,9 +129,9 @@ export function buildCollectionBiddingScopeHref(
 ): string {
 	return buildCollectionBiddingHref(current, {
 		bidScope: nextScope,
-		ownershipFilter: IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT ? null : current.ownershipFilter,
+		ownershipFilter: IS_PUBLIC_DEPLOYMENT ? null : current.ownershipFilter,
 		ownStateFilter: ownStateNavigationPreference(current, preference),
-		priceTierFilter: IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT
+		priceTierFilter: IS_PUBLIC_DEPLOYMENT
 			? null
 			: bidScopeSupportsOwnStateFilter(current.bidScope)
 				? current.priceTierFilter
@@ -147,16 +147,16 @@ export function buildCollectionBiddingNavigationQuery(
 ): URLSearchParams {
 	return buildCollectionBiddingQuery({
 		...params,
-		priceTierFilter: IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT ? null : params.priceTierFilter,
+		priceTierFilter: IS_PUBLIC_DEPLOYMENT ? null : params.priceTierFilter,
 		bidScope: params.bidScope ?? preference?.bidScope,
-		ownershipFilter: IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT
+		ownershipFilter: IS_PUBLIC_DEPLOYMENT
 			? null
 			: params.ownershipFilter !== undefined
 				? params.ownershipFilter
 				: preference?.ownershipFilter !== undefined
 					? preference.ownershipFilter
 					: PRIVATE_BIDDING_NAVIGATION_DEFAULTS.ownershipFilter,
-		ownStateFilter: IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT
+		ownStateFilter: IS_PUBLIC_DEPLOYMENT
 			? null
 			: params.ownStateFilter !== undefined
 				? params.ownStateFilter
@@ -179,7 +179,7 @@ export function applyCollectionBiddingNavigationPreferenceToQuery(
 		preference
 	});
 	if (
-		IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT ||
+		IS_PUBLIC_DEPLOYMENT ||
 		query.has(BID_BOOK_MAKER_QUERY_PARAM) ||
 		query.has(BID_BOOK_OWNERSHIP_QUERY_PARAM) ||
 		query.has(COLLECTION_BIDDING_BID_BOOK_QUERY_PARAMS.OwnState) ||

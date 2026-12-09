@@ -1,4 +1,5 @@
 import { withTokenGridRecovery } from '$lib/token-grid-load';
+import { publicCollectionScopeForLoad } from '$lib/runtime/public-site-context';
 import { error } from '@sveltejs/kit';
 import type { PageLoad } from './$types';
 import { DEFAULT_PAGE_LIMIT } from '@artgod/shared/config/pagination';
@@ -10,10 +11,7 @@ import {
 	getRuntimeConfig
 } from '$lib/backend-api';
 import { forwardQueryCacheResponseHeaders } from '$lib/query-cache-response-headers';
-import {
-	IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
-	PUBLIC_COLLECTION_SCOPE
-} from '$lib/runtime/public-deployment';
+import { IS_PUBLIC_DEPLOYMENT } from '$lib/runtime/public-deployment';
 import { IS_ADMIN_FRONTEND_TARGET } from '$lib/runtime/frontend-target';
 import { shouldDeferInitialBackendLoad } from '$lib/runtime/initial-load';
 import {
@@ -23,7 +21,7 @@ import {
 } from '$lib/token-browser-query';
 
 const loadPage = async ({ parent, fetch, setHeaders, url }: Parameters<PageLoad>[0]) => {
-	await parent();
+	const layout = await parent();
 	// Admin owns runtime startup and must not load Userland data before it is ready.
 	if (IS_ADMIN_FRONTEND_TARGET) {
 		return {
@@ -41,10 +39,8 @@ const loadPage = async ({ parent, fetch, setHeaders, url }: Parameters<PageLoad>
 		};
 	}
 
-	if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) {
-		if (!PUBLIC_COLLECTION_SCOPE) {
-			throw error(500, 'Public collection scope is not configured');
-		}
+	if (IS_PUBLIC_DEPLOYMENT) {
+		const publicScope = publicCollectionScopeForLoad(layout);
 
 		const tokenStatus = parseCollectionTokenStatus(url.searchParams.get('token_status'));
 		const query = normalizeTokenBrowserParams(url.searchParams, tokenStatus);
@@ -54,8 +50,8 @@ const loadPage = async ({ parent, fetch, setHeaders, url }: Parameters<PageLoad>
 			const [responseWithHeaders, runtimeConfigResponse] = await Promise.all([
 				getCollectionDetailWithHeaders(
 					fetch,
-					PUBLIC_COLLECTION_SCOPE.chainRef,
-					PUBLIC_COLLECTION_SCOPE.collectionRef,
+					publicScope.chainRef,
+					publicScope.collectionRef,
 					query
 				),
 				getRuntimeConfig(fetch)

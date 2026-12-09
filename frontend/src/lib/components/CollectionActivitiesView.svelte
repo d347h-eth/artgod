@@ -59,7 +59,7 @@
 	import { joinPath, normalizeBasePath } from '$lib/route-paths';
 	import {
 		collectionBiddingNavigationVisibilityForDeployment,
-		IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT,
+		IS_PUBLIC_DEPLOYMENT,
 		publicCollectionTokensPath
 	} from '$lib/runtime/public-deployment';
 	import {
@@ -221,7 +221,7 @@
 	});
 
 	function collectionsHref(): string {
-		if (IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT) return publicCollectionTokensPath();
+		if (IS_PUBLIC_DEPLOYMENT) return publicCollectionTokensPath();
 		if (!chain) return '/';
 		return `/${chain.slug}`;
 	}
@@ -653,11 +653,11 @@
 	activeActivityKind={filterKind}
 	activeActivityExtensionEvent={extensionEvent}
 	collectionAvailable={collection !== null}
-	showCustomization={!IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT}
+	showCustomization={!IS_PUBLIC_DEPLOYMENT}
 >
 	{#snippet breadcrumbs()}
 		{#if collection}
-			{#if IS_PUBLIC_SINGLE_COLLECTION_DEPLOYMENT}
+			{#if IS_PUBLIC_DEPLOYMENT}
 				<a href={collectionNavigation().hrefs.asks}>{collection.slug}</a>
 				<span class="breadcrumbs-separator">/</span>
 				<span class="breadcrumbs-current">events</span>
