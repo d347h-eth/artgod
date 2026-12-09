@@ -5,10 +5,12 @@ import type {
 } from "../../domain/orders.js";
 import {
     asObject,
+    asRecord,
     assertAddress,
     assertString,
     parseOptionalString,
     toBigInt,
+    tryParseAddress,
 } from "@artgod/shared/offchain/normalizer-utils";
 import { getOpenSeaProtocolData } from "@artgod/shared/opensea/payload";
 
@@ -72,7 +74,11 @@ export function extractSeaportSellTerms(
     if (!seaportData) return null;
 
     const nftItem = findSingleNftItem(seaportData.offer);
-    const payment = sumFixedCurrencyItems(seaportData.consideration);
+    const payment = sumFixedCurrencyItems(
+        seaportData.consideration.filter((item) =>
+            PAYMENT_ITEM_TYPES.has(item.itemType),
+        ),
+    );
     if (!nftItem || !payment) {
         return null;
     }
@@ -139,29 +145,41 @@ function findSingleNftItem(
     return nftItems[0] ?? null;
 }
 
-function sumFixedCurrencyItems(
-    items: SeaportOrderItem[] | SeaportConsiderationItem[],
+/** Sum every same-currency payment, including fees. When REST declares a count,
+ * a shorter list cannot establish the buyer's total. */
+export function sumFixedCurrencyItems(
+    items: unknown,
+    originalItemCount?: unknown,
 ): { currency: string; amount: string } | null {
-    const paymentItems = items.filter((item) =>
-        PAYMENT_ITEM_TYPES.has(item.itemType),
-    );
-    if (paymentItems.length === 0) {
+    if (!Array.isArray(items) || !items.length) return null;
+    if (
+        originalItemCount != null &&
+        BigInt(items.length) <
+            toBigInt(originalItemCount, "totalOriginalConsiderationItems")
+    ) {
         return null;
     }
-
-    const [first] = paymentItems;
-    if (!first) return null;
-    const currency = first.token.toLowerCase();
-
+    const currency = tryParseAddress(asRecord(items[0]).token);
+    if (!currency) return null;
     let total = 0n;
-    for (const item of paymentItems) {
-        if (item.token.toLowerCase() !== currency) {
+    for (const entry of items) {
+        const item = asRecord(entry);
+        if (
+            !PAYMENT_ITEM_TYPES.has(String(item.itemType)) ||
+            tryParseAddress(item.token) !== currency ||
+            item.startAmount == null
+        ) {
             return null;
         }
-        if (item.startAmount !== item.endAmount) {
+        const start = toBigInt(item.startAmount, "consideration.startAmount");
+        if (
+            start < 0n ||
+            (item.endAmount != null &&
+                start !== toBigInt(item.endAmount, "consideration.endAmount"))
+        ) {
             return null;
         }
-        total += BigInt(item.startAmount);
+        total += start;
     }
 
     return {

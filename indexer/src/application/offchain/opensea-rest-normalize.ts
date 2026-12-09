@@ -11,6 +11,7 @@ import { OPENSEA_REST_EVENT_TYPE } from "../../domain/offchain-jobs.js";
 import {
     extractSeaportSellTerms,
     normalizeSeaportOrderData,
+    sumFixedCurrencyItems,
 } from "./seaport-order-data.js";
 import { normalizeOpenSeaBuyOrder } from "./opensea-bidding-order-terms.js";
 import {
@@ -80,8 +81,7 @@ function normalizeRestListing(
         sourceScopeKind: ORDER_SOURCE_SCOPE_KIND.Token,
         sourceSchema: null,
         sourceCriteriaRoot: null,
-        price:
-            protocolTerms?.price ?? extractListingPrice(payload, paymentItem),
+        price: protocolTerms?.price ?? extractListingPrice(payload, parameters),
         currency:
             protocolTerms?.currency ??
             (paymentItem
@@ -168,17 +168,16 @@ function unixSecondsToNumber(value: unknown, name: string): number | null {
 
 function extractListingPrice(
     payload: Record<string, unknown>,
-    paymentItem: Record<string, unknown> | null,
+    parameters: ReturnType<typeof parseProtocolParameters>,
 ): string | null {
     const current = asRecord(asRecord(payload.price).current);
     if (current.value !== undefined && current.value !== null) {
         return String(current.value);
     }
-    if (
-        paymentItem?.startAmount !== undefined &&
-        paymentItem.startAmount !== null
-    ) {
-        return String(paymentItem.startAmount);
-    }
-    return null;
+    return (
+        sumFixedCurrencyItems(
+            parameters.consideration,
+            parameters.totalOriginalConsiderationItems,
+        )?.amount ?? null
+    );
 }

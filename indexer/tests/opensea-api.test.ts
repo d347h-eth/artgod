@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OpenSeaContractLookupPort } from "@artgod/shared/network/opensea-contract-lookup";
+import { getOpenSeaProtocolParameters } from "@artgod/shared/opensea/payload";
 import {
     OpenSeaApiAdapter,
     type OpenSeaRestRecord,
@@ -164,6 +165,46 @@ describe("OpenSeaApiAdapter", () => {
         ].entries()) {
             expect(events[index]?.payload).toEqual(source);
         }
+    });
+
+    it("reconciles all cash recipients when OpenSea omits the exchange address and price", async () => {
+        const seller = {
+            itemType: 0,
+            token: ZERO_ADDRESS,
+            startAmount: "1000000000000000000",
+            endAmount: "1000000000000000000",
+        };
+        const fee = { ...seller, startAmount: "1", endAmount: "1" };
+        const source = buildListingRecord();
+        const listings = [
+            [fee, seller],
+            [seller],
+            [seller, { ...fee, token: WETH, itemType: 1 }],
+            [seller, { ...fee, endAmount: "2" }],
+        ].map((consideration) => ({
+            status: source.status,
+            order_hash: source.order_hash,
+            protocol_data: {
+                parameters: {
+                    ...getOpenSeaProtocolParameters(source),
+                    consideration,
+                    totalOriginalConsiderationItems: "2",
+                },
+            },
+        }));
+        const adapter = createAdapter();
+        adapter.api = { getAllListings: async () => ({ listings }) };
+        const prices: (string | null | undefined)[] = [];
+        await adapter.instance.forEachListing(
+            "sample",
+            CONTRACT,
+            async ({ eventType, payload }) => {
+                prices.push(
+                    normalizeOpenSeaRestOrder(eventType, payload)?.price,
+                );
+            },
+        );
+        expect(prices).toEqual(["1000000000000000001", null, null, null]);
     });
 
     it("uses the same protocol alias for classification and canonical normalization", async () => {

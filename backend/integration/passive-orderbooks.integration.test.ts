@@ -77,8 +77,8 @@ it("publishes the listing before the last cursor and converges after an overlapp
             receivedAt: Date.now(),
             dedupeKey: hash,
             payload: {
+                status: "ACTIVE",
                 order_hash: hash,
-                price: { current: { value: "800" } },
                 protocol_data: {
                     parameters: {
                         offerer: maker,
@@ -95,7 +95,16 @@ it("publishes the listing before the last cursor and converges after an overlapp
                             {
                                 itemType: 0,
                                 token: zeroAddress,
-                                startAmount: "800",
+                                startAmount: "792",
+                                endAmount: "792",
+                                recipient: maker,
+                            },
+                            {
+                                itemType: 0,
+                                token: zeroAddress,
+                                startAmount: "8",
+                                endAmount: "8",
+                                recipient: "0x" + "3".repeat(40),
                             },
                         ],
                     },
