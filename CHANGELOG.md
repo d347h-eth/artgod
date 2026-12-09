@@ -5,15 +5,17 @@ Notable changes for ArtGod users, following
 Earlier releases are available in
 [GitHub Releases](https://github.com/d347h-eth/artgod/releases).
 
-## 0.1.3-alpha - 2026-11-26 (pre-release)
+## 0.1.3-alpha - 2026-12-09 (pre-release)
 
 Changes since
 [v0.1.1-alpha.3](https://github.com/d347h-eth/artgod/releases/tag/v0.1.1-alpha.3).
 
 ### Release summary
 
-- Browse 111K by token type, with separate artwork views for each block and
-  trait filters specific to that block.
+- Native 111K support lets you browse by token type or artwork block, filter by
+  each block's traits, and see listings and offers from VVV and OpenSea together.
+- ArtGod now compares multiple orderbooks for a collection and shows which
+  marketplace has the lowest ask for each NFT.
 - Easier collection setup with metadata previews and Art Blocks token ranges.
 - Extra target presets for trait-scoped bidding.
 - Explore collection sale prices with interactive charts and trait filters.
@@ -41,10 +43,13 @@ automatically when it starts.
 ### Added
 
 - The built-in 111K extension indexes existing NFTs and tracks new mints.
-  Browse all artwork blocks together or select one to filter and bid on
-  supported traits. Each NFT shows its full traits, including character and
-  scene details for Plane of Existence and painting titles and artists for
-  Backrooms 2.
+  Browse VVV and OpenSea listings and offers across all artwork blocks, or
+  choose a block to filter artworks and bid on supported traits. Token pages
+  organize raw traits by character and scene in Plane of Existence and pair
+  painting titles with their artists in Backrooms 2.
+- Multi-orderbook support lets you compare listings and offers across a
+  collection's marketplaces. Each NFT's lowest ask includes required fees and
+  links to the marketplace offering that price.
 - Explore collection sale prices on an interactive chart with trait filters,
   token previews, bundle averages, and NFT quantity and ETH volume.
 - Preview token metadata and estimate image storage before adding a collection.
