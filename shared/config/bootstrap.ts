@@ -12,3 +12,11 @@ export const BOOTSTRAP_MANUAL_TOKEN_IDS_LIMIT = 50_000;
 export const BOOTSTRAP_MANUAL_RANGE_TOTAL_SUPPLY_LIMIT = 1_000_000;
 export const BOOTSTRAP_COLLECTION_SLUG_MAX_LENGTH = 80;
 export const BOOTSTRAP_TOKEN_ID_MAX_LENGTH = 78;
+
+/** Validate a normalized collection slug. Bootstrap permits hyphens at any position. */
+export function isBootstrapCollectionSlug(slug: string): boolean {
+    return (
+        slug.length <= BOOTSTRAP_COLLECTION_SLUG_MAX_LENGTH &&
+        /^[a-z0-9-]+$/.test(slug)
+    );
+}

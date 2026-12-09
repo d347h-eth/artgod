@@ -44,7 +44,10 @@ import {
 import { normalizeTokenMetadataAnimationSourceField } from "@artgod/shared/media/token-metadata-animation-source";
 import { normalizeTokenMetadataImageSourceField } from "@artgod/shared/media/token-metadata-image-source";
 import { BOOTSTRAP_RUN_EVENT_CODE } from "@artgod/shared/bootstrap/run-events";
-import { BOOTSTRAP_COLLECTION_SLUG_MAX_LENGTH } from "@artgod/shared/config/bootstrap";
+import {
+    BOOTSTRAP_COLLECTION_SLUG_MAX_LENGTH,
+    isBootstrapCollectionSlug,
+} from "@artgod/shared/config/bootstrap";
 import {
     BOOTSTRAP_OUTPUT_STEP as Step,
     BOOTSTRAP_OUTPUT_STATUS as Status,
@@ -428,11 +431,12 @@ function normalizeSlug(raw: string): string {
     if (!value) {
         throw new BootstrapValidationError("Slug is required");
     }
-    if (!/^[a-z0-9-]+$/.test(value)) {
-        throw new BootstrapValidationError("Invalid slug");
-    }
-    if (value.length > BOOTSTRAP_COLLECTION_SLUG_MAX_LENGTH) {
-        throw new BootstrapValidationError("Slug is too long");
+    if (!isBootstrapCollectionSlug(value)) {
+        throw new BootstrapValidationError(
+            value.length > BOOTSTRAP_COLLECTION_SLUG_MAX_LENGTH
+                ? "Slug is too long"
+                : "Invalid slug",
+        );
     }
     return value;
 }

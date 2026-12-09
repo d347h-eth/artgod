@@ -60,9 +60,10 @@ extension-owned. No collection-specific contract is imported by public hosting.
 The shared deployment parser rejects unknown modes, malformed or empty binding
 arrays, duplicate normalized hosts and invalid references. Host bindings accept
 DNS names without schemes, ports, paths or wildcards; case and a trailing dot
-normalize. References use normalized slugs or decimal chain references, matched
-textually: configuring `ethereum` does not also admit `1`. Use the same canonical
-pair for every alias of a collection.
+normalize. Both public modes accept collection slugs under the bootstrap rules,
+including leading, trailing or consecutive hyphens. Chain references use chain
+slugs or decimal IDs and match textually: configuring `ethereum` does not also
+admit `1`. Use the same canonical pair for every alias of a collection.
 
 See the [hosted topology](../diagrams/08-hosted-read-only-topology.md) and
 [deployment runbook](../deploy/01-web-hosted-read-only.md).

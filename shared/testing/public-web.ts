@@ -7,7 +7,8 @@ export const PUBLIC_WEB_FIXTURE = {
         {
             hostname: "alpha.localhost",
             chainRef: "ethereum",
-            collectionRef: "public-alpha",
+            // Existing bootstrap slugs may contain consecutive hyphens.
+            collectionRef: "public--alpha",
         },
         {
             hostname: "beta.localhost",

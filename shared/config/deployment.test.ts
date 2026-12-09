@@ -1,3 +1,4 @@
+import { BOOTSTRAP_COLLECTION_SLUG_MAX_LENGTH } from "./bootstrap.js";
 import { describe, expect, it } from "vitest";
 import {
     APP_DEPLOYMENT_MODE as Mode,
@@ -45,6 +46,30 @@ describe("public deployment contract", () => {
         expect(isPublicDeployment(Mode.Standard)).toBe(false);
     });
 
+    it.each([
+        "public--alpha",
+        "-alpha",
+        "alpha-",
+        "x".repeat(BOOTSTRAP_COLLECTION_SLUG_MAX_LENGTH),
+    ])(
+        "publishes the stored bootstrap slug %s in both public modes",
+        (slug) => {
+            const collectionRef = ` ${slug.toUpperCase()} `;
+            const host = "one.example";
+            const expected = { chainRef: "ethereum", collectionRef: slug };
+            const legacy = parseAppDeploymentConfig({
+                [Env.Mode]: Mode.PublicSingleCollection,
+                [Env.ChainRef]: expected.chainRef,
+                [Env.CollectionRef]: collectionRef,
+            });
+            const configured = multi([
+                { hostname: host, chainRef: expected.chainRef, collectionRef },
+            ]);
+            expect(resolvePublicSiteScope(legacy, host)).toEqual(expected);
+            expect(resolvePublicSiteScope(configured, host)).toEqual(expected);
+        },
+    );
+
     it("normalizes bindings, deduplicates aliases, and rejects unknown hosts", () => {
         const deployment = multi(sites);
         expect(getPublicCollectionScopes(deployment)).toHaveLength(2);
@@ -73,6 +98,16 @@ describe("public deployment contract", () => {
             [{ ...sites[0], hostname: "one.example:443" }],
             [{ ...sites[0], hostname: "" }],
             [{ ...sites[0], chainRef: "../ethereum" }],
+            [{ ...sites[0], chainRef: "test--chain" }],
+            [{ ...sites[0], collectionRef: "public/alpha" }],
+            [
+                {
+                    ...sites[0],
+                    collectionRef: "x".repeat(
+                        BOOTSTRAP_COLLECTION_SLUG_MAX_LENGTH + 1,
+                    ),
+                },
+            ],
             [{ ...sites[0], collectionRef: "" }],
             [sites[0], { ...sites[1], hostname: "one.example" }],
         ].map((value) => ({ value })),

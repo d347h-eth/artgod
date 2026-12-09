@@ -1,3 +1,4 @@
+import { isBootstrapCollectionSlug } from "./bootstrap.js";
 import type { SettingsDefaultKey } from "./generated-settings-defaults.js";
 import { getSettingDefault } from "./generated-settings-defaults.js";
 import { isSlugRef, normalizeSlugRef } from "../utils/ref-resolver.js";
@@ -113,10 +114,12 @@ export function parseAppDeploymentConfig(
             chainRef: parsePublicRef(
                 env[PUBLIC_APP_DEPLOYMENT_ENV_KEY.ChainRef],
                 PUBLIC_APP_DEPLOYMENT_ENV_KEY.ChainRef,
+                isSlugRef,
             ),
             collectionRef: parsePublicRef(
                 env[PUBLIC_APP_DEPLOYMENT_ENV_KEY.CollectionRef],
                 PUBLIC_APP_DEPLOYMENT_ENV_KEY.CollectionRef,
+                isBootstrapCollectionSlug,
             ),
         },
     };
@@ -158,10 +161,11 @@ export function parsePublicSiteBindings(
             hosts.add(hostname);
             return Object.freeze({
                 hostname,
-                chainRef: parsePublicRef(site.chainRef, "chainRef"),
+                chainRef: parsePublicRef(site.chainRef, "chainRef", isSlugRef),
                 collectionRef: parsePublicRef(
                     site.collectionRef,
                     "collectionRef",
+                    isBootstrapCollectionSlug,
                 ),
             });
         }),
@@ -218,10 +222,14 @@ export function resolvePublicSiteScope(
         : null;
 }
 
-function parsePublicRef(value: unknown, key: string): string {
+function parsePublicRef(
+    value: unknown,
+    key: string,
+    isValid: (ref: string) => boolean,
+): string {
     if (typeof value !== "string" || !value.trim())
         throw new Error(`Missing ${key}`);
     const ref = normalizeSlugRef(value);
-    if (!isSlugRef(ref)) throw new Error(`Invalid ${key}`);
+    if (!isValid(ref)) throw new Error(`Invalid ${key}`);
     return ref;
 }

@@ -1,5 +1,6 @@
 import {
 	BOOTSTRAP_COLLECTION_SLUG_MAX_LENGTH,
+	isBootstrapCollectionSlug,
 	BOOTSTRAP_IMAGE_CACHE_MAX_DIMENSION,
 	BOOTSTRAP_IMAGE_CACHE_MIN_DIMENSION
 } from '@artgod/shared/config/bootstrap';
@@ -49,7 +50,7 @@ export function bootstrapSetupIssues(draft: BootstrapSetupDraft) {
 	}
 	const slug = draft.slug.trim().toLowerCase();
 	if (!slug) issues.slug = 'Enter a collection slug, or apply the probe suggestion.';
-	else if (!/^[a-z0-9-]+$/.test(slug) || slug.length > BOOTSTRAP_COLLECTION_SLUG_MAX_LENGTH) {
+	else if (!isBootstrapCollectionSlug(slug)) {
 		issues.slug = `Use letters, numbers and hyphens, up to ${BOOTSTRAP_COLLECTION_SLUG_MAX_LENGTH} characters.`;
 	}
 	if (!draft.imageSourceField.trim()) {
