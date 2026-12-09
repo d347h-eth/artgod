@@ -229,6 +229,61 @@ describe("CachedGetTokenPreview", () => {
         expect(inner.getTokenPreview).toHaveBeenCalledTimes(2);
     });
 
+    it("keeps a stale preview available after a failed refresh and recovers on the next read", async () => {
+        vi.useFakeTimers();
+        const cachedPreview = createPreviewOutput();
+        const updatedPreview = createPreviewOutput({
+            token: { ...cachedPreview.token, image: "updated.png" },
+        });
+        const inner = {
+            getTokenPreview: vi
+                .fn()
+                .mockResolvedValueOnce(cachedPreview)
+                .mockRejectedValueOnce(new Error("preview unavailable"))
+                .mockResolvedValueOnce(updatedPreview),
+        };
+        const cached = new CachedGetTokenPreview(
+            new MemoryQueryCache({ maxEntries: 8 }),
+            inner,
+            {
+                freshMs: 100,
+                staleMs: 200,
+                warmupConcurrency: 2,
+            },
+        );
+        const input = createInput();
+        expect(await cached.getTokenPreview(input)).toBe(cachedPreview);
+        await vi.advanceTimersByTimeAsync(150);
+        expect(cached.getTokenPreview(input)).toBe(cachedPreview);
+        await vi.runAllTimersAsync();
+        expect(cached.getTokenPreview(input)).toBe(cachedPreview);
+        await vi.runAllTimersAsync();
+        expect(cached.getTokenPreview(input)).toBe(updatedPreview);
+        expect(inner.getTokenPreview).toHaveBeenCalledTimes(3);
+    });
+
+    it("stops a scheduled stale refresh before it starts a read", async () => {
+        vi.useFakeTimers();
+        const output = createPreviewOutput();
+        const inner = { getTokenPreview: vi.fn(() => output) };
+        const cached = new CachedGetTokenPreview(
+            new MemoryQueryCache({ maxEntries: 8 }),
+            inner,
+            {
+                freshMs: 100,
+                staleMs: 200,
+                warmupConcurrency: 2,
+            },
+        );
+        const input = createInput();
+        expect(cached.getTokenPreview(input)).toBe(output);
+        await vi.advanceTimersByTimeAsync(150);
+        expect(cached.getTokenPreview(input)).toBe(output);
+        await cached.stop();
+        await vi.runAllTimersAsync();
+        expect(inner.getTokenPreview).toHaveBeenCalledTimes(1);
+    });
+
     it("reloads synchronously after the stale window expires", () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));

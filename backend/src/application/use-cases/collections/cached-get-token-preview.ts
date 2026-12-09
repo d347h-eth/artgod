@@ -1,3 +1,4 @@
+import { logger } from "@artgod/shared/utils/logger";
 import type { PublicCollectionScope } from "@artgod/shared/config/deployment";
 import { normalizeSlugRef } from "@artgod/shared/utils/ref-resolver";
 import {
@@ -180,7 +181,18 @@ export class CachedGetTokenPreview
         }
 
         setTimeout(() => {
-            void this.refreshEntry(key, input);
+            // Shutdown can finish between serving the stale hit and this callback.
+            if (this.stopped || this.refreshInFlight.has(key)) return;
+            void this.refreshEntry(key, input).catch((error: unknown) => {
+                logger.warn("Token preview cache refresh failed", {
+                    component: "CachedGetTokenPreview",
+                    action: "refresh",
+                    chainRef: input.chainRef,
+                    collectionRef: input.collectionRef,
+                    tokenRef: input.tokenRef,
+                    error: String(error),
+                });
+            });
         }, 0);
     }
 
