@@ -32,7 +32,7 @@ import {
     verifyMacOSWalletRecipientIntegritySnapshots,
     verifyMacOSAppBundleAtPath,
     verifyMacOSDmgBundle,
-    verifyNodeRuntimeEntitlements,
+    verifyV8RuntimeEntitlements,
     verifyNodeRuntimeStartup,
     verifySecretPromptStartup,
 } from "./macos-code-signing.mjs";
@@ -149,16 +149,14 @@ test("requires the Tauri executable with every bundled process entry point", () 
     );
 });
 
-test("applies the dedicated JIT entitlement only to bundled Node", async () => {
+test("applies the dedicated JIT entitlement to staged and mounted Node", async () => {
     const entitlementsPath =
         resolveMacOSCodeSigningEntitlements(stagedNodePath);
     assert.ok(entitlementsPath);
     assert.equal(
         path
             .normalize(entitlementsPath)
-            .endsWith(
-                path.join("src-tauri", "entitlements", "node-runtime.plist"),
-            ),
+            .endsWith(path.join("src-tauri", "entitlements", "v8-jit.plist")),
         true,
     );
     assert.equal(
@@ -228,14 +226,14 @@ test("adds Node entitlements to the hardened-runtime signing command", () => {
     );
 });
 
-test("requires signed Node entitlements to match the dedicated plist", async () => {
+test("requires embedded V8 entitlements to match the dedicated plist", async () => {
     const temporaryDirectory = await mkdtemp(
         path.join(os.tmpdir(), "artgod-node-entitlements-test-"),
     );
     const calls = [];
 
     try {
-        await verifyNodeRuntimeEntitlements(stagedNodePath, {
+        await verifyV8RuntimeEntitlements(stagedNodePath, {
             temporaryDirectory,
             async commandRunner(command, args, options) {
                 calls.push({ command, args, options });
@@ -273,7 +271,7 @@ test("requires signed Node entitlements to match the dedicated plist", async () 
     }
 });
 
-test("rejects broader embedded Node entitlements and removes temporary data", async () => {
+test("rejects broader embedded V8 entitlements and removes temporary data", async () => {
     const temporaryDirectory = await mkdtemp(
         path.join(os.tmpdir(), "artgod-node-entitlements-test-"),
     );
@@ -281,7 +279,7 @@ test("rejects broader embedded Node entitlements and removes temporary data", as
 
     try {
         await assert.rejects(
-            verifyNodeRuntimeEntitlements(stagedNodePath, {
+            verifyV8RuntimeEntitlements(stagedNodePath, {
                 temporaryDirectory,
                 async commandRunner(command) {
                     if (command === "codesign") {
@@ -490,6 +488,75 @@ test("unsigned app verification retains architecture, integrity and runtime proo
     assert.equal(fixture.commands.includes("codesign"), false);
     assert.ok(fixture.commands.includes("lipo"));
     assert.ok(fixture.commands.includes("otool"));
+});
+
+test("signs only manifest-selected Chromium executables with the V8 entitlement", async (t) => {
+    const fixture = await createBundleVerificationFixture(t);
+    const browsers = await readPackagedMacOrderbookBrowsers(
+        fixture.runtimeRoot,
+    );
+    const entitlement = resolveMacOSCodeSigningEntitlements(stagedNodePath);
+    for (const { executable, directory } of browsers) {
+        const args = createMacOSCodeSignArguments(
+            signingIdentity,
+            executable,
+            browsers,
+        );
+        assert.ok(args.includes("--entitlements"));
+        assert.equal(args[args.indexOf("--entitlements") + 1], entitlement);
+        for (const other of [
+            path.join(directory, "libEGL.dylib"),
+            path.join(directory, "other", path.basename(executable)),
+            path.join(fixture.runtimeRoot, path.basename(executable)),
+        ]) {
+            assert.equal(
+                createMacOSCodeSignArguments(
+                    signingIdentity,
+                    other,
+                    browsers,
+                ).includes("--entitlements"),
+                false,
+            );
+        }
+    }
+});
+
+test("rejects a missing JIT grant on either packaged browser before any runtime probe", async (t) => {
+    const fixture = await createBundleVerificationFixture(t);
+    const browsers = await readPackagedMacOrderbookBrowsers(
+        fixture.runtimeRoot,
+    );
+    for (const { executable } of browsers) {
+        await assert.rejects(
+            verifyMacOSAppBundleAtPath(fixture.appPath, {
+                ...fixture.options,
+                async commandRunner(command, args) {
+                    if (command === "codesign") {
+                        if (args.includes("--entitlements"))
+                            return {
+                                stdout:
+                                    args.at(-1) === executable
+                                        ? ""
+                                        : "<plist/>",
+                            };
+                        return { stdout: "" };
+                    }
+                    if (
+                        command === "plutil" &&
+                        path.basename(args.at(-1)) !== "Info.plist"
+                    )
+                        return { stdout: JSON.stringify(expectedEntitlements) };
+                    return fixture.options.commandRunner(command, args);
+                },
+            }),
+            (error) => {
+                assert.ok(error.message.includes("no entitlements"));
+                assert.ok(error.message.includes(executable));
+                return true;
+            },
+        );
+        assert.deepEqual(fixture.probes, []);
+    }
 });
 
 test("requires both locked Chromium shells and their matching native companions", async (t) => {
