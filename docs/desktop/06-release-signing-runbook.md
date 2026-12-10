@@ -351,21 +351,23 @@ requires the packaged files to match, and verifies the contained `.app` before
 notarization. The snapshots do not travel into later notarization jobs: the
 submission state binds the exact pre-staple DMG SHA-256, while the finalized
 arm64/x64 jobs recheck signatures and execute the runtime from that finalized
-DMG. The bundled Node executable is the only binary signed with
-`src-tauri/entitlements/node-runtime.plist`, which grants
-`com.apple.security.cs.allow-jit` so V8 can use `MAP_JIT` under Apple's hardened
-runtime. The verification command requires Node's embedded entitlements to
-match that dedicated file exactly and starts Node from the mounted DMG far
-enough to initialize V8. It also starts packaged NATS with ephemeral loopback
-and isolated JetStream storage, requires the initial NATS `INFO` identity, and
-starts the packaged secret prompt with a valid action and closed stdin so the
-helper exits through owner loss before native UI. Broader exceptions such as
-`com.apple.security.cs.allow-unsigned-executable-memory` are intentionally not
-granted.
-Runtime resource staging materializes only the reviewed package-local SQLite
-and Sharp runtime files. Project PnP hooks, the Yarn cache/install state,
-observability packages, developer tools, wrong-OS or unreviewed native
-packages, and other workspace dependencies never enter the DMG. Both reviewed
+DMG. Bundled Node and the exact arm64 and x64 Chromium headless shells listed by
+Playwright use `src-tauri/entitlements/v8-jit.plist`. Its single entitlement,
+`com.apple.security.cs.allow-jit`, lets V8 reserve executable memory under the
+hardened runtime. The verifier checks the embedded grants on all three
+executables, then runs the host's browser through launch, page creation,
+JavaScript evaluation and shutdown. It logs each phase. Each runtime's native
+dependency probe has a 60-second deadline. Enabling GitHub Actions debug logging
+also captures Playwright's browser and API diagnostics during this probe.
+
+The verifier starts packaged NATS on ephemeral loopback with isolated JetStream
+storage, checks the initial NATS `INFO` identity, and starts the secret prompt
+with closed stdin to exercise owner loss before native UI opens.
+Runtime resource staging includes the reviewed SQLite, Sharp and Playwright files.
+Project PnP hooks, the Yarn cache/install state, observability packages,
+developer tools, wrong-OS or unreviewed native packages, and other workspace
+dependencies never enter the DMG.
+Both reviewed
 macOS Sharp/libvips architecture pairs intentionally enter backend and indexer
 staging. Every staged native Mach-O file is therefore visible to the signing
 pass; Rust then hashes the protected Node/trading closure into each executable.
@@ -376,7 +378,7 @@ its vendor-supported architecture-specific package layout and selects the
 matching pair at runtime; see Sharp's [installation
 contract](https://sharp.pixelplumbing.com/install/). The release is accepted
 only after the same mounted DMG starts Node, NATS, and the non-GUI prompt path
-and passes SQLite and Sharp smoke operations on GitHub's `macos-15` arm64 and
+and passes SQLite, Sharp and Chromium renderer checks on GitHub's `macos-15` arm64 and
 `macos-15-intel` x64 runners. GitHub publishes those label
 architectures in its [hosted-runner
 reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
@@ -408,7 +410,7 @@ both slices in the Tauri executable, Node, NATS, native prompt, and every
 `better_sqlite3.node`, binds the protected packaged files to both Rust
 integrity snapshots before notarization, verifies the paired Sharp/libvips
 packages, and runs the Node identity, NATS loopback/`INFO`, prompt owner-loss,
-SQLite, and Sharp smoke operations on both required runner architectures.
+SQLite, Sharp and Chromium renderer checks on both required runner architectures.
 
 Official references:
 

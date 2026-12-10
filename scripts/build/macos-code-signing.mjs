@@ -59,11 +59,11 @@ const secretPromptStartupArguments = Object.freeze(["--action", "unlock"]);
 // Owner loss is the helper's silent failure result when its parent input is closed.
 const secretPromptOwnerLossExitCode = 1;
 const secretPromptStartupTimeoutMilliseconds = 5_000;
-const nodeRuntimeEntitlementsPath = path.join(
+const v8JitEntitlementsPath = path.join(
     rootDir,
     "src-tauri",
     "entitlements",
-    "node-runtime.plist",
+    "v8-jit.plist",
 );
 const tauriConfigPath = path.join(rootDir, "src-tauri", "tauri.conf.json");
 const nodeRuntimeSmokeScript =
@@ -145,18 +145,22 @@ async function signStagedMacOSBinaries() {
         );
     }
     const nodeRuntimePath = resolveBundledNodeRuntime(machOFiles);
+    const orderbookBrowsers = await readPackagedMacOrderbookBrowsers(
+        path.dirname(path.dirname(nodeRuntimePath)),
+    );
 
     for (const filePath of sortNestedFirst(machOFiles)) {
         const relativePath = path.relative(rootDir, filePath);
         console.log(`Signing macOS binary: ${relativePath}`);
         await runCommand(
             "codesign",
-            createMacOSCodeSignArguments(signingIdentity, filePath),
+            createMacOSCodeSignArguments(
+                signingIdentity,
+                filePath,
+                orderbookBrowsers,
+            ),
         );
-        await verifyCodeSignature(filePath);
-        if (filePath === nodeRuntimePath) {
-            await verifyNodeRuntimeEntitlements(filePath);
-        }
+        await verifyCodeSignature(filePath, orderbookBrowsers);
     }
 }
 
@@ -266,12 +270,11 @@ export async function verifyMacOSAppBundleAtPath(inputPath, options = {}) {
 
     if (requireCodeSignatures) {
         for (const filePath of sortNestedFirst(machOFiles)) {
-            await verifyCodeSignature(filePath, commandRunner);
-            if (filePath === nodeRuntimePath) {
-                await verifyNodeRuntimeEntitlements(filePath, {
-                    commandRunner,
-                });
-            }
+            await verifyCodeSignature(
+                filePath,
+                orderbookBrowsers,
+                commandRunner,
+            );
         }
 
         await commandRunner("codesign", [
@@ -628,9 +631,16 @@ export function assertRequiredBundleExecutables(appPath, machOFiles) {
 }
 
 // Builds the hardened-runtime signature arguments for one staged Mach-O file.
-export function createMacOSCodeSignArguments(signingIdentity, filePath) {
+export function createMacOSCodeSignArguments(
+    signingIdentity,
+    filePath,
+    orderbookBrowsers,
+) {
     const args = ["--force", "--options", "runtime", "--timestamp"];
-    const entitlementsPath = resolveMacOSCodeSigningEntitlements(filePath);
+    const entitlementsPath = resolveMacOSCodeSigningEntitlements(
+        filePath,
+        orderbookBrowsers,
+    );
     if (entitlementsPath) {
         args.push("--entitlements", entitlementsPath);
     }
@@ -638,15 +648,19 @@ export function createMacOSCodeSignArguments(signingIdentity, filePath) {
     return args;
 }
 
-// Grants V8's JIT capability only to the bundled Node process.
-export function resolveMacOSCodeSigningEntitlements(filePath) {
-    return isBundledNodeRuntime(filePath)
-        ? nodeRuntimeEntitlementsPath
+// Only Node and the exact shells selected by the packaged Playwright manifest run V8.
+export function resolveMacOSCodeSigningEntitlements(
+    filePath,
+    orderbookBrowsers = [],
+) {
+    return isBundledNodeRuntime(filePath) ||
+        orderbookBrowsers.some(({ executable }) => executable === filePath)
+        ? v8JitEntitlementsPath
         : undefined;
 }
 
-// Verifies that signed Node claims exactly the dedicated JIT entitlement file.
-export async function verifyNodeRuntimeEntitlements(filePath, options = {}) {
+// Compare embedded entitlements with the shared V8 policy during staging and in the mounted app.
+export async function verifyV8RuntimeEntitlements(filePath, options = {}) {
     const commandRunner = options.commandRunner ?? runCommand;
     const temporaryDirectory =
         options.temporaryDirectory ?? resolveTemporaryDirectory();
@@ -657,12 +671,12 @@ export async function verifyNodeRuntimeEntitlements(filePath, options = {}) {
     );
     if (!embeddedEntitlements.trim()) {
         throw new Error(
-            `Bundled Node runtime has no entitlements: ${filePath}`,
+            `Bundled V8 executable has no entitlements: ${filePath}`,
         );
     }
 
     const entitlementsDirectory = await mkdtemp(
-        path.join(temporaryDirectory, "artgod-node-entitlements-"),
+        path.join(temporaryDirectory, "artgod-v8-entitlements-"),
     );
     const embeddedEntitlementsPath = path.join(
         entitlementsDirectory,
@@ -671,7 +685,7 @@ export async function verifyNodeRuntimeEntitlements(filePath, options = {}) {
     try {
         await writeFile(embeddedEntitlementsPath, embeddedEntitlements, "utf8");
         const expected = await readPropertyList(
-            nodeRuntimeEntitlementsPath,
+            v8JitEntitlementsPath,
             commandRunner,
         );
         const actual = await readPropertyList(
@@ -680,7 +694,7 @@ export async function verifyNodeRuntimeEntitlements(filePath, options = {}) {
         );
         if (!isDeepStrictEqual(actual, expected)) {
             throw new Error(
-                `Bundled Node runtime entitlements do not match ${path.relative(rootDir, nodeRuntimeEntitlementsPath)}.`,
+                `Embedded entitlements do not match ${path.relative(rootDir, v8JitEntitlementsPath)}: ${filePath}`,
             );
         }
     } finally {
@@ -804,13 +818,20 @@ function resolveSecretPromptRuntime(machOFiles) {
     return candidates[0];
 }
 
-async function verifyCodeSignature(filePath, commandRunner = runCommand) {
+async function verifyCodeSignature(
+    filePath,
+    orderbookBrowsers,
+    commandRunner = runCommand,
+) {
     await commandRunner("codesign", [
         "--verify",
         "--strict",
         "--verbose=2",
         filePath,
     ]);
+    if (resolveMacOSCodeSigningEntitlements(filePath, orderbookBrowsers)) {
+        await verifyV8RuntimeEntitlements(filePath, { commandRunner });
+    }
 }
 
 function sortNestedFirst(filePaths) {
