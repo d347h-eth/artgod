@@ -3,6 +3,7 @@ import {
     type OpenSeaHttpRetryPolicy,
 } from "../config/opensea-http.js";
 import { logger } from "../utils/logger.js";
+import { HttpTokenBucket } from "./http-token-bucket.js";
 
 export type OpenSeaApiRetryOptions<T> = {
     component: string;
@@ -20,64 +21,23 @@ export type OpenSeaApiRetryOptions<T> = {
 
 // Token-bucket limiter shared by OpenSea REST adapters.
 export class OpenSeaApiRateLimiter {
-    private readonly getMax: number;
-    private readonly postMax: number;
-    private readonly getRefillPerMs: number;
-    private readonly postRefillPerMs: number;
-    private getTokens: number;
-    private postTokens: number;
-    private lastRefillAt: number;
+    private readonly buckets: HttpTokenBucket;
 
     constructor(config: OpenSeaHttpRateLimiterConfig) {
-        this.getMax = Math.max(1, config.getMax);
-        this.postMax = Math.max(1, config.postMax);
-        this.getRefillPerMs = Math.max(0, config.getRefillPerSecond) / 1000;
-        this.postRefillPerMs = Math.max(0, config.postRefillPerSecond) / 1000;
-        this.getTokens = this.getMax;
-        this.postTokens = this.postMax;
-        this.lastRefillAt = Date.now();
+        this.buckets = new HttpTokenBucket([
+            {
+                capacity: Math.max(1, config.getMax),
+                requestsPerSecond: Math.max(0, config.getRefillPerSecond),
+            },
+            {
+                capacity: Math.max(1, config.postMax),
+                requestsPerSecond: Math.max(0, config.postRefillPerSecond),
+            },
+        ]);
     }
 
     async wait(getCost: number, postCost: number): Promise<void> {
-        if (getCost <= 0 && postCost <= 0) return;
-
-        while (true) {
-            this.refill();
-            if (this.getTokens >= getCost && this.postTokens >= postCost) {
-                this.getTokens -= getCost;
-                this.postTokens -= postCost;
-                return;
-            }
-
-            const neededGet = Math.max(0, getCost - this.getTokens);
-            const neededPost = Math.max(0, postCost - this.postTokens);
-            const getWait =
-                neededGet === 0 || this.getRefillPerMs === 0
-                    ? 0
-                    : neededGet / this.getRefillPerMs;
-            const postWait =
-                neededPost === 0 || this.postRefillPerMs === 0
-                    ? 0
-                    : neededPost / this.postRefillPerMs;
-            const waitMs = Math.max(getWait, postWait, 25);
-            await sleepMs(Math.ceil(waitMs));
-        }
-    }
-
-    private refill(): void {
-        const now = Date.now();
-        const delta = now - this.lastRefillAt;
-        if (delta <= 0) return;
-
-        this.getTokens = Math.min(
-            this.getMax,
-            this.getTokens + delta * this.getRefillPerMs,
-        );
-        this.postTokens = Math.min(
-            this.postMax,
-            this.postTokens + delta * this.postRefillPerMs,
-        );
-        this.lastRefillAt = now;
+        return this.buckets.wait([getCost, postCost]);
     }
 }
 

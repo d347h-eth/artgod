@@ -20,11 +20,27 @@ successful read commits its cutoff and completion for the claimed attempt.
 Venue failures back off under that fetch ID. When local intake pauses for
 settlement, the same fetch becomes eligible again after one second. The next
 wake or idle check can reclaim it. The pause preserves the count of earlier
-venue failures. The normal VVV refresh interval is 15 minutes. A browser
-starts on first use and closes with the reconciler. The VVV
-reader checks the complete public orders array and transfers it from Chromium
-in pages of 100. Its 64 MiB decompressed response limit allows over four times
-the 15,121,020-byte captured response used for qualification.
+venue failures. The normal VVV refresh interval is 15 minutes. The VVV
+infrastructure adapter makes one request to `/api/{slug}/listings` per read.
+Its serialized HTTP token bucket allows at most one request per second, below
+VVV's published 60-request-per-minute limit. The adapter validates the complete
+response before admitting any rows, with a 64 MiB decompressed-body limit.
+
+The endpoint reports currently fillable single-artwork ETH listings. It
+provides the seller's listed amount as `priceWei` and the fee-inclusive buyer
+cost as `buyerPaysWei`. Orders preserves `priceWei` in `orders.price`;
+settled placements expose `buyerPaysWei` through `orderbook_placements.price`
+so ask reads rank and display the buyer's cost. Its `updatedAt` timestamp can
+lag behind current VVV state by up to about 15 minutes. The API omits signed
+Seaport terms, so Orders uses VVV's fillability result without local Seaport
+validation. A filled or cancelled ask can remain visible until a later VVV read
+or its expiry.
+
+A complete VVV read reconciles the listings returned by this endpoint. Any
+previous VVV placement absent from it is withdrawn, including offers, bundles,
+crates, warehouses, and relics. OpenSea reconciliation continues independently.
+The earlier Chromium reader remains packaged for compatibility but is no longer
+started by the runtime reconciler.
 
 OpenSea accepts a listing while the offers cursor is still open. Both cursors
 must finish for the exact book before absence can be inferred. Intake compares
@@ -239,7 +255,7 @@ ORDERBOOK_OPENSEA_CAPTURE=path/to/opensea-offers.json \
 yarn workspace @artgod/indexer test:passive-markets
 ```
 
-
+The following VVV runtime results are historical Chromium-reader qualification.
 With the SQLite processing stages, the staged Linux desktop runtime and freshly built
 worker bundles in the cached Compose image both returned 301,350,000,000,000 wei
 for VVV token 12112 without an OpenSea key, with 2,068 priceable routes. Starting the

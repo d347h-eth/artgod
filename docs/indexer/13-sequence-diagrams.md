@@ -1,6 +1,6 @@
 # Sequence Diagrams (High-Level)
 
-These Mermaid diagrams show the current high-level runtime interactions for the indexer and the OpenSea offchain pipeline.
+These Mermaid diagrams show the current high-level runtime interactions for the indexer and the OpenSea offchain pipeline. VVV's listings endpoint enters the same durable snapshot and settlement path described in [passive market prices](21-market-order-ingestion-and-prices.md).
 
 ## Realtime Sync + Domain Fanout
 

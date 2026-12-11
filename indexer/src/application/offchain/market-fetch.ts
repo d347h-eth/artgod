@@ -50,6 +50,7 @@ export interface MarketRunsPort {
         interval: number,
         error?: string,
         paused?: boolean,
+        retryAfterMs?: number,
     ): FetchOutcome | undefined;
 }
 export function fetchQueue(venue: string) {
@@ -100,7 +101,14 @@ export type MarketReader = (
 export class MarketReadError extends Error {
     constructor(
         cause: unknown,
-        readonly logFields: { operation: BookOperation; browserError: string },
+        readonly logFields: {
+            operation: BookOperation;
+            browserError?: string;
+            httpStatus?: number;
+            retryAfterMs?: number;
+            vercelMitigated?: boolean;
+            requestId?: string;
+        },
     ) {
         super(cause instanceof Error ? cause.message : String(cause), {
             cause,
@@ -183,6 +191,9 @@ export class VenueReader {
                 this.interval,
                 String(error),
                 error instanceof MarketIntakePaused,
+                error instanceof MarketReadError
+                    ? error.logFields.retryAfterMs
+                    : undefined,
             );
             logger.warn("Orderbook fetch failed", {
                 ...context,

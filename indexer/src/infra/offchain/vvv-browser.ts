@@ -28,6 +28,7 @@ import {
 
 const origin = "https://www.vvv.so";
 type ReaderBrowser = Pick<Browser, "isConnected" | "newPage" | "close">;
+/** @deprecated Runtime reconciliation uses VVV's listings API. Retained for existing packaged browser resources. */
 export class VvvBrowserReader {
     private browser?: ReaderBrowser;
     private page?: Page;
@@ -106,7 +107,7 @@ export class VvvBrowserReader {
                         timeout: ORDERBOOK_POLICY.attemptMs,
                         chainId: market.chainId,
                         contract: market.contract,
-                        maxBytes: 64 * 1024 * 1024,
+                        maxBytes: ORDERBOOK_POLICY.maxResponseBytes,
                     });
                 } catch (error) {
                     if (!browserError) throw error;

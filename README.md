@@ -27,9 +27,9 @@ Donations welcome: donations.artgod.eth
 - NFT collection indexing and exploration: prepared collection presets,
   collection bootstrap, token browsing, trait facets, activities, holders,
   owner-scoped views, token detail pages, and blockspace coverage exploration.
-- Real-time market data sync and visualization: onchain sync, OpenSea snapshot,
-  stream, and reconcile lanes, canonical order state, bid books, and customized
-  content pages.
+- Real-time market data sync and visualization: onchain sync, OpenSea snapshots
+  and streams, VVV listings, venue reconciliation, canonical order state, bid
+  books, and customized content pages.
 - Competitive bidding automation: a wallet-bound local bot continuously
   evaluates DB-backed token, trait, and collection jobs, reacts to relevant
   marketplace bid events, and publishes real-time lifecycle feedback to the bid

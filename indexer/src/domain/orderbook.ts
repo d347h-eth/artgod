@@ -28,6 +28,7 @@ export const ORDERBOOK_POLICY = {
     receiptsTotal: 200000,
     attempts: 5,
     pageRows: 100,
+    maxResponseBytes: 64 * 1024 * 1024,
     fetchTimeoutMs: 5 * 60_000,
     idleMs: 5_000,
     workPollMs: 100,

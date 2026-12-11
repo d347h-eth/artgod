@@ -9,9 +9,16 @@ import {
     getOpenSeaProtocolParameters,
     OPENSEA_STREAM_EVENT_TYPE,
 } from "@artgod/shared/opensea/payload";
-import { OPENSEA_REST_EVENT_TYPE } from "../../domain/offchain-jobs.js";
+import {
+    OPENSEA_REST_EVENT_TYPE,
+    VVV_ORDER_SIDE,
+} from "../../domain/offchain-jobs.js";
 import { zeroAddress } from "viem";
-import { asRecord } from "@artgod/shared/offchain/normalizer-utils";
+import {
+    asRecord,
+    tryParseAddress,
+    tryParseHash,
+} from "@artgod/shared/offchain/normalizer-utils";
 import {
     type MarketWork,
     UNPRICED_PLACEMENT,
@@ -82,8 +89,12 @@ function vvvOrder(
         },
     });
     if (!data) return null;
-    if (body.side !== "listing" && body.side !== "offer") return null;
-    const sell = body.side === "listing";
+    if (
+        body.side !== VVV_ORDER_SIDE.Listing &&
+        body.side !== VVV_ORDER_SIDE.Offer
+    )
+        return null;
+    const sell = body.side === VVV_ORDER_SIDE.Listing;
     const incoming = sell ? data.offer : data.consideration;
     const nft = incoming.filter(
         (item) => item.itemType === "2" || item.itemType === "3",
@@ -142,6 +153,79 @@ function vvvOrder(
     };
 }
 
+type VvvListingsOrderTerms = {
+    order: OrderUpsertPayload;
+    buyerPaysWei: string;
+};
+
+function vvvListingsApiOrder(
+    raw: OffchainOrderRawPayload,
+    body: Record<string, unknown>,
+    contract: string,
+): VvvListingsOrderTerms {
+    const orderHash = tryParseHash(body.orderHash);
+    const seller = tryParseAddress(body.seller);
+    const tokenId =
+        typeof body.tokenId === "number" &&
+        Number.isSafeInteger(body.tokenId) &&
+        body.tokenId >= 0
+            ? String(body.tokenId)
+            : null;
+    const priceWei = parseUnsignedWei(body.priceWei);
+    const buyerPaysWei = parseUnsignedWei(body.buyerPaysWei);
+    if (
+        !orderHash ||
+        orderHash !== raw.orderId?.toLowerCase() ||
+        !seller ||
+        !tokenId ||
+        !priceWei ||
+        !buyerPaysWei ||
+        BigInt(buyerPaysWei) < BigInt(priceWei) ||
+        !isUnixSeconds(body.listedAt) ||
+        !isUnixSeconds(body.expiresAt) ||
+        body.expiresAt <= body.listedAt
+    ) {
+        throw new Error("Invalid VVV listings API order");
+    }
+    // Keep VVV's listed amount in Orders and its fee-inclusive buyer cost on the placement.
+    return {
+        order: {
+            chainId: raw.chainId,
+            collectionId: raw.collectionId,
+            orderId: orderHash,
+            kind: "seaport",
+            side: "sell",
+            maker: seller,
+            contract,
+            tokenId,
+            sourceScopeKind: ORDER_SOURCE_SCOPE_KIND.Token,
+            quantity: "1",
+            price: priceWei,
+            currency: zeroAddress,
+            validFrom: body.listedAt,
+            validUntil: body.expiresAt,
+            source: raw.source,
+            rawSourceKind: "rest",
+            observedAt: Math.floor(raw.receivedAt / 1000),
+            // VVV publishes only orders it currently considers fillable and omits signed Seaport terms.
+            validateAfterUpsert: false,
+        },
+        buyerPaysWei,
+    };
+}
+
+function parseUnsignedWei(value: unknown): string | null {
+    return typeof value === "string" && /^(0|[1-9]\d*)$/.test(value)
+        ? value
+        : null;
+}
+
+function isUnixSeconds(value: unknown): value is number {
+    return (
+        typeof value === "number" && Number.isSafeInteger(value) && value > 0
+    );
+}
+
 async function verifiedHash(
     data: SeaportOrderData | undefined | null,
     hash: string | null,
@@ -196,10 +280,15 @@ export async function placementTerms(
     recordRaw?.(raw);
     if (!change.present) return UNPRICED_PLACEMENT;
     const vvv = change.venue === ORDERBOOK_VENUE.Vvv;
+    const body = asRecord(raw.payload);
+    const listingsApi = vvv && body.orderHash !== undefined;
+    const listingsApiOrder = listingsApi
+        ? vvvListingsApiOrder(raw, body, change.contract)
+        : null;
     if (change.venue === ORDERBOOK_VENUE.OpenSea && !hasCashTerms(raw))
         return UNPRICED_PLACEMENT;
     const order = vvv
-        ? vvvOrder(raw, change.contract)
+        ? (listingsApiOrder?.order ?? vvvOrder(raw, change.contract))
         : normalizeOrderUpsert(sets, raw, change.observed_at, weth);
     if (!order || order.contract.toLowerCase() !== change.contract)
         return UNPRICED_PLACEMENT;
@@ -207,7 +296,7 @@ export async function placementTerms(
     const componentHash = matchingSeaportOrderHash(data, change.native_id);
     const hash = await verifiedHash(data, componentHash, change.chain_id);
     const currency = order.currency?.toLowerCase();
-    let price = order.price ?? null;
+    let price = listingsApiOrder?.buyerPaysWei ?? order.price ?? null;
     if (!currency || ![zeroAddress, weth.toLowerCase()].includes(currency))
         price = null;
     if (
@@ -223,8 +312,11 @@ export async function placementTerms(
             ))
     )
         price = null;
-    const body = asRecord(raw.payload);
-    if (vvv && (!hash || body.fillable !== true || body.status !== "active"))
+    if (
+        vvv &&
+        !listingsApiOrder &&
+        (!hash || body.fillable !== true || body.status !== "active")
+    )
         price = null;
     if (order.side === "buy")
         price = sellerProceeds(price, order.quantity, data, weth);
@@ -235,6 +327,8 @@ export async function placementTerms(
         verifiedHash: hash,
         componentHash,
         unavailable:
-            vvv && (body.fillable === false || body.status !== "active"),
+            vvv &&
+            !listingsApiOrder &&
+            (body.fillable === false || body.status !== "active"),
     };
 }

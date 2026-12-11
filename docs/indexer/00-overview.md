@@ -12,7 +12,8 @@ Current scope:
 - Cross-process jobs use NATS JetStream; SQLite owns automatic repair and pending hash checks.
 - All persisted state lives in SQLite (`better-sqlite3`).
 - Onchain ownership, metadata, and activities are maintained from RPC data.
-- Offchain orders are ingested from OpenSea streams plus REST snapshot/reconcile passes.
+- OpenSea orders are ingested from stream, bootstrap and reconciliation paths.
+  VVV's current 111K ETH listings come from its HTTP listings endpoint.
 - Collection-specific extensions can enrich indexing and presentation without changing canonical metadata or order storage.
 - Every job is idempotent; at-least-once delivery is assumed.
 
@@ -82,13 +83,15 @@ OpenSea runtimes are optional in desktop composition. `OPENSEA_INTEGRATION_MODE=
     - Starts initial full orderbook snapshot for a collection.
     - Marks OpenSea offchain readiness when the first snapshot run succeeds.
 
-- OpenSea reconcile runtime (`indexer/src/runtime/opensea-reconcile-worker.ts`)
-    - Runs full orderbook reconciliation passes for tracked collections.
-    - Applies authoritative source-active/inactive updates at the source-status layer.
+- Marketplace reconcile runtime (`indexer/src/runtime/opensea-reconcile-worker.ts`)
+    - Runs one durable reader per eligible venue. OpenSea uses listings and offers
+      pages; VVV uses its single 111K listings response.
+    - Settles the returned venue sightings and absence updates through the shared
+      orderbook, ingest and Orders workers.
 
-- OpenSea reconcile scheduler runtime (`indexer/src/runtime/opensea-reconcile-scheduler-worker.ts`)
-    - Schedules periodic reconcile jobs.
-    - Schedules immediate reconcile on startup for stale collections.
+- Marketplace reconcile scheduler runtime (`indexer/src/runtime/opensea-reconcile-scheduler-worker.ts`)
+    - Schedules periodic venue fetches.
+    - Schedules immediate reconcile on startup for stale markets.
 
 - Dead-letter runtime (`indexer/src/runtime/dead-letter-worker.ts`)
     - Consumes dead-letter jobs and logs terminal failures.

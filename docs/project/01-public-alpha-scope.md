@@ -37,9 +37,9 @@ Core release characteristics:
   for manual `start bootstrapping` or immediate purge without writing token or
   bootstrap data.
 - Domain projections for orders, metadata, and activities are implemented.
-- Offchain ingestion includes OpenSea live stream ingestion, bootstrap
-  snapshots, periodic reconciliation, and normalization into canonical order
-  state.
+- Offchain ingestion includes OpenSea streams, bootstrap snapshots and
+  reconciliation, plus VVV's 111K ETH listing endpoint. Both venues settle
+  through the shared durable orderbook path into canonical order state.
 - Collection extensions are build-bundled and DB-activated; Terraforms is the
   first embedded extension for metadata-side artifacts, sync enrichment, and
   backend media overrides.

@@ -9,6 +9,7 @@ import {
     OFFCHAIN_OBSERVATION_CHANNEL,
     OPENSEA_REST_EVENT_TYPE,
     type OffchainOrderRawPayload,
+    VVV_ORDER_SIDE,
 } from "../../domain/offchain-jobs.js";
 import { ORDERBOOK_VENUE } from "../../domain/orderbook.js";
 
@@ -55,21 +56,19 @@ export function describeSighting(raw: OffchainOrderRawPayload) {
     const body = vvv ? asRecord(raw.payload) : getOpenSeaPayload(raw.payload);
     const protocol = asRecord(vvv ? body.order : getOpenSeaProtocolData(body));
     const parameters = asRecord(protocol.parameters);
+    const vvvListingsApi = vvv && typeof body.orderHash === "string";
     const listing = vvv
-        ? body.side === "listing"
+        ? body.side === VVV_ORDER_SIDE.Listing
         : raw.eventType === OPENSEA_REST_EVENT_TYPE.Listing ||
           raw.eventType === STREAM.ItemListed;
     const nft = Array.isArray(parameters.offer)
         ? asRecord(parameters.offer[0])
         : {};
+    const seller = vvvListingsApi ? body.seller : parameters.offerer;
+    const tokenId = vvvListingsApi ? body.tokenId : nft.identifierOrCriteria;
     const sellerTarget =
-        listing &&
-        typeof parameters.offerer === "string" &&
-        nft.identifierOrCriteria != null
-            ? JSON.stringify([
-                  parameters.offerer.toLowerCase(),
-                  String(nft.identifierOrCriteria),
-              ])
+        listing && typeof seller === "string" && tokenId != null
+            ? JSON.stringify([seller.toLowerCase(), String(tokenId)])
             : null;
     const fingerprint = createHash("sha256")
         .update(
@@ -89,6 +88,12 @@ export function describeSighting(raw: OffchainOrderRawPayload) {
                 body.item,
                 body.maker,
                 body.taker,
+                body.orderHash,
+                body.seller,
+                body.tokenId,
+                body.buyerPaysWei,
+                body.listedAt,
+                body.expiresAt,
             ]),
         )
         .digest("hex");
