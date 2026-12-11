@@ -63,16 +63,14 @@ measurements use the existing optional indexer metrics and APM exporters.
   cutoff commit, `orderbook.snapshot.finalize`. The initial OpenSea read in
   `indexer-opensea-bootstrap-worker` uses the same spans. For OpenSea, each
   listings or offers page shows its GET credit wait, each SDK request, any
-  retry sleep, and local page intake. For VVV, the reader traces browser
-  startup or reuse, the state request including decoding, each browser-to-worker
-  page transfer, and intake. The first page's intake span gives the browser's
-  time to response headers, time reading and decoding the body, and JSON parse
-  time (`headersMs`, `bodyMs`, `parseMs`). Its byte counter measures the decompressed body
-  once per downloaded book that reaches the first transfer. When a VVV state
-  read fails, the `Orderbook fetch failed` warning in Loki includes
-  `browserError` if Chromium supplied a network code for that request.
-  Source row counters include repeat sightings and filtered rows. The
-  capacity-wait counter measures sleep within page intake.
+  retry sleep, and local page intake. For VVV, the reader traces the API rate
+  limit wait, listings request and response decoding. The first intake span
+  records response-header, body-read and JSON-parse times
+  (`headersMs`, `bodyMs`, `parseMs`). Its byte counter measures the
+  decompressed listings response. A failed VVV request records its HTTP status,
+  `Retry-After` delay when supplied, Vercel challenge marker and request ID
+  in the `Orderbook fetch failed` warning. Source row counters include repeat
+  sightings. The capacity-wait counter measures sleep within page intake.
 - `indexer-opensea-stream-worker` traces the price and associated event-job
   transaction as `orderbook.stream.price`. A committed deferral under capacity
   pressure has the metric result `intake_paused`. The existing outbox publication
@@ -90,8 +88,10 @@ measurements use the existing optional indexer metrics and APM exporters.
   Superseded work can close without a separate worker attempt.
 
 The metric prefix is `artgod_indexer_`. For example, compare
-`orderbook_operation_duration_seconds_sum` for `orderbook.opensea.rateLimit`,
-`orderbook.opensea.request` and `orderbook.intake.page` over the same time window.
+`orderbook_operation_duration_seconds_sum` for
+`orderbook.opensea.rateLimit`, `orderbook.opensea.request`,
+`orderbook.vvv.rateLimit`, `orderbook.vvv.request` and
+`orderbook.intake.page` over the same time window.
 In Tempo, search `{ name = "orderbook.fetch.attempt" }` and open an attempt
 for the individual page timings. Parent spans include their children.
 
@@ -105,9 +105,9 @@ when the owning worker has stopped. For freshness, check
 `orderbook_health_sample_timestamp_seconds` if those values stop updating.
 Numeric market, fetch and change references are confined to traces and logs.
 
-To exercise the Chromium reader and the OTLP exporter on intercepted success and
-failure responses, set `PLAYWRIGHT_BROWSERS_PATH` to the staged browser directory
-for the host and run the following from the repository root.
+The packaged Chromium resources and deprecated reader remain for compatibility.
+This intercepted-response coverage exercises that legacy reader and the OTLP
+exporter; runtime VVV reconciliation uses the listings API adapter.
 
 ```sh
 yarn workspace @artgod/indexer exec node --import tsx --test integration/orderbook-telemetry.test.ts

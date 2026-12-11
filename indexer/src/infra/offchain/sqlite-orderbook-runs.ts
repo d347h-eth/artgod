@@ -246,6 +246,7 @@ export class SqliteOpenSeaOrderbookRuns
         interval: number,
         error?: string,
         paused = false,
+        retryAfterMs?: number,
     ) {
         return db.writeTransaction(() => {
             const status = error
@@ -256,11 +257,14 @@ export class SqliteOpenSeaOrderbookRuns
             // Settlement pressure uses the first retry delay even when earlier
             // attempts to read this venue failed. Those failures still count.
             const backoffAttempt = paused ? 1 : claim.attempt;
-            const retryAt =
-                now +
-                (status === FETCH_STATUS.Exhausted
-                    ? interval
-                    : Math.min(60000, 1000 * 2 ** (backoffAttempt - 1)));
+            const backoffMs = Math.min(60000, 1000 * 2 ** (backoffAttempt - 1));
+            const retryDelayMs = Math.max(
+                status === FETCH_STATUS.Exhausted ? interval : backoffMs,
+                Number.isSafeInteger(retryAfterMs) && retryAfterMs! > 0
+                    ? retryAfterMs!
+                    : 0,
+            );
+            const retryAt = now + retryDelayMs;
             const updated = this.conn
                 .prepare(
                     `UPDATE opensea_orderbook_runs SET status=?,retry_at=?,error_message=?,attempt=attempt-?,completed_at=CASE WHEN ? THEN CURRENT_TIMESTAMP END

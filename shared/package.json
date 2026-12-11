@@ -13,6 +13,7 @@
         "./bootstrap/operation-output": "./bootstrap/operation-output.ts",
         "./bootstrap/operation-stream": "./bootstrap/operation-stream.ts",
         "./network/http-fetch-observation": "./network/http-fetch-observation.ts",
+        "./network/http-token-bucket": "./network/http-token-bucket.ts",
         "./testing/bootstrap-probe": "./testing/bootstrap-probe.ts",
         "./testing/applied-market": "./testing/applied-market.ts",
         "./testing/fills": "./testing/fills.ts",

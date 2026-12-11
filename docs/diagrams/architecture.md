@@ -35,6 +35,7 @@ flowchart LR
     subgraph External[Public external systems]
         RPC[Ethereum JSON-RPC and WebSocket]
         OpenSea[OpenSea REST and Stream]
+        VVV[VVV 111K Listings API]
         Metadata[Metadata HTTP and IPFS]
     end
 
@@ -90,6 +91,7 @@ flowchart LR
     Bootstrap --> Metadata
     Ingest --> RPC
     Ingest --> OpenSea
+    Ingest --> VVV
     Domain --> RPC
     Domain --> Metadata
     Extensions --> RPC
@@ -108,12 +110,13 @@ flowchart LR
   jobs, command reconciliation, canonical indexed state, and read projections.
 - JetStream carries scheduler wake-ups and bounded work such as realtime sync,
   backfill, metadata refresh, metadata statistics, activity upsert, OpenSea raw
-  observations, and dead-letter handling.
+  observations, and dead-letter handling. OpenSea and VVV market reads use their
+  shared durable SQLite orderbook handoff.
 - Ethereum WebSocket heads trigger chain reads; persisted sync progress and
   subsequent RPC reads let the scheduler catch up after missed heads.
-- The indexer's OpenSea stream feeds order and activity observations. REST
-  reconciliation repairs the current orderbook view, not a complete history of
-  every stream event missed while offline.
+- The indexer's OpenSea stream feeds order and activity observations. OpenSea
+  REST and VVV listing reconciliation build the current orderbook view, not a
+  complete history of every stream event missed while offline.
 - In the bidding bot, OpenSea stream events are wake-up hints; REST/SDK reads
   and collection snapshots supply the decision input.
 

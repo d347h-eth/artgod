@@ -12,6 +12,8 @@ export const BOOK_OPERATION = {
     BrowserReady: "orderbook.vvv.browserReady",
     BrowserRead: "orderbook.vvv.readState",
     BrowserTransfer: "orderbook.vvv.transferPage",
+    VvvRateLimit: "orderbook.vvv.rateLimit",
+    VvvRequest: "orderbook.vvv.request",
     Intake: "orderbook.intake.page",
     Finalize: "orderbook.snapshot.finalize",
     Stream: "orderbook.stream.price",

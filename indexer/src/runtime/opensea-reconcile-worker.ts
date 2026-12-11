@@ -14,6 +14,7 @@ import {
 import { OpenSeaMarketScheduling } from "../application/offchain/opensea-reconcile.js";
 import { OpenSeaReconcilePolicy } from "../domain/opensea-reconcile-policy.js";
 import { OpenSeaOrderbookSync } from "../application/offchain/opensea-orderbook-sync.js";
+import { VvvListingsOrderbookSync } from "../application/offchain/vvv-listings-orderbook-sync.js";
 import {
     OPENSEA_JOB_KIND,
     OPENSEA_ORDERBOOK_RUN_KIND,
@@ -29,7 +30,7 @@ import { SqliteCollectionRegistry } from "../infra/collections/sqlite.js";
 import { SqliteOpenSeaOrderbookRuns } from "../infra/offchain/sqlite-orderbook-runs.js";
 import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
 import { OpenSeaApiAdapter } from "../infra/offchain/opensea-api.js";
-import { VvvBrowserReader } from "../infra/offchain/vvv-browser.js";
+import { VvvListingsApiAdapter } from "../infra/offchain/vvv-listings-api.js";
 import { NatsJetStreamQueue } from "../infra/queue/nats.js";
 import { initRuntimeMetrics } from "@artgod/shared/observability/metrics";
 import { initRuntimeApm } from "@artgod/shared/observability/apm";
@@ -66,7 +67,11 @@ async function main() {
         const collections = new SqliteCollectionRegistry();
         const runs = new SqliteOpenSeaOrderbookRuns(),
             book = new SqliteOrderbook();
-        const vvv = new VvvBrowserReader(book, undefined, bookTelemetry);
+        const vvv = new VvvListingsOrderbookSync(
+            new VvvListingsApiAdapter(bookTelemetry),
+            book,
+            bookTelemetry,
+        );
         const readers = new Map<string, VenueReader>();
         if (
             embeddedPassiveMarkets(config.chainId).some(
@@ -207,7 +212,6 @@ async function main() {
         );
         const shutdown = async () => {
             await stopReaders();
-            await vvv.close();
             await runtimeApm.stop();
             await runtimeMetrics.stop();
             await queue?.close();

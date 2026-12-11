@@ -19,6 +19,11 @@ export const OFFCHAIN_OBSERVATION_CHANNEL = {
 export type OffchainObservationChannel =
     (typeof OFFCHAIN_OBSERVATION_CHANNEL)[keyof typeof OFFCHAIN_OBSERVATION_CHANNEL];
 
+export const VVV_ORDER_SIDE = {
+    Listing: "listing",
+    Offer: "offer",
+} as const;
+
 // Event types emitted by OpenSea REST snapshot/reconcile adapters.
 export const OPENSEA_REST_EVENT_TYPE = {
     Listing: "rest.listing",
