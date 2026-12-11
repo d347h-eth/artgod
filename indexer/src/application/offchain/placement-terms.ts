@@ -166,10 +166,8 @@ function vvvListingsApiOrder(
     const orderHash = tryParseHash(body.orderHash);
     const seller = tryParseAddress(body.seller);
     const tokenId =
-        typeof body.tokenId === "number" &&
-        Number.isSafeInteger(body.tokenId) &&
-        body.tokenId >= 0
-            ? String(body.tokenId)
+        typeof body.tokenId === "string" && /^(0|[1-9]\d*)$/.test(body.tokenId)
+            ? body.tokenId
             : null;
     const priceWei = parseUnsignedWei(body.priceWei);
     const buyerPaysWei = parseUnsignedWei(body.buyerPaysWei);
