@@ -17,6 +17,12 @@
             "reason": "Critical/high OpenSSL security alert remediation exception."
         },
         {
+            "name": "cookie",
+            "version": "0.18.3",
+            "reason": "Fixes Dependabot alert #307 (GHSA-8wcq-xq25-7fhm); published 2026-11-23.",
+            "expiresOn": "2026-12-23"
+        },
+        {
             "name": "tauri",
             "version": "2.11.3",
             "reason": "User-approved public-alpha Tauri 2.11.3 upgrade exception."
