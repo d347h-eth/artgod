@@ -30,6 +30,8 @@ import {
     TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE,
     TRADING_BIDDING_BID_BOOK_PRICE_KIND,
     TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND,
+    TRADING_BIDDING_CANCEL_ORIGIN,
+    TRADING_BIDDING_CANCELLATION_METHOD,
     TRADING_BIDDING_JOB_RUNTIME_BID_POSITION,
     TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT,
     TRADING_BIDDING_JOB_PRICING_SOURCE_KIND,
@@ -1435,12 +1437,152 @@ describe("SqliteBiddingBidBookRepository", () => {
                         jobId: "collection-job",
                         status: TRADING_JOB_STATUS.Archived,
                         phase: TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling,
+                        cancellation: {
+                            method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
+                            nextRetryAt: null,
+                        },
                     },
                     placedAt: "2026-05-17T00:00:00Z",
                     validUntil: 1_900_000_000,
                 },
             ],
         );
+    });
+
+    it("distinguishes deferred offchain cancellations and onchain cancellations from true cancel failures", () => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date("2026-12-12T20:02:00Z"));
+        const repository = new SqliteBiddingBidBookRepository();
+        seedBiddingRuntime(collectionId);
+
+        const nextRetryAt = "2026-12-12T20:05:15.000Z";
+        const insertCancellation = db.prepare(
+            "INSERT INTO trading_bidding_order_cancellations " +
+                "(order_id, job_id, job_revision, chain_id, collection_id, maker, price_wei, protocol_address, placed_at, expiration_time_ms, requested_at, completed_at, cancellation_error, cancel_origin, cancellation_method, onchain_tx_hash, next_retry_at, updated_at) " +
+                "VALUES (@orderId, 'collection-job', 1, 1, @collectionId, @maker, '100', '0x0000000000000068f116a894984e2db1123eb395', @placedAt, 1900000000000, '2026-12-12T20:01:00Z', NULL, @error, @origin, @method, @txHash, @nextRetryAt, '2026-12-12T20:01:30Z')",
+        );
+
+        // 1. Deferred strategy cancel inside 5m window (keeps cancellation_error for reconciler + next_retry_at).
+        insertCancellation.run({
+            orderId: "deferred-offchain-order",
+            collectionId,
+            maker: BIDDING_MAKER_ADDRESS,
+            placedAt: "2026-12-12T20:00:00Z",
+            error: "Order cannot be cancelled offchain within 5 minutes",
+            origin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+            method: null,
+            txHash: null,
+            nextRetryAt,
+        });
+        // 2. True failure (cancellation_error set, next_retry_at cleared).
+        insertCancellation.run({
+            orderId: "true-failed-order",
+            collectionId,
+            maker: BIDDING_MAKER_ADDRESS,
+            placedAt: "2026-12-12T19:00:00Z",
+            error: "OpenSea API 500",
+            origin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+            method: null,
+            txHash: null,
+            nextRetryAt: null,
+        });
+        // 3. Submitted onchain cancel waiting for block confirmation.
+        insertCancellation.run({
+            orderId: "in-flight-onchain-order",
+            collectionId,
+            maker: BIDDING_MAKER_ADDRESS,
+            placedAt: "2026-12-12T20:01:00Z",
+            error: null,
+            origin: TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+            method: TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+            txHash: "0x" + "a".repeat(64),
+            nextRetryAt: null,
+        });
+        // 4. Explicit cancel inside 5m window before tx broadcast.
+        insertCancellation.run({
+            orderId: "explicit-prebroadcast-onchain-order",
+            collectionId,
+            maker: BIDDING_MAKER_ADDRESS,
+            placedAt: "2026-12-12T20:00:30Z",
+            error: null,
+            origin: TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+            method: null,
+            txHash: null,
+            nextRetryAt: null,
+        });
+        // 5. Explicit cancel outside 5m window settles offchain.
+        insertCancellation.run({
+            orderId: "explicit-offchain-order",
+            collectionId,
+            maker: BIDDING_MAKER_ADDRESS,
+            placedAt: "2026-12-12T19:50:00Z",
+            error: null,
+            origin: TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+            method: null,
+            txHash: null,
+            nextRetryAt: null,
+        });
+
+        const bidBook = repository.listCollectionBidBook({
+            chainId: 1,
+            collectionId,
+            includeOwnJobContext: true,
+            scopeFilter: COLLECTION_BIDDING_BID_SCOPE_FILTER.Collection,
+            traitFilterJoinMode: COLLECTION_BIDDING_TRAIT_FILTER_JOIN_MODE.Or,
+            selectedTraits: [],
+            selectedTraitRanges: [],
+        });
+
+        const byOrderId = new Map(
+            bidBook.bids.map((bid) => [bid.orderId, bid.materialization]),
+        );
+
+        assert.deepEqual(byOrderId.get("deferred-offchain-order"), {
+            kind: TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent,
+            jobId: "collection-job",
+            status: TRADING_JOB_STATUS.Enabled,
+            phase: TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling,
+            cancellation: {
+                method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
+                nextRetryAt,
+            },
+        });
+        assert.deepEqual(byOrderId.get("true-failed-order"), {
+            kind: TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent,
+            jobId: "collection-job",
+            status: TRADING_JOB_STATUS.Enabled,
+            phase: TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.CancelFailed,
+        });
+        assert.deepEqual(byOrderId.get("in-flight-onchain-order"), {
+            kind: TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent,
+            jobId: "collection-job",
+            status: TRADING_JOB_STATUS.Enabled,
+            phase: TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling,
+            cancellation: {
+                method: TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+                nextRetryAt: null,
+            },
+        });
+        assert.deepEqual(byOrderId.get("explicit-prebroadcast-onchain-order"), {
+            kind: TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent,
+            jobId: "collection-job",
+            status: TRADING_JOB_STATUS.Enabled,
+            phase: TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling,
+            cancellation: {
+                method: TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+                nextRetryAt: null,
+            },
+        });
+        assert.deepEqual(byOrderId.get("explicit-offchain-order"), {
+            kind: TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent,
+            jobId: "collection-job",
+            status: TRADING_JOB_STATUS.Enabled,
+            phase: TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling,
+            cancellation: {
+                method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
+                nextRetryAt: null,
+            },
+        });
     });
 
     it("keeps indexed timing and opponents out of an active bot with no snapshot rows", () => {
@@ -2073,6 +2215,10 @@ describe("SqliteBiddingBidBookRepository", () => {
             jobId,
             status: TRADING_JOB_STATUS.Enabled,
             phase: TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling,
+            cancellation: {
+                method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
+                nextRetryAt: null,
+            },
         });
         assert.deepEqual(cancellation?.price, exactBidBookRowPrice("350"));
     });
@@ -2192,6 +2338,14 @@ describe("SqliteBiddingBidBookRepository", () => {
                 jobId,
                 status: TRADING_JOB_STATUS.Enabled,
                 phase,
+                ...(phase === TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling
+                    ? {
+                          cancellation: {
+                              method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
+                              nextRetryAt: null,
+                          },
+                      }
+                    : {}),
             });
         },
     );

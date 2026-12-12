@@ -18,6 +18,7 @@ import { db } from "@artgod/shared/database";
 import type { BetterSqlite3NamedStatement } from "@artgod/shared/database";
 import {
     TRADING_BOT_KIND,
+    TRADING_BIDDING_CANCEL_ORIGIN,
     TRADING_JOB_COMMAND_KIND,
     TRADING_JOB_COMMAND_STATUS,
     TRADING_BIDDING_JOB_PRICING_SOURCE_KIND,
@@ -233,6 +234,7 @@ export class SqliteBiddingJobsRepository
         placedAt: string | null;
         expirationTimeMs: number | null;
         requestedAt: string;
+        cancelOrigin: typeof TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand;
         updatedAt: string;
     }>;
 
@@ -433,11 +435,12 @@ export class SqliteBiddingJobsRepository
             placedAt: string | null;
             expirationTimeMs: number | null;
             requestedAt: string;
+            cancelOrigin: typeof TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand;
             updatedAt: string;
         }>(
             "INSERT INTO trading_bidding_order_cancellations " +
-                "(order_id, job_id, job_revision, chain_id, collection_id, maker, price_wei, protocol_address, placed_at, expiration_time_ms, requested_at, completed_at, cancellation_error, updated_at) " +
-                "SELECT @orderId, @jobId, @jobRevision, j.chain_id, j.collection_id, @makerAddress, @priceWei, @protocolAddress, @placedAt, @expirationTimeMs, @requestedAt, NULL, NULL, @updatedAt " +
+                "(order_id, job_id, job_revision, chain_id, collection_id, maker, price_wei, protocol_address, placed_at, expiration_time_ms, requested_at, completed_at, cancellation_error, cancel_origin, cancellation_method, onchain_tx_hash, next_retry_at, updated_at) " +
+                "SELECT @orderId, @jobId, @jobRevision, j.chain_id, j.collection_id, @makerAddress, @priceWei, @protocolAddress, @placedAt, @expirationTimeMs, @requestedAt, NULL, NULL, @cancelOrigin, NULL, NULL, NULL, @updatedAt " +
                 "FROM trading_jobs j WHERE j.job_id = @jobId " +
                 "ON CONFLICT(order_id) DO UPDATE SET " +
                 "job_id = excluded.job_id, " +
@@ -454,6 +457,18 @@ export class SqliteBiddingJobsRepository
                 "cancellation_error = CASE " +
                 "WHEN trading_bidding_order_cancellations.completed_at IS NULL THEN NULL " +
                 "ELSE trading_bidding_order_cancellations.cancellation_error END, " +
+                "cancel_origin = CASE " +
+                "WHEN trading_bidding_order_cancellations.completed_at IS NULL THEN excluded.cancel_origin " +
+                "ELSE trading_bidding_order_cancellations.cancel_origin END, " +
+                "cancellation_method = CASE " +
+                "WHEN trading_bidding_order_cancellations.completed_at IS NULL THEN NULL " +
+                "ELSE trading_bidding_order_cancellations.cancellation_method END, " +
+                "onchain_tx_hash = CASE " +
+                "WHEN trading_bidding_order_cancellations.completed_at IS NULL THEN NULL " +
+                "ELSE trading_bidding_order_cancellations.onchain_tx_hash END, " +
+                "next_retry_at = CASE " +
+                "WHEN trading_bidding_order_cancellations.completed_at IS NULL THEN NULL " +
+                "ELSE trading_bidding_order_cancellations.next_retry_at END, " +
                 "updated_at = excluded.updated_at",
         ) as BetterSqlite3NamedStatement<{
             orderId: string;
@@ -465,6 +480,7 @@ export class SqliteBiddingJobsRepository
             placedAt: string | null;
             expirationTimeMs: number | null;
             requestedAt: string;
+            cancelOrigin: typeof TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand;
             updatedAt: string;
         }>;
 
@@ -1228,6 +1244,7 @@ export class SqliteBiddingJobsRepository
             placedAt: runtime.activeOrderPlacedAt,
             expirationTimeMs: runtime.activeExpirationTimeMs,
             requestedAt: now,
+            cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
             updatedAt: now,
         });
     }

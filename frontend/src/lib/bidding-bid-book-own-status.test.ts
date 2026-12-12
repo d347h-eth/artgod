@@ -5,13 +5,16 @@ import {
 	TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE as PHASE,
 	TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND as MATERIALIZATION,
 	TRADING_BIDDING_BID_BOOK_OWN_STATE as STATE,
+	TRADING_BIDDING_CANCELLATION_METHOD as CANCEL_METHOD,
 	TRADING_BIDDING_JOB_RUNTIME_BID_POSITION as POSITION,
 	TRADING_JOB_STATUS as STATUS
 } from '@artgod/shared/types';
 import { countBiddingBidBookOwnStates } from '@artgod/shared/trading/bid-book-own-state';
+import type { ApiBiddingOwnJobIntentRow } from './api-types';
 import {
 	ownBidPriceTierFilterTabs,
 	ownBidStateFilterTabs,
+	ownBidStatusBadges,
 	ownBiddingJobStateBadges
 } from './bidding-bid-book-own-status';
 import {
@@ -63,6 +66,101 @@ describe('saved order and cancellation states in the job panel', () => {
 			).toContain(phase);
 		}
 	);
+
+	it('renders deferred offchain countdowns and active onchain labels on canceling badges', () => {
+		const data = buildBiddingE2eTokenDetailData(
+			BIDDING_E2E_UNCONFIRMED_BID.TokenId,
+			new URLSearchParams({
+				[BIDDING_E2E_SCENARIO_QUERY_PARAM]: BIDDING_E2E_SCENARIO.UnconfirmedBidCanceling
+			})
+		);
+		const cancelingRow = data.tokenBiddingBidBook!.bids.find(
+			(bid): bid is ApiBiddingOwnJobIntentRow =>
+				bid.materialization.kind === MATERIALIZATION.OwnJobIntent &&
+				bid.materialization.phase === PHASE.Canceling
+		)!;
+		const nowMs = Date.parse('2026-12-12T20:02:00Z');
+
+		expect(
+			ownBidStatusBadges(
+				{
+					...cancelingRow,
+					materialization: {
+						...cancelingRow.materialization,
+						kind: MATERIALIZATION.OwnJobIntent,
+						jobId: cancelingRow.materialization.jobId!,
+						status: STATUS.Enabled,
+						phase: PHASE.Canceling,
+						cancellation: {
+							method: CANCEL_METHOD.Offchain,
+							nextRetryAt: '2026-12-12T20:05:00Z'
+						}
+					}
+				},
+				nowMs
+			)
+		).toEqual([{ kind: PHASE.Canceling, label: 'canceling offchain (in 3m)' }]);
+
+		expect(
+			ownBidStatusBadges(
+				{
+					...cancelingRow,
+					materialization: {
+						...cancelingRow.materialization,
+						kind: MATERIALIZATION.OwnJobIntent,
+						jobId: cancelingRow.materialization.jobId!,
+						status: STATUS.Enabled,
+						phase: PHASE.Canceling,
+						cancellation: {
+							method: CANCEL_METHOD.Offchain,
+							nextRetryAt: '2026-12-12T20:02:45Z'
+						}
+					}
+				},
+				nowMs
+			)
+		).toEqual([{ kind: PHASE.Canceling, label: 'canceling offchain (in 45s)' }]);
+
+		expect(
+			ownBidStatusBadges(
+				{
+					...cancelingRow,
+					materialization: {
+						...cancelingRow.materialization,
+						kind: MATERIALIZATION.OwnJobIntent,
+						jobId: cancelingRow.materialization.jobId!,
+						status: STATUS.Enabled,
+						phase: PHASE.Canceling,
+						cancellation: {
+							method: CANCEL_METHOD.Offchain,
+							nextRetryAt: '2026-12-12T20:01:59Z'
+						}
+					}
+				},
+				nowMs
+			)
+		).toEqual([{ kind: PHASE.Canceling, label: 'canceling offchain' }]);
+
+		expect(
+			ownBidStatusBadges(
+				{
+					...cancelingRow,
+					materialization: {
+						...cancelingRow.materialization,
+						kind: MATERIALIZATION.OwnJobIntent,
+						jobId: cancelingRow.materialization.jobId!,
+						status: STATUS.Archived,
+						phase: PHASE.Canceling,
+						cancellation: {
+							method: CANCEL_METHOD.Onchain,
+							nextRetryAt: null
+						}
+					}
+				},
+				nowMs
+			)
+		).toEqual([{ kind: PHASE.Canceling, label: 'canceling now (onchain)' }]);
+	});
 });
 
 describe('own bid state tabs', () => {

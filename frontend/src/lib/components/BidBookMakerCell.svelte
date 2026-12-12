@@ -8,6 +8,7 @@
 		href,
 		highlighted = false,
 		showViewMatch = false,
+		nowMs,
 		onSetHighlighted,
 		onClearHighlighted
 	}: {
@@ -15,11 +16,12 @@
 		href: string | null;
 		highlighted?: boolean;
 		showViewMatch?: boolean;
+		nowMs?: number;
 		onSetHighlighted: (bid: ApiBiddingBidBookRow) => void;
 		onClearHighlighted: () => void;
 	} = $props();
 
-	const ownBadges = $derived(ownBidStatusBadges(bid));
+	const ownBadges = $derived(ownBidStatusBadges(bid, nowMs));
 	const title = $derived(bid.maker.isOwn ? (bid.maker.address ?? undefined) : undefined);
 	const label = $derived(bid.maker.label);
 </script>
@@ -40,7 +42,7 @@
 	{:else}
 		<span>{label}</span>
 	{/if}
-	{#each ownBadges as badge (`${badge.kind}:${badge.label}`)}
+	{#each ownBadges as badge (badge.kind)}
 		<span class={`bid-book-own-status bid-book-own-status-${badge.kind}`}>
 			{badge.label}
 		</span>

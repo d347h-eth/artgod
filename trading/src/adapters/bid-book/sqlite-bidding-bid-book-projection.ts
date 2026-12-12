@@ -1,6 +1,9 @@
 import { db } from "@artgod/shared/database";
 import type { BetterSqlite3NamedStatement } from "@artgod/shared/database";
-import { parseOpenSeaBiddingOffer } from "@artgod/shared/trading/open-sea-bidding-offers";
+import {
+    parseOpenSeaBiddingOffer,
+    resolveOpenSeaOfferPlacedAt,
+} from "@artgod/shared/trading/open-sea-bidding-offers";
 import {
     TRADING_BIDDING_BID_BOOK_SOURCE,
     type TradingBiddingBidScopeKind,
@@ -351,19 +354,8 @@ export class SqliteBiddingBidBookProjection implements BiddingBidBookProjectionP
             currencySymbol: "WETH",
             protocolAddress: parsed.protocolAddress ?? null,
             validUntil: parsed.expirationTime ?? null,
-            placedAt:
-                parsed.createdAt ?? epochSecondsToRfc3339(parsed.validFrom),
+            placedAt: resolveOpenSeaOfferPlacedAt(parsed),
             snapshotRefreshedAtMs: snapshot.refreshedAt,
         };
     }
-}
-
-function epochSecondsToRfc3339(value: number | undefined): string | null {
-    if (value === undefined || !Number.isFinite(value) || value <= 0) {
-        return null;
-    }
-
-    return new Date(Math.floor(value * 1000))
-        .toISOString()
-        .replace(".000Z", "Z");
 }

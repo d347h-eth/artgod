@@ -9,6 +9,8 @@
 	} from '@artgod/shared/trading/trait-competition';
 	import { DEFAULT_BIDDING_TRUST_OPENSEA_SIGNED_ZONE_TRAIT_OFFERS } from '@artgod/shared/config/bidding';
 	import {
+		TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE,
+		TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND,
 		TRADING_BIDDING_TIER_SELECTION_MODE,
 		TRADING_JOB_STATUS,
 		TRADING_JOB_TARGET_KIND
@@ -197,7 +199,7 @@
 	const traitOfferTrustRequired = $derived(
 		!trustOpenSeaSignedZoneTraitOffers && isBiddingAutomationTraitTarget({ draft, job: currentJob })
 	);
-	const bidStateBadges = $derived(ownBiddingJobStateBadges(currentJob, bidBook));
+	const bidStateBadges = $derived(ownBiddingJobStateBadges(currentJob, bidBook, noticeNowMs));
 	const authorizationRecoveryMessage = $derived(
 		currentJob?.status === TRADING_JOB_STATUS.Enabled && collection
 			? biddingAuthorizationRecoveryMessage(bidBook?.biddingAuthorization ?? null, collection.slug)
@@ -353,11 +355,37 @@
 		})
 	);
 
+	const cancelingRetryAtMs = $derived.by(() => {
+		if (!currentJob || !bidBook) {
+			return null;
+		}
+		let earliest: number | null = null;
+		for (const bid of bidBook.bids) {
+			if (
+				bid.materialization.kind ===
+					TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent &&
+				bid.materialization.jobId === currentJob.jobId &&
+				bid.materialization.phase === TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling &&
+				bid.materialization.cancellation?.nextRetryAt
+			) {
+				const retryMs = Date.parse(bid.materialization.cancellation.nextRetryAt);
+				if (Number.isFinite(retryMs) && (earliest === null || retryMs < earliest)) {
+					earliest = retryMs;
+				}
+			}
+		}
+		return earliest;
+	});
+
 	$effect(() => {
 		const deferralUntilMs = currentJob?.runtime?.policyDeferral?.until
 			? Date.parse(currentJob.runtime.policyDeferral.until)
 			: Number.NaN;
-		const candidates = [onchainCancelWindowNotice.expiresAtMs, deferralUntilMs].filter(
+		const candidates = [
+			onchainCancelWindowNotice.expiresAtMs,
+			deferralUntilMs,
+			cancelingRetryAtMs
+		].filter(
 			(ts): ts is number => typeof ts === 'number' && Number.isFinite(ts) && ts > noticeNowMs
 		);
 		if (candidates.length === 0) {
@@ -365,8 +393,12 @@
 		}
 		const nextExpiryMs = Math.min(...candidates);
 		const remainingMs = nextExpiryMs - Date.now();
-		// Tick at 1s while the 5-minute onchain-cancel countdown is active, and 30s for longer deferrals.
-		const tickCapMs = onchainCancelWindowNotice.expiresAtMs !== null ? 1_000 : 30_000;
+		// Tick at 1s while the 5-minute onchain-cancel countdown or sub-minute cancel retry is active.
+		const tickCapMs =
+			onchainCancelWindowNotice.expiresAtMs !== null ||
+			(cancelingRetryAtMs !== null && cancelingRetryAtMs - Date.now() <= 60_000)
+				? 1_000
+				: 30_000;
 		const delayMs = Math.max(250, Math.min(remainingMs + 50, tickCapMs));
 		const timer = setTimeout(() => {
 			noticeNowMs = Date.now();
