@@ -655,7 +655,10 @@ export async function startBiddingRuntime(
     const biddingService = new OpenSeaBiddingService(biddingSdk, makerAddress, {
         collectionOfferSnapshotProvider: collectionOfferSnapshotService,
         tokenMetadataRepository,
-        offerExpirationSeconds: params.biddingConfig.offerExpirationSeconds,
+        itemOfferExpirationSeconds:
+            params.biddingConfig.itemOfferExpirationSeconds,
+        collectionTraitOfferExpirationSeconds:
+            params.biddingConfig.collectionTraitOfferExpirationSeconds,
         orderLookupMaxPages: params.biddingConfig.orderLookupMaxPages,
         offersPageSize: params.biddingConfig.openSea.snapshotPageSize,
         retryPolicy: params.biddingConfig.openSea.http.retryPolicy,
@@ -707,7 +710,11 @@ export async function startBiddingRuntime(
           )
         : undefined;
     let ready = false;
+    let stopDurationLimitsSync: (() => void) | undefined;
     try {
+        // Seed live OpenSea duration bounds before startup command replay or scans place offers.
+        await biddingService.syncOfferDurationLimits();
+        stopDurationLimitsSync = biddingService.startOfferDurationLimitsSync();
         if (snapshotBackedCollectionSlugs.length > 0) {
             // Tell the supervisor the runtime is live and entering the authoritative snapshot bootstrap phase.
             params.lifecycle.bootstrapping({
@@ -1132,6 +1139,7 @@ export async function startBiddingRuntime(
                         collectionOfferSnapshotService.stop(),
                     bidBookProjectionDrain: () => bidBookProjection.stop(),
                     independentDrains: [
+                        () => stopDurationLimitsSync?.(),
                         () => failedCancellationLoop.shutdown(),
                         () => healthLoop?.shutdown(),
                     ],
@@ -1152,8 +1160,11 @@ export async function startBiddingRuntime(
             },
         };
     } finally {
-        // A failed bootstrap must not leave the newly introduced monitoring loop alive.
-        if (!ready) await healthLoop?.shutdown();
+        // A failed bootstrap must not leave periodic sync or monitoring loops alive.
+        if (!ready) {
+            stopDurationLimitsSync?.();
+            await healthLoop?.shutdown();
+        }
     }
 }
 

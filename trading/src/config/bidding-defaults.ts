@@ -15,7 +15,10 @@ export const BIDDING_RUNTIME_ENV_KEY = {
     ScanSleepMs: "BIDDING_SCAN_SLEEP_MS",
     MaxConcurrentJobs: "BIDDING_MAX_CONCURRENT_JOBS",
     BootstrapConcurrency: "BIDDING_BOOTSTRAP_CONCURRENCY",
-    OfferExpirationSeconds: BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds,
+    ItemOfferExpirationSeconds:
+        BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds,
+    CollectionTraitOfferExpirationSeconds:
+        BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds,
     CollectionOffersPollMs: "BIDDING_COLLECTION_OFFERS_POLL_MS",
     CollectionOffersTtlMs: "BIDDING_COLLECTION_OFFERS_TTL_MS",
     CollectionOffersMaxTtlMs: "BIDDING_COLLECTION_OFFERS_MAX_TTL_MS",
@@ -75,9 +78,12 @@ export const BIDDING_DEFAULT_MAX_CONCURRENT_JOBS = getSettingDefaultNumber(
 export const BIDDING_DEFAULT_BOOTSTRAP_CONCURRENCY = getSettingDefaultNumber(
     BIDDING_RUNTIME_ENV_KEY.BootstrapConcurrency,
 );
-export const BIDDING_DEFAULT_OFFER_EXPIRATION_SECONDS = getSettingDefaultNumber(
-    BIDDING_RUNTIME_ENV_KEY.OfferExpirationSeconds,
-);
+export const BIDDING_DEFAULT_ITEM_OFFER_EXPIRATION_SECONDS =
+    getSettingDefaultNumber(BIDDING_RUNTIME_ENV_KEY.ItemOfferExpirationSeconds);
+export const BIDDING_DEFAULT_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS =
+    getSettingDefaultNumber(
+        BIDDING_RUNTIME_ENV_KEY.CollectionTraitOfferExpirationSeconds,
+    );
 export const BIDDING_DEFAULT_COLLECTION_OFFERS_POLL_MS =
     getSettingDefaultNumber(BIDDING_RUNTIME_ENV_KEY.CollectionOffersPollMs);
 export const BIDDING_DEFAULT_COLLECTION_OFFERS_TTL_MS = getSettingDefaultNumber(
