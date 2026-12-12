@@ -29,6 +29,7 @@ import {
     isRetryableOpenSeaPlaceOfferError,
     isRetryableOpenSeaReadError,
     OPEN_SEA_ERROR_CATEGORY,
+    type OpenSeaErrorCategory,
 } from "@artgod/shared/trading/open-sea-error-codes";
 import {
     computeOpenSeaMinItemOutbidWei,
@@ -90,6 +91,7 @@ import {
     OPEN_SEA_OFFER_DURATION_ORDER_TYPE,
     OpenSeaOfferDurationPolicy,
     type OpenSeaDurationLimitsFetcher,
+    type OpenSeaOfferDurationEventOutcome,
     type OpenSeaOfferDurationOrderType,
     type OpenSeaOfferDurationScopeSnapshot,
 } from "./open-sea-offer-duration-policy.js";
@@ -181,8 +183,20 @@ export interface OpenSeaBiddingServiceObservabilityPort {
         operation: OpenSeaBiddingOperation;
         priority: TokenBucketRateLimitPriority;
     }): void;
+    onOpenSeaError?(input: {
+        operation: OpenSeaBiddingOperation;
+        category: OpenSeaErrorCategory;
+    }): void;
     onOnchainCancelOutcome?(input: {
         outcome: OpenSeaOnchainCancelOutcome;
+    }): void;
+    onOfferDurationEffective?(input: {
+        orderType: OpenSeaOfferDurationOrderType;
+        effectiveSeconds: number;
+    }): void;
+    onOfferDurationEvent?(input: {
+        orderType: OpenSeaOfferDurationOrderType;
+        outcome: OpenSeaOfferDurationEventOutcome;
     }): void;
 }
 
@@ -257,6 +271,7 @@ export class OpenSeaBiddingService implements BiddingService {
                 collectionTraitOfferExpirationSeconds:
                     options.collectionTraitOfferExpirationSeconds ??
                     BIDDING_DEFAULT_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS,
+                observability: options.observability,
             });
         this.orderLookupMaxPages = Math.max(
             1,
@@ -1256,6 +1271,15 @@ export class OpenSeaBiddingService implements BiddingService {
             return result;
         } catch (error) {
             expectedAbsence = isExpectedAbsence?.(error) ?? false;
+            if (!expectedAbsence) {
+                const classified = classifyOpenSeaError(error);
+                observeBestEffort(() =>
+                    this.observability?.onOpenSeaError?.({
+                        operation: action,
+                        category: classified.category,
+                    }),
+                );
+            }
             throw error;
         } finally {
             observeBestEffort(() => finish?.(succeeded || expectedAbsence));
@@ -2149,6 +2173,9 @@ function openSeaErrorLogFields(error: unknown): Record<string, unknown> {
         ...toErrorLogFields(error),
         openSeaErrorCategory: classified.category,
         openSeaErrorCode: classified.primaryCode,
+        ...(classified.codes.length > 0
+            ? { openSeaErrorCodes: classified.codes.slice(0, 8) }
+            : {}),
         openSeaStatusCode: classified.statusCode,
         openSeaRetryAfterSeconds: classified.retryAfterSeconds,
     };

@@ -8,6 +8,7 @@ import {
     createBiddingComponentLogger,
     toErrorLogFields,
 } from "../../utils/bidding-log.js";
+import { observeBestEffort } from "../../utils/observe-best-effort.js";
 import type { OpenSeaOrderDurationLimits } from "./open-sea-client.js";
 
 export const OPEN_SEA_OFFER_DURATION_ORDER_TYPE = {
@@ -18,6 +19,29 @@ export const OPEN_SEA_OFFER_DURATION_ORDER_TYPE = {
 
 export type OpenSeaOfferDurationOrderType =
     (typeof OPEN_SEA_OFFER_DURATION_ORDER_TYPE)[keyof typeof OPEN_SEA_OFFER_DURATION_ORDER_TYPE];
+
+export const OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME = {
+    SyncUpdated: "sync_updated",
+    SyncUnchanged: "sync_unchanged",
+    SyncFailed: "sync_failed",
+    SyncInvalid: "sync_invalid",
+    ReactiveAdjusted: "reactive_adjusted",
+    ReactiveUnchanged: "reactive_unchanged",
+} as const;
+
+export type OpenSeaOfferDurationEventOutcome =
+    (typeof OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME)[keyof typeof OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME];
+
+export interface OpenSeaOfferDurationObservabilityPort {
+    onOfferDurationEffective?(input: {
+        orderType: OpenSeaOfferDurationOrderType;
+        effectiveSeconds: number;
+    }): void;
+    onOfferDurationEvent?(input: {
+        orderType: OpenSeaOfferDurationOrderType;
+        outcome: OpenSeaOfferDurationEventOutcome;
+    }): void;
+}
 
 const ALL_OFFER_DURATION_ORDER_TYPES: readonly OpenSeaOfferDurationOrderType[] =
     [
@@ -38,6 +62,7 @@ export type OpenSeaOfferDurationPolicyConfig = {
     itemOfferExpirationSeconds: number;
     collectionTraitOfferExpirationSeconds: number;
     now?: () => number;
+    observability?: OpenSeaOfferDurationObservabilityPort;
 };
 
 type ScopeDurationState = {
@@ -64,6 +89,7 @@ const log = createBiddingComponentLogger(
 // Combines static config, periodic OpenSea duration_limits sync, and reactive TOO_SOON/TOO_DISTANT adjustments.
 export class OpenSeaOfferDurationPolicy {
     private readonly now: () => number;
+    private readonly observability?: OpenSeaOfferDurationObservabilityPort;
     private readonly scopes: Record<
         OpenSeaOfferDurationOrderType,
         ScopeDurationState
@@ -71,6 +97,7 @@ export class OpenSeaOfferDurationPolicy {
 
     constructor(config: OpenSeaOfferDurationPolicyConfig) {
         this.now = config.now ?? Date.now;
+        this.observability = config.observability;
         this.scopes = {
             [OPEN_SEA_OFFER_DURATION_ORDER_TYPE.ItemOffer]: {
                 configuredSeconds: config.itemOfferExpirationSeconds,
@@ -108,6 +135,9 @@ export class OpenSeaOfferDurationPolicy {
                 lastReactiveSyncAtMs: 0,
             },
         };
+        for (const orderType of ALL_OFFER_DURATION_ORDER_TYPES) {
+            this.observeEffectiveDuration(orderType);
+        }
     }
 
     public resolveEffectiveDurationSeconds(
@@ -160,6 +190,10 @@ export class OpenSeaOfferDurationPolicy {
                 const limits = await fetcher(orderType);
                 this.applyLiveLimits(orderType, limits);
             } catch (error) {
+                this.observeEvent(
+                    orderType,
+                    OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME.SyncFailed,
+                );
                 log.warn(
                     "durationLimitsSyncFailed",
                     "Failed to refresh OpenSea offer duration limits; keeping active bounds",
@@ -250,6 +284,14 @@ export class OpenSeaOfferDurationPolicy {
         }
 
         const nextEffective = this.resolveEffectiveDurationSeconds(orderType);
+        this.observeEffectiveDuration(orderType);
+        const changed = nextEffective !== attemptedDurationSeconds;
+        this.observeEvent(
+            orderType,
+            changed
+                ? OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME.ReactiveAdjusted
+                : OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME.ReactiveUnchanged,
+        );
         log.warn(
             "offerDurationReactivelyAdjusted",
             "Adjusted OpenSea offer duration after API duration rejection",
@@ -263,7 +305,7 @@ export class OpenSeaOfferDurationPolicy {
                 liveMaxSeconds: state.liveMaxSeconds,
             },
         );
-        return nextEffective !== attemptedDurationSeconds;
+        return changed;
     }
 
     private applyLiveLimits(
@@ -278,6 +320,10 @@ export class OpenSeaOfferDurationPolicy {
             minSeconds <= 0 ||
             maxSeconds < minSeconds
         ) {
+            this.observeEvent(
+                orderType,
+                OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME.SyncInvalid,
+            );
             log.warn(
                 "durationLimitsInvalid",
                 "Ignored malformed OpenSea duration limits response",
@@ -316,11 +362,16 @@ export class OpenSeaOfferDurationPolicy {
         }
 
         const nextEffective = this.resolveEffectiveDurationSeconds(orderType);
+        this.observeEffectiveDuration(orderType);
         if (
             previousMin !== state.liveMinSeconds ||
             previousMax !== state.liveMaxSeconds ||
             previousEffective !== nextEffective
         ) {
+            this.observeEvent(
+                orderType,
+                OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME.SyncUpdated,
+            );
             log.info(
                 "durationLimitsUpdated",
                 "Updated live OpenSea offer duration limits",
@@ -334,7 +385,37 @@ export class OpenSeaOfferDurationPolicy {
                     effectiveSeconds: nextEffective,
                 },
             );
+        } else {
+            this.observeEvent(
+                orderType,
+                OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME.SyncUnchanged,
+            );
         }
+    }
+
+    private observeEffectiveDuration(
+        orderType: OpenSeaOfferDurationOrderType,
+    ): void {
+        const effectiveSeconds =
+            this.resolveEffectiveDurationSeconds(orderType);
+        observeBestEffort(() =>
+            this.observability?.onOfferDurationEffective?.({
+                orderType,
+                effectiveSeconds,
+            }),
+        );
+    }
+
+    private observeEvent(
+        orderType: OpenSeaOfferDurationOrderType,
+        outcome: OpenSeaOfferDurationEventOutcome,
+    ): void {
+        observeBestEffort(() =>
+            this.observability?.onOfferDurationEvent?.({
+                orderType,
+                outcome,
+            }),
+        );
     }
 
     private scopeSnapshot(

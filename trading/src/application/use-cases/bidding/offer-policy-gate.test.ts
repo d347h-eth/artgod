@@ -425,7 +425,8 @@ describe("OfferPolicyGate", () => {
             target: {
                 type: BIDDER_TARGET_TYPE.CompetitiveTrait,
                 quantity: 1,
-                traits: [{ type: "Zone", value: "1" }],
+                targetTrait: { type: "Zone", value: "1" },
+                competitorTraits: [{ type: "Zone", value: "2" }],
             },
         };
 
@@ -448,7 +449,7 @@ describe("OfferPolicyGate", () => {
             error: Object.assign(new Error("Trait rate limit"), {
                 statusCode: 429,
                 retryAfter: 120,
-                codes: [OPEN_SEA_ERROR_CODE.TraitOfferRateLimitExceeded],
+                codes: [OPEN_SEA_ERROR_CODE.TraitOfferCreateRateLimited],
             }),
         });
         assert.equal(
