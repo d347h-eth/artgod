@@ -25,10 +25,11 @@ const CREDITS_EXHAUSTED_MAX_BACKOFF_MS = 60 * 60 * 1000;
 const MAX_TRACKED_TARGETS = 10_000;
 
 export const DEFAULT_OFFER_POLICY_GATE_LIMITS = {
-    itemHourlyLimit: 50,
-    itemDailyLimit: 250,
-    traitHourlyLimit: 50,
-    traitDailyLimit: 250,
+    itemHourlyLimit: 1000,
+    itemDailyLimit: 5000,
+    traitHourlyLimit: 1000,
+    traitDailyLimit: 5000,
+    exemptFirstItemBidDailyLimit: 25_000,
 } as const;
 
 type PolicyScope = "item" | "trait" | "collection";
@@ -44,6 +45,7 @@ export type OfferPolicyGateOptions = {
     itemDailyLimit?: number;
     traitHourlyLimit?: number;
     traitDailyLimit?: number;
+    exemptFirstItemBidDailyLimit?: number;
 };
 
 export type OfferPolicyGateSeedCancellation = {
@@ -78,6 +80,7 @@ export class OfferPolicyGate {
     private readonly itemDailyLimit: number;
     private readonly traitHourlyLimit: number;
     private readonly traitDailyLimit: number;
+    private readonly exemptFirstItemBidDailyLimit: number;
 
     private readonly repostCooldowns = new Map<string, RepostCooldownEntry>();
     private readonly lastItemPlacementAtMs = new Map<string, number>();
@@ -85,6 +88,7 @@ export class OfferPolicyGate {
         item: [],
         trait: [],
     };
+    private exemptFirstItemBidTimestamps: number[] = [];
     private readonly scopeRateLimitUntilMs: Record<PolicyScope, number> = {
         item: 0,
         trait: 0,
@@ -108,6 +112,9 @@ export class OfferPolicyGate {
         this.traitDailyLimit =
             options.traitDailyLimit ??
             DEFAULT_OFFER_POLICY_GATE_LIMITS.traitDailyLimit;
+        this.exemptFirstItemBidDailyLimit =
+            options.exemptFirstItemBidDailyLimit ??
+            DEFAULT_OFFER_POLICY_GATE_LIMITS.exemptFirstItemBidDailyLimit;
     }
 
     public seedFromPersistedState(seed: OfferPolicyGateSeedData): void {
@@ -191,6 +198,7 @@ export class OfferPolicyGate {
         job: BidderJob;
         desiredPriceWei: bigint;
         isFirstItemBidOverCollection?: boolean;
+        isRateLimitExempt?: boolean;
     }): OfferPolicyGateCheckResult {
         const nowMs = this.now();
 
@@ -264,6 +272,19 @@ export class OfferPolicyGate {
                     }
                     this.lastItemPlacementAtMs.delete(targetKey);
                 }
+
+                const exemptUntilMs =
+                    this.checkExemptFirstItemBidDailyLimit(nowMs);
+                if (exemptUntilMs !== null) {
+                    return {
+                        allowed: false,
+                        deferral: {
+                            reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RateLimited,
+                            until: new Date(exemptUntilMs).toISOString(),
+                            blockedPriceWei: null,
+                        },
+                    };
+                }
             }
         }
 
@@ -280,8 +301,12 @@ export class OfferPolicyGate {
             };
         }
 
-        // Collection-wide offers are exempt from OpenSea's wallet item/trait offer rate caps.
-        if (scope === "item" || scope === "trait") {
+        // Collection-wide offers, >=1% real outbids, and Dec 11 first item bids are exempt from the 1k/h + 5k/d cap.
+        const countsTowardStandardRateLimit =
+            (scope === "item" || scope === "trait") &&
+            !params.isRateLimitExempt &&
+            !params.isFirstItemBidOverCollection;
+        if (countsTowardStandardRateLimit) {
             const limitUntilMs = this.checkRollingRateLimits(scope, nowMs);
             if (limitUntilMs !== null) {
                 return {
@@ -298,13 +323,23 @@ export class OfferPolicyGate {
         return { allowed: true };
     }
 
-    public recordPlacementSuccess(params: { job: BidderJob }): void {
+    public recordPlacementSuccess(params: {
+        job: BidderJob;
+        isFirstItemBidOverCollection?: boolean;
+        isRateLimitExempt?: boolean;
+    }): void {
         const nowMs = this.now();
         this.creditsConsecutiveHits = 0;
         this.creditsExhaustedUntilMs = 0;
 
         const scope = resolvePolicyScope(params.job);
-        if (scope === "item" || scope === "trait") {
+        if (scope === "item" && params.isFirstItemBidOverCollection) {
+            this.pruneExemptFirstItemBidTimestamps(nowMs);
+            this.exemptFirstItemBidTimestamps.push(nowMs);
+        } else if (
+            (scope === "item" || scope === "trait") &&
+            !params.isRateLimitExempt
+        ) {
             this.pruneTimestamps(scope, nowMs);
             this.placementTimestamps[scope].push(nowMs);
         }
@@ -323,10 +358,16 @@ export class OfferPolicyGate {
     public recordOrderCancelled(params: {
         job: BidderJob;
         cancelledPriceWei: bigint;
+        hasStrictlyHigherLiveOwnOffer?: boolean;
     }): void {
         const nowMs = this.now();
         // Cancelling an order immediately frees a wallet active-order slot.
         this.maxActiveOrdersUntilMs = 0;
+
+        // OpenSea exempts cancelling an item offer while holding a strictly higher live own offer.
+        if (params.hasStrictlyHigherLiveOwnOffer) {
+            return;
+        }
 
         if (
             params.job.target.type === BIDDER_TARGET_TYPE.Token &&
@@ -472,6 +513,25 @@ export class OfferPolicyGate {
         );
         this.placementTimestamps[scope] = retained;
         return retained;
+    }
+
+    private checkExemptFirstItemBidDailyLimit(nowMs: number): number | null {
+        const timestamps = this.pruneExemptFirstItemBidTimestamps(nowMs);
+        if (timestamps.length >= this.exemptFirstItemBidDailyLimit) {
+            const oldest =
+                timestamps[
+                    timestamps.length - this.exemptFirstItemBidDailyLimit
+                ]!;
+            return oldest + TWENTY_FOUR_HOURS_MS;
+        }
+        return null;
+    }
+
+    private pruneExemptFirstItemBidTimestamps(nowMs: number): number[] {
+        const cutoff = nowMs - TWENTY_FOUR_HOURS_MS;
+        this.exemptFirstItemBidTimestamps =
+            this.exemptFirstItemBidTimestamps.filter((ts) => ts > cutoff);
+        return this.exemptFirstItemBidTimestamps;
     }
 
     private setRepostCooldown(

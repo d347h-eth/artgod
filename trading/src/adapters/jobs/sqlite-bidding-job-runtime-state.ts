@@ -44,10 +44,14 @@ type PersistOfferCancellationParams = BiddingJobOfferCancellationSnapshot & {
 };
 
 type SeedItemCancellationRow = {
+    order_id: string;
     collection_address: string;
     token_id: string;
     price_wei: string;
     completed_at: string;
+    cancel_origin: string | null;
+    active_order_id: string | null;
+    active_price_wei: string | null;
 };
 
 type SeedJobDeferralRow = {
@@ -260,10 +264,12 @@ export class SqliteBiddingJobRuntimeState
             sinceIso: string;
             targetKind: typeof TRADING_JOB_TARGET_KIND.Token;
         }>(
-            "SELECT collections.address AS collection_address, j.token_id, c.price_wei, c.completed_at " +
+            "SELECT c.order_id, collections.address AS collection_address, j.token_id, c.price_wei, c.completed_at, " +
+                "c.cancel_origin, r.active_order_id, r.current_price_wei AS active_price_wei " +
                 "FROM trading_bidding_order_cancellations c " +
                 "JOIN trading_jobs j ON j.job_id = c.job_id " +
                 "JOIN collections ON collections.collection_id = c.collection_id " +
+                "LEFT JOIN trading_bidding_job_runtime_state r ON r.job_id = c.job_id " +
                 "WHERE c.chain_id = @chainId " +
                 "AND LOWER(c.maker) = LOWER(@makerAddress) " +
                 "AND j.target_kind = @targetKind " +
@@ -418,12 +424,14 @@ export class SqliteBiddingJobRuntimeState
         }) as SeedJobDeferralRow[];
 
         return {
-            recentItemCancellations: cancellationRows.map((row) => ({
-                collectionAddress: row.collection_address,
-                tokenId: row.token_id,
-                priceWei: row.price_wei,
-                completedAt: row.completed_at,
-            })),
+            recentItemCancellations: cancellationRows
+                .filter((row) => !wasSupersededByStrictlyHigherOffer(row))
+                .map((row) => ({
+                    collectionAddress: row.collection_address,
+                    tokenId: row.token_id,
+                    priceWei: row.price_wei,
+                    completedAt: row.completed_at,
+                })),
             activeJobDeferrals: deferralRows.flatMap((row) => {
                 if (
                     !isTradingBiddingPolicyDeferralReason(
@@ -449,6 +457,24 @@ export class SqliteBiddingJobRuntimeState
                 ];
             }),
         };
+    }
+}
+
+function wasSupersededByStrictlyHigherOffer(
+    row: SeedItemCancellationRow,
+): boolean {
+    if (
+        row.cancel_origin !== TRADING_BIDDING_CANCEL_ORIGIN.Strategy ||
+        !row.active_order_id ||
+        row.active_order_id === row.order_id ||
+        !row.active_price_wei
+    ) {
+        return false;
+    }
+    try {
+        return BigInt(row.active_price_wei) > BigInt(row.price_wei);
+    } catch {
+        return false;
     }
 }
 

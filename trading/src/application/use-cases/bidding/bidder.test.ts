@@ -4679,5 +4679,59 @@ describe("Bidder stream refresh", () => {
             assert.equal(finalRow?.completedAt, null);
             assert.ok(finalRow?.nextRetryAt);
         });
+
+        it("does not record a local 2h repost cooldown when AdjustUp cancels an old lower offer under a higher live bid", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            service.placedExpirationTime =
+                Math.floor(Date.now() / 1000) + 14_400;
+            service.activeOffers = [
+                {
+                    id: "0xold-lower",
+                    price: parseEther("1.0"),
+                    maker: "0xmaker",
+                    protocolAddress: "0xseaport",
+                    expirationTime: Math.floor(Date.now() / 1000) + 14_400,
+                    offerScope: "item",
+                },
+                {
+                    id: "0xcomp",
+                    price: parseEther("1.05"),
+                    maker: "0xcompetitor",
+                    offerScope: "item",
+                },
+            ];
+            const gate = new OfferPolicyGate();
+            const bidder = new Bidder(service as any, "0xmaker", 60_000, {
+                dryRun: false,
+                offerPolicyGate: gate,
+            });
+            const job = makeJob(
+                "token-adjust-up-no-cooldown",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                parseEther("1.0"),
+                {
+                    floor: parseEther("0.9"),
+                    ceiling: parseEther("2.0"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            bidder.addJob(job);
+
+            await bidder.refreshJobForCommand(job.id);
+
+            // Placed higher offer first (>= 1.05 + 1% = 1.07 ETH) and cancelled 0xold-lower at 1.0 ETH.
+            assert.equal(service.placedAmounts.length, 1);
+            assert.deepEqual(service.canceledOrderIds, ["0xold-lower"]);
+
+            // Local gate must NOT block 1.0 ETH because the cancel happened under a strictly higher live bid.
+            assert.equal(
+                gate.checkPlacement({
+                    job,
+                    desiredPriceWei: parseEther("1.0"),
+                }).allowed,
+                true,
+            );
+        });
     });
 });

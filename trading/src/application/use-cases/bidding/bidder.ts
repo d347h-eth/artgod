@@ -27,7 +27,10 @@ import {
     classifyOpenSeaError,
     OPEN_SEA_ERROR_CATEGORY,
 } from "@artgod/shared/trading/open-sea-error-codes";
-import { isWithinOpenSeaRepostCooldownBand } from "@artgod/shared/trading/open-sea-offer-price";
+import {
+    computeOpenSeaMinItemOutbidWei,
+    isWithinOpenSeaRepostCooldownBand,
+} from "@artgod/shared/trading/open-sea-offer-price";
 import {
     MarketEvent,
     Scope,
@@ -350,6 +353,7 @@ type RuntimeBidDecisionContext = {
     ceiling: bigint;
     deadZoneCeilingClamped?: boolean;
     isFirstItemBidOverCollection?: boolean;
+    isRateLimitExempt?: boolean;
 };
 
 const log = createBiddingComponentLogger(BIDDING_LOG_COMPONENT.Bidder);
@@ -1540,12 +1544,30 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 myHighest,
                 renewalReason,
             });
+        const isTraitScope =
+            job.target.type === BIDDER_TARGET_TYPE.CompetitiveTrait ||
+            (job.target.type === BIDDER_TARGET_TYPE.Collection &&
+                (job.target.traits?.length ?? 0) > 0);
+        const isRateLimitExempt =
+            job.target.type === BIDDER_TARGET_TYPE.Token
+                ? isFirstItemBidOverCollection ||
+                  (bestCompetitorItemPrice > 0n &&
+                      desiredPrice >=
+                          computeOpenSeaMinItemOutbidWei(
+                              bestCompetitorItemPrice,
+                          ))
+                : isTraitScope
+                  ? competitorPrice > 0n &&
+                    desiredPrice >=
+                        computeOpenSeaMinItemOutbidWei(competitorPrice)
+                  : true;
         const decisionContext: RuntimeBidDecisionContext = {
             competitorPrice,
             floor,
             ceiling,
             deadZoneCeilingClamped,
             isFirstItemBidOverCollection,
+            isRateLimitExempt,
         };
 
         const placeWithRaceRetry = async (): Promise<boolean | "retried"> => {
@@ -2888,6 +2910,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 desiredPriceWei: amount,
                 isFirstItemBidOverCollection:
                     decisionContext?.isFirstItemBidOverCollection,
+                isRateLimitExempt: decisionContext?.isRateLimitExempt,
             });
             if (!policyCheck.allowed) {
                 job.state.policyDeferral = policyCheck.deferral;
@@ -2999,7 +3022,12 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         }
         const { orderHash, protocolAddress, placedAt, expirationTime } =
             placedOrder;
-        this.offerPolicyGate?.recordPlacementSuccess({ job });
+        this.offerPolicyGate?.recordPlacementSuccess({
+            job,
+            isFirstItemBidOverCollection:
+                decisionContext?.isFirstItemBidOverCollection,
+            isRateLimitExempt: decisionContext?.isRateLimitExempt,
+        });
         job.state.policyDeferral = null;
         job.state.activeOrderId = orderHash;
         job.state.activeProtocolAddress = protocolAddress;
@@ -3292,9 +3320,15 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             onchainTxHash,
             nextRetryAt: null,
         });
+        const hasStrictlyHigherLiveOwnOffer =
+            job.state.activeOrderId !== null &&
+            job.state.activeOrderId !== order.id &&
+            job.state.currentPrice !== null &&
+            job.state.currentPrice > order.price;
         this.offerPolicyGate?.recordOrderCancelled({
             job,
             cancelledPriceWei: order.price,
+            hasStrictlyHigherLiveOwnOffer,
         });
         log.info("offerCancelCompleted", "Cancelled offer", {
             jobId: job.id,
