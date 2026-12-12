@@ -1,4 +1,8 @@
-import { OPEN_SEA_ONCHAIN_CANCEL_WINDOW_MS } from '@artgod/shared/trading/open-sea-offer-price';
+import { formatEther, parseEther } from 'viem';
+import {
+	OPEN_SEA_ONCHAIN_CANCEL_WINDOW_MS,
+	computeOpenSeaRepostCooldownBypassPricesWei
+} from '@artgod/shared/trading/open-sea-offer-price';
 import { TRADING_BIDDING_POLICY_DEFERRAL_REASON } from '@artgod/shared/types';
 import type { ApiBiddingJob, ApiBiddingJobPolicyDeferral } from '$lib/api-types';
 
@@ -62,14 +66,21 @@ export function formatPolicyDeferralNotice(
 	const untilLabel = formatNoticeTimestamp(untilMs, nowMs);
 
 	if (deferral.reason === TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown) {
-		const priceScope = deferral.blockedPriceEth
-			? ` near ${deferral.blockedPriceEth} WETH (resumes earlier if target moves > 1.1%)`
-			: '';
+		const bypassAdvice = formatRepostCooldownBypassAdvice(deferral.blockedPriceEth);
+		if (deferral.blockedPriceEth && bypassAdvice) {
+			return {
+				id: 'policy-deferral-repost-cooldown',
+				severity: 'info',
+				label: 'repost cooldown',
+				message: `Item offer paused near ${deferral.blockedPriceEth} WETH until ${untilLabel} after recent cancel. ${bypassAdvice}`
+			};
+		}
+		const priceScope = deferral.blockedPriceEth ? ` near ${deferral.blockedPriceEth} WETH` : '';
 		return {
 			id: 'policy-deferral-repost-cooldown',
 			severity: 'info',
 			label: 'repost cooldown',
-			message: `Item offer deferred until ${untilLabel} after recent cancel${priceScope}.`
+			message: `Item offer paused${priceScope} until ${untilLabel} after recent cancel (resumes earlier if target moves > 1.1%).`
 		};
 	}
 
@@ -131,20 +142,29 @@ export function resolveOnchainCancelWindowNotice(input: {
 		}
 		let recentCount = 0;
 		let earliestExpiryMs: number | null = null;
+		let latestExpiryMs: number | null = null;
 		for (const job of input.selectionJobs) {
 			const expiresAtMs = activeOfferOnchainCancelWindowExpiresAtMs(job.runtime);
 			if (expiresAtMs !== null && expiresAtMs > nowMs) {
 				recentCount += 1;
 				earliestExpiryMs =
 					earliestExpiryMs === null ? expiresAtMs : Math.min(earliestExpiryMs, expiresAtMs);
+				latestExpiryMs =
+					latestExpiryMs === null ? expiresAtMs : Math.max(latestExpiryMs, expiresAtMs);
 			}
 		}
-		if (recentCount === 0) {
+		if (recentCount === 0 || latestExpiryMs === null) {
 			return { message: null, expiresAtMs: null };
 		}
-		const noun = recentCount === 1 ? 'selected offer' : 'selected offers';
+		const untilLabel = formatNoticeTimestamp(latestExpiryMs, nowMs, { showSeconds: true });
+		if (recentCount === 1) {
+			return {
+				message: `1 selected offer under 5 min old (free offchain cancel at ${untilLabel}). Pause or archive cancels onchain now (network fee applies); modifying waits for free offchain cancel.`,
+				expiresAtMs: earliestExpiryMs
+			};
+		}
 		return {
-			message: `${recentCount} ${noun} placed under 5 min ago; pause or archive cancels onchain (network fee applies).`,
+			message: `${recentCount} selected offers under 5 min old (all free offchain by ${untilLabel}). Pause or archive cancels onchain now (network fee applies); modifying waits for free offchain cancel.`,
 			expiresAtMs: earliestExpiryMs
 		};
 	}
@@ -156,9 +176,9 @@ export function resolveOnchainCancelWindowNotice(input: {
 	if (expiresAtMs === null || expiresAtMs <= nowMs) {
 		return { message: null, expiresAtMs: null };
 	}
+	const untilLabel = formatNoticeTimestamp(expiresAtMs, nowMs, { showSeconds: true });
 	return {
-		message:
-			'Active offer placed under 5 min ago; pause or archive cancels onchain (network fee applies).',
+		message: `Free offchain cancel opens at ${untilLabel}. Pause or archive cancels onchain now (network fee applies); modifying the job waits for free offchain cancel.`,
 		expiresAtMs
 	};
 }
@@ -254,11 +274,46 @@ function findCleanSummarySplit(text: string): number | null {
 	return null;
 }
 
-function formatNoticeTimestamp(untilMs: number, nowMs: number): string {
+function formatRepostCooldownBypassAdvice(
+	blockedPriceEth: string | null | undefined
+): string | null {
+	if (!blockedPriceEth) {
+		return null;
+	}
+	try {
+		const cancelledWei = parseEther(blockedPriceEth.trim());
+		if (cancelledWei <= 0n) {
+			return null;
+		}
+		const { minHigherWei, maxLowerWei } = computeOpenSeaRepostCooldownBypassPricesWei(cancelledWei);
+		const minHigherEth = formatEther(minHigherWei);
+		if (maxLowerWei !== null) {
+			return `Bid >= ${minHigherEth} WETH (or <= ${formatEther(maxLowerWei)} WETH) to place immediately.`;
+		}
+		return `Bid >= ${minHigherEth} WETH to place immediately.`;
+	} catch {
+		return null;
+	}
+}
+
+function formatNoticeTimestamp(
+	untilMs: number,
+	nowMs: number,
+	options: { showSeconds?: boolean } = {}
+): string {
 	const date = new Date(untilMs);
 	const hours = String(date.getUTCHours()).padStart(2, '0');
 	const minutes = String(date.getUTCMinutes()).padStart(2, '0');
-	const remainingMinutes = Math.max(1, Math.ceil((untilMs - nowMs) / 60_000));
+	const remainingMs = Math.max(0, untilMs - nowMs);
+	if (options.showSeconds) {
+		const seconds = String(date.getUTCSeconds()).padStart(2, '0');
+		const totalSeconds = Math.max(1, Math.ceil(remainingMs / 1_000));
+		const mins = Math.floor(totalSeconds / 60);
+		const secs = totalSeconds % 60;
+		const relative = mins > 0 ? (secs > 0 ? `${mins}m ${secs}s` : `${mins}m`) : `${secs}s`;
+		return `${hours}:${minutes}:${seconds} UTC (in ${relative})`;
+	}
+	const remainingMinutes = Math.max(1, Math.ceil(remainingMs / 60_000));
 	const relative =
 		remainingMinutes >= 60
 			? `${Math.floor(remainingMinutes / 60)}h ${remainingMinutes % 60}m`

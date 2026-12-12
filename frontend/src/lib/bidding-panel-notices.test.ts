@@ -34,7 +34,7 @@ describe('formatBiddingPanelError', () => {
 describe('formatPolicyDeferralNotice', () => {
 	const nowMs = Date.parse('2026-12-12T10:00:00.000Z');
 
-	it('formats active repost cooldown with blocked WETH price and hides expired deferrals', () => {
+	it('formats active repost cooldown with concrete bypass WETH prices and hides expired deferrals', () => {
 		const active = formatPolicyDeferralNotice(
 			{
 				reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
@@ -48,8 +48,32 @@ describe('formatPolicyDeferralNotice', () => {
 			severity: 'info',
 			label: 'repost cooldown',
 			message:
-				'Item offer deferred until 11:30 UTC (in 1h 30m) after recent cancel near 1.25 WETH (resumes earlier if target moves > 1.1%).'
+				'Item offer paused near 1.25 WETH until 11:30 UTC (in 1h 30m) after recent cancel. Bid >= 1.27 WETH (or <= 1.23 WETH) to place immediately.'
 		});
+
+		const smallPrice = formatPolicyDeferralNotice(
+			{
+				reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
+				until: '2026-12-12T11:55:00.000Z',
+				blockedPriceEth: '0.0007'
+			},
+			nowMs
+		);
+		expect(smallPrice?.message).toBe(
+			'Item offer paused near 0.0007 WETH until 11:55 UTC (in 1h 55m) after recent cancel. Bid >= 0.0008 WETH (or <= 0.0006 WETH) to place immediately.'
+		);
+
+		const minStepPrice = formatPolicyDeferralNotice(
+			{
+				reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
+				until: '2026-12-12T11:30:00.000Z',
+				blockedPriceEth: '0.0001'
+			},
+			nowMs
+		);
+		expect(minStepPrice?.message).toBe(
+			'Item offer paused near 0.0001 WETH until 11:30 UTC (in 1h 30m) after recent cancel. Bid >= 0.0002 WETH to place immediately.'
+		);
 
 		const expired = formatPolicyDeferralNotice(
 			{
@@ -168,9 +192,22 @@ describe('resolveOnchainCancelWindowNotice', () => {
 		});
 		expect(active).toEqual({
 			message:
-				'Active offer placed under 5 min ago; pause or archive cancels onchain (network fee applies).',
+				'Free offchain cancel opens at 10:05:00 UTC (in 3m). Pause or archive cancels onchain now (network fee applies); modifying the job waits for free offchain cancel.',
 			expiresAtMs: Date.parse('2026-12-12T10:05:00.000Z')
 		});
+
+		const withSeconds = resolveOnchainCancelWindowNotice({
+			isBatchTokenDraft: false,
+			currentJob: {
+				runtime: {
+					activeOrderId: '0xorder',
+					activeOrderPlacedAt: '2026-12-12T10:00:15.000Z'
+				}
+			},
+			canCancelCurrentJob: true,
+			nowMs: Date.parse('2026-12-12T10:02:00.000Z')
+		});
+		expect(withSeconds.message).toContain('10:05:15 UTC (in 3m 15s)');
 
 		const expired = resolveOnchainCancelWindowNotice({
 			isBatchTokenDraft: false,
@@ -216,7 +253,7 @@ describe('resolveOnchainCancelWindowNotice', () => {
 		});
 		expect(batch).toEqual({
 			message:
-				'2 selected offers placed under 5 min ago; pause or archive cancels onchain (network fee applies).',
+				'2 selected offers under 5 min old (all free offchain by 10:06:00 UTC (in 4m)). Pause or archive cancels onchain now (network fee applies); modifying waits for free offchain cancel.',
 			expiresAtMs: Date.parse('2026-12-12T10:03:00.000Z')
 		});
 	});

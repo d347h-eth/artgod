@@ -11,9 +11,12 @@ import {
 import type { ApiBiddingBidBook, ApiBiddingBidBookRow, ApiBiddingJob } from '$lib/api-types';
 import {
 	resolveBiddingAutomationPanelDraftIdentityKey,
+	resolveBiddingAutomationPanelRuntimeKey,
 	resolveBiddingAutomationPanelTargetLookupRequestKey,
 	resolveInitialBiddingAutomationDeltaEth,
-	shouldPreserveBiddingAutomationPanelDraftOnLoadChange
+	resolveLoadedBiddingAutomationPanelKey,
+	shouldPreserveBiddingAutomationPanelDraftOnLoadChange,
+	shouldSyncBiddingAutomationPanelRuntime
 } from '$lib/bidding-automation-panel-state';
 import { buildBiddingAutomationDraftFromBid } from '$lib/bidding-automation';
 
@@ -150,6 +153,86 @@ describe('bidding automation panel state', () => {
 		expect(
 			resolveInitialBiddingAutomationDeltaEth({ job, draft: null, defaultDeltaEth: '0.02' })
 		).toBe('0.004');
+	});
+
+	it('detects runtime-only policy deferral and active order updates without changing the loaded declaration key', () => {
+		const baseJob: ApiBiddingJob = {
+			jobId: 'job-runtime-sync',
+			status: TRADING_JOB_STATUS.Enabled,
+			revision: 4,
+			createdAt: '2026-12-12T19:42:00Z',
+			updatedAt: '2026-12-12T19:50:37Z',
+			archivedAt: null,
+			target: {
+				type: TRADING_JOB_TARGET_KIND.Token,
+				tokenId: '42934'
+			},
+			config: {
+				floorEth: '0.0007',
+				ceilingEth: '0.0008',
+				deltaEth: '0.0001',
+				pricingSource: null
+			},
+			runtime: {
+				currentPriceEth: null,
+				activeOrderId: null,
+				activeProtocolAddress: null,
+				activeOrderPlacedAt: null,
+				activeOrderVerifiedAt: null,
+				activeExpirationTimeMs: null,
+				bidPosition: null,
+				bidConstraints: [],
+				competitorPriceEth: null,
+				lastRunAt: '2026-12-12T19:50:37Z',
+				lastError: null,
+				policyDeferral: null,
+				updatedAt: '2026-12-12T19:50:37Z'
+			}
+		};
+		const deferredJob: ApiBiddingJob = {
+			...baseJob,
+			runtime: {
+				...baseJob.runtime!,
+				policyDeferral: {
+					reason: 'repost_cooldown',
+					until: '2026-12-12T21:50:02.134Z',
+					blockedPriceEth: '0.0007'
+				},
+				updatedAt: '2026-12-12T19:50:38Z'
+			}
+		};
+		const staleOlderRevisionJob: ApiBiddingJob = {
+			...baseJob,
+			revision: 3
+		};
+
+		// Declaration key stays fixed so background refresh never clobbers edited form inputs.
+		expect(
+			resolveLoadedBiddingAutomationPanelKey({ job: baseJob, draft: null, lookedUpJob: null })
+		).toBe(
+			resolveLoadedBiddingAutomationPanelKey({
+				job: deferredJob,
+				draft: null,
+				lookedUpJob: null
+			})
+		);
+		// Runtime key changes and allows syncing notices/badges live.
+		expect(resolveBiddingAutomationPanelRuntimeKey(deferredJob)).not.toBe(
+			resolveBiddingAutomationPanelRuntimeKey(baseJob)
+		);
+		expect(
+			shouldSyncBiddingAutomationPanelRuntime({
+				currentJob: baseJob,
+				nextJob: deferredJob
+			})
+		).toBe(true);
+		// Never step backward to an older revision while a mutation is propagating.
+		expect(
+			shouldSyncBiddingAutomationPanelRuntime({
+				currentJob: deferredJob,
+				nextJob: staleOlderRevisionJob
+			})
+		).toBe(false);
 	});
 });
 

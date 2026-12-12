@@ -1054,6 +1054,14 @@ describe('BiddingAutomationPanel', () => {
 		expect(body).toContain('data-notice-id="policy-deferral-repost-cooldown"');
 		expect(body).toContain('repost cooldown');
 		expect(body).toContain('0.15 WETH');
+		expect(body).toContain('Bid >= 0.152 WETH (or &lt;= 0.148 WETH) to place immediately.');
+		// Notices must sit between the form inputs and the action buttons footer.
+		const deltaInputIndex = body.indexOf('id="bidding-automation-delta"');
+		const noticesIndex = body.indexOf('class="token-bidding-notices"');
+		const footerIndex = body.indexOf('token-bidding-form-footer');
+		expect(deltaInputIndex).toBeGreaterThan(-1);
+		expect(noticesIndex).toBeGreaterThan(deltaInputIndex);
+		expect(footerIndex).toBeGreaterThan(noticesIndex);
 	});
 
 	it('shows a non-blocking onchain cancel notice while an active offer is under 5 minutes old', () => {
@@ -1076,7 +1084,8 @@ describe('BiddingAutomationPanel', () => {
 
 		expect(body).toContain('data-notice-id="onchain-cancel-window"');
 		expect(body).toContain('onchain cancel');
-		expect(body).toContain('under 5 min ago');
+		expect(body).toContain('Free offchain cancel opens at');
+		expect(body).toContain('modifying the job waits for free offchain cancel');
 		// Pause and archive controls remain non-blocking and enabled.
 		expect(body).not.toMatch(
 			new RegExp(`data-testid="${TEST_IDS.BiddingPanelPause}"[^>]*disabled`)
