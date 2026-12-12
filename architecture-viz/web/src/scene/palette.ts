@@ -1,0 +1,21 @@
+// Official ArtGod UI chrome palette owned by frontend/src/app.css,
+// paired with calibrated hardware/anodized architectural surface tones.
+export const ARTGOD_PALETTE = {
+    bg: 0x292726,
+    bgDeep: 0x161414,
+    obsidian: 0x242221,
+    obsidianDark: 0x191717,
+    cyan: 0x93d1de,
+    blue: 0x718dbc,
+    slateBlue: 0x3a4d6b,
+    deepBlue: 0x27354b,
+    pink: 0xf9a4cb,
+    mutedRose: 0xa66282,
+    sand: 0xdad7cc,
+    ice: 0xf8fefe,
+    yellow: 0xf6e518,
+    orange: 0xec7e15,
+    orangeEmber: 0xff620f,
+    bronzeArmor: 0x623b22,
+    dormant: 0x2f2c2b,
+} as const;
