@@ -1,0 +1,13 @@
+# Compiled binaries and caches
+renderer/artgod_ray
+blender/__pycache__/
+
+# Generated render outputs and extracted scene/timeline datasets
+renders/
+data/
+viewer/
+
+# Isolated web dependencies and generated outputs
+web/node_modules/
+web/dist/
+web/public/data/
