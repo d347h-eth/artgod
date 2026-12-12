@@ -658,4 +658,47 @@ describe("SqliteBiddingJobRuntimeState", () => {
             ["0xdeferred-5m"],
         );
     });
+
+    it("excludes strategy cancels superseded by a strictly higher active offer from cooldown seeding", () => {
+        const runtimeState = new SqliteBiddingJobRuntimeState();
+        runtimeState.persistJobRuntimeState({
+            jobId: "job-token",
+            jobRevision: 2,
+            currentPriceWei: "1100000000000000000",
+            activeOrderId: "0xhigher-live",
+            activeProtocolAddress: "0x0000000000000068f116a894984e2db1123eb395",
+            activeOrderPlacedAt: "2026-12-12T10:00:00.000Z",
+            activeOrderVerifiedAt: "2026-12-12T10:00:00.000Z",
+            activeExpirationTimeMs: 1_900_000_000_000,
+            bidPosition: "winning",
+            bidConstraints: [],
+            competitorPriceWei: "1050000000000000000",
+            lastRunAt: "2026-12-12T10:00:00.000Z",
+            lastError: null,
+            policyDeferral: null,
+        });
+        runtimeState.recordJobOfferCancellation({
+            jobId: "job-token",
+            jobRevision: 2,
+            orderId: "0xold-lower",
+            priceWei: "1000000000000000000",
+            protocolAddress: "0x0000000000000068f116a894984e2db1123eb395",
+            placedAt: "2026-12-12T09:40:00.000Z",
+            expirationTimeMs: 1_900_000_000_000,
+            makerAddress: "0xAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAa",
+            requestedAt: "2026-12-12T10:00:01.000Z",
+            completedAt: "2026-12-12T10:00:02.000Z",
+            cancellationError: null,
+            cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+        });
+
+        const seed = runtimeState.loadPolicyGateSeedData({
+            chainId: 1,
+            makerAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            sinceIso: "2026-12-12T08:00:00.000Z",
+            nowIso: "2026-12-12T10:05:00.000Z",
+        });
+
+        assert.deepEqual(seed.recentItemCancellations, []);
+    });
 });
