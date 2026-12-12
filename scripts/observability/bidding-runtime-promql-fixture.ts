@@ -1,5 +1,6 @@
 import { createPrometheusMetrics } from "../../shared/observability/metrics/index.js";
 import { RUNTIME_METRIC_DEFAULT_LABEL } from "../../shared/observability/metrics/runtime.js";
+import { OPEN_SEA_ERROR_CATEGORY } from "../../shared/trading/open-sea-error-codes.js";
 import {
     TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT,
     TRADING_BIDDING_POLICY_DEFERRAL_REASON,
@@ -15,6 +16,7 @@ import {
     BIDDER_MARKET_ACTION,
     BIDDER_OBSERVED_POSITION,
     BIDDER_SCAN_RESULT,
+    BIDDER_STRATEGY_SAFEGUARD,
 } from "../../trading/src/application/use-cases/bidding/bidder.js";
 import { BIDDER_TARGET_TYPE } from "../../trading/src/domain/market/strategy/job.js";
 import {
@@ -27,7 +29,14 @@ import { BIDDING_WORK_STAGE } from "../../trading/src/application/use-cases/bidd
 import { BIDDING_BID_BOOK_PROJECTION_OUTCOME } from "../../trading/src/application/use-cases/bidding/bidding-bid-book-projection.js";
 import { BIDDING_HEALTH_COMPONENT } from "../../trading/src/application/use-cases/bidding/sample-bidding-runtime-health.js";
 import { COLLECTION_OFFER_FRESHNESS } from "../../trading/src/application/use-cases/bidding/collection-offer-snapshot-service.js";
-import { OPEN_SEA_ONCHAIN_CANCEL_OUTCOME } from "../../trading/src/adapters/opensea/open-sea-bidding-service.js";
+import {
+    OPEN_SEA_BIDDING_OPERATION,
+    OPEN_SEA_ONCHAIN_CANCEL_OUTCOME,
+} from "../../trading/src/adapters/opensea/open-sea-bidding-service.js";
+import {
+    OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME,
+    OPEN_SEA_OFFER_DURATION_ORDER_TYPE,
+} from "../../trading/src/adapters/opensea/open-sea-offer-duration-policy.js";
 import { OPEN_SEA_SNAPSHOT_OPERATION } from "../../trading/src/adapters/opensea/open-sea-collection-offer-source.js";
 import { TOKEN_BUCKET_RATE_LIMIT_PRIORITY } from "../../trading/src/adapters/support/token-bucket-rate-limiter.js";
 import {
@@ -159,11 +168,34 @@ export async function biddingRuntimePromqlFixture(chainId: string) {
             outcome,
             targetType: BIDDER_TARGET_TYPE.Token,
         });
+    for (const safeguard of Object.values(BIDDER_STRATEGY_SAFEGUARD))
+        observer.onStrategySafeguard({
+            safeguard,
+            targetType: BIDDER_TARGET_TYPE.Token,
+        });
     const biddingOpenSeaObserver = observer.createOpenSeaOperationObserver(
         BIDDING_OPEN_SEA_LANE.Bidding,
     );
     for (const outcome of Object.values(OPEN_SEA_ONCHAIN_CANCEL_OUTCOME))
         biddingOpenSeaObserver.onOnchainCancelOutcome({ outcome });
+    for (const category of Object.values(OPEN_SEA_ERROR_CATEGORY))
+        biddingOpenSeaObserver.onOpenSeaError({
+            operation: OPEN_SEA_BIDDING_OPERATION.CreateOffer,
+            category,
+        });
+    for (const orderType of Object.values(OPEN_SEA_OFFER_DURATION_ORDER_TYPE)) {
+        biddingOpenSeaObserver.onOfferDurationEffective({
+            orderType,
+            effectiveSeconds: 13_920,
+        });
+        for (const outcome of Object.values(
+            OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME,
+        ))
+            biddingOpenSeaObserver.onOfferDurationEvent({
+                orderType,
+                outcome,
+            });
+    }
     const positions = zeros(BIDDER_OBSERVED_POSITION);
     positions[BIDDER_OBSERVED_POSITION.Unobserved] = 1;
     positions[BIDDER_OBSERVED_POSITION.Losing] = 2;

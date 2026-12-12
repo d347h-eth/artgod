@@ -24,6 +24,41 @@
                     }
                 }
             ]
+        },
+        {
+            "name": "artgod-bidding-opensea-rules",
+            "rules": [
+                {
+                    "alert": "ArtGodBiddingOnchainCancelFailures",
+                    "expr": "sum by (worker, chain_id, outcome) (increase(artgod_trading_bidding_onchain_cancels_total{worker=~\"bidding-bot\",chain_id=~\".*\",outcome=~\"failed|gas_cap_exceeded\"}[15m])) > 0",
+                    "for": "0m",
+                    "labels": { "severity": "warning" },
+                    "annotations": {
+                        "summary": "Explicit Seaport onchain cancel failed or hit gas cap",
+                        "description": "An explicit user cancel inside OpenSea's 5-minute window failed or exceeded BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH. Inspect bot logs and FailedOfferCancellationReconciler status."
+                    }
+                },
+                {
+                    "alert": "ArtGodBiddingPolicyDeferralsElevated",
+                    "expr": "sum by (worker, chain_id, outcome) (increase(artgod_trading_bidding_policy_deferrals_total{worker=~\"bidding-bot\",chain_id=~\".*\",outcome=~\"credits_exhausted|rate_limited|active_offer_cap\"}[15m])) >= 5",
+                    "for": "5m",
+                    "labels": { "severity": "warning" },
+                    "annotations": {
+                        "summary": "Sustained OpenSea offer policy deferrals detected",
+                        "description": "OpenSea offer credits, wallet rate limits, or active-offer cap deferrals are recurring. Inspect bidding_policy_deferrals_total and reduce churn or active job count."
+                    }
+                },
+                {
+                    "alert": "ArtGodBiddingOpenSeaRuleErrors",
+                    "expr": "sum by (worker, chain_id, category) (increase(artgod_trading_bidding_opensea_errors_total{worker=~\"bidding-bot\",chain_id=~\".*\",category=~\"unknown|expiration_too_soon|expiration_too_distant|min_outbid_not_met\"}[15m])) >= 3",
+                    "for": "2m",
+                    "labels": { "severity": "warning" },
+                    "annotations": {
+                        "summary": "Repeated OpenSea orderbook rule or unmapped API errors",
+                        "description": "Inspect openSeaErrorCategory and openSeaErrorCodes in bidding bot logs; OpenSea may have tuned duration bounds, minimum outbid rules, or introduced a new error code."
+                    }
+                }
+            ]
         }
     ]
 }

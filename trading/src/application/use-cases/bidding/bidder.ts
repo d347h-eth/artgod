@@ -146,6 +146,18 @@ export type BidderScanResult =
     (typeof BIDDER_SCAN_RESULT)[keyof typeof BIDDER_SCAN_RESULT];
 
 // BidderObservabilityPort reports aggregate timing and pressure without exposing job identity.
+export const BIDDER_STRATEGY_SAFEGUARD = {
+    AntiBaitHold: "anti_bait_hold",
+    DeadZoneDraw: "dead_zone_draw",
+    Erc721NaturalRenewal: "erc721_natural_renewal",
+    AdoptExistingOrder: "adopt_existing_order",
+    StrategyCancelDeferredOffchain: "strategy_cancel_deferred_offchain",
+    ExplicitCancelOptedOutDeferred: "explicit_cancel_opted_out_deferred",
+} as const;
+
+export type BidderStrategySafeguard =
+    (typeof BIDDER_STRATEGY_SAFEGUARD)[keyof typeof BIDDER_STRATEGY_SAFEGUARD];
+
 export interface BidderObservabilityPort extends BiddingWorkObservabilityPort {
     onDecision?(input: {
         decision: BidderDecision;
@@ -198,6 +210,10 @@ export interface BidderObservabilityPort extends BiddingWorkObservabilityPort {
     }): void;
     onPolicyDeferral?(input: {
         outcome: TradingBiddingPolicyDeferralReason;
+        targetType: BidderJob["target"]["type"];
+    }): void;
+    onStrategySafeguard?(input: {
+        safeguard: BidderStrategySafeguard;
         targetType: BidderJob["target"]["type"];
     }): void;
 }
@@ -1570,6 +1586,13 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             isRateLimitExempt,
         };
 
+        if (deadZoneCeilingClamped) {
+            this.reportStrategySafeguard(
+                job,
+                BIDDER_STRATEGY_SAFEGUARD.DeadZoneDraw,
+            );
+        }
+
         const placeWithRaceRetry = async (): Promise<boolean | "retried"> => {
             try {
                 return await this.placeAndTrack(
@@ -1710,6 +1733,12 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             }
             // Let expiring ERC-721 item offers within cap expire naturally so renewal never triggers a 2h repost cooldown.
             const offersToCancel = filterNonPreservedMakerOffers(myOffers);
+            if (offersToCancel.length < myOffers.length) {
+                this.reportStrategySafeguard(
+                    job,
+                    BIDDER_STRATEGY_SAFEGUARD.Erc721NaturalRenewal,
+                );
+            }
             if (offersToCancel.length > 0) {
                 await this.cancelMakerOffers(job, offersToCancel, undefined, {
                     ...requestContext,
@@ -1727,6 +1756,10 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         ) {
             // Hold existing item offers within cap rather than cancelling downward and risking a 2h repost cooldown bait attack.
             job.state.policyDeferral = null;
+            this.reportStrategySafeguard(
+                job,
+                BIDDER_STRATEGY_SAFEGUARD.AntiBaitHold,
+            );
             this.reportDecision(
                 job,
                 myPrice > competitorPrice
@@ -1752,7 +1785,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                     cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
                 });
             }
-            log.debug(
+            log.info(
                 "itemBidHoldAvoidCooldown",
                 "Holding item offer instead of stepping down to avoid repost cooldown",
                 {
@@ -2961,6 +2994,10 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                     requestContext,
                 );
                 if (recovered) {
+                    this.reportStrategySafeguard(
+                        job,
+                        BIDDER_STRATEGY_SAFEGUARD.AdoptExistingOrder,
+                    );
                     log.info(
                         "offerPlaceAdoptedExisting",
                         "Adopted existing active OpenSea offer after ORDER_ALREADY_EXISTS",
@@ -3267,6 +3304,10 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                     order.id,
                     Date.parse(nextRetryAt),
                 );
+                this.reportStrategySafeguard(
+                    job,
+                    BIDDER_STRATEGY_SAFEGUARD.StrategyCancelDeferredOffchain,
+                );
                 log.info(
                     "strategyOfferCancelDeferredOffchain",
                     "Deferred strategy cancel for free offchain settlement after OpenSea 5-minute window",
@@ -3287,6 +3328,10 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                     BIDDING_ONCHAIN_CANCEL_ERROR_CODE.Disabled &&
                 nextRetryAt
             ) {
+                this.reportStrategySafeguard(
+                    job,
+                    BIDDER_STRATEGY_SAFEGUARD.ExplicitCancelOptedOutDeferred,
+                );
                 log.info(
                     "explicitOfferCancelDeferredOffchain",
                     "Onchain cancel disabled; deferred explicit cancel for free offchain settlement after 5 minutes",
@@ -3324,6 +3369,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             job.state.activeOrderId !== null &&
             job.state.activeOrderId !== order.id &&
             job.state.currentPrice !== null &&
+            job.state.currentPrice !== undefined &&
             job.state.currentPrice > order.price;
         this.offerPolicyGate?.recordOrderCancelled({
             job,
@@ -3338,6 +3384,18 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             cancellationMethod,
             onchainTxHash,
         });
+    }
+
+    private reportStrategySafeguard(
+        job: BidderJob,
+        safeguard: BidderStrategySafeguard,
+    ): void {
+        observeBestEffort(() =>
+            this.observability?.onStrategySafeguard?.({
+                safeguard,
+                targetType: job.target.type,
+            }),
+        );
     }
 
     private rememberDeferredStrategyCancel(

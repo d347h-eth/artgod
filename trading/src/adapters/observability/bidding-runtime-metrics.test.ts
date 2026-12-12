@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createPrometheusMetrics } from "@artgod/shared/observability/metrics";
 import type { Metrics } from "@artgod/shared/observability/metrics";
+import { OPEN_SEA_ERROR_CATEGORY } from "@artgod/shared/trading/open-sea-error-codes";
 import {
     TRADING_BIDDING_POLICY_DEFERRAL_REASON,
     TRADING_JOB_COMMAND_KIND,
@@ -11,6 +12,7 @@ import {
     BIDDER_REFRESH_REQUEST_OUTCOME,
     BIDDER_REFRESH_TRIGGER,
     BIDDER_SCAN_RESULT,
+    BIDDER_STRATEGY_SAFEGUARD,
 } from "../../application/use-cases/bidding/bidder.js";
 import {
     BIDDING_COMMAND_RECONCILIATION_RESULT,
@@ -33,6 +35,10 @@ import {
     OPEN_SEA_BIDDING_OPERATION,
     OPEN_SEA_ONCHAIN_CANCEL_OUTCOME,
 } from "../opensea/open-sea-bidding-service.js";
+import {
+    OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME,
+    OPEN_SEA_OFFER_DURATION_ORDER_TYPE,
+} from "../opensea/open-sea-offer-duration-policy.js";
 import { OPEN_SEA_STREAM_EVENT_OUTCOME } from "../opensea/open-sea-event-stream.js";
 import {
     TOKEN_BUCKET_RATE_LIMIT_PRIORITY,
@@ -250,11 +256,29 @@ describe("BiddingRuntimeMetrics", () => {
             outcome: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
             targetType: BIDDER_TARGET_TYPE.Token,
         });
-        observability
-            .createOpenSeaOperationObserver(BIDDING_OPEN_SEA_LANE.Bidding)
-            .onOnchainCancelOutcome({
-                outcome: OPEN_SEA_ONCHAIN_CANCEL_OUTCOME.Cancelled,
-            });
+        observability.onStrategySafeguard({
+            safeguard: BIDDER_STRATEGY_SAFEGUARD.AntiBaitHold,
+            targetType: BIDDER_TARGET_TYPE.Token,
+        });
+        const biddingOpenSeaObserver =
+            observability.createOpenSeaOperationObserver(
+                BIDDING_OPEN_SEA_LANE.Bidding,
+            );
+        biddingOpenSeaObserver.onOnchainCancelOutcome({
+            outcome: OPEN_SEA_ONCHAIN_CANCEL_OUTCOME.Cancelled,
+        });
+        biddingOpenSeaObserver.onOpenSeaError({
+            operation: OPEN_SEA_BIDDING_OPERATION.CreateOffer,
+            category: OPEN_SEA_ERROR_CATEGORY.MinOutbidIncrement,
+        });
+        biddingOpenSeaObserver.onOfferDurationEffective({
+            orderType: OPEN_SEA_OFFER_DURATION_ORDER_TYPE.ItemOffer,
+            effectiveSeconds: 13_920,
+        });
+        biddingOpenSeaObserver.onOfferDurationEvent({
+            orderType: OPEN_SEA_OFFER_DURATION_ORDER_TYPE.ItemOffer,
+            outcome: OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME.ReactiveAdjusted,
+        });
         observability.onSignal({
             laneKind: HOT_REFRESH_LANE_KIND.Item,
             eventType: Type.ItemReceivedBid,
@@ -449,6 +473,28 @@ describe("BiddingRuntimeMetrics", () => {
         );
         expect(scrape).toContain(
             `result="${BIDDER_SCAN_RESULT.CompletedWithFailures}"`,
+        );
+
+        expect(scrape).toContain(
+            metric(BIDDING_RUNTIME_METRIC_NAME.StrategySafeguards),
+        );
+        expect(scrape).toContain(
+            `safeguard="${BIDDER_STRATEGY_SAFEGUARD.AntiBaitHold}"`,
+        );
+        expect(scrape).toContain(
+            metric(BIDDING_RUNTIME_METRIC_NAME.OpenSeaErrors),
+        );
+        expect(scrape).toContain(
+            `category="${OPEN_SEA_ERROR_CATEGORY.MinOutbidIncrement}"`,
+        );
+        expect(scrape).toContain(
+            metric(BIDDING_RUNTIME_METRIC_NAME.OfferDurationEffectiveSeconds),
+        );
+        expect(scrape).toContain(
+            metric(BIDDING_RUNTIME_METRIC_NAME.OfferDurationEvents),
+        );
+        expect(scrape).toContain(
+            `outcome="${OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME.ReactiveAdjusted}"`,
         );
 
         for (const forbiddenLabel of BIDDING_RUNTIME_FORBIDDEN_HIGH_CARDINALITY_LABELS) {

@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { describe, it, vi } from "vitest";
 import { OPEN_SEA_ERROR_CATEGORY } from "@artgod/shared/trading/open-sea-error-codes";
 import {
+    OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME,
     OPEN_SEA_OFFER_DURATION_ORDER_TYPE,
     OpenSeaOfferDurationPolicy,
 } from "./open-sea-offer-duration-policy.js";
@@ -188,5 +189,93 @@ describe("OpenSeaOfferDurationPolicy", () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it("emits effective duration and sync/reactive event callbacks for observability", async () => {
+        const effectiveObservations: Array<{
+            orderType: string;
+            effectiveSeconds: number;
+        }> = [];
+        const eventObservations: Array<{
+            orderType: string;
+            outcome: string;
+        }> = [];
+        const policy = new OpenSeaOfferDurationPolicy({
+            itemOfferExpirationSeconds: 5000,
+            collectionTraitOfferExpirationSeconds: 2000,
+            observability: {
+                onOfferDurationEffective: (input) => {
+                    effectiveObservations.push(input);
+                },
+                onOfferDurationEvent: (input) => {
+                    eventObservations.push(input);
+                },
+            },
+        });
+
+        assert.deepEqual(effectiveObservations, [
+            { orderType: "item_offer", effectiveSeconds: 5000 },
+            { orderType: "collection_offer", effectiveSeconds: 2000 },
+            { orderType: "trait_offer", effectiveSeconds: 2000 },
+        ]);
+
+        await policy.syncFromOpenSea(async (orderType) => {
+            if (orderType === OPEN_SEA_OFFER_DURATION_ORDER_TYPE.ItemOffer) {
+                return {
+                    minDurationSeconds: 7200,
+                    maxDurationSeconds: 15_552_000,
+                    presetDurationsSeconds: [7200],
+                };
+            }
+            if (
+                orderType === OPEN_SEA_OFFER_DURATION_ORDER_TYPE.CollectionOffer
+            ) {
+                return {
+                    minDurationSeconds: 0,
+                    maxDurationSeconds: 0,
+                    presetDurationsSeconds: [],
+                };
+            }
+            throw new Error("boom");
+        });
+
+        await policy.handleDurationRejection({
+            orderType: OPEN_SEA_OFFER_DURATION_ORDER_TYPE.ItemOffer,
+            category: OPEN_SEA_ERROR_CATEGORY.ExpirationTooSoon,
+            attemptedDurationSeconds: 7260,
+        });
+
+        assert.ok(
+            effectiveObservations.some(
+                (entry) =>
+                    entry.orderType === "item_offer" &&
+                    entry.effectiveSeconds === 7500,
+            ),
+        );
+        assert.ok(
+            effectiveObservations.some(
+                (entry) =>
+                    entry.orderType === "item_offer" &&
+                    entry.effectiveSeconds === 7560,
+            ),
+        );
+        assert.deepEqual(eventObservations, [
+            {
+                orderType: "item_offer",
+                outcome: OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME.SyncUpdated,
+            },
+            {
+                orderType: "collection_offer",
+                outcome: OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME.SyncInvalid,
+            },
+            {
+                orderType: "trait_offer",
+                outcome: OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME.SyncFailed,
+            },
+            {
+                orderType: "item_offer",
+                outcome: OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME.ReactiveAdjusted,
+            },
+        ]);
     });
 });

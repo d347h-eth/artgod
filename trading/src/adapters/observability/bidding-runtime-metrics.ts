@@ -1,3 +1,4 @@
+import type { OpenSeaErrorCategory } from "@artgod/shared/trading/open-sea-error-codes";
 import type { TradingBiddingPolicyDeferralReason } from "@artgod/shared/types";
 import type {
     Metrics,
@@ -13,6 +14,7 @@ import type {
     BidderRefreshRequestOutcome,
     BidderRefreshTrigger,
     BidderScanResult,
+    BidderStrategySafeguard,
 } from "../../application/use-cases/bidding/bidder.js";
 import type {
     BiddingCommandObservabilityPort,
@@ -38,6 +40,10 @@ import type {
 } from "../../application/use-cases/market/pipeline/lib/hot-refresh-backpressure.js";
 import type { Type } from "../../domain/market/event.js";
 import type { OpenSeaOnchainCancelOutcome } from "../opensea/open-sea-bidding-service.js";
+import type {
+    OpenSeaOfferDurationEventOutcome,
+    OpenSeaOfferDurationOrderType,
+} from "../opensea/open-sea-offer-duration-policy.js";
 import type {
     OpenSeaEventStreamObservabilityPort,
     OpenSeaStreamEventOutcome,
@@ -110,8 +116,20 @@ export type OpenSeaOperationMetricsObserver = {
         operation: string;
         priority: TokenBucketRateLimitPriority;
     }): void;
+    onOpenSeaError(input: {
+        operation: string;
+        category: OpenSeaErrorCategory;
+    }): void;
     onOnchainCancelOutcome(input: {
         outcome: OpenSeaOnchainCancelOutcome;
+    }): void;
+    onOfferDurationEffective(input: {
+        orderType: OpenSeaOfferDurationOrderType;
+        effectiveSeconds: number;
+    }): void;
+    onOfferDurationEvent(input: {
+        orderType: OpenSeaOfferDurationOrderType;
+        outcome: OpenSeaOfferDurationEventOutcome;
     }): void;
 };
 
@@ -210,11 +228,44 @@ export class BiddingRuntimeMetrics
                     },
                 );
             },
+            onOpenSeaError: (input) => {
+                this.metrics.increment(
+                    BIDDING_RUNTIME_METRIC_NAME.OpenSeaErrors,
+                    1,
+                    {
+                        [BIDDING_RUNTIME_METRIC_LABEL.Lane]: lane,
+                        [BIDDING_RUNTIME_METRIC_LABEL.Operation]:
+                            input.operation,
+                        [BIDDING_RUNTIME_METRIC_LABEL.Category]: input.category,
+                    },
+                );
+            },
             onOnchainCancelOutcome: (input) => {
                 this.metrics.increment(
                     BIDDING_RUNTIME_METRIC_NAME.OnchainCancels,
                     1,
                     {
+                        [BIDDING_RUNTIME_METRIC_LABEL.Outcome]: input.outcome,
+                    },
+                );
+            },
+            onOfferDurationEffective: (input) => {
+                this.metrics.gauge(
+                    BIDDING_RUNTIME_METRIC_NAME.OfferDurationEffectiveSeconds,
+                    input.effectiveSeconds,
+                    {
+                        [BIDDING_RUNTIME_METRIC_LABEL.OrderType]:
+                            input.orderType,
+                    },
+                );
+            },
+            onOfferDurationEvent: (input) => {
+                this.metrics.increment(
+                    BIDDING_RUNTIME_METRIC_NAME.OfferDurationEvents,
+                    1,
+                    {
+                        [BIDDING_RUNTIME_METRIC_LABEL.OrderType]:
+                            input.orderType,
                         [BIDDING_RUNTIME_METRIC_LABEL.Outcome]: input.outcome,
                     },
                 );
@@ -627,6 +678,20 @@ export class BiddingRuntimeMetrics
             [BIDDING_RUNTIME_METRIC_LABEL.Outcome]: input.outcome,
             [BIDDING_RUNTIME_METRIC_LABEL.TargetType]: input.targetType,
         });
+    }
+
+    public onStrategySafeguard(input: {
+        safeguard: BidderStrategySafeguard;
+        targetType: BidderJob["target"]["type"];
+    }): void {
+        this.metrics.increment(
+            BIDDING_RUNTIME_METRIC_NAME.StrategySafeguards,
+            1,
+            {
+                [BIDDING_RUNTIME_METRIC_LABEL.Safeguard]: input.safeguard,
+                [BIDDING_RUNTIME_METRIC_LABEL.TargetType]: input.targetType,
+            },
+        );
     }
 
     public onPositionHealth(health: BidderPositionHealth): void {
