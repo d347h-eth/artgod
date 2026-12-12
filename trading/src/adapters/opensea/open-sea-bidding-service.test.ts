@@ -2,6 +2,16 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
 import { Chain, OpenSeaAPI } from "@opensea/sdk";
 import {
+    TRADING_BIDDING_CANCEL_ORIGIN,
+    TRADING_BIDDING_CANCELLATION_METHOD,
+} from "@artgod/shared/types";
+import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
+import {
+    SEAPORT_ONCHAIN_CANCEL_STATUS,
+    type SeaportOrderCancelPort,
+    type SeaportOrderCancelRequest,
+} from "../wallet/viem-seaport-order-cancel-service.js";
+import {
     OPEN_SEA_ERROR_CATEGORY,
     OPEN_SEA_ERROR_CODE,
     classifyOpenSeaError,
@@ -2406,5 +2416,116 @@ describe("OpenSeaBiddingService", () => {
         assert.equal(placedCollection.orderHash, orderHash);
         assert.equal(distantAttempts, 2);
         assert.ok(distantExpirations[1]! < distantExpirations[0]!);
+    });
+
+    it("executes onchain Seaport cancel ONLY for explicit commands when offchain cancel fails with 5m window", async () => {
+        const sdk = new MockOpenSeaSdk();
+        const validMaker = "0x1111111111111111111111111111111111111111";
+        const validCollection = "0x2222222222222222222222222222222222222222";
+        const validOrderHash =
+            "0x1111111111111111111111111111111111111111111111111111111111111111";
+        const txHash =
+            "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" as const;
+        const rawOrder = {
+            order_hash: validOrderHash,
+            protocol_data: {
+                parameters: {
+                    offerer: validMaker,
+                    zone: OPENSEA_MAINNET_SECURITY_POLICY.signedZoneAddress,
+                    offer: [
+                        {
+                            itemType: 1,
+                            token: OPENSEA_MAINNET_SECURITY_POLICY.wethAddress,
+                            identifierOrCriteria: "0",
+                            startAmount: "1000",
+                            endAmount: "1000",
+                        },
+                    ],
+                    consideration: [
+                        {
+                            itemType: 2,
+                            token: validCollection,
+                            identifierOrCriteria: "123",
+                            startAmount: "1",
+                            endAmount: "1",
+                            recipient: validMaker,
+                        },
+                    ],
+                    orderType: 3,
+                    startTime: "1700000000",
+                    endTime: "1700010000",
+                    zoneHash: OPENSEA_MAINNET_SECURITY_POLICY.zeroBytes32,
+                    salt: "77",
+                    conduitKey: OPENSEA_MAINNET_SECURITY_POLICY.conduitKey,
+                    counter: "0",
+                },
+            },
+        };
+        sdk.offchainCancelOrder = async () => {
+            const err = new Error(
+                "Server Error: Orders created recently must be cancelled onchain",
+            ) as Error & { statusCode?: number; codes?: string[] };
+            err.statusCode = 400;
+            err.codes = [OPEN_SEA_ERROR_CODE.ValidationError];
+            throw err;
+        };
+        sdk.api.getOrderByHash = async () => rawOrder;
+
+        const onchainRequests: SeaportOrderCancelRequest[] = [];
+        const seaportOrderCancelService: SeaportOrderCancelPort = {
+            cancelOrder: async (request) => {
+                onchainRequests.push(request);
+                request.onTransactionSubmitted?.(txHash);
+                return {
+                    status: SEAPORT_ONCHAIN_CANCEL_STATUS.Cancelled,
+                    orderHash: request.orderHash as `0x${string}`,
+                    transactionHash: txHash,
+                };
+            },
+        };
+        const service = new OpenSeaBiddingService(sdk as any, validMaker, {
+            seaportOrderCancelService,
+        });
+
+        // Strategy cancel MUST NEVER execute an onchain transaction.
+        await assert.rejects(
+            () =>
+                service.cancelOffer(
+                    {} as any,
+                    {
+                        id: validOrderHash,
+                        maker: validMaker,
+                        price: 1000n,
+                        protocolAddress:
+                            OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+                        rawOrder,
+                    },
+                    { cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy },
+                ),
+            /must be cancelled onchain/,
+        );
+        assert.equal(onchainRequests.length, 0);
+
+        // Explicit command cancel falls back to direct Seaport 1.6 cancel (fetching components when missing).
+        const submittedHashes: string[] = [];
+        const result = await service.cancelOffer(
+            {} as any,
+            {
+                id: validOrderHash,
+                maker: validMaker,
+                price: 1000n,
+                protocolAddress: OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+            },
+            {
+                cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+                onOnchainTxSubmitted: (hash) => submittedHashes.push(hash),
+            },
+        );
+        assert.equal(onchainRequests.length, 1);
+        assert.deepEqual(submittedHashes, [txHash]);
+        assert.deepEqual(result, {
+            method: TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+            onchainTxHash: txHash,
+        });
     });
 });

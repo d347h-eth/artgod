@@ -59,7 +59,10 @@
 	} from '$lib/bidding-delta-input';
 	import { biddingAuthorizationRecoveryMessage } from '$lib/bidding-authorization';
 	import { ownBiddingJobStateBadges } from '$lib/bidding-bid-book-own-status';
-	import { buildBiddingPanelNotices } from '$lib/bidding-panel-notices';
+	import {
+		buildBiddingPanelNotices,
+		resolveOnchainCancelWindowNotice
+	} from '$lib/bidding-panel-notices';
 	import {
 		BIDDING_AUTOMATION_DRAFT_TARGET_TYPE,
 		BIDDING_AUTOMATION_PRICING_MODE,
@@ -179,6 +182,7 @@
 	let selectionJobActionBusy = $state<BiddingSelectionJobAction | null>(null);
 	let draftInputTouched = $state(false);
 	let competitionInputTouched = $state(false);
+	let noticeNowMs = $state(Date.now());
 
 	const hasExistingJob = $derived(currentJob !== null);
 	const targetTokenId = $derived(biddingAutomationDraftTokenId(draft) ?? token?.tokenId ?? null);
@@ -322,6 +326,16 @@
 	const showSelectionJobActions = $derived(
 		showActivateSelectionJobs || showPauseSelectionJobs || showArchiveSelectionJobs
 	);
+	const onchainCancelWindowNotice = $derived(
+		resolveOnchainCancelWindowNotice({
+			isBatchTokenDraft,
+			currentJob,
+			canCancelCurrentJob: canPauseJob || canArchiveJob,
+			selectionJobs: selectionLookupResult?.jobs ?? [],
+			canCancelSelectionJobs: showPauseSelectionJobs || showArchiveSelectionJobs,
+			nowMs: noticeNowMs
+		})
+	);
 	const panelNotices = $derived(
 		buildBiddingPanelNotices({
 			authorizationRecoveryMessage,
@@ -330,9 +344,29 @@
 			traitOfferTrustRequired,
 			traitOfferTrustRequiredMessage: BIDDING_TRAIT_OFFER_TRUST_REQUIRED_MESSAGE,
 			selectedDraftUnsupported,
-			selectedDraftUnsupportedMessage
+			selectedDraftUnsupportedMessage,
+			onchainCancelNoticeMessage: onchainCancelWindowNotice.message,
+			nowMs: noticeNowMs
 		})
 	);
+
+	$effect(() => {
+		const deferralUntilMs = currentJob?.runtime?.policyDeferral?.until
+			? Date.parse(currentJob.runtime.policyDeferral.until)
+			: Number.NaN;
+		const candidates = [onchainCancelWindowNotice.expiresAtMs, deferralUntilMs].filter(
+			(ts): ts is number => typeof ts === 'number' && Number.isFinite(ts) && ts > noticeNowMs
+		);
+		if (candidates.length === 0) {
+			return;
+		}
+		const nextExpiryMs = Math.min(...candidates);
+		const delayMs = Math.max(250, Math.min(nextExpiryMs - Date.now() + 50, 2_147_483_647));
+		const timer = setTimeout(() => {
+			noticeNowMs = Date.now();
+		}, delayMs);
+		return () => clearTimeout(timer);
+	});
 
 	$effect(() => {
 		const nextLoadedJobKey = resolveLoadedBiddingAutomationPanelKey({

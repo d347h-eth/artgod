@@ -4,6 +4,8 @@ import {
 } from "@artgod/shared/trading/offer-trait-criteria";
 import {
     formatTradingTraitCriterionLabel,
+    TRADING_BIDDING_CANCEL_ORIGIN,
+    TRADING_BIDDING_CANCELLATION_METHOD,
     type TradingBiddingTraitCriterion,
 } from "@artgod/shared/types";
 import { formatUnits } from "viem";
@@ -37,8 +39,10 @@ import {
     BIDDING_ORDER_RECOVERY_REASON,
     BIDDING_ORDER_RECOVERY_STATUS,
     BIDDING_SERVICE_REQUEST_PRIORITY,
+    BiddingCancelOfferResult,
     BiddingOrderRecoveryResult,
     BiddingService,
+    BiddingServiceCancelContext,
     BiddingServiceRequestContext,
     OfferDiscoverySource,
     Order,
@@ -87,6 +91,12 @@ import {
     type OpenSeaOfferDurationOrderType,
     type OpenSeaOfferDurationScopeSnapshot,
 } from "./open-sea-offer-duration-policy.js";
+import {
+    extractSeaportOrderComponentsFromRawOrder,
+    SEAPORT_ONCHAIN_CANCEL_STATUS,
+    type SeaportOrderCancelPort,
+    type SeaportOrderComponents,
+} from "../wallet/viem-seaport-order-cancel-service.js";
 
 type SnapshotScanSummary = {
     collectionWideAdded: number;
@@ -116,6 +126,8 @@ export interface OpenSeaBiddingServiceOptions {
     competitiveTraitMaxLookupSelectors?: number;
     // Requires the caller to supply the generation-authorized trait trust decision.
     trustOpenSeaSignedZoneTraitOffers: boolean;
+    seaportOrderCancelService?: SeaportOrderCancelPort;
+    dryRun?: boolean;
     observability?: OpenSeaBiddingServiceObservabilityPort;
 }
 
@@ -197,6 +209,8 @@ export class OpenSeaBiddingService implements BiddingService {
     private readonly tokenCriteriaTraitsByCollection: Record<string, string[]>;
     private readonly competitiveTraitMaxLookupSelectors: number;
     private readonly trustOpenSeaSignedZoneTraitOffers: boolean;
+    private readonly seaportOrderCancelService?: SeaportOrderCancelPort;
+    private readonly dryRun: boolean;
     private readonly observability?: OpenSeaBiddingServiceObservabilityPort;
 
     constructor(
@@ -245,6 +259,8 @@ export class OpenSeaBiddingService implements BiddingService {
         );
         this.trustOpenSeaSignedZoneTraitOffers =
             options.trustOpenSeaSignedZoneTraitOffers;
+        this.seaportOrderCancelService = options.seaportOrderCancelService;
+        this.dryRun = options.dryRun ?? false;
         this.observability = options.observability;
     }
 
@@ -997,22 +1013,22 @@ export class OpenSeaBiddingService implements BiddingService {
     public async cancelOffer(
         _job: BidderJob,
         order: Order,
-        context: BiddingServiceRequestContext = {},
-    ): Promise<void> {
-        await this.cancelOrder(order, context);
+        context: BiddingServiceCancelContext = {},
+    ): Promise<BiddingCancelOfferResult> {
+        return await this.cancelOrder(order, context);
     }
 
     public async cancelRecoveredOrder(
         order: Order,
-        context: BiddingServiceRequestContext = {},
-    ): Promise<void> {
-        await this.cancelOrder(order, context);
+        context: BiddingServiceCancelContext = {},
+    ): Promise<BiddingCancelOfferResult> {
+        return await this.cancelOrder(order, context);
     }
 
     private async cancelOrder(
         order: Order,
-        context: BiddingServiceRequestContext,
-    ): Promise<void> {
+        context: BiddingServiceCancelContext,
+    ): Promise<BiddingCancelOfferResult> {
         try {
             if (!order.protocolAddress) {
                 throw new Error(
@@ -1057,11 +1073,115 @@ export class OpenSeaBiddingService implements BiddingService {
                     },
                 },
             );
+            return {
+                method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
+                onchainTxHash: null,
+            };
         } catch (error) {
+            const classified = classifyOpenSeaError(error);
+            if (
+                classified.category ===
+                    OPEN_SEA_ERROR_CATEGORY.OnchainCancelRequired &&
+                context.cancelOrigin ===
+                    TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand &&
+                this.seaportOrderCancelService &&
+                order.protocolAddress
+            ) {
+                return await this.cancelOrderOnchain(order, context);
+            }
             log.error("offerCancelFailed", "Failed to cancel offer", {
                 ...orderLogFields(order),
+                cancelOrigin: context.cancelOrigin ?? null,
                 ...openSeaErrorLogFields(error),
             });
+            throw error;
+        }
+    }
+
+    private async cancelOrderOnchain(
+        order: Order,
+        context: BiddingServiceCancelContext,
+    ): Promise<BiddingCancelOfferResult> {
+        const protocolAddress = order.protocolAddress!;
+        const resolved = await this.resolveOrderComponentsForOnchainCancel(
+            order,
+            protocolAddress,
+            context,
+        );
+        if (resolved.alreadyInactive) {
+            return {
+                method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
+                onchainTxHash: null,
+            };
+        }
+
+        const result = await this.seaportOrderCancelService!.cancelOrder({
+            makerAddress: this.makerAddress,
+            protocolAddress,
+            orderHash: order.id,
+            orderComponents: resolved.orderComponents,
+            dryRun: this.dryRun,
+            onTransactionSubmitted: context.onOnchainTxSubmitted,
+        });
+        if (result.status === SEAPORT_ONCHAIN_CANCEL_STATUS.Cancelled) {
+            return {
+                method: TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+                onchainTxHash: result.transactionHash,
+            };
+        }
+        return {
+            method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
+            onchainTxHash: null,
+        };
+    }
+
+    private async resolveOrderComponentsForOnchainCancel(
+        order: Order,
+        protocolAddress: string,
+        context: BiddingServiceRequestContext,
+    ): Promise<
+        | { alreadyInactive: true }
+        | { alreadyInactive: false; orderComponents: SeaportOrderComponents }
+    > {
+        const directComponents = extractSeaportOrderComponentsFromRawOrder(
+            order.rawOrder,
+        );
+        if (directComponents) {
+            return {
+                alreadyInactive: false,
+                orderComponents: directComponents,
+            };
+        }
+
+        try {
+            const rawOrder = await this.withRetry(
+                OPEN_SEA_BIDDING_OPERATION.GetOrderByHash,
+                "order by hash for onchain cancel",
+                () => this.sdk.api.getOrderByHash(order.id, protocolAddress),
+                context,
+                isDirectOrderAbsentError,
+            );
+            const status = stringOrUndefined(
+                asRecord(rawOrder)?.status,
+            )?.toLowerCase();
+            if ((status && status !== "active") || isLegacyInactive(rawOrder)) {
+                return { alreadyInactive: true };
+            }
+            const fetchedComponents =
+                extractSeaportOrderComponentsFromRawOrder(rawOrder);
+            if (!fetchedComponents) {
+                throw new Error(
+                    `Missing Seaport OrderComponents for onchain cancel of order ${order.id}`,
+                );
+            }
+            return {
+                alreadyInactive: false,
+                orderComponents: fetchedComponents,
+            };
+        } catch (error) {
+            if (isDirectOrderAbsentError(error)) {
+                return { alreadyInactive: true };
+            }
             throw error;
         }
     }

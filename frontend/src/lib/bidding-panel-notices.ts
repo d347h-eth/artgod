@@ -1,5 +1,6 @@
+import { OPEN_SEA_ONCHAIN_CANCEL_WINDOW_MS } from '@artgod/shared/trading/open-sea-offer-price';
 import { TRADING_BIDDING_POLICY_DEFERRAL_REASON } from '@artgod/shared/types';
-import type { ApiBiddingJobPolicyDeferral } from '$lib/api-types';
+import type { ApiBiddingJob, ApiBiddingJobPolicyDeferral } from '$lib/api-types';
 
 export type BiddingPanelNoticeSeverity = 'error' | 'warn' | 'info';
 
@@ -100,6 +101,72 @@ export function formatPolicyDeferralNotice(
 	}
 
 	return null;
+}
+
+export type OnchainCancelWindowNotice = {
+	message: string | null;
+	expiresAtMs: number | null;
+};
+
+// Computes a non-blocking notice when pause/archive falls inside OpenSea's 5-minute onchain-cancel window.
+export function resolveOnchainCancelWindowNotice(input: {
+	isBatchTokenDraft: boolean;
+	currentJob: Pick<ApiBiddingJob, 'runtime'> | null;
+	canCancelCurrentJob: boolean;
+	selectionJobs?: ReadonlyArray<Pick<ApiBiddingJob, 'runtime'>>;
+	canCancelSelectionJobs?: boolean;
+	nowMs?: number;
+}): OnchainCancelWindowNotice {
+	const nowMs = input.nowMs ?? Date.now();
+	if (input.isBatchTokenDraft) {
+		if (!input.canCancelSelectionJobs || !input.selectionJobs?.length) {
+			return { message: null, expiresAtMs: null };
+		}
+		let recentCount = 0;
+		let earliestExpiryMs: number | null = null;
+		for (const job of input.selectionJobs) {
+			const expiresAtMs = activeOfferOnchainCancelWindowExpiresAtMs(job.runtime);
+			if (expiresAtMs !== null && expiresAtMs > nowMs) {
+				recentCount += 1;
+				earliestExpiryMs =
+					earliestExpiryMs === null ? expiresAtMs : Math.min(earliestExpiryMs, expiresAtMs);
+			}
+		}
+		if (recentCount === 0) {
+			return { message: null, expiresAtMs: null };
+		}
+		const noun = recentCount === 1 ? 'selected offer' : 'selected offers';
+		return {
+			message: `${recentCount} ${noun} placed under 5 min ago; pause or archive cancels onchain (network fee applies).`,
+			expiresAtMs: earliestExpiryMs
+		};
+	}
+
+	if (!input.canCancelCurrentJob || !input.currentJob) {
+		return { message: null, expiresAtMs: null };
+	}
+	const expiresAtMs = activeOfferOnchainCancelWindowExpiresAtMs(input.currentJob.runtime);
+	if (expiresAtMs === null || expiresAtMs <= nowMs) {
+		return { message: null, expiresAtMs: null };
+	}
+	return {
+		message:
+			'Active offer placed under 5 min ago; pause or archive cancels onchain (network fee applies).',
+		expiresAtMs
+	};
+}
+
+function activeOfferOnchainCancelWindowExpiresAtMs(
+	runtime: ApiBiddingJob['runtime'] | null | undefined
+): number | null {
+	if (!runtime?.activeOrderId || !runtime.activeOrderPlacedAt) {
+		return null;
+	}
+	const placedAtMs = Date.parse(runtime.activeOrderPlacedAt);
+	if (!Number.isFinite(placedAtMs)) {
+		return null;
+	}
+	return placedAtMs + OPEN_SEA_ONCHAIN_CANCEL_WINDOW_MS;
 }
 
 export function buildBiddingPanelNotices(input: {

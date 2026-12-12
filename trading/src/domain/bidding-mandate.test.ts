@@ -114,6 +114,7 @@ describe("BiddingMandate", () => {
                     maxTotalGasFeeWei: "1000",
                     pendingNoncePolicy: "fail",
                 },
+                onchainCancelMaxGasFeeWei: "2000",
             },
             collections: [
                 {
@@ -127,12 +128,14 @@ describe("BiddingMandate", () => {
         });
     });
 
-    it("accepts zero allowance and exposes typed policy authority", () => {
+    it("accepts zero allowance and zero onchain cancel cap and exposes typed policy authority", () => {
         const raw = serializedMandate();
         raw.startPolicy.wethAllowanceCapWei = "0";
+        raw.startPolicy.onchainCancelMaxGasFeeWei = "0";
         const mandate = BiddingMandate.parse(raw, 1);
 
         expect(mandate.startPolicy.wethAllowanceCapWei).toBe(0n);
+        expect(mandate.startPolicy.onchainCancelMaxGasFeeWei).toBe(0n);
         expect(mandate.startPolicy.wethApproval.maxFeePerGasWei).toBe(10n);
         expect(mandate.startPolicy.trustOpenSeaSignedZoneTraitOffers).toBe(
             true,
@@ -200,6 +203,13 @@ describe("BiddingMandate", () => {
                 },
             },
         ],
+        [
+            "non-canonical onchain cancel gas fee",
+            {
+                ...serializedStartPolicy(),
+                onchainCancelMaxGasFeeWei: "01",
+            },
+        ],
     ])("rejects %s", (_label, startPolicy) => {
         expect(() =>
             BiddingMandate.parse({ ...serializedMandate(), startPolicy }, 1),
@@ -238,6 +248,7 @@ function serializedStartPolicy() {
             maxTotalGasFeeWei: "1000",
             pendingNoncePolicy: "fail",
         },
+        onchainCancelMaxGasFeeWei: "2000",
     };
 }
 

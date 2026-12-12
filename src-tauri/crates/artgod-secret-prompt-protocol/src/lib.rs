@@ -119,6 +119,7 @@ pub struct UnlockBiddingMandateSummary {
     pub min_priority_fee_per_gas_gwei: String,
     pub max_fee_per_gas_gwei: String,
     pub max_total_gas_fee_eth: String,
+    pub onchain_cancel_max_gas_fee_eth: String,
     pub pending_nonce_policy: String,
     pub trait_offers_enabled: bool,
     pub collections: Vec<UnlockBiddingCollectionSummary>,
@@ -259,6 +260,7 @@ mod tests {
                 min_priority_fee_per_gas_gwei: "0.1".to_owned(),
                 max_fee_per_gas_gwei: "10".to_owned(),
                 max_total_gas_fee_eth: "0.01".to_owned(),
+                onchain_cancel_max_gas_fee_eth: "0.01".to_owned(),
                 pending_nonce_policy: "fail if the wallet already has pending transactions"
                     .to_owned(),
                 trait_offers_enabled: true,

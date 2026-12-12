@@ -7,6 +7,8 @@ import { formatTradingTraitCriterionLabel } from "@artgod/shared/types";
 import { Mutex, Semaphore } from "async-mutex";
 import { formatUnits } from "viem";
 import {
+    TRADING_BIDDING_CANCEL_ORIGIN,
+    TRADING_BIDDING_CANCELLATION_METHOD,
     TRADING_BIDDING_JOB_RUNTIME_BID_POSITION,
     TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT,
     TRADING_BIDDING_POLICY_DEFERRAL_REASON,
@@ -53,10 +55,14 @@ import {
     BIDDER_DEFAULT_MAX_CONCURRENT_JOBS,
 } from "./defaults.js";
 import {
+    BIDDING_ONCHAIN_CANCEL_ERROR_CODE,
     BIDDING_ORDER_RECOVERY_STATUS,
     BIDDING_SERVICE_REQUEST_PRIORITY,
     BiddingService,
+    type BiddingServiceCancelContext,
     type BiddingServiceRequestContext,
+    computeOffchainCancelEligibleAtIso,
+    getBiddingOnchainCancelErrorCode,
     Order,
 } from "./bidding-service.js";
 import { MakerWethBalanceService } from "./maker-weth-balance-service.js";
@@ -375,6 +381,10 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         string,
         HotRefreshNoEffectLogSummary
     >();
+    private readonly deferredStrategyCancelUntilByOrderId = new Map<
+        string,
+        number
+    >();
     private cachedMakerWethBalance?: bigint;
     private readonly jobExecutionSemaphore: Semaphore;
     private readonly maxConcurrentJobs: number;
@@ -479,7 +489,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
 
     public async cancelActiveOffersForJob(
         job: BidderJob,
-        requestContext: BiddingServiceRequestContext = {},
+        requestContext: BiddingServiceCancelContext = {},
     ): Promise<number> {
         const jobMutex = this.getJobMutex(job.id);
         return await jobMutex.runExclusive(async () => {
@@ -564,22 +574,20 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                     offerCount: makerOffers.length,
                 },
             );
-            await this.cancelMakerOffers(
-                job,
-                makerOffers,
-                undefined,
-                requestContext,
-            );
+            await this.cancelMakerOffers(job, makerOffers, undefined, {
+                ...requestContext,
+                cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+            });
             this.clearTrackedOrder(job);
             return makerOffers.length;
         });
     }
 
     public async cancelActiveOffersForCommand(job: BidderJob): Promise<number> {
-        return await this.cancelActiveOffersForJob(
-            job,
-            BIDDING_COMMAND_REQUEST_CONTEXT,
-        );
+        return await this.cancelActiveOffersForJob(job, {
+            ...BIDDING_COMMAND_REQUEST_CONTEXT,
+            cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+        });
     }
 
     public async activateJob(
@@ -1583,12 +1591,10 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                         offerCount: myOffers.length,
                     },
                 );
-                await this.cancelMakerOffers(
-                    job,
-                    myOffers,
-                    undefined,
-                    requestContext,
-                );
+                await this.cancelMakerOffers(job, myOffers, undefined, {
+                    ...requestContext,
+                    cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+                });
                 this.clearTrackedOrder(job);
                 return;
             }
@@ -1678,12 +1684,10 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             // Let expiring ERC-721 item offers within cap expire naturally so renewal never triggers a 2h repost cooldown.
             const offersToCancel = filterNonPreservedMakerOffers(myOffers);
             if (offersToCancel.length > 0) {
-                await this.cancelMakerOffers(
-                    job,
-                    offersToCancel,
-                    undefined,
-                    requestContext,
-                );
+                await this.cancelMakerOffers(job, offersToCancel, undefined, {
+                    ...requestContext,
+                    cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+                });
             }
             return;
         }
@@ -1716,12 +1720,10 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 myHighest.id,
             );
             if (redundantOffers.length > 0) {
-                await this.cancelMakerOffers(
-                    job,
-                    redundantOffers,
-                    undefined,
-                    requestContext,
-                );
+                await this.cancelMakerOffers(job, redundantOffers, undefined, {
+                    ...requestContext,
+                    cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+                });
             }
             log.debug(
                 "itemBidHoldAvoidCooldown",
@@ -1767,12 +1769,10 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 matchingMakerOffer.id,
             );
             if (redundantOffers.length > 0) {
-                await this.cancelMakerOffers(
-                    job,
-                    redundantOffers,
-                    undefined,
-                    requestContext,
-                );
+                await this.cancelMakerOffers(job, redundantOffers, undefined, {
+                    ...requestContext,
+                    cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+                });
             }
 
             if (isRevertingFromHigherNonPreserved) {
@@ -1838,12 +1838,10 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         }
         const offersToCancel = filterNonPreservedMakerOffers(myOffers);
         if (offersToCancel.length > 0) {
-            await this.cancelMakerOffers(
-                job,
-                offersToCancel,
-                undefined,
-                requestContext,
-            );
+            await this.cancelMakerOffers(job, offersToCancel, undefined, {
+                ...requestContext,
+                cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+            });
         }
     }
 
@@ -3071,7 +3069,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
     private async cancelAndTrack(
         job: BidderJob,
         order: Order,
-        requestContext: BiddingServiceRequestContext = {},
+        requestContext: BiddingServiceCancelContext = {},
     ): Promise<void> {
         const startedAt = Date.now();
         let failed = false;
@@ -3100,22 +3098,51 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
     private async performCancelAndTrack(
         job: BidderJob,
         order: Order,
-        requestContext: BiddingServiceRequestContext = {},
+        requestContext: BiddingServiceCancelContext = {},
     ): Promise<void> {
         const jobRef = formatBidderJobReference(job);
+        const cancelOrigin =
+            requestContext.cancelOrigin ??
+            TRADING_BIDDING_CANCEL_ORIGIN.Strategy;
         if (this.isDryRun()) {
             log.info("dryRunOfferCancel", "Dry run would cancel offer", {
                 jobId: job.id,
                 jobRef,
                 orderId: order.id,
+                cancelOrigin,
             });
             return;
+        }
+
+        const nowMs = Date.now();
+        if (cancelOrigin === TRADING_BIDDING_CANCEL_ORIGIN.Strategy) {
+            const deferredUntilMs =
+                this.deferredStrategyCancelUntilByOrderId.get(order.id);
+            if (deferredUntilMs !== undefined) {
+                if (deferredUntilMs > nowMs) {
+                    log.debug(
+                        "strategyOfferCancelStillDeferred",
+                        "Skipping strategy cancel until OpenSea 5-minute window expires",
+                        {
+                            jobId: job.id,
+                            jobRef,
+                            orderId: order.id,
+                            nextRetryAt: new Date(
+                                deferredUntilMs,
+                            ).toISOString(),
+                        },
+                    );
+                    return;
+                }
+                this.deferredStrategyCancelUntilByOrderId.delete(order.id);
+            }
         }
 
         log.info("offerCancelStarted", "Cancelling offer", {
             jobId: job.id,
             jobRef,
             orderId: order.id,
+            cancelOrigin,
             offerScope: order.offerScope ?? null,
             priceWei: order.price.toString(),
             priceEth: formatUnits(order.price, 18),
@@ -3123,26 +3150,130 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             quantity: order.quantity?.toString() ?? "1",
         });
         const requestedAt = new Date().toISOString();
+        let submittedOnchainTxHash: string | null = null;
         this.recordJobOfferCancellation(job, order, {
             requestedAt,
             completedAt: null,
             cancellationError: null,
+            cancelOrigin,
+            cancellationMethod: null,
+            onchainTxHash: null,
+            nextRetryAt: null,
         });
+        let cancelResult: {
+            method: TradingBiddingCancellationMethod;
+            onchainTxHash?: string | null;
+        } | void;
         try {
-            await this.biddingService.cancelOffer(job, order, requestContext);
+            cancelResult = await this.biddingService.cancelOffer(job, order, {
+                ...requestContext,
+                cancelOrigin,
+                onOnchainTxSubmitted: (txHash) => {
+                    submittedOnchainTxHash = txHash;
+                    this.recordJobOfferCancellation(job, order, {
+                        requestedAt,
+                        completedAt: null,
+                        cancellationError: null,
+                        cancelOrigin,
+                        cancellationMethod:
+                            TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+                        onchainTxHash: txHash,
+                        nextRetryAt: null,
+                    });
+                },
+            });
         } catch (error: unknown) {
+            const message =
+                error instanceof Error ? error.message : String(error);
+            const classified = classifyOpenSeaError(error);
+            const onchainErrorCode = getBiddingOnchainCancelErrorCode(error);
+            const placedAt =
+                order.placedAt ??
+                (job.state.activeOrderId === order.id
+                    ? job.state.activeOrderPlacedAt
+                    : null);
+            const isFiveMinuteWindowDeferral =
+                classified.category ===
+                    OPEN_SEA_ERROR_CATEGORY.OnchainCancelRequired ||
+                onchainErrorCode !== null;
+            const nextRetryAt = isFiveMinuteWindowDeferral
+                ? computeOffchainCancelEligibleAtIso(placedAt, Date.now())
+                : null;
+
             this.recordJobOfferCancellation(job, order, {
                 requestedAt,
                 completedAt: null,
-                cancellationError:
-                    error instanceof Error ? error.message : String(error),
+                cancellationError: message,
+                cancelOrigin,
+                cancellationMethod: submittedOnchainTxHash
+                    ? TRADING_BIDDING_CANCELLATION_METHOD.Onchain
+                    : null,
+                onchainTxHash: submittedOnchainTxHash,
+                nextRetryAt,
             });
+
+            if (
+                cancelOrigin === TRADING_BIDDING_CANCEL_ORIGIN.Strategy &&
+                classified.category ===
+                    OPEN_SEA_ERROR_CATEGORY.OnchainCancelRequired &&
+                nextRetryAt
+            ) {
+                this.rememberDeferredStrategyCancel(
+                    order.id,
+                    Date.parse(nextRetryAt),
+                );
+                log.info(
+                    "strategyOfferCancelDeferredOffchain",
+                    "Deferred strategy cancel for free offchain settlement after OpenSea 5-minute window",
+                    {
+                        jobId: job.id,
+                        jobRef,
+                        orderId: order.id,
+                        nextRetryAt,
+                    },
+                );
+                return;
+            }
+
+            if (
+                cancelOrigin ===
+                    TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand &&
+                onchainErrorCode ===
+                    BIDDING_ONCHAIN_CANCEL_ERROR_CODE.Disabled &&
+                nextRetryAt
+            ) {
+                log.info(
+                    "explicitOfferCancelDeferredOffchain",
+                    "Onchain cancel disabled; deferred explicit cancel for free offchain settlement after 5 minutes",
+                    {
+                        jobId: job.id,
+                        jobRef,
+                        orderId: order.id,
+                        nextRetryAt,
+                    },
+                );
+                return;
+            }
+
             throw error;
         }
+
+        this.deferredStrategyCancelUntilByOrderId.delete(order.id);
+        const cancellationMethod =
+            cancelResult?.method ??
+            (submittedOnchainTxHash
+                ? TRADING_BIDDING_CANCELLATION_METHOD.Onchain
+                : TRADING_BIDDING_CANCELLATION_METHOD.Offchain);
+        const onchainTxHash =
+            cancelResult?.onchainTxHash ?? submittedOnchainTxHash;
         this.recordJobOfferCancellation(job, order, {
             requestedAt,
             completedAt: new Date().toISOString(),
             cancellationError: null,
+            cancelOrigin,
+            cancellationMethod,
+            onchainTxHash,
+            nextRetryAt: null,
         });
         this.offerPolicyGate?.recordOrderCancelled({
             job,
@@ -3152,7 +3283,26 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             jobId: job.id,
             jobRef,
             orderId: order.id,
+            cancelOrigin,
+            cancellationMethod,
+            onchainTxHash,
         });
+    }
+
+    private rememberDeferredStrategyCancel(
+        orderId: string,
+        untilMs: number,
+    ): void {
+        const nowMs = Date.now();
+        if (this.deferredStrategyCancelUntilByOrderId.size >= 512) {
+            for (const [id, expiresAt] of this
+                .deferredStrategyCancelUntilByOrderId) {
+                if (expiresAt <= nowMs) {
+                    this.deferredStrategyCancelUntilByOrderId.delete(id);
+                }
+            }
+        }
+        this.deferredStrategyCancelUntilByOrderId.set(orderId, untilMs);
     }
 
     private trackCurrentOrder(job: BidderJob, order: Order): void {
@@ -3358,6 +3508,10 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             requestedAt: string;
             completedAt: string | null;
             cancellationError: string | null;
+            cancelOrigin?: TradingBiddingCancelOrigin;
+            cancellationMethod?: TradingBiddingCancellationMethod | null;
+            onchainTxHash?: string | null;
+            nextRetryAt?: string | null;
         },
     ): void {
         if (!this.runtimeStatePort) {
@@ -3379,6 +3533,18 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 requestedAt: state.requestedAt,
                 completedAt: state.completedAt,
                 cancellationError: state.cancellationError,
+                ...(state.cancelOrigin !== undefined
+                    ? { cancelOrigin: state.cancelOrigin }
+                    : {}),
+                ...(state.cancellationMethod !== undefined
+                    ? { cancellationMethod: state.cancellationMethod }
+                    : {}),
+                ...(state.onchainTxHash !== undefined
+                    ? { onchainTxHash: state.onchainTxHash }
+                    : {}),
+                ...(state.nextRetryAt !== undefined
+                    ? { nextRetryAt: state.nextRetryAt }
+                    : {}),
             });
         } catch (error: unknown) {
             log.error(
@@ -3508,7 +3674,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         job: BidderJob,
         myOffers: Order[],
         keepOrderId?: string,
-        requestContext: BiddingServiceRequestContext = {},
+        requestContext: BiddingServiceCancelContext = {},
     ): Promise<void> {
         for (const offer of myOffers) {
             if (keepOrderId && offer.id === keepOrderId) {

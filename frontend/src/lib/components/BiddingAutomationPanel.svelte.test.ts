@@ -1055,6 +1055,36 @@ describe('BiddingAutomationPanel', () => {
 		expect(body).toContain('repost cooldown');
 		expect(body).toContain('0.15 WETH');
 	});
+
+	it('shows a non-blocking onchain cancel notice while an active offer is under 5 minutes old', () => {
+		const job = testTokenJob(TRADING_JOB_STATUS.Enabled);
+		if (job.runtime) {
+			job.runtime.activeOrderPlacedAt = new Date(Date.now() - 60_000).toISOString();
+		}
+
+		const { body } = render(BiddingAutomationPanel, {
+			props: {
+				open: true,
+				chain: testChain(),
+				collection: testCollection(),
+				token: testToken(),
+				job,
+				onClose: () => {},
+				onJobChange: () => {}
+			}
+		});
+
+		expect(body).toContain('data-notice-id="onchain-cancel-window"');
+		expect(body).toContain('onchain cancel');
+		expect(body).toContain('under 5 min ago');
+		// Pause and archive controls remain non-blocking and enabled.
+		expect(body).not.toMatch(
+			new RegExp(`data-testid="${TEST_IDS.BiddingPanelPause}"[^>]*disabled`)
+		);
+		expect(body).not.toMatch(
+			new RegExp(`data-testid="${TEST_IDS.BiddingPanelArchive}"[^>]*disabled`)
+		);
+	});
 });
 
 function testChain() {

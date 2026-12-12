@@ -34,6 +34,7 @@ export type BiddingStartPolicySnapshot = {
     wethAllowanceCapWei: string;
     trustOpenSeaSignedZoneTraitOffers: boolean;
     wethApproval: BiddingWethApprovalPolicySnapshot;
+    onchainCancelMaxGasFeeWei: string;
 };
 
 // Carries the non-secret authority accepted by one bidding process into local runtime projections.
@@ -49,7 +50,7 @@ export type BiddingMandateSnapshot = {
     }>;
 };
 
-// Owns the canonical allowance, trait-trust, and approval transaction authority for one process.
+// Owns the canonical allowance, trait-trust, approval, and onchain-cancel authority for one process.
 export class BiddingStartPolicy {
     public readonly wethAllowanceCapWei: bigint;
     public readonly trustOpenSeaSignedZoneTraitOffers: boolean;
@@ -59,6 +60,7 @@ export class BiddingStartPolicy {
         maxTotalGasFeeWei: bigint;
         pendingNoncePolicy: EvmPendingNoncePolicy;
     }>;
+    public readonly onchainCancelMaxGasFeeWei: bigint;
 
     private constructor(
         wethAllowanceCapWei: bigint,
@@ -69,11 +71,13 @@ export class BiddingStartPolicy {
             maxTotalGasFeeWei: bigint;
             pendingNoncePolicy: EvmPendingNoncePolicy;
         },
+        onchainCancelMaxGasFeeWei: bigint,
     ) {
         this.wethAllowanceCapWei = wethAllowanceCapWei;
         this.trustOpenSeaSignedZoneTraitOffers =
             trustOpenSeaSignedZoneTraitOffers;
         this.wethApproval = Object.freeze(wethApproval);
+        this.onchainCancelMaxGasFeeWei = onchainCancelMaxGasFeeWei;
         Object.freeze(this);
     }
 
@@ -115,6 +119,11 @@ export class BiddingStartPolicy {
             "WETH approval maximum total gas fee",
             false,
         );
+        const onchainCancelMaxGasFeeWei = requireCanonicalUint(
+            raw.onchainCancelMaxGasFeeWei,
+            "onchain cancel maximum total gas fee",
+            true,
+        );
         if (minPriorityFeePerGasWei > maxFeePerGasWei) {
             throw new BiddingMandateViolationError(
                 "WETH approval minimum priority fee per gas exceeds maximum fee per gas",
@@ -138,6 +147,7 @@ export class BiddingStartPolicy {
                 maxTotalGasFeeWei,
                 pendingNoncePolicy: EVM_PENDING_NONCE_POLICY.Fail,
             },
+            onchainCancelMaxGasFeeWei,
         );
     }
 
@@ -155,6 +165,8 @@ export class BiddingStartPolicy {
                     this.wethApproval.maxTotalGasFeeWei.toString(),
                 pendingNoncePolicy: this.wethApproval.pendingNoncePolicy,
             },
+            onchainCancelMaxGasFeeWei:
+                this.onchainCancelMaxGasFeeWei.toString(),
         };
     }
 }

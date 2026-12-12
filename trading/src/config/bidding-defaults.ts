@@ -48,6 +48,7 @@ export const BIDDING_RUNTIME_ENV_KEY = {
     TxBaseFeeMultiplier: BIDDING_CONFIG_ENV_KEY.TxBaseFeeMultiplier,
     TxMaxFeeGwei: BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei,
     WethApprovalMaxGasFeeEth: BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth,
+    OnchainCancelMaxGasFeeEth: BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth,
     TxPendingNoncePolicy: BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy,
     CriteriaRefreshTraitsByCollection:
         "BIDDING_CRITERIA_REFRESH_TRAITS_BY_COLLECTION",
@@ -161,6 +162,9 @@ export const BIDDING_DEFAULT_TX_MAX_FEE_GWEI = getSettingDefault(
 );
 export const BIDDING_DEFAULT_WETH_APPROVAL_MAX_GAS_FEE_ETH = getSettingDefault(
     BIDDING_RUNTIME_ENV_KEY.WethApprovalMaxGasFeeEth,
+);
+export const BIDDING_DEFAULT_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH = getSettingDefault(
+    BIDDING_RUNTIME_ENV_KEY.OnchainCancelMaxGasFeeEth,
 );
 export const BIDDING_DEFAULT_TX_PENDING_NONCE_POLICY = getSettingDefault(
     BIDDING_RUNTIME_ENV_KEY.TxPendingNoncePolicy,

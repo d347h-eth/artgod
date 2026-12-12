@@ -119,6 +119,7 @@ export type BiddingOfferCancellationFailure = {
     jobId: string;
     orderId: string;
     cancellationError: string;
+    nextRetryAt?: string | null;
 };
 
 export interface BiddingOfferCancellationLifecyclePort {

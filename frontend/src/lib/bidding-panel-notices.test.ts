@@ -3,7 +3,8 @@ import { TRADING_BIDDING_POLICY_DEFERRAL_REASON } from '@artgod/shared/types';
 import {
 	buildBiddingPanelNotices,
 	formatBiddingPanelError,
-	formatPolicyDeferralNotice
+	formatPolicyDeferralNotice,
+	resolveOnchainCancelWindowNotice
 } from './bidding-panel-notices';
 
 describe('formatBiddingPanelError', () => {
@@ -147,5 +148,76 @@ describe('buildBiddingPanelNotices', () => {
 			{ id: 'policy-deferral-repost-cooldown', severity: 'info' },
 			{ id: 'onchain-cancel-window', severity: 'info' }
 		]);
+	});
+});
+
+describe('resolveOnchainCancelWindowNotice', () => {
+	const nowMs = Date.parse('2026-12-12T10:02:00.000Z');
+
+	it('warns on a single active offer placed under 5 minutes ago and auto-clears after 5 minutes', () => {
+		const active = resolveOnchainCancelWindowNotice({
+			isBatchTokenDraft: false,
+			currentJob: {
+				runtime: {
+					activeOrderId: '0xorder',
+					activeOrderPlacedAt: '2026-12-12T10:00:00.000Z'
+				} as any
+			},
+			canCancelCurrentJob: true,
+			nowMs
+		});
+		expect(active).toEqual({
+			message:
+				'Active offer placed under 5 min ago; pause or archive cancels onchain (network fee applies).',
+			expiresAtMs: Date.parse('2026-12-12T10:05:00.000Z')
+		});
+
+		const expired = resolveOnchainCancelWindowNotice({
+			isBatchTokenDraft: false,
+			currentJob: {
+				runtime: {
+					activeOrderId: '0xorder',
+					activeOrderPlacedAt: '2026-12-12T09:56:00.000Z'
+				} as any
+			},
+			canCancelCurrentJob: true,
+			nowMs
+		});
+		expect(expired).toEqual({ message: null, expiresAtMs: null });
+	});
+
+	it('counts recent active offers across multi-target selections and returns the earliest expiry', () => {
+		const batch = resolveOnchainCancelWindowNotice({
+			isBatchTokenDraft: true,
+			currentJob: null,
+			canCancelCurrentJob: false,
+			canCancelSelectionJobs: true,
+			selectionJobs: [
+				{
+					runtime: {
+						activeOrderId: '0xrecent-1',
+						activeOrderPlacedAt: '2026-12-12T09:58:00.000Z'
+					} as any
+				},
+				{
+					runtime: {
+						activeOrderId: '0xrecent-2',
+						activeOrderPlacedAt: '2026-12-12T10:01:00.000Z'
+					} as any
+				},
+				{
+					runtime: {
+						activeOrderId: '0xold',
+						activeOrderPlacedAt: '2026-12-12T09:50:00.000Z'
+					} as any
+				}
+			],
+			nowMs
+		});
+		expect(batch).toEqual({
+			message:
+				'2 selected offers placed under 5 min ago; pause or archive cancels onchain (network fee applies).',
+			expiresAtMs: Date.parse('2026-12-12T10:03:00.000Z')
+		});
 	});
 });

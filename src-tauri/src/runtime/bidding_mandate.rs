@@ -5,9 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use super::backend_collection_catalog::BiddingCollectionCandidate;
 use super::env_keys::{
-    BIDDING_TRAIT_OFFERS_ENABLED_ENV_KEY, BIDDING_TX_MAX_FEE_ENV_KEY,
-    BIDDING_TX_MIN_PRIORITY_FEE_ENV_KEY, BIDDING_TX_PENDING_NONCE_POLICY_ENV_KEY,
-    BIDDING_WETH_ALLOWANCE_CAP_ENV_KEY, BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ENV_KEY,
+    BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ENV_KEY, BIDDING_TRAIT_OFFERS_ENABLED_ENV_KEY,
+    BIDDING_TX_MAX_FEE_ENV_KEY, BIDDING_TX_MIN_PRIORITY_FEE_ENV_KEY,
+    BIDDING_TX_PENDING_NONCE_POLICY_ENV_KEY, BIDDING_WETH_ALLOWANCE_CAP_ENV_KEY,
+    BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ENV_KEY,
 };
 
 /// Maximum collections that one native bidding unlock may authorize.
@@ -47,6 +48,7 @@ pub struct BiddingStartPolicy {
     pub weth_allowance_cap_wei: String,
     pub trust_open_sea_signed_zone_trait_offers: bool,
     pub weth_approval: BiddingWethApprovalPolicy,
+    pub onchain_cancel_max_gas_fee_wei: String,
 }
 
 /// Immutable WETH approval transaction limits reviewed for one process generation.
@@ -201,6 +203,12 @@ impl BiddingStartPolicy {
             18,
             ZeroPolicy::Rejected,
         )?;
+        let onchain_cancel_max_gas_fee_wei = parse_required_base_unit_setting(
+            env,
+            BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ENV_KEY,
+            18,
+            ZeroPolicy::Allowed,
+        )?;
         if canonical_uint_greater_than(
             min_priority_fee_per_gas_wei.as_str(),
             max_fee_per_gas_wei.as_str(),
@@ -222,6 +230,7 @@ impl BiddingStartPolicy {
                 max_total_gas_fee_wei,
                 pending_nonce_policy: BiddingPendingNoncePolicy::parse_process_env(env)?,
             },
+            onchain_cancel_max_gas_fee_wei,
         })
     }
 }
@@ -403,6 +412,7 @@ mod tests {
                 max_total_gas_fee_wei: "10000000000000000".to_owned(),
                 pending_nonce_policy: BiddingPendingNoncePolicy::Fail,
             },
+            onchain_cancel_max_gas_fee_wei: "10000000000000000".to_owned(),
         }
     }
 
@@ -423,6 +433,10 @@ mod tests {
             (BIDDING_TX_MAX_FEE_ENV_KEY.to_owned(), "10".to_owned()),
             (
                 BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ENV_KEY.to_owned(),
+                "0.01".to_owned(),
+            ),
+            (
+                BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ENV_KEY.to_owned(),
                 "0.01".to_owned(),
             ),
             (
@@ -616,6 +630,7 @@ mod tests {
             policy.weth_approval.max_total_gas_fee_wei,
             "10000000000000000"
         );
+        assert_eq!(policy.onchain_cancel_max_gas_fee_wei, "10000000000000000");
         assert_eq!(
             policy.weth_approval.pending_nonce_policy,
             BiddingPendingNoncePolicy::Fail
@@ -625,21 +640,26 @@ mod tests {
             format_wei_as_eth(&policy.weth_approval.max_total_gas_fee_wei).unwrap(),
             "0.01"
         );
+        assert_eq!(
+            format_wei_as_eth(&policy.onchain_cancel_max_gas_fee_wei).unwrap(),
+            "0.01"
+        );
     }
 
     #[test]
-    fn permits_zero_allowance_but_rejects_zero_positive_policy_fields() {
+    fn permits_zero_allowance_and_onchain_cancel_but_rejects_zero_positive_policy_fields() {
         let mut env = policy_env();
         env.insert(
             BIDDING_WETH_ALLOWANCE_CAP_ENV_KEY.to_owned(),
             "0".to_owned(),
         );
-        assert_eq!(
-            BiddingStartPolicy::from_process_env(&env)
-                .unwrap()
-                .weth_allowance_cap_wei,
-            "0"
+        env.insert(
+            BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ENV_KEY.to_owned(),
+            "0".to_owned(),
         );
+        let parsed = BiddingStartPolicy::from_process_env(&env).unwrap();
+        assert_eq!(parsed.weth_allowance_cap_wei, "0");
+        assert_eq!(parsed.onchain_cancel_max_gas_fee_wei, "0");
 
         for key in [
             BIDDING_TX_MIN_PRIORITY_FEE_ENV_KEY,
@@ -663,6 +683,10 @@ mod tests {
             (BIDDING_TX_MAX_FEE_ENV_KEY, "0.0000000001"),
             (
                 BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ENV_KEY,
+                "0.0000000000000000001",
+            ),
+            (
+                BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ENV_KEY,
                 "0.0000000000000000001",
             ),
             (
@@ -741,6 +765,10 @@ mod tests {
                     max_total_gas_fee_wei: "3".to_owned(),
                     ..baseline.weth_approval.clone()
                 },
+                ..baseline.clone()
+            },
+            BiddingStartPolicy {
+                onchain_cancel_max_gas_fee_wei: "0".to_owned(),
                 ..baseline.clone()
             },
         ];

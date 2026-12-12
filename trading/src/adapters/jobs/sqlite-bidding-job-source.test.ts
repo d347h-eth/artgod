@@ -142,6 +142,7 @@ function createMandate(collectionIds: number[]): BiddingMandate {
                     maxTotalGasFeeWei: "1000",
                     pendingNoncePolicy: EVM_PENDING_NONCE_POLICY.Fail,
                 },
+                onchainCancelMaxGasFeeWei: "1000",
             },
             collections: collectionIds.map((collectionId) => {
                 const row = db

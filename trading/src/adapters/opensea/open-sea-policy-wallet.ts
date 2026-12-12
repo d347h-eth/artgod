@@ -53,7 +53,7 @@ const SEAPORT_ORDER_TYPE = {
     PartialRestricted: 3n,
 } as const;
 
-const SEAPORT_ORDER_TYPES = {
+export const SEAPORT_ORDER_TYPES = {
     OrderComponents: [
         { name: "offerer", type: "address" },
         { name: "zone", type: "address" },

@@ -76,7 +76,8 @@ const ACTIVE_MANDATE: AdminBiddingMandate = {
 			maxFeePerGasWei: '10000000000',
 			maxTotalGasFeeWei: '10000000000000000',
 			pendingNoncePolicy: EVM_PENDING_NONCE_POLICY.Fail
-		}
+		},
+		onchainCancelMaxGasFeeWei: '10000000000000000'
 	},
 	collections: [
 		{
@@ -219,6 +220,7 @@ function configState(scenario: AdminBotsAuthorizationScenario): AdminConfigState
 		[BIDDING_CONFIG_ENV_KEY.TxMinPriorityFeeGwei]: '0.1',
 		[BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei]: '10',
 		[BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth]: '0.01',
+		[BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth]: '0.01',
 		[BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy]: EVM_PENDING_NONCE_POLICY.Fail,
 		[BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds]: '13920',
 		[BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds]: '13920'
@@ -229,7 +231,8 @@ function configState(scenario: AdminBotsAuthorizationScenario): AdminConfigState
 			[BIDDING_CONFIG_ENV_KEY.WethAllowanceCapEth]: '9',
 			[BIDDING_CONFIG_ENV_KEY.TxMinPriorityFeeGwei]: '1',
 			[BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei]: '20',
-			[BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth]: '0.2'
+			[BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth]: '0.2',
+			[BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth]: '0'
 		});
 	}
 	if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.ValidationError) {
@@ -275,6 +278,11 @@ function biddingSettingFields(): AdminConfigField[] {
 			BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth,
 			'maximum network fee for one WETH approval transaction',
 			'Maximum worst-case network fee in ETH for one WETH approval transaction.'
+		),
+		field(
+			BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth,
+			'maximum network fee for one onchain cancel transaction',
+			'Maximum worst-case network fee in ETH for one explicit onchain Seaport cancel transaction.'
 		),
 		field(
 			BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy,
