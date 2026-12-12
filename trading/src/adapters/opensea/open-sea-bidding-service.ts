@@ -21,6 +21,13 @@ import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea
 import { getOpenSeaOrderHash } from "@artgod/shared/opensea/payload";
 import { asRecord } from "@artgod/shared/offchain/normalizer-utils";
 import {
+    classifyOpenSeaError,
+    isOpenSeaNotFoundError,
+    isRetryableOpenSeaOffchainCancelError,
+    isRetryableOpenSeaPlaceOfferError,
+    isRetryableOpenSeaReadError,
+} from "@artgod/shared/trading/open-sea-error-codes";
+import {
     roundOpenSeaOfferPriceDown,
     roundOpenSeaOfferPriceUp,
 } from "@artgod/shared/trading/open-sea-offer-price";
@@ -144,12 +151,6 @@ const OPENSEA_MAINNET_CHAIN = "ethereum";
 const log = createBiddingComponentLogger(
     BIDDING_LOG_COMPONENT.OpenSeaBiddingService,
 );
-
-const PERMANENT_OPENSEA_ERROR_PATTERNS = [
-    /\bNFT with identifier .+ not found in collection\b/i,
-    /\bunsupported trait\b/i,
-    /\btrait .+ not found\b/i,
-];
 
 const sdkCallCosts: Record<
     OpenSeaBiddingOperation,
@@ -723,27 +724,49 @@ export class OpenSeaBiddingService implements BiddingService {
                         ? placementTraits
                         : undefined;
 
-                const order = await this.trackSdkCall(
-                    OPEN_SEA_BIDDING_OPERATION.CreateCollectionOffer,
+                const order = await retry(
                     () =>
-                        this.sdk.createCollectionOffer(
-                            {
-                                collectionSlug: job.collectionSlug,
-                                accountAddress: this.makerAddress,
-                                amount: totalAmountDecimal,
-                                quantity,
-                                traitType,
-                                traitValue,
-                                traits,
-                                expirationTime,
-                            },
-                            {
-                                job,
-                                totalAmountWei,
-                                expirationTime,
-                            },
+                        this.trackSdkCall(
+                            OPEN_SEA_BIDDING_OPERATION.CreateCollectionOffer,
+                            () =>
+                                this.sdk.createCollectionOffer(
+                                    {
+                                        collectionSlug: job.collectionSlug,
+                                        accountAddress: this.makerAddress,
+                                        amount: totalAmountDecimal,
+                                        quantity,
+                                        traitType,
+                                        traitValue,
+                                        traits,
+                                        expirationTime,
+                                    },
+                                    {
+                                        job,
+                                        totalAmountWei,
+                                        expirationTime,
+                                    },
+                                ),
+                            context,
                         ),
-                    context,
+                    this.retryPolicy,
+                    {
+                        shouldRetry: isRetryableOpenSeaPlaceOfferError,
+                        onRetry: ({ attempt, error }) => {
+                            this.observeRetry(
+                                OPEN_SEA_BIDDING_OPERATION.CreateCollectionOffer,
+                                toRateLimitPriority(context),
+                            );
+                            log.info(
+                                "offerPlaceRetry",
+                                "Retrying collection offer placement after TEMPORARILY_UNAVAILABLE",
+                                {
+                                    ...jobLogFields(job),
+                                    attempt,
+                                    ...openSeaErrorLogFields(error),
+                                },
+                            );
+                        },
+                    },
                 );
                 const placedAt = new Date().toISOString();
                 if (!order) {
@@ -770,26 +793,48 @@ export class OpenSeaBiddingService implements BiddingService {
             }
             const tokenTarget = job.target;
 
-            const order = await this.trackSdkCall(
-                OPEN_SEA_BIDDING_OPERATION.CreateOffer,
+            const order = await retry(
                 () =>
-                    this.sdk.createOffer(
-                        {
-                            asset: {
-                                tokenAddress: job.collectionAddress,
-                                tokenId: tokenTarget.tokenId,
-                            },
-                            accountAddress: this.makerAddress,
-                            amount: formatUnits(amount, 18),
-                            expirationTime,
-                        },
-                        {
-                            job,
-                            totalAmountWei: amount,
-                            expirationTime,
-                        },
+                    this.trackSdkCall(
+                        OPEN_SEA_BIDDING_OPERATION.CreateOffer,
+                        () =>
+                            this.sdk.createOffer(
+                                {
+                                    asset: {
+                                        tokenAddress: job.collectionAddress,
+                                        tokenId: tokenTarget.tokenId,
+                                    },
+                                    accountAddress: this.makerAddress,
+                                    amount: formatUnits(amount, 18),
+                                    expirationTime,
+                                },
+                                {
+                                    job,
+                                    totalAmountWei: amount,
+                                    expirationTime,
+                                },
+                            ),
+                        context,
                     ),
-                context,
+                this.retryPolicy,
+                {
+                    shouldRetry: isRetryableOpenSeaPlaceOfferError,
+                    onRetry: ({ attempt, error }) => {
+                        this.observeRetry(
+                            OPEN_SEA_BIDDING_OPERATION.CreateOffer,
+                            toRateLimitPriority(context),
+                        );
+                        log.info(
+                            "offerPlaceRetry",
+                            "Retrying item offer placement after TEMPORARILY_UNAVAILABLE",
+                            {
+                                ...jobLogFields(job),
+                                attempt,
+                                ...openSeaErrorLogFields(error),
+                            },
+                        );
+                    },
+                },
             );
             const placedAt = new Date().toISOString();
             if (!order) {
@@ -812,7 +857,7 @@ export class OpenSeaBiddingService implements BiddingService {
                 ...jobLogFields(job),
                 amountWei: amount.toString(),
                 amountEth: formatUnits(amount, 18),
-                ...toErrorLogFields(error),
+                ...openSeaErrorLogFields(error),
             });
             throw error;
         }
@@ -855,13 +900,14 @@ export class OpenSeaBiddingService implements BiddingService {
                                 OPENSEA_MAINNET_CHAIN,
                                 undefined,
                                 true,
+                                this.makerAddress,
                             ),
                         context,
                     );
                 },
                 this.retryPolicy,
                 {
-                    shouldRetry: isRetryableOpenSeaBiddingError,
+                    shouldRetry: isRetryableOpenSeaOffchainCancelError,
                     onRetry: ({ attempt, error }) => {
                         this.observeRetry(
                             OPEN_SEA_BIDDING_OPERATION.CancelOrder,
@@ -874,21 +920,17 @@ export class OpenSeaBiddingService implements BiddingService {
                                 orderId: order.id,
                                 protocolAddress: order.protocolAddress ?? null,
                                 attempt,
-                                ...toErrorLogFields(error),
+                                ...openSeaErrorLogFields(error),
                             },
                         );
                     },
                 },
             );
         } catch (error) {
-            log.error(
-                "offerCancelFailed",
-                "Failed to cancel offer after retries",
-                {
-                    ...orderLogFields(order),
-                    ...toErrorLogFields(error),
-                },
-            );
+            log.error("offerCancelFailed", "Failed to cancel offer", {
+                ...orderLogFields(order),
+                ...openSeaErrorLogFields(error),
+            });
             throw error;
         }
     }
@@ -1799,18 +1841,22 @@ function isLegacyInactive(rawOrder: unknown): boolean {
 
 // isRetryableOpenSeaBiddingError separates transient provider failures from stable OpenSea validation errors.
 export function isRetryableOpenSeaBiddingError(error: unknown): boolean {
-    const message = toErrorMessage(error);
-    return !PERMANENT_OPENSEA_ERROR_PATTERNS.some((pattern) =>
-        pattern.test(message),
-    );
+    return isRetryableOpenSeaReadError(error);
 }
 
 function isNotFoundError(error: unknown): boolean {
-    const message = toErrorMessage(error);
-    const status = Number(
-        asRecord(error)?.status ?? asRecord(asRecord(error)?.response)?.status,
-    );
-    return message.includes("404") || status === 404;
+    return isOpenSeaNotFoundError(error);
+}
+
+function openSeaErrorLogFields(error: unknown): Record<string, unknown> {
+    const classified = classifyOpenSeaError(error);
+    return {
+        ...toErrorLogFields(error),
+        openSeaErrorCategory: classified.category,
+        openSeaErrorCode: classified.primaryCode,
+        openSeaStatusCode: classified.statusCode,
+        openSeaRetryAfterSeconds: classified.retryAfterSeconds,
+    };
 }
 
 function isDirectOrderAbsentError(error: unknown): boolean {

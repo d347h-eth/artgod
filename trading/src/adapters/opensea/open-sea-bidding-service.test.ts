@@ -1,5 +1,11 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
+import { Chain, OpenSeaAPI } from "@opensea/sdk";
+import {
+    OPEN_SEA_ERROR_CATEGORY,
+    OPEN_SEA_ERROR_CODE,
+    classifyOpenSeaError,
+} from "@artgod/shared/trading/open-sea-error-codes";
 import { parseEther } from "viem";
 import {
     TokenMetadataRepository,
@@ -986,7 +992,14 @@ describe("OpenSeaBiddingService", () => {
         });
 
         assert.deepEqual(calls, [
-            [protocolAddress, orderHash, "ethereum", undefined, true],
+            [
+                protocolAddress,
+                orderHash,
+                "ethereum",
+                undefined,
+                true,
+                makerAddress,
+            ],
         ]);
     });
 
@@ -2068,5 +2081,127 @@ describe("OpenSeaBiddingService", () => {
 
         assert.ok(ids.includes("0xconfigured-zone"));
         assert.ok(!ids.includes("0xrestricted-biome"));
+    });
+
+    it("retries placeOffer on TEMPORARILY_UNAVAILABLE and fails fast on 400 policy codes", async () => {
+        const sdk = new MockOpenSeaSdk();
+        const service = new OpenSeaBiddingService(sdk as any, makerAddress, {
+            retryPolicy: TEST_MULTI_ATTEMPT_RETRY_POLICY,
+        });
+        const tokenJob: BidderJob = {
+            id: "token-job-retry",
+            revision: 1,
+            network: "eth",
+            collectionId: 1,
+            collectionSlug,
+            collectionAddress,
+            target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+            config: { floor: 1n, ceiling: 2n, delta: 1n },
+            state: {},
+        };
+
+        let attempts = 0;
+        sdk.createOffer = async () => {
+            attempts += 1;
+            if (attempts === 1) {
+                const err = new Error(
+                    "Server Error: dependency unavailable",
+                ) as Error & { statusCode?: number; codes?: string[] };
+                err.statusCode = 400;
+                err.codes = [OPEN_SEA_ERROR_CODE.TemporarilyUnavailable];
+                throw err;
+            }
+            return {
+                orderHash,
+                protocolAddress,
+            };
+        };
+
+        const placed = await service.placeOffer(tokenJob, parseEther("1"));
+        assert.equal(placed.orderHash, orderHash);
+        assert.equal(attempts, 2);
+
+        let cooldownAttempts = 0;
+        sdk.createOffer = async () => {
+            cooldownAttempts += 1;
+            const err = new Error("Server Error: cooldown active") as Error & {
+                statusCode?: number;
+                codes?: string[];
+            };
+            err.statusCode = 400;
+            err.codes = [OPEN_SEA_ERROR_CODE.BasicItemOfferRepostCooldown];
+            throw err;
+        };
+
+        await assert.rejects(
+            () => service.placeOffer(tokenJob, parseEther("1")),
+            /cooldown active/,
+        );
+        assert.equal(cooldownAttempts, 1);
+    });
+
+    it("fails fast on 400 recent-order onchain cancel refusal without retrying", async () => {
+        const sdk = new MockOpenSeaSdk();
+        const service = new OpenSeaBiddingService(sdk as any, makerAddress, {
+            retryPolicy: TEST_MULTI_ATTEMPT_RETRY_POLICY,
+        });
+        let attempts = 0;
+        sdk.offchainCancelOrder = async () => {
+            attempts += 1;
+            const err = new Error(
+                "Server Error: Orders created recently must be cancelled onchain",
+            ) as Error & { statusCode?: number; codes?: string[] };
+            err.statusCode = 400;
+            err.codes = [OPEN_SEA_ERROR_CODE.ValidationError];
+            throw err;
+        };
+
+        await assert.rejects(
+            () =>
+                service.cancelOffer({} as any, {
+                    id: orderHash,
+                    maker: makerAddress,
+                    price: 1n,
+                    protocolAddress,
+                }),
+            /must be cancelled onchain/,
+        );
+        assert.equal(attempts, 1);
+    });
+
+    it("preserves V1ErrorWrapper codes and statusCode from OpenSea SDK v16 OpenSeaAPI", async () => {
+        const api = new OpenSeaAPI({
+            chain: Chain.Mainnet,
+            apiKey: "test-key",
+            fetch: async () =>
+                new Response(
+                    JSON.stringify({
+                        errors: ["Outbid increment too small"],
+                        codes: [
+                            OPEN_SEA_ERROR_CODE.BasicItemOfferMinOutbidIncrement,
+                        ],
+                    }),
+                    {
+                        status: 400,
+                        headers: { "content-type": "application/json" },
+                    },
+                ),
+        });
+
+        let caught: unknown;
+        try {
+            await api.orders.getDurationLimits("item_offer");
+        } catch (error) {
+            caught = error;
+        }
+        const classified = classifyOpenSeaError(caught);
+        assert.equal(classified.statusCode, 400);
+        assert.deepEqual(classified.codes, [
+            OPEN_SEA_ERROR_CODE.BasicItemOfferMinOutbidIncrement,
+        ]);
+        assert.equal(
+            classified.category,
+            OPEN_SEA_ERROR_CATEGORY.MinOutbidIncrement,
+        );
     });
 });

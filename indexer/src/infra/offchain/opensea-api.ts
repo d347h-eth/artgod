@@ -52,18 +52,19 @@ const OPENSEA_API_ADAPTER_LOG_COMPONENT = "OpenSeaApiAdapter";
 const NFT_ITEM_TYPES = new Set([2, 3, 4, 5]);
 
 // SDK collection methods delegate each page to get(). Keep SDK route/field
-// mapping and bound the fetch itself, including the last open cursor.
+// mapping, preserve wire snake_case payloads, and bound the fetch itself.
 class TimedOpenSeaApi extends OpenSeaAPI {
     readonly requestSignal = new AsyncLocalStorage<AbortSignal>();
-    override get<T>(
+    override get(
         path: string,
         query?: object,
         options?: Parameters<OpenSeaAPI["get"]>[2],
-    ) {
+    ): Promise<any> {
         const signal = this.requestSignal.getStore();
         signal?.throwIfAborted();
-        return super.get<T>(path, query, {
+        return super.get(path, query, {
             ...options,
+            camelizeResponse: false,
             timeout: ORDERBOOK_POLICY.attemptMs,
             ...(signal ? { signal } : {}),
         });
@@ -116,7 +117,7 @@ export class OpenSeaApiAdapter {
             handler,
             signal,
             async (cursor) => {
-                const response = await this.api.getAllListings(
+                const response = await this.api.listings.getAllListings(
                     collectionSlug,
                     this.pageSize,
                     cursor,
@@ -140,7 +141,7 @@ export class OpenSeaApiAdapter {
             handler,
             signal,
             async (cursor) => {
-                const response = await this.api.getAllOffers(
+                const response = await this.api.offers.getAllOffers(
                     collectionSlug,
                     this.pageSize,
                     cursor,
