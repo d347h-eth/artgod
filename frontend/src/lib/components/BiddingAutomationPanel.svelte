@@ -47,9 +47,11 @@
 		resolveInitialBiddingAutomationPricingMode,
 		resolveInitialBiddingAutomationStatus,
 		resolveBiddingAutomationPanelDraftIdentityKey,
+		resolveBiddingAutomationPanelRuntimeKey,
 		resolveBiddingAutomationPanelTargetLookupRequestKey,
 		resolveLoadedBiddingAutomationPanelKey,
-		shouldPreserveBiddingAutomationPanelDraftOnLoadChange
+		shouldPreserveBiddingAutomationPanelDraftOnLoadChange,
+		shouldSyncBiddingAutomationPanelRuntime
 	} from '$lib/bidding-automation-panel-state';
 	import { defaultBiddingCollectionSettings } from '$lib/bidding-collection-settings';
 	import {
@@ -145,6 +147,7 @@
 	let loadedJobKey = $state(
 		resolveLoadedBiddingAutomationPanelKey({ job, draft, lookedUpJob: null })
 	);
+	let loadedJobRuntimeKey = $state(resolveBiddingAutomationPanelRuntimeKey(initialPanelJob));
 	let loadedDraftKey = $state(resolveBiddingAutomationPanelDraftIdentityKey(draft));
 	let pricingMode = $state<BiddingAutomationPricingMode>(
 		resolveInitialBiddingAutomationPricingMode({ job: initialPanelJob, draft })
@@ -361,7 +364,10 @@
 			return;
 		}
 		const nextExpiryMs = Math.min(...candidates);
-		const delayMs = Math.max(250, Math.min(nextExpiryMs - Date.now() + 50, 2_147_483_647));
+		const remainingMs = nextExpiryMs - Date.now();
+		// Tick at 1s while the 5-minute onchain-cancel countdown is active, and 30s for longer deferrals.
+		const tickCapMs = onchainCancelWindowNotice.expiresAtMs !== null ? 1_000 : 30_000;
+		const delayMs = Math.max(250, Math.min(remainingMs + 50, tickCapMs));
 		const timer = setTimeout(() => {
 			noticeNowMs = Date.now();
 		}, delayMs);
@@ -374,18 +380,30 @@
 			draft,
 			lookedUpJob: targetLookupJob
 		});
-		if (nextLoadedJobKey === loadedJobKey) {
-			return;
-		}
-
-		const nextLoadedDraftKey = resolveBiddingAutomationPanelDraftIdentityKey(draft);
-		const sameDraftTarget = nextLoadedDraftKey === loadedDraftKey;
 		const nextJob = resolveBiddingAutomationPanelJob({
 			job,
 			draft,
 			lookedUpJob: targetLookupJob
 		});
+		const nextRuntimeKey = resolveBiddingAutomationPanelRuntimeKey(nextJob);
+		if (nextLoadedJobKey === loadedJobKey) {
+			// Background live-refresh updates job.runtime without changing declaration revision;
+			// sync currentJob so notices and runtime badges stay live while preserving form inputs.
+			if (
+				nextRuntimeKey !== loadedJobRuntimeKey &&
+				shouldSyncBiddingAutomationPanelRuntime({ currentJob, nextJob })
+			) {
+				loadedJobRuntimeKey = nextRuntimeKey;
+				currentJob = nextJob;
+				noticeNowMs = Date.now();
+			}
+			return;
+		}
+
+		const nextLoadedDraftKey = resolveBiddingAutomationPanelDraftIdentityKey(draft);
+		const sameDraftTarget = nextLoadedDraftKey === loadedDraftKey;
 		loadedJobKey = nextLoadedJobKey;
+		loadedJobRuntimeKey = nextRuntimeKey;
 		loadedDraftKey = nextLoadedDraftKey;
 		if (
 			sameDraftTarget &&
@@ -396,6 +414,7 @@
 			})
 		) {
 			currentJob = nextJob;
+			noticeNowMs = Date.now();
 			// A pricing edit does not prevent the lookup from hydrating untouched extras.
 			if (!competitionInputTouched) {
 				selectedCompetitionVersionId = nextJob?.config.competitionPreset?.versionId ?? null;
@@ -404,6 +423,7 @@
 		}
 
 		applyLoadedPanel(nextJob, draft);
+		noticeNowMs = Date.now();
 		saving = false;
 		archiving = false;
 		saveMessage = null;
@@ -830,7 +850,14 @@
 					competitionChanged && !allowedReadOnlyPause ? selectedCompetitionVersionId : undefined,
 				pricing: pricingRequestBody()
 			});
-			currentJob = changedJobs.length === 1 ? changedJobs[0] : currentJob;
+			if (changedJobs.length === 1) {
+				currentJob = changedJobs[0];
+				if (targetLookupJob && targetLookupJob.jobId === changedJobs[0].jobId) {
+					targetLookupJob = changedJobs[0];
+				}
+				loadedJobRuntimeKey = resolveBiddingAutomationPanelRuntimeKey(changedJobs[0]);
+				noticeNowMs = Date.now();
+			}
 			notifyJobsChanged(changedJobs);
 			resetDraft();
 			saveMessage =
@@ -986,6 +1013,26 @@
 	onfocusin={onWindowFocusIn}
 />
 
+{#snippet panelNoticesBlock()}
+	{#if panelNotices.length > 0}
+		<div class="token-bidding-notices">
+			{#each panelNotices as notice (notice.id)}
+				<div
+					class={`token-bidding-notice token-bidding-notice-${notice.severity}`}
+					data-notice-id={notice.id}
+					role={notice.severity === 'info' ? 'status' : 'alert'}
+				>
+					<span class="token-bidding-notice-label">{notice.label}</span>
+					<p class="token-bidding-notice-message">{notice.message}</p>
+					{#if notice.detail}
+						<p class="token-bidding-notice-detail mono">{notice.detail}</p>
+					{/if}
+				</div>
+			{/each}
+		</div>
+	{/if}
+{/snippet}
+
 {#if open && panelCollapsed && showCollapsedLauncher}
 	<button
 		type="button"
@@ -1038,23 +1085,6 @@
 				</div>
 			{/if}
 		</div>
-		{#if panelNotices.length > 0}
-			<div class="token-bidding-notices">
-				{#each panelNotices as notice (notice.id)}
-					<div
-						class={`token-bidding-notice token-bidding-notice-${notice.severity}`}
-						data-notice-id={notice.id}
-						role={notice.severity === 'info' ? 'status' : 'alert'}
-					>
-						<span class="token-bidding-notice-label">{notice.label}</span>
-						<p class="token-bidding-notice-message">{notice.message}</p>
-						{#if notice.detail}
-							<p class="token-bidding-notice-detail mono">{notice.detail}</p>
-						{/if}
-					</div>
-				{/each}
-			</div>
-		{/if}
 
 		{#if !selectedDraftUnsupported && (!traitOfferTrustRequired || hasExistingJob)}
 			<form
@@ -1251,6 +1281,7 @@
 					</div>
 				{/if}
 			{/if}
+			{@render panelNoticesBlock()}
 			<div class="panel-footer token-bidding-form-footer">
 				<div class="token-bidding-form-actions-left">
 					{#if !traitOfferTrustRequired}
@@ -1409,6 +1440,8 @@
 				</div>
 			</div>
 			</form>
+		{:else}
+			{@render panelNoticesBlock()}
 		{/if}
 	</div>
 {/if}

@@ -41,6 +41,49 @@ export function resolveLoadedBiddingAutomationPanelKey(params: {
 	return `${resolveLoadedJobKey(resolveBiddingAutomationPanelJob(params))}:${resolveBiddingAutomationPanelDraftIdentityKey(params.draft)}`;
 }
 
+// Captures runtime-only job fields so background polling refreshes notices/badges without resetting edits.
+export function resolveBiddingAutomationPanelRuntimeKey(job: ApiBiddingJob | null): string {
+	if (!job) {
+		return BIDDING_PANEL_KEY_PART.EmptyJob;
+	}
+	const runtime = job.runtime;
+	if (!runtime) {
+		return `${job.jobId}:${job.revision}:no-runtime`;
+	}
+	return [
+		job.jobId,
+		job.revision,
+		runtime.updatedAt ?? '',
+		runtime.activeOrderId ?? '',
+		runtime.activeOrderPlacedAt ?? '',
+		runtime.activeOrderVerifiedAt ?? '',
+		runtime.currentPriceEth ?? '',
+		runtime.bidPosition ?? '',
+		(runtime.bidConstraints ?? []).join(','),
+		runtime.lastError ?? '',
+		runtime.policyDeferral?.reason ?? '',
+		runtime.policyDeferral?.until ?? '',
+		runtime.policyDeferral?.blockedPriceEth ?? ''
+	].join(':');
+}
+
+// Guards background runtime sync from stepping currentJob backward to a stale pre-mutation revision.
+export function shouldSyncBiddingAutomationPanelRuntime(params: {
+	currentJob: ApiBiddingJob | null;
+	nextJob: ApiBiddingJob | null;
+}): boolean {
+	const { currentJob, nextJob } = params;
+	if (currentJob && nextJob && currentJob.jobId === nextJob.jobId) {
+		if (nextJob.revision < currentJob.revision) {
+			return false;
+		}
+	}
+	return (
+		resolveBiddingAutomationPanelRuntimeKey(currentJob) !==
+		resolveBiddingAutomationPanelRuntimeKey(nextJob)
+	);
+}
+
 // Identifies the target and source draft whose editable fields are currently loaded.
 export function resolveBiddingAutomationPanelDraftIdentityKey(
 	draft: BiddingAutomationDraft | null

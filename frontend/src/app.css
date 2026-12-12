@@ -3665,7 +3665,7 @@ a.bid-book-own-status:focus-visible {
 
 .bidding-automation-panel .token-bidding-runtime-grid,
 .bidding-automation-panel > .token-bidding-feedback,
-.bidding-automation-panel > .token-bidding-notices {
+.bidding-automation-panel .token-bidding-notices {
 	width: var(--token-bidding-content-width);
 	max-width: 100%;
 	margin-inline: auto;
@@ -3678,7 +3678,12 @@ a.bid-book-own-status:focus-visible {
 .token-bidding-notices {
 	display: grid;
 	gap: 0.4rem;
-	margin-block: 0.1rem 0.45rem;
+	margin-block: 0.25rem 0.15rem;
+}
+
+.token-bidding-form .token-bidding-notices {
+	width: 100%;
+	margin-inline: 0;
 }
 
 .token-bidding-notice {
