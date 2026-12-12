@@ -406,6 +406,8 @@ describe("SqliteBiddingJobSource", () => {
         const service: BiddingService = {
             roundOfferPriceDown: (amount) => amount,
             roundOfferPriceUp: (amount) => amount,
+            computeMinItemOutbidPrice: (bestItemOfferPrice) =>
+                bestItemOfferPrice,
             getActiveOffers: async (job) => {
                 reads.push(job.id);
                 return [];

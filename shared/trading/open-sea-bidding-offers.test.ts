@@ -11,6 +11,7 @@ import {
 } from "../types/trading.js";
 import {
     inferOpenSeaNftSelectionKind,
+    inferOpenSeaTokenStandard,
     isOpenSeaCollectionWideOffer,
     normalizeOpenSeaOfferTraitCriteria,
     parseOpenSeaBiddingOffer,
@@ -1017,5 +1018,64 @@ describe("OpenSea bidding offer parser", () => {
             { type: "Biome", value: "42" },
         ]);
         assert.equal(parsed.bidScope.encodedTokenIds, "30,314,5108:5109");
+        assert.equal(parsed.tokenStandard, "erc721");
+    });
+
+    it("infers ERC-721, ERC-1155, and unknown token standards from Seaport NFT items", () => {
+        const erc721Item = makeSnapshotOffer({
+            orderHash: "0xerc721",
+            maker: MAKER_ADDRESS,
+            priceWei: "1000000000000000000",
+            criteria: undefined,
+            itemType: 2,
+            tokenId: "123",
+        });
+        const erc1155Item = makeSnapshotOffer({
+            orderHash: "0xerc1155",
+            maker: MAKER_ADDRESS,
+            priceWei: "1000000000000000000",
+            criteria: undefined,
+            itemType: 3,
+            tokenId: "123",
+        });
+        const erc1155Criteria = makeSnapshotOffer({
+            orderHash: "0xerc1155-criteria",
+            maker: MAKER_ADDRESS,
+            priceWei: "1000000000000000000",
+            criteria: { collection: { slug: "test" } },
+            itemType: 5,
+        });
+        const unknownOffer = {
+            order_hash: "0xunknown-std",
+            maker: { address: MAKER_ADDRESS },
+            price: { value: "1000000000000000000", currency: "WETH" },
+        };
+
+        assert.equal(
+            inferOpenSeaTokenStandard(erc721Item, COLLECTION_ADDRESS),
+            "erc721",
+        );
+        assert.equal(
+            parseOpenSeaBiddingOffer(erc721Item, {
+                collectionAddress: COLLECTION_ADDRESS,
+                wethAddress: WETH_ADDRESS,
+            })?.tokenStandard,
+            "erc721",
+        );
+        assert.equal(
+            inferOpenSeaTokenStandard(erc1155Item, COLLECTION_ADDRESS),
+            "erc1155",
+        );
+        assert.equal(
+            inferOpenSeaTokenStandard(erc1155Criteria, COLLECTION_ADDRESS),
+            "erc1155",
+        );
+        assert.equal(
+            parseOpenSeaBiddingOffer(unknownOffer, {
+                collectionAddress: COLLECTION_ADDRESS,
+                wethAddress: WETH_ADDRESS,
+            })?.tokenStandard,
+            "unknown",
+        );
     });
 });

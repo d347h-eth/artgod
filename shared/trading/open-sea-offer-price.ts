@@ -5,6 +5,14 @@ const TENTH_WETH_TIER_MIN_WEI = 100_000_000_000_000_000n;
 const TWO_DECIMAL_STEP_WEI = 10_000_000_000_000_000n;
 const THREE_DECIMAL_STEP_WEI = 1_000_000_000_000_000n;
 const FOUR_DECIMAL_STEP_WEI = 100_000_000_000_000n;
+const BPS_DENOMINATOR = 10_000n;
+const OPEN_SEA_MIN_ITEM_OUTBID_BPS = 10_100n;
+const OPEN_SEA_DEFAULT_REPOST_COOLDOWN_BAND_BPS = 110n;
+
+// OpenSea enforces a 5-minute onchain-only cancel window after order creation.
+export const OPEN_SEA_ONCHAIN_CANCEL_WINDOW_MS = 5 * 60 * 1000;
+// OpenSea enforces a 2-hour repost cooldown after cancelling an item offer within the band.
+export const OPEN_SEA_REPOST_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 
 // Largest valid WETH unit offer price at or below the amount; zero means no bid.
 export function roundOpenSeaOfferPriceDown(amountWei: bigint): bigint {
@@ -64,4 +72,43 @@ export function nearestOpenSeaBidDeltaWei(
         return stepWei;
     }
     return ((deltaWei + stepWei / 2n) / stepWei) * stepWei;
+}
+
+// Minimum valid WETH item offer price that satisfies OpenSea's >= +1% outbid increment rule.
+export function computeOpenSeaMinItemOutbidWei(
+    bestItemOfferWei: bigint,
+): bigint {
+    if (bestItemOfferWei < 0n) {
+        throw new RangeError("Offer price must be non-negative");
+    }
+    if (bestItemOfferWei === 0n) {
+        return 0n;
+    }
+    const minOutbidRaw =
+        (bestItemOfferWei * OPEN_SEA_MIN_ITEM_OUTBID_BPS +
+            BPS_DENOMINATOR -
+            1n) /
+        BPS_DENOMINATOR;
+    return roundOpenSeaOfferPriceUp(minOutbidRaw);
+}
+
+// Checks whether a candidate item offer sits inside OpenSea's post-cancellation repost cooldown band.
+export function isWithinOpenSeaRepostCooldownBand(
+    candidateWei: bigint,
+    cancelledWei: bigint,
+    toleranceBps: bigint = OPEN_SEA_DEFAULT_REPOST_COOLDOWN_BAND_BPS,
+): boolean {
+    if (candidateWei < 0n || cancelledWei < 0n || toleranceBps < 0n) {
+        throw new RangeError(
+            "Offer prices and cooldown tolerance must be non-negative",
+        );
+    }
+    if (cancelledWei === 0n) {
+        return false;
+    }
+    const diff =
+        candidateWei >= cancelledWei
+            ? candidateWei - cancelledWei
+            : cancelledWei - candidateWei;
+    return diff * BPS_DENOMINATOR <= cancelledWei * toleranceBps;
 }

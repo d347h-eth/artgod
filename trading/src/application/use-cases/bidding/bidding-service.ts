@@ -1,6 +1,8 @@
+import type { OpenSeaBiddingTokenStandard } from "@artgod/shared/trading/open-sea-bidding-offers";
 import { BidderJob } from "../../../domain/market/strategy/job.js";
 
 export type OfferScope = "item" | "collection" | "trait" | "unknown";
+export type OfferTokenStandard = OpenSeaBiddingTokenStandard;
 export type OfferDiscoverySource =
     | "itemOffers"
     | "collectionOffers"
@@ -32,6 +34,7 @@ export interface Order {
     expirationTime?: number;
     rawOrder?: unknown;
     offerScope?: OfferScope;
+    tokenStandard?: OfferTokenStandard;
     discoverySource?: OfferDiscoverySource;
     priceSource?: string;
     source?: string;
@@ -77,6 +80,8 @@ export interface BiddingService {
     roundOfferPriceDown(amount: bigint): bigint;
     // Preserve zero; positive amounts round to the next accepted unit price.
     roundOfferPriceUp(amount: bigint): bigint;
+    // Minimum legal item offer price required to outbid an existing item offer on this marketplace.
+    computeMinItemOutbidPrice(bestItemOfferPrice: bigint): bigint;
     getActiveOffers(
         job: BidderJob,
         context?: BiddingServiceRequestContext,
