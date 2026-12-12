@@ -19,14 +19,12 @@ export const TRADING_METRICS_LOG_ACTION = {
 export const TRADING_RPC_OBSERVABILITY_COMPONENT = {
     BiddingReadOnlyViem: "bidding-read-only-viem-rpc",
     BiddingWriteCapableViem: "bidding-write-capable-viem-rpc",
-    OpenSeaSdk: "bidding-opensea-sdk-rpc",
 } as const;
 
 // Endpoint ID prefixes used by trading RPC endpoint metrics.
 export const TRADING_RPC_ENDPOINT_ID_PREFIX = {
     BiddingReadOnlyViem: "trading-read-only-rpc",
     BiddingWriteCapableViem: "trading-write-capable-rpc",
-    OpenSeaSdk: "trading-opensea-sdk-rpc",
 } as const;
 
 // Log component emitted by trading RPC adapters.

@@ -103,7 +103,6 @@ import { startBiddingCommandReconciliationLoop } from "./bidding-command-reconci
 import { SampleBiddingRuntimeHealth } from "../application/use-cases/bidding/sample-bidding-runtime-health.js";
 import { startBiddingHealthSamplingLoop } from "./bidding-health-sampling-loop.js";
 import { startBiddingFailedCancellationReconciliationLoop } from "./bidding-failed-cancellation-reconciliation-loop.js";
-import { createOpenSeaSdkRpcConnection } from "./opensea-sdk-rpc-connection.js";
 import { buildMandateApprovalTransactionPolicy } from "./bidding-policy-agreement.js";
 import {
     TRADING_RPC_ENDPOINT_ID_PREFIX,
@@ -586,21 +585,9 @@ export async function startBiddingRuntime(
     );
 
     // Give OpenSea only the policy wallet; the SDK receives no transaction-capable wallet authority.
-    const sdkRpcConnection = createOpenSeaSdkRpcConnection(
-        params.config.rpc.endpoints,
-        {
-            endpointIdPrefix: TRADING_RPC_ENDPOINT_ID_PREFIX.OpenSeaSdk,
-            rpcObservability: createTradingRpcObservability(
-                params.metrics,
-                TRADING_RPC_OBSERVABILITY_COMPONENT.OpenSeaSdk,
-            ),
-            requestTimeoutMs: params.config.rpc.resilience.requestTimeoutMs,
-        },
-    );
     const biddingSdk = createBiddingSdkClient(
         readOnlyPublicClient as unknown as PublicClient,
         openSeaPolicyWallet,
-        sdkRpcConnection,
         params.biddingConfig.openSea.biddingSecretKey,
     );
     const bidBookProjection = new BiddingBidBookProjectionScheduler(
@@ -1468,15 +1455,12 @@ async function startBiddingJobCommandSignalListener(
 function createBiddingSdkClient(
     publicClient: PublicClient,
     policyWallet: OpenSeaPolicyWallet,
-    rpcUrl: unknown,
     apiKey: string,
 ): OpenSeaBiddingSdkClient {
     const sdk = new OpenSeaSDK(
         {
             publicClient,
             walletClient: policyWallet.walletClient,
-            // OpenSea types this as a string, but passes the runtime value into its provider bridge unchanged.
-            rpcUrl: rpcUrl as string,
         },
         {
             chain: Chain.Mainnet,
@@ -1518,6 +1502,7 @@ function createBiddingSdkClient(
             chain,
             offererSignature,
             useSignerToDeriveOffererSignature,
+            accountAddress,
         ) => {
             const cancel = () =>
                 sdk.offchainCancelOrder(
@@ -1526,6 +1511,7 @@ function createBiddingSdkClient(
                     chain as Chain,
                     offererSignature,
                     useSignerToDeriveOffererSignature,
+                    accountAddress,
                 );
             return useSignerToDeriveOffererSignature
                 ? policyWallet.authorizeOffchainCancellation(
@@ -1570,24 +1556,27 @@ function createSnapshotApiClient(apiKey: string): OpenSeaApiClient {
 function createApiClientAdapter(api: OpenSeaAPI): OpenSeaApiClient {
     return {
         getOffersByNFT: (collectionSlug, tokenId, limit, next) =>
-            api.getOffersByNFT(collectionSlug, tokenId, limit, next),
+            api.offers.getOffersByNFT(collectionSlug, tokenId, limit, next),
         getAllOffers: (collectionSlug, limit, next) =>
-            api.getAllOffers(collectionSlug, limit, next),
+            api.offers.getAllOffers(collectionSlug, limit, next),
         getOrderByHash: (orderHash, protocolAddress) =>
-            api.getOrderByHash(orderHash, protocolAddress),
+            api.orders.getOrderByHash(orderHash, protocolAddress),
         getCollectionOffers: (collectionSlug, limit, next) =>
-            api.getCollectionOffers(collectionSlug, limit, next),
+            api.offers.getCollectionOffers(collectionSlug, limit, next),
         getTraitOffers: (collectionSlug, traitType, traitValue, limit, next) =>
-            api.getTraitOffers(
+            api.offers.getTraitOffers(
                 collectionSlug,
                 traitType,
                 traitValue,
                 limit,
                 next,
             ),
-        getTraits: (collectionSlug) => api.getTraits(collectionSlug),
+        getTraits: (collectionSlug) =>
+            api.collections.getTraits(collectionSlug),
         getBestOffer: (collectionSlug, tokenId) =>
-            api.getBestOffer(collectionSlug, tokenId),
+            api.offers.getBestOffer(collectionSlug, tokenId),
+        getDurationLimits: (orderType) =>
+            api.orders.getDurationLimits(orderType),
     };
 }
 

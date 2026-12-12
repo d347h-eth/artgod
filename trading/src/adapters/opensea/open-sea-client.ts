@@ -9,6 +9,18 @@ export interface OpenSeaTraitsResponse {
     counts?: Record<string, Record<string, unknown>>;
 }
 
+export type OpenSeaOrderDurationType =
+    | "item_offer"
+    | "collection_offer"
+    | "trait_offer"
+    | "listing";
+
+export interface OpenSeaOrderDurationLimits {
+    minDurationSeconds: number;
+    maxDurationSeconds: number;
+    presetDurationsSeconds: number[];
+}
+
 // OpenSeaApiClient is the minimal API surface the bidding adapters need from the SDK.
 export interface OpenSeaApiClient {
     getOffersByNFT(
@@ -40,6 +52,9 @@ export interface OpenSeaApiClient {
     ): Promise<OpenSeaOffersPage>;
     getTraits(collectionSlug: string): Promise<OpenSeaTraitsResponse>;
     getBestOffer(collectionSlug: string, tokenId: string): Promise<unknown>;
+    getDurationLimits?(
+        orderType: OpenSeaOrderDurationType,
+    ): Promise<OpenSeaOrderDurationLimits>;
 }
 
 export interface OpenSeaCreateOfferResponse {
@@ -91,5 +106,6 @@ export interface OpenSeaBiddingSdkClient {
         chain?: string,
         offererSignature?: string,
         useSignerToDeriveOffererSignature?: boolean,
+        accountAddress?: string,
     ): Promise<unknown>;
 }

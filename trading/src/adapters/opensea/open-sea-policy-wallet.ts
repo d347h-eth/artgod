@@ -187,6 +187,8 @@ export class OpenSeaPolicyWallet {
         this.walletClient = Object.freeze({
             account: restrictedAccount,
             chain: mainnet,
+            // OpenSea SDK v16 verifies walletClient.getChainId() before signing typed data.
+            getChainId: async () => mainnet.id,
             signTypedData: async (input: unknown) =>
                 await this.signTypedData(input),
             sendTransaction: async () =>
@@ -323,8 +325,7 @@ export class OpenSeaPolicyWallet {
             );
         if (
             requiresSignedZoneTrust &&
-            !this.biddingMandate.startPolicy
-                .trustOpenSeaSignedZoneTraitOffers
+            !this.biddingMandate.startPolicy.trustOpenSeaSignedZoneTraitOffers
         ) {
             throw new OpenSeaPolicyViolationError(
                 "trait offer requires explicit OpenSea SignedZone trust",

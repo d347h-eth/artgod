@@ -37,12 +37,17 @@ describe("OpenSeaApiAdapter", () => {
         let calls = 0;
         const cursor = "private-test-cursor";
         adapter.api = {
-            getAllListings: async () => {
-                if (++calls === 2) throw Error(cursor);
-                return {
-                    listings: [buildListingRecord(), { status: "INACTIVE" }],
-                    next: calls === 1 ? cursor : null,
-                };
+            listings: {
+                getAllListings: async () => {
+                    if (++calls === 2) throw Error(cursor);
+                    return {
+                        listings: [
+                            buildListingRecord(),
+                            { status: "INACTIVE" },
+                        ],
+                        next: calls === 1 ? cursor : null,
+                    };
+                },
             },
         };
         const accepted: string[] = [];
@@ -111,10 +116,12 @@ describe("OpenSeaApiAdapter", () => {
         const listing = buildListingRecord();
         const adapter = createAdapter();
         adapter.api = {
-            getAllListings: async () => ({
-                listings: [listing],
-                next: undefined,
-            }),
+            listings: {
+                getAllListings: async () => ({
+                    listings: [listing],
+                    next: undefined,
+                }),
+            },
         };
 
         const events: OpenSeaRestRecord[] = [];
@@ -137,10 +144,12 @@ describe("OpenSeaApiAdapter", () => {
         const numericTraitOffer = buildNumericTraitOfferRecord();
         const adapter = createAdapter();
         adapter.api = {
-            getAllOffers: async () => ({
-                offers: [itemOffer, collectionOffer, numericTraitOffer],
-                next: undefined,
-            }),
+            offers: {
+                getAllOffers: async () => ({
+                    offers: [itemOffer, collectionOffer, numericTraitOffer],
+                    next: undefined,
+                }),
+            },
         };
 
         const events: OpenSeaRestRecord[] = [];
@@ -193,7 +202,9 @@ describe("OpenSeaApiAdapter", () => {
             },
         }));
         const adapter = createAdapter();
-        adapter.api = { getAllListings: async () => ({ listings }) };
+        adapter.api = {
+            listings: { getAllListings: async () => ({ listings }) },
+        };
         const prices: (string | null | undefined)[] = [];
         await adapter.instance.forEachListing(
             "sample",
@@ -216,7 +227,9 @@ describe("OpenSeaApiAdapter", () => {
             protocol_data: { parameters: { consideration: [] } },
         };
         const adapter = createAdapter();
-        adapter.api = { getAllOffers: async () => ({ offers: [offer] }) };
+        adapter.api = {
+            offers: { getAllOffers: async () => ({ offers: [offer] }) },
+        };
         const events: OpenSeaRestRecord[] = [];
         await adapter.instance.forEachOffer(
             "test-collection",
@@ -240,14 +253,18 @@ describe("OpenSeaApiAdapter", () => {
         const traitOffer = buildSdkV11NumericTraitOfferRecord();
         const adapter = createAdapter();
         adapter.api = {
-            getAllListings: async () => ({
-                listings: [listing],
-                next: undefined,
-            }),
-            getAllOffers: async () => ({
-                offers: [traitOffer],
-                next: undefined,
-            }),
+            listings: {
+                getAllListings: async () => ({
+                    listings: [listing],
+                    next: undefined,
+                }),
+            },
+            offers: {
+                getAllOffers: async () => ({
+                    offers: [traitOffer],
+                    next: undefined,
+                }),
+            },
         };
 
         const listings: OpenSeaRestRecord[] = [];
