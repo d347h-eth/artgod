@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { getAddress, hashStruct, parseEther } from "viem";
+import { getAddress, maxUint256, parseEther } from "viem";
 import { OPENSEA_MAINNET_SECURITY_POLICY } from "../trading/open-sea-mainnet-security-policy.js";
 import {
-    SEAPORT_ORDER_TYPES,
     extractSeaportOrderComponentsFromRawOrder,
     hashSeaportOrderComponents,
     normalizeSeaportOrderComponents,
@@ -12,6 +11,55 @@ import {
 
 const MAKER = "0x1111111111111111111111111111111111111111" as const;
 const COLLECTION = "0x3333333333333333333333333333333333333333" as const;
+
+// Public mainnet OpenSea Seaport 1.6 listing captured on 2026-09-26 (contains no private keys).
+const CAPTURED_OPENSEA_ORDER_HASH =
+    "0x4ce76cc50d50f751a90cc1de26fc72bce5f55314ccef73630e30dc7e32e502c1" as const;
+const CAPTURED_OPENSEA_ORDER_RAW = {
+    order_hash: CAPTURED_OPENSEA_ORDER_HASH,
+    protocol_data: {
+        parameters: {
+            offerer: "0x588115a13c2192ecd555dd7e56dacce137df41bf",
+            zone: "0x0000000000000000000000000000000000000000",
+            offer: [
+                {
+                    itemType: "2",
+                    token: "0x4e1f41613c9084fdb9e34e11fae9412427480e56",
+                    identifierOrCriteria: "7881",
+                    startAmount: "1",
+                    endAmount: "1",
+                },
+            ],
+            consideration: [
+                {
+                    itemType: "0",
+                    token: "0x0000000000000000000000000000000000000000",
+                    identifierOrCriteria: "0",
+                    startAmount: "346500000000000000",
+                    endAmount: "346500000000000000",
+                    recipient: "0x588115a13c2192ecd555dd7e56dacce137df41bf",
+                },
+                {
+                    itemType: "0",
+                    token: "0x0000000000000000000000000000000000000000",
+                    identifierOrCriteria: "0",
+                    startAmount: "3500000000000000",
+                    endAmount: "3500000000000000",
+                    recipient: "0x0000a26b00c1f0df003000390027140000faa719",
+                },
+            ],
+            orderType: "0",
+            startTime: "1787846494",
+            endTime: "1793030494",
+            zoneHash:
+                "0x0000000000000000000000000000000000000000000000000000000000000000",
+            salt: "27855337018906766782546881864045825683096516384821792734237756118541991046256",
+            conduitKey:
+                "0x0000007b02230091a7ed01230072f7006a004d60a8d4e71d599b8104250f0000",
+            counter: "0",
+        },
+    },
+};
 
 function sampleComponents(
     overrides: Partial<SeaportOrderComponents> = {},
@@ -50,14 +98,13 @@ function sampleComponents(
 }
 
 describe("seaport-order-components", () => {
-    it("computes the canonical EIP-712 OrderComponents struct hash", () => {
-        const components = sampleComponents();
-        expect(hashSeaportOrderComponents(components)).toBe(
-            hashStruct({
-                data: components,
-                primaryType: "OrderComponents",
-                types: SEAPORT_ORDER_TYPES,
-            }),
+    it("extracts a captured mainnet OpenSea Seaport 1.6 order and reproduces its exact order hash", () => {
+        const extracted = extractSeaportOrderComponentsFromRawOrder(
+            CAPTURED_OPENSEA_ORDER_RAW,
+        );
+        expect(extracted).not.toBeNull();
+        expect(hashSeaportOrderComponents(extracted!)).toBe(
+            CAPTURED_OPENSEA_ORDER_HASH,
         );
     });
 
@@ -101,27 +148,57 @@ describe("seaport-order-components", () => {
         expect(extractSeaportOrderComponentsFromRawOrder(null)).toBeNull();
         expect(
             extractSeaportOrderComponentsFromRawOrder({
-                protocol_data: { parameters: { ...rawParameters, salt: "-1" } },
+                protocol_data: {
+                    parameters: { ...rawParameters, salt: "-1" },
+                },
+            }),
+        ).toBeNull();
+        expect(
+            extractSeaportOrderComponentsFromRawOrder({
+                protocol_data: {
+                    parameters: {
+                        ...rawParameters,
+                        salt: (maxUint256 + 1n).toString(),
+                    },
+                },
             }),
         ).toBeNull();
     });
 
-    it("normalizes valid components and rejects out-of-range integers or malformed bytes32 values", () => {
-        const components = sampleComponents();
+    it("enforces uint256, uint8, and bytes32 boundaries fail-closed during normalization", () => {
+        const maxSaltComponents = sampleComponents({ salt: maxUint256 });
         expect(
             normalizeSeaportOrderComponents({
-                ...components,
-                offerer: components.offerer.toLowerCase() as `0x${string}`,
+                ...maxSaltComponents,
+                offerer:
+                    maxSaltComponents.offerer.toLowerCase() as `0x${string}`,
             }),
-        ).toEqual(components);
+        ).toEqual(maxSaltComponents);
 
         expect(() =>
             normalizeSeaportOrderComponents({
-                ...components,
+                ...maxSaltComponents,
+                salt: maxUint256 + 1n,
+            }),
+        ).toThrow("Invalid uint256 salt");
+
+        expect(() =>
+            normalizeSeaportOrderComponents({
+                ...maxSaltComponents,
+                salt: -1n,
+            }),
+        ).toThrow("Invalid uint256 salt");
+
+        expect(() =>
+            normalizeSeaportOrderComponents({
+                ...maxSaltComponents,
                 orderType: 256,
             }),
         ).toThrow("Invalid uint8 orderType");
 
+        expect(() => requireSeaportBytes32("", "orderHash")).toThrow(
+            "Missing orderHash",
+        );
         expect(() => requireSeaportBytes32("0x1234", "orderHash")).toThrow(
             "Invalid bytes32 orderHash",
         );

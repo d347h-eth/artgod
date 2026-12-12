@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { getAddress, parseEther, parseGwei, type Hash } from "viem";
+import {
+    decodeFunctionData,
+    encodeFunctionData,
+    getAddress,
+    parseEther,
+    parseGwei,
+    type Abi,
+    type Hash,
+} from "viem";
 import {
     extractSeaportOrderComponentsFromRawOrder,
     hashSeaportOrderComponents,
@@ -91,13 +99,21 @@ function createClients(
 ) {
     let statusReadCount = 0;
     const readClient = {
-        readContract: vi.fn(async () => {
-            statusReadCount += 1;
-            if (statusReadCount === 1) {
-                return overrides.preStatus ?? ([false, false, 0n, 1n] as const);
-            }
-            return overrides.postStatus ?? ([false, true, 0n, 1n] as const);
-        }),
+        readContract: vi.fn(
+            async (_args: {
+                abi: Abi;
+                functionName: string;
+                args: readonly unknown[];
+            }) => {
+                statusReadCount += 1;
+                if (statusReadCount === 1) {
+                    return (
+                        overrides.preStatus ?? ([false, false, 0n, 1n] as const)
+                    );
+                }
+                return overrides.postStatus ?? ([false, true, 0n, 1n] as const);
+            },
+        ),
         estimateContractGas: vi.fn(
             async () => overrides.gasEstimate ?? 65_000n,
         ),
@@ -121,7 +137,13 @@ function createClients(
         })),
     };
     const writeClient = {
-        writeContract: vi.fn(async () => TX_HASH),
+        writeContract: vi.fn(
+            async (_args: {
+                abi: Abi;
+                functionName: string;
+                args: readonly unknown[];
+            }) => TX_HASH,
+        ),
     };
     return { readClient, writeClient };
 }
@@ -346,6 +368,180 @@ describe("ViemSeaportOrderCancelService", () => {
             }),
         );
         expect(readClient.readContract).toHaveBeenCalledTimes(2);
+
+        // Verify the exact ABI + args passed to viem encode into Seaport 1.6 wire calldata with canonical selectors.
+        const writeCall = writeClient.writeContract.mock.calls[0]?.[0];
+        expect(writeCall).toBeDefined();
+        const cancelCalldata = encodeFunctionData({
+            abi: writeCall!.abi,
+            functionName: writeCall!.functionName,
+            args: writeCall!.args,
+        });
+        expect(cancelCalldata.slice(0, 10)).toBe("0xfd9f1e10");
+        expect(
+            decodeFunctionData({
+                abi: writeCall!.abi,
+                data: cancelCalldata,
+            }),
+        ).toEqual({
+            functionName: "cancel",
+            args: [[components]],
+        });
+
+        const statusCall = readClient.readContract.mock.calls[0]?.[0];
+        expect(statusCall).toBeDefined();
+        const statusCalldata = encodeFunctionData({
+            abi: statusCall!.abi,
+            functionName: statusCall!.functionName,
+            args: statusCall!.args,
+        });
+        expect(statusCalldata.slice(0, 10)).toBe("0x46423aa7");
+        expect(
+            decodeFunctionData({
+                abi: statusCall!.abi,
+                data: statusCalldata,
+            }),
+        ).toEqual({
+            functionName: "getOrderStatus",
+            args: [orderHash],
+        });
+    });
+
+    it("fails closed without broadcasting when gas estimation errors or returns zero", async () => {
+        const { readClient, writeClient } = createClients({ gasEstimate: 0n });
+        const service = new ViemSeaportOrderCancelService(
+            readClient,
+            writeClient,
+            OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+            {
+                transactionPolicy: defaultPolicy(),
+                maxTotalGasFeeWei: parseEther("0.01"),
+            },
+        );
+        const components = sampleComponents();
+
+        await expect(
+            service.cancelOrder({
+                makerAddress: MAKER,
+                protocolAddress: OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+                orderHash: hashOrder(components),
+                orderComponents: components,
+            }),
+        ).rejects.toThrow(
+            "Cannot enforce Seaport onchain cancel gas fee cap without a gas estimate",
+        );
+        expect(writeClient.writeContract).not.toHaveBeenCalled();
+    });
+
+    it("still confirms an already-broadcast cancel even if onTransactionSubmitted callback throws", async () => {
+        const { readClient, writeClient } = createClients();
+        const service = new ViemSeaportOrderCancelService(
+            readClient,
+            writeClient,
+            OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+            {
+                transactionPolicy: defaultPolicy(),
+                maxTotalGasFeeWei: parseEther("0.01"),
+            },
+        );
+        const components = sampleComponents();
+        const orderHash = hashOrder(components);
+
+        const result = await service.cancelOrder({
+            makerAddress: MAKER,
+            protocolAddress: OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+            orderHash,
+            orderComponents: components,
+            onTransactionSubmitted: () => {
+                throw new Error("sqlite busy");
+            },
+        });
+
+        expect(result).toEqual({
+            status: SEAPORT_ONCHAIN_CANCEL_STATUS.Cancelled,
+            orderHash,
+            transactionHash: TX_HASH,
+        });
+        expect(readClient.waitForTransactionReceipt).toHaveBeenCalledWith({
+            hash: TX_HASH,
+        });
+    });
+
+    it("fails loudly if the cancel receipt reverts or the order remains active after confirmation", async () => {
+        const reverted = createClients({ receiptStatus: "reverted" });
+        const revertedService = new ViemSeaportOrderCancelService(
+            reverted.readClient,
+            reverted.writeClient,
+            OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+            {
+                transactionPolicy: defaultPolicy(),
+                maxTotalGasFeeWei: parseEther("0.01"),
+            },
+        );
+        const components = sampleComponents();
+        const orderHash = hashOrder(components);
+
+        await expect(
+            revertedService.cancelOrder({
+                makerAddress: MAKER,
+                protocolAddress: OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+                orderHash,
+                orderComponents: components,
+            }),
+        ).rejects.toThrow(`reverted for order ${orderHash}`);
+
+        const stillActive = createClients({
+            postStatus: [false, false, 0n, 1n],
+        });
+        const stillActiveService = new ViemSeaportOrderCancelService(
+            stillActive.readClient,
+            stillActive.writeClient,
+            OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+            {
+                transactionPolicy: defaultPolicy(),
+                maxTotalGasFeeWei: parseEther("0.01"),
+            },
+        );
+
+        await expect(
+            stillActiveService.cancelOrder({
+                makerAddress: MAKER,
+                protocolAddress: OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+                orderHash,
+                orderComponents: components,
+            }),
+        ).rejects.toThrow("still active onchain after cancel transaction");
+    });
+
+    it("returns dry_run after validating hash and onchain status without estimating gas or broadcasting", async () => {
+        const { readClient, writeClient } = createClients();
+        const service = new ViemSeaportOrderCancelService(
+            readClient,
+            writeClient,
+            OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+            {
+                transactionPolicy: defaultPolicy(),
+                maxTotalGasFeeWei: parseEther("0.01"),
+            },
+        );
+        const components = sampleComponents();
+        const orderHash = hashOrder(components);
+
+        const result = await service.cancelOrder({
+            makerAddress: MAKER,
+            protocolAddress: OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+            orderHash,
+            orderComponents: components,
+            dryRun: true,
+        });
+
+        expect(result).toEqual({
+            status: SEAPORT_ONCHAIN_CANCEL_STATUS.DryRun,
+            orderHash,
+            transactionHash: null,
+        });
+        expect(readClient.estimateContractGas).not.toHaveBeenCalled();
+        expect(writeClient.writeContract).not.toHaveBeenCalled();
     });
 
     it("extracts canonical Seaport OrderComponents from OpenSea protocol_data payloads including hex salts", () => {
