@@ -4680,6 +4680,65 @@ describe("Bidder stream refresh", () => {
             assert.ok(finalRow?.nextRetryAt);
         });
 
+        it("preserves tracked activeOrderPlacedAt on deferred strategy cancellations after AdjustUp replaces an order", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            const oldPlacedAtMs = Date.now() - 2 * 60 * 1000;
+            const oldPlacedAt = new Date(oldPlacedAtMs).toISOString();
+            service.placedExpirationTime =
+                Math.floor(Date.now() / 1000) + 14_400;
+            // Market response omits placedAt (matching OpenSea offers without created_date).
+            service.activeOffers = [
+                {
+                    id: "0xold-order-no-placed-at",
+                    price: parseEther("0.0007"),
+                    maker: "0xmaker",
+                    protocolAddress: "0xseaport",
+                    expirationTime: Math.floor(Date.now() / 1000) + 14_400,
+                    offerScope: "item",
+                },
+            ];
+            service.cancelOffer = async () => {
+                throw new Error(
+                    "Server Error: Orders created recently must be cancelled onchain",
+                );
+            };
+            const recorded: BiddingJobOfferCancellationSnapshot[] = [];
+            const bidder = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+                undefined,
+                undefined,
+                {
+                    persistJobRuntimeState: () => undefined,
+                    recordJobOfferCancellation: (snapshot) => {
+                        recorded.push(snapshot);
+                    },
+                },
+            );
+            const job = makeJob(
+                "token-adjust-up-preserve-placed-at",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "28689" },
+            );
+            job.config.floor = parseEther("0.0009");
+            job.config.ceiling = parseEther("0.001");
+            job.state.activeOrderId = "0xold-order-no-placed-at";
+            job.state.activeOrderPlacedAt = oldPlacedAt;
+            job.state.currentPrice = parseEther("0.0007");
+            bidder.addJob(job);
+
+            await bidder.scanOnce();
+
+            const deferred = recorded.at(-1);
+            assert.equal(deferred?.orderId, "0xold-order-no-placed-at");
+            assert.equal(deferred?.placedAt, oldPlacedAt);
+            assert.ok(deferred?.nextRetryAt);
+            const expectedRetryMs = oldPlacedAtMs + 5 * 60 * 1000 + 15_000;
+            assert.equal(Date.parse(deferred!.nextRetryAt!), expectedRetryMs);
+        });
+
         it("does not record a local 2h repost cooldown when AdjustUp cancels an old lower offer under a higher live bid", async () => {
             const service = new FakeOpenSeaBiddingService();
             service.placedExpirationTime =

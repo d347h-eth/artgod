@@ -1482,9 +1482,16 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         const isMakerOffer = (offer: Order): boolean =>
             offer.maker.toLowerCase() === myAddress;
         const visibleMyOffers = sortedOffers.filter(isMakerOffer);
-        const myOffers = visibleMyOffers.filter((offer) =>
-            this.isOfferManagedByJob(job, offer),
-        );
+        // Preserve tracked placement timestamps on own orders before a replacement overwrites job.state.
+        const myOffers = visibleMyOffers
+            .filter((offer) => this.isOfferManagedByJob(job, offer))
+            .map((offer) =>
+                !offer.placedAt &&
+                job.state.activeOrderId === offer.id &&
+                job.state.activeOrderPlacedAt
+                    ? { ...offer, placedAt: job.state.activeOrderPlacedAt }
+                    : offer,
+            );
         const competitorOffers = sortedOffers.filter(
             (offer) => !isMakerOffer(offer),
         );
@@ -3491,7 +3498,9 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             ) {
                 job.state.activeProtocolAddress = foundInMarket.protocolAddress;
             }
-            return foundInMarket;
+            return !foundInMarket.placedAt && job.state.activeOrderPlacedAt
+                ? { ...foundInMarket, placedAt: job.state.activeOrderPlacedAt }
+                : foundInMarket;
         }
 
         log.debug(
@@ -3539,7 +3548,12 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 job.state.activeProtocolAddress =
                     recovered.order.protocolAddress;
             }
-            return recovered.order;
+            return !recovered.order.placedAt && job.state.activeOrderPlacedAt
+                ? {
+                      ...recovered.order,
+                      placedAt: job.state.activeOrderPlacedAt,
+                  }
+                : recovered.order;
         }
 
         if (recovered.status === BIDDING_ORDER_RECOVERY_STATUS.Inconclusive) {
@@ -3660,7 +3674,12 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 orderId: order.id,
                 priceWei: order.price.toString(),
                 protocolAddress: order.protocolAddress ?? null,
-                placedAt: order.placedAt ?? null,
+                placedAt:
+                    order.placedAt ??
+                    (job.state.activeOrderId === order.id
+                        ? job.state.activeOrderPlacedAt
+                        : null) ??
+                    null,
                 expirationTimeMs:
                     this.toExpirationTimeMs(order.expirationTime) ?? null,
                 makerAddress: this.makerAddress.toLowerCase(),

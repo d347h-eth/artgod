@@ -75,6 +75,26 @@ export type ParseOpenSeaBiddingOfferOptions = {
     discoverySource?: OpenSeaBiddingOfferDiscoverySource;
 };
 
+// Resolves the canonical RFC3339 placement timestamp from OpenSea metadata or Seaport startTime.
+export function resolveOpenSeaOfferPlacedAt(offer: {
+    createdAt: string | null;
+    validFrom?: number;
+}): string | null {
+    if (offer.createdAt) {
+        return offer.createdAt;
+    }
+    if (
+        offer.validFrom === undefined ||
+        !Number.isFinite(offer.validFrom) ||
+        offer.validFrom <= 0
+    ) {
+        return null;
+    }
+    return new Date(Math.floor(offer.validFrom * 1000))
+        .toISOString()
+        .replace(".000Z", "Z");
+}
+
 // OpenSea's finite membership is authoritative for token applicability, even
 // when a trait-scoped offer also carries a descriptive criteria schema.
 export function openSeaEncodedTokenIdsContain(

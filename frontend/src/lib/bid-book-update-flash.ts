@@ -1,5 +1,8 @@
-import { formatTradingTraitCriterionLabel } from '@artgod/shared/types';
-import { TRADING_BIDDING_BID_BOOK_PRICE_KIND } from '@artgod/shared/types';
+import {
+	formatTradingTraitCriterionLabel,
+	TRADING_BIDDING_BID_BOOK_PRICE_KIND,
+	TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND
+} from '@artgod/shared/types';
 import type { ApiBiddingBidBookRow } from '$lib/api-types';
 
 export {
@@ -22,6 +25,9 @@ export function bidBookOwnRowFlashKey(bid: ApiBiddingBidBookRow): string {
 		bid.materialization.jobId ?? '',
 		bid.materialization.status ?? '',
 		bid.materialization.phase ?? '',
+		bid.materialization.kind === TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent
+			? (bid.materialization.cancellation?.method ?? '')
+			: '',
 		bid.scope.kind,
 		bid.scope.tokenId ?? '',
 		bid.scope.traits.map(formatTradingTraitCriterionLabel).join('|'),

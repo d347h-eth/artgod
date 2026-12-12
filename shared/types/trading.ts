@@ -564,6 +564,12 @@ export const TRADING_BIDDING_CANCELLATION_METHOD = {
 export type TradingBiddingCancellationMethod =
     (typeof TRADING_BIDDING_CANCELLATION_METHOD)[keyof typeof TRADING_BIDDING_CANCELLATION_METHOD];
 
+// Describes an active own-order cancellation's settlement path and scheduled offchain retry time.
+export type TradingBiddingBidBookOwnCancellation = {
+    method: TradingBiddingCancellationMethod;
+    nextRetryAt: string | null;
+};
+
 // Own market rows can lack current lifecycle or bot-decision evidence.
 export const TRADING_BIDDING_BID_BOOK_OWN_STATE = {
     Unknown: "unknown",

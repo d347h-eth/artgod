@@ -29,6 +29,7 @@
 		tabs,
 		groups,
 		showBidLimits,
+		nowMs,
 		ownStateFilterControls,
 		onSetActiveTraitKey,
 		onTogglePlacedAtMode,
@@ -42,6 +43,7 @@
 		tabs: BidBookDemandTableTab[];
 		groups: BidBookDemandTableGroup[];
 		showBidLimits: boolean;
+		nowMs?: number;
 		ownStateFilterControls?: Snippet;
 		onSetActiveTraitKey: (key: string | null) => void;
 		onTogglePlacedAtMode: () => void;
@@ -204,6 +206,7 @@
 								bid={row.bid}
 								href={row.makerHref}
 								highlighted={row.makerHighlighted}
+								{nowMs}
 								onSetHighlighted={() => onSetHighlighted(row)}
 								onClearHighlighted={onClearHighlighted}
 							/>

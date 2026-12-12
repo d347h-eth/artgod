@@ -18,6 +18,7 @@ import {
     normalizeOpenSeaOfferTraitCriteria,
     parseOpenSeaBiddingOffer,
     openSeaEncodedTokenIdsContain,
+    resolveOpenSeaOfferPlacedAt,
 } from "@artgod/shared/trading/open-sea-bidding-offers";
 import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import { getOpenSeaOrderHash } from "@artgod/shared/opensea/payload";
@@ -2077,7 +2078,7 @@ export class OpenSeaBiddingService implements BiddingService {
         return parsed
             ? {
                   ...parsed,
-                  placedAt: parsed.createdAt ?? undefined,
+                  placedAt: resolveOpenSeaOfferPlacedAt(parsed) ?? undefined,
               }
             : null;
     }

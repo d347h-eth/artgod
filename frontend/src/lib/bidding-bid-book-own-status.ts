@@ -4,12 +4,14 @@ import {
 	TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE,
 	TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND,
 	TRADING_BIDDING_BID_BOOK_OWN_STATE,
+	TRADING_BIDDING_CANCELLATION_METHOD,
 	TRADING_BIDDING_JOB_RUNTIME_BID_POSITION,
 	TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT,
 	resolveTradingBiddingAuthorizationJobPhase,
 	TRADING_JOB_STATUS,
 	TRADING_BIDDING_JOB_PRICING_SOURCE_KIND,
 	type CollectionBiddingBidBookPriceTierFilter,
+	type TradingBiddingBidBookOwnCancellation,
 	type TradingBiddingBidBookPriceTierCounts,
 	type CollectionBiddingBidBookOwnStateFilter,
 	type TradingBiddingBidBookOwnState,
@@ -85,10 +87,13 @@ function ownJobIntentPhaseBadge(
 }
 
 // Builds the compact own-bid badges shared by table rows and token offer cards.
-export function ownBidStatusBadges(bid: ApiBiddingBidBookRow): BidBookOwnStatusBadge[] {
+export function ownBidStatusBadges(
+	bid: ApiBiddingBidBookRow,
+	nowMs: number = Date.now()
+): BidBookOwnStatusBadge[] {
 	return biddingBidBookOwnStates(bidBookOwnStateSignals(bid)).map((kind) => ({
 		kind,
-		label: ownBidStateLabel(kind)
+		label: ownBidStateLabel(kind, bid, nowMs)
 	}));
 }
 
@@ -102,8 +107,43 @@ export function bidBookOwnStateSignals(bid: ApiBiddingBidBookRow): BiddingBidBoo
 	};
 }
 
-function ownBidStateLabel(kind: TradingBiddingBidBookOwnState): string {
+function ownBidStateLabel(
+	kind: TradingBiddingBidBookOwnState,
+	bid: ApiBiddingBidBookRow,
+	nowMs: number
+): string {
+	if (
+		kind === TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling &&
+		bid.materialization.kind === TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent &&
+		bid.materialization.cancellation
+	) {
+		return formatOwnBidCancelingLabel(bid.materialization.cancellation, nowMs);
+	}
 	return OWN_BID_STATE_LABELS[kind];
+}
+
+function formatOwnBidCancelingLabel(
+	cancellation: TradingBiddingBidBookOwnCancellation,
+	nowMs: number
+): string {
+	if (cancellation.method === TRADING_BIDDING_CANCELLATION_METHOD.Onchain) {
+		return 'canceling now (onchain)';
+	}
+	if (cancellation.nextRetryAt) {
+		const retryAtMs = Date.parse(cancellation.nextRetryAt);
+		if (Number.isFinite(retryAtMs) && retryAtMs > nowMs) {
+			return `canceling offchain (in ${formatCompactCancelCountdown(retryAtMs - nowMs)})`;
+		}
+	}
+	return 'canceling offchain';
+}
+
+function formatCompactCancelCountdown(remainingMs: number): string {
+	const totalSeconds = Math.max(1, Math.ceil(remainingMs / 1_000));
+	if (totalSeconds < 60) {
+		return `${totalSeconds}s`;
+	}
+	return `${Math.ceil(totalSeconds / 60)}m`;
 }
 
 // Compact filters include individual badge states and the non-paused aggregate.
@@ -124,7 +164,8 @@ export function ownBidStateFilterTabs(
 // Resolves the user-facing state badges for the bidding panel from backend-owned bid-book signals.
 export function ownBiddingJobStateBadges(
 	job: ApiBiddingJob | null,
-	bidBook: ApiBiddingBidBook | null
+	bidBook: ApiBiddingBidBook | null,
+	nowMs: number = Date.now()
 ): BidBookOwnStatusBadge[] {
 	if (!job) {
 		return [];
@@ -137,7 +178,7 @@ export function ownBiddingJobStateBadges(
 		(bid) => !authorizationPhase && bid.maker.isOwn && bid.ownStatus?.job?.jobId === job.jobId
 	);
 	if (marketBid) {
-		return ownBidStatusBadges(marketBid);
+		return ownBidStatusBadges(marketBid, nowMs);
 	}
 
 	const ownIntentBids = bidBook?.bids.filter(
@@ -152,14 +193,14 @@ export function ownBiddingJobStateBadges(
 		isBiddingBidBookOrderLifecyclePhase(bid.materialization.phase)
 	);
 	if (trackedOrderBid) {
-		return ownBidStatusBadges(trackedOrderBid);
+		return ownBidStatusBadges(trackedOrderBid, nowMs);
 	}
 	if (authorizationPhase) {
 		return [ownJobIntentPhaseBadge(authorizationPhase)];
 	}
 	const ownIntentBid = ownIntentBids?.[0];
 	if (ownIntentBid) {
-		return ownBidStatusBadges(ownIntentBid);
+		return ownBidStatusBadges(ownIntentBid, nowMs);
 	}
 
 	if (job.status === TRADING_JOB_STATUS.Archived) {

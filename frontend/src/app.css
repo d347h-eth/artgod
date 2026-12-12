@@ -2721,6 +2721,7 @@ th {
 	line-height: 1.2;
 	text-transform: uppercase;
 	vertical-align: 0.08rem;
+	white-space: nowrap;
 }
 
 .bid-book-own-status-losing,

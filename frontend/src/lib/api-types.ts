@@ -1,5 +1,6 @@
 import type { AppDeploymentConfig } from '@artgod/shared/config/deployment';
 import type {
+	TradingBiddingBidBookOwnCancellation,
 	TradingBiddingBidBookPriceTierCounts,
 	TradingBiddingBidBookOwnJob
 } from '@artgod/shared/types';
@@ -600,6 +601,7 @@ export type ApiBiddingOwnJobIntentMaterialization = {
 	jobId: string;
 	status: ApiBiddingJobStatus;
 	phase: TradingBiddingBidBookOwnJobPhase;
+	cancellation?: TradingBiddingBidBookOwnCancellation;
 };
 export type ApiBiddingBidBookRowMaterialization =
 	| ApiBiddingMarketBidMaterialization

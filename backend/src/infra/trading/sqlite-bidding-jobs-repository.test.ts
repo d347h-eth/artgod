@@ -18,6 +18,7 @@ import type { TraitBiddingTargetSupportReadPort } from "../../application/use-ca
 import {
     COLLECTION_STANDARD,
     COLLECTION_STATUS,
+    TRADING_BIDDING_CANCEL_ORIGIN,
     TRADING_BIDDING_JOB_RUNTIME_BID_POSITION,
     TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT,
     TRADING_BIDDING_JOB_PRICING_SOURCE_KIND,
@@ -1629,6 +1630,67 @@ describe("SqliteBiddingJobsRepository", () => {
                 TRADING_JOB_COMMAND_KIND.JobArchived,
             ],
         );
+    });
+
+    it("marks archive cancellation requests as explicit_command and clears prior deferred strategy retry metadata", () => {
+        const repository = new SqliteBiddingJobsRepository();
+        seedBiddingBotRuntimeState();
+        const created = repository.upsertTokenJob({
+            chainId: 1,
+            collectionId,
+            tokenId: "99",
+            status: TRADING_JOB_STATUS.Enabled,
+            floorWei: "100",
+            ceilingWei: "200",
+            deltaWei: "10",
+            priceTierId: null,
+            pricingSource: {
+                kind: TRADING_BIDDING_JOB_PRICING_SOURCE_KIND.Manual,
+            },
+        });
+        seedBiddingJobRuntimeState({
+            jobId: created.job.jobId,
+            currentPriceWei: "120",
+            activeOrderId: ACTIVE_ORDER_ID,
+            bidPosition: TRADING_BIDDING_JOB_RUNTIME_BID_POSITION.Winning,
+            bidConstraints: [],
+            competitorPriceWei: "100",
+        });
+        // Pre-seed a deferred strategy cancel row on the same order.
+        db.prepare(
+            "INSERT INTO trading_bidding_order_cancellations " +
+                "(order_id, job_id, job_revision, chain_id, collection_id, maker, price_wei, protocol_address, placed_at, expiration_time_ms, requested_at, completed_at, cancellation_error, cancel_origin, cancellation_method, onchain_tx_hash, next_retry_at, updated_at) " +
+                "VALUES (@orderId, @jobId, 1, 1, @collectionId, '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '120', @protocolAddress, @placedAt, 1700000000000, '2026-05-17T00:01:00Z', NULL, 'deferred within 5m', 'strategy', 'offchain', NULL, '2026-05-17T00:05:15Z', '2026-05-17T00:01:00Z')",
+        ).run({
+            orderId: ACTIVE_ORDER_ID,
+            jobId: created.job.jobId,
+            collectionId,
+            protocolAddress: ACTIVE_PROTOCOL_ADDRESS,
+            placedAt: ACTIVE_ORDER_PLACED_AT,
+        });
+
+        repository.archiveJobById({
+            chainId: 1,
+            collectionId,
+            jobId: created.job.jobId,
+        });
+
+        const row = db
+            .prepare<{
+                orderId: string;
+            }>("SELECT cancel_origin, cancellation_method, cancellation_error, next_retry_at " + "FROM trading_bidding_order_cancellations WHERE order_id = @orderId")
+            .get({ orderId: ACTIVE_ORDER_ID }) as {
+            cancel_origin: string | null;
+            cancellation_method: string | null;
+            cancellation_error: string | null;
+            next_retry_at: string | null;
+        };
+        assert.deepEqual(row, {
+            cancel_origin: TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+            cancellation_method: null,
+            cancellation_error: null,
+            next_retry_at: null,
+        });
     });
 });
 

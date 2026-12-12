@@ -157,7 +157,7 @@
 	const displayedBids = $derived(
 		bidBookExpanded ? visibleBids : collapsedBids
 	);
-	const ownStateBadges = $derived(ownBiddingJobStateBadges(job, bidBook));
+	const ownStateBadges = $derived(ownBiddingJobStateBadges(job, bidBook, nowMs));
 	const demandGroups = $derived(resolveDemandGroups(visibleBids));
 	const demandTraitTabs = $derived(resolveDemandTraitTabs(demandGroups));
 	const demandTableTabs = $derived(resolveDemandTableTabs(demandTraitTabs));
@@ -228,6 +228,10 @@
 				[
 					bid.orderId,
 					bid.materialization.kind,
+					bid.materialization.kind ===
+					TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent
+						? (bid.materialization.cancellation?.nextRetryAt ?? '')
+						: '',
 					bid.placedAt ?? '',
 					bid.validUntil ?? '',
 					bid.seenAt ?? '',
@@ -1055,6 +1059,7 @@
 		{ownStateFilterControls}
 		groups={demandTableGroups}
 		{showBidLimits}
+		{nowMs}
 		onSetActiveTraitKey={setActiveDemandTraitKey}
 		onTogglePlacedAtMode={togglePlacedAtMode}
 		onToggleValidUntilMode={toggleValidUntilMode}
@@ -1072,6 +1077,7 @@
 		columnCount={bidBookColumnCount()}
 		{hiddenBidCount}
 		expanded={bidBookExpanded}
+		{nowMs}
 		onTogglePlacedAtMode={togglePlacedAtMode}
 		onToggleValidUntilMode={toggleValidUntilMode}
 		onToggleExpanded={toggleBidBookExpanded}

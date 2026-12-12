@@ -14,6 +14,7 @@ import type {
 } from "@artgod/shared/types/browse";
 import type {
     TradingBiddingBidBookSource,
+    TradingBiddingBidBookOwnCancellation,
     TradingBiddingBidBookOwnJobPhase,
     TradingBiddingBidBookOwnStateCounts,
     TradingBiddingBidBookOwnJob,
@@ -83,6 +84,7 @@ export type BiddingOwnJobIntentMaterialization = {
     jobId: string;
     status: TradingJobStatus;
     phase: TradingBiddingBidBookOwnJobPhase;
+    cancellation?: TradingBiddingBidBookOwnCancellation;
 };
 
 // Distinguishes observed marketplace bids from declared local intent.
