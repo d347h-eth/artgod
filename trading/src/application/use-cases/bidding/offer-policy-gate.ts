@@ -225,6 +225,7 @@ export class OfferPolicyGate {
         }
 
         const scope = resolvePolicyScope(params.job);
+        let qualifiesForExemptFirstItemBid = false;
         if (
             scope === "item" &&
             params.job.target.type === BIDDER_TARGET_TYPE.Token
@@ -257,33 +258,29 @@ export class OfferPolicyGate {
 
             if (params.isFirstItemBidOverCollection) {
                 const lastPlacedAt = this.lastItemPlacementAtMs.get(targetKey);
-                if (lastPlacedAt !== undefined) {
-                    const paceUntilMs =
-                        lastPlacedAt + EXEMPT_FIRST_ITEM_BID_PACING_MS;
-                    if (paceUntilMs > nowMs) {
+                const withinRepeatWindow =
+                    lastPlacedAt !== undefined &&
+                    lastPlacedAt + EXEMPT_FIRST_ITEM_BID_PACING_MS > nowMs;
+                if (lastPlacedAt !== undefined && !withinRepeatWindow) {
+                    this.lastItemPlacementAtMs.delete(targetKey);
+                }
+
+                // Per OpenSea Dec 11 rules, a second first-item bid on the same NFT within 60s
+                // is NOT rejected; it simply counts toward standard 1k/h + 5k/d item limits.
+                if (!withinRepeatWindow) {
+                    qualifiesForExemptFirstItemBid = true;
+                    const exemptUntilMs =
+                        this.checkExemptFirstItemBidDailyLimit(nowMs);
+                    if (exemptUntilMs !== null) {
                         return {
                             allowed: false,
                             deferral: {
                                 reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RateLimited,
-                                until: new Date(paceUntilMs).toISOString(),
+                                until: new Date(exemptUntilMs).toISOString(),
                                 blockedPriceWei: null,
                             },
                         };
                     }
-                    this.lastItemPlacementAtMs.delete(targetKey);
-                }
-
-                const exemptUntilMs =
-                    this.checkExemptFirstItemBidDailyLimit(nowMs);
-                if (exemptUntilMs !== null) {
-                    return {
-                        allowed: false,
-                        deferral: {
-                            reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RateLimited,
-                            until: new Date(exemptUntilMs).toISOString(),
-                            blockedPriceWei: null,
-                        },
-                    };
                 }
             }
         }
@@ -301,11 +298,14 @@ export class OfferPolicyGate {
             };
         }
 
-        // Collection-wide offers, >=1% real outbids, and Dec 11 first item bids are exempt from the 1k/h + 5k/d cap.
+        // Collection-wide offers, >=1% real outbids, and Dec 11 first item bids outside the 60s repeat window
+        // are exempt from the standard 1k/h + 5k/d bucket.
+        const isExemptStandardLimit =
+            qualifiesForExemptFirstItemBid ||
+            (params.isRateLimitExempt === true &&
+                !params.isFirstItemBidOverCollection);
         const countsTowardStandardRateLimit =
-            (scope === "item" || scope === "trait") &&
-            !params.isRateLimitExempt &&
-            !params.isFirstItemBidOverCollection;
+            (scope === "item" || scope === "trait") && !isExemptStandardLimit;
         if (countsTowardStandardRateLimit) {
             const limitUntilMs = this.checkRollingRateLimits(scope, nowMs);
             if (limitUntilMs !== null) {
@@ -333,23 +333,43 @@ export class OfferPolicyGate {
         this.creditsExhaustedUntilMs = 0;
 
         const scope = resolvePolicyScope(params.job);
-        if (scope === "item" && params.isFirstItemBidOverCollection) {
+        const targetKey =
+            params.job.target.type === BIDDER_TARGET_TYPE.Token
+                ? makeTokenTargetKey(
+                      params.job.collectionAddress,
+                      params.job.target.tokenId,
+                  )
+                : null;
+        const lastPlacedAt =
+            targetKey !== null
+                ? this.lastItemPlacementAtMs.get(targetKey)
+                : undefined;
+        const withinFirstBidRepeatWindow =
+            lastPlacedAt !== undefined &&
+            lastPlacedAt + EXEMPT_FIRST_ITEM_BID_PACING_MS > nowMs;
+        const qualifiesForExemptFirstItemBid =
+            scope === "item" &&
+            params.isFirstItemBidOverCollection === true &&
+            !withinFirstBidRepeatWindow;
+        const isExemptStandardLimit =
+            qualifiesForExemptFirstItemBid ||
+            (params.isRateLimitExempt === true &&
+                !params.isFirstItemBidOverCollection);
+
+        if (qualifiesForExemptFirstItemBid) {
             this.pruneExemptFirstItemBidTimestamps(nowMs);
             this.exemptFirstItemBidTimestamps.push(nowMs);
         } else if (
             (scope === "item" || scope === "trait") &&
-            !params.isRateLimitExempt
+            !isExemptStandardLimit
         ) {
             this.pruneTimestamps(scope, nowMs);
             this.placementTimestamps[scope].push(nowMs);
         }
-        if (params.job.target.type === BIDDER_TARGET_TYPE.Token) {
+        if (targetKey !== null) {
             this.setBoundedMapEntry(
                 this.lastItemPlacementAtMs,
-                makeTokenTargetKey(
-                    params.job.collectionAddress,
-                    params.job.target.tokenId,
-                ),
+                targetKey,
                 nowMs,
             );
         }

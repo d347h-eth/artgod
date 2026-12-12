@@ -175,30 +175,71 @@ describe("OfferPolicyGate", () => {
         );
     });
 
-    it("paces exempt first item bids over collection offers at 60s per NFT", () => {
+    it("counts a second first-item bid on the same NFT within 60s toward standard limits without hard-blocking", () => {
         let nowMs = 1_700_000_000_000;
-        const gate = new OfferPolicyGate({ now: () => nowMs });
+        const gate = new OfferPolicyGate({
+            now: () => nowMs,
+            itemHourlyLimit: 1,
+            itemDailyLimit: 5,
+            exemptFirstItemBidDailyLimit: 25_000,
+        });
         const job = makeTokenJob("77");
 
-        gate.recordPlacementSuccess({ job });
-
-        const paced = gate.checkPlacement({
-            job,
-            desiredPriceWei: parseEther("1.1"),
-            isFirstItemBidOverCollection: true,
-        });
-        assert.equal(paced.allowed, false);
+        // First bid over collection offer uses the 25k/24h exempt bucket (does not consume standard 1/h).
         assert.equal(
-            paced.deferral.reason,
-            TRADING_BIDDING_POLICY_DEFERRAL_REASON.RateLimited,
+            gate.checkPlacement({
+                job,
+                desiredPriceWei: parseEther("1.05"),
+                isFirstItemBidOverCollection: true,
+                isRateLimitExempt: true,
+            }).allowed,
+            true,
         );
+        gate.recordPlacementSuccess({
+            job,
+            isFirstItemBidOverCollection: true,
+            isRateLimitExempt: true,
+        });
 
-        nowMs += 60_000;
+        // Second first-item bid on the same NFT within 60s is ALLOWED and consumes the standard 1/h slot.
+        nowMs += 10_000;
         assert.equal(
             gate.checkPlacement({
                 job,
                 desiredPriceWei: parseEther("1.1"),
                 isFirstItemBidOverCollection: true,
+                isRateLimitExempt: true,
+            }).allowed,
+            true,
+        );
+        gate.recordPlacementSuccess({
+            job,
+            isFirstItemBidOverCollection: true,
+            isRateLimitExempt: true,
+        });
+
+        // A third bid within 60s now hits the exhausted standard 1/h item cap.
+        nowMs += 10_000;
+        const blockedByStandardCap = gate.checkPlacement({
+            job,
+            desiredPriceWei: parseEther("1.15"),
+            isFirstItemBidOverCollection: true,
+            isRateLimitExempt: true,
+        });
+        assert.equal(blockedByStandardCap.allowed, false);
+        assert.equal(
+            blockedByStandardCap.deferral.reason,
+            TRADING_BIDDING_POLICY_DEFERRAL_REASON.RateLimited,
+        );
+
+        // After 60s on that NFT, first-item-bid exemption resumes cleanly even while standard 1/h is full.
+        nowMs += 60_000;
+        assert.equal(
+            gate.checkPlacement({
+                job,
+                desiredPriceWei: parseEther("1.15"),
+                isFirstItemBidOverCollection: true,
+                isRateLimitExempt: true,
             }).allowed,
             true,
         );

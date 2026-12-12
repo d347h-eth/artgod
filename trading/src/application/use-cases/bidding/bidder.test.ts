@@ -4733,5 +4733,95 @@ describe("Bidder stream refresh", () => {
                 true,
             );
         });
+
+        it("holds an already-winning own item offer instead of self-outbidding when a competitor bids below it", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            service.activeOffers = [
+                {
+                    id: "0xmy-winning",
+                    price: parseEther("0.503"),
+                    maker: "0xmaker",
+                    protocolAddress: "0xseaport",
+                    expirationTime: Math.floor(Date.now() / 1000) + 14_400,
+                    offerScope: "item",
+                },
+                {
+                    id: "0xcomp-lower",
+                    price: parseEther("0.5"),
+                    maker: "0xcompetitor",
+                    offerScope: "item",
+                },
+            ];
+            const bidder = new Bidder(service as any, "0xmaker", 60_000, {
+                dryRun: false,
+            });
+            const job = makeJob(
+                "token-no-self-outbid",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                parseEther("0.503"),
+                {
+                    floor: parseEther("0.4"),
+                    ceiling: parseEther("0.55"),
+                    delta: parseEther("0.001"),
+                },
+            );
+            bidder.addJob(job);
+
+            await bidder.refreshJobForCommand(job.id);
+
+            assert.deepEqual(service.placedAmounts, []);
+            assert.deepEqual(service.canceledOrderIds, []);
+            assert.equal(job.state.activeOrderId, "0xmy-winning");
+            assert.equal(job.state.currentPrice, parseEther("0.503"));
+        });
+
+        it("does not treat a token bid beating only a trait offer as a Dec 11 collection-offer first-bid exemption", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            service.activeOffers = [
+                {
+                    id: "0xtrait-comp",
+                    price: parseEther("0.0006"),
+                    maker: "0xcompetitor",
+                    offerScope: "trait",
+                },
+            ];
+            // Standard itemHourlyLimit=1 proves whether the placement consumed the standard bucket.
+            const gate = new OfferPolicyGate({
+                itemHourlyLimit: 1,
+                itemDailyLimit: 5,
+            });
+            const bidder = new Bidder(service as any, "0xmaker", 60_000, {
+                dryRun: false,
+                offerPolicyGate: gate,
+            });
+            const job = makeJob(
+                "token-trait-not-exempt",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "42934" },
+                undefined,
+                {
+                    floor: parseEther("0.0007"),
+                    ceiling: parseEther("0.0008"),
+                    delta: parseEther("0.0001"),
+                },
+            );
+            bidder.addJob(job);
+
+            await bidder.refreshJobForCommand(job.id);
+
+            assert.deepEqual(service.placedAmounts, [parseEther("0.0007")]);
+            // Because trait-only competition is NOT Dec 11 exempt, the single standard hourly slot is now used.
+            const nextStandardCheck = gate.checkPlacement({
+                job: makeJob(
+                    "token-other",
+                    "terraforms",
+                    { type: BIDDER_TARGET_TYPE.Token, tokenId: "99999" },
+                    undefined,
+                ),
+                desiredPriceWei: parseEther("0.001"),
+            });
+            assert.equal(nextStandardCheck.allowed, false);
+        });
     });
 });
