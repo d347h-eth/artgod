@@ -115,6 +115,8 @@
         "sync:version": "node ./scripts/build/sync-version.mjs",
         "clean:build": "node ./scripts/build/clean-build-artifacts.mjs",
         "build:frontend": "yarn build:web",
+        "build:landing:timeline": "node ./architecture-viz/scripts/stage-landing-timeline.mjs",
+        "test:landing": "node --test ./landing-worker/src/index.test.mjs",
         "install:all": "yarn install && yarn workspaces foreach run install",
         "format": "prettier . --write",
         "format:check": "prettier . --check",

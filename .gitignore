@@ -36,8 +36,9 @@ frontend/test-results/
 frontend/playwright-report/
 **/coverage/
 
-# Cloudflare worker mgmt cache
+# Cloudflare worker mgmt cache and build-time staged landing assets
 **/.wrangler
+landing-worker/public/timeline/
 
 # Database files (keep migrations and scripts, ignore database data)
 database/sqlite/
