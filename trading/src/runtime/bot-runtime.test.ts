@@ -34,6 +34,7 @@ vi.mock("../config/trading-config.js", () => ({
             enabled: true,
             wethAllowanceCapWei: mocks.wethAllowanceCapWei,
             wethApprovalMaxGasFeeWei: 10000000000000000n,
+            onchainCancelMaxGasFeeWei: 10000000000000000n,
             trustOpenSeaSignedZoneTraitOffers: true,
             transactionPolicy: {
                 fees: {

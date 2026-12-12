@@ -1,10 +1,13 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
+import { OPEN_SEA_ERROR_CODE } from "@artgod/shared/trading/open-sea-error-codes";
+import { TRADING_BIDDING_CANCEL_ORIGIN } from "@artgod/shared/types";
 import {
     BIDDING_ORDER_RECOVERY_REASON,
     BIDDING_ORDER_RECOVERY_STATUS,
     type BiddingOrderRecoveryResult,
     type BiddingService,
+    type BiddingServiceCancelContext,
     type Order,
 } from "./bidding-service.js";
 import {
@@ -85,6 +88,7 @@ class FakeBiddingService implements BiddingService {
     error: Error | null = null;
     cancelError: Error | null = null;
     cancelledOrders: Order[] = [];
+    cancelContexts: Array<BiddingServiceCancelContext | undefined> = [];
     lookupGate: Promise<void> | undefined;
 
     async getActiveOffers(): Promise<Order[]> {
@@ -136,8 +140,12 @@ class FakeBiddingService implements BiddingService {
         throw new Error("unused");
     }
 
-    async cancelRecoveredOrder(order: Order): Promise<void> {
+    async cancelRecoveredOrder(
+        order: Order,
+        context?: BiddingServiceCancelContext,
+    ): Promise<void> {
         this.cancelledOrders.push(order);
+        this.cancelContexts.push(context);
         if (this.cancelError) {
             throw this.cancelError;
         }
@@ -520,5 +528,58 @@ describe("FailedOfferCancellationReconciler", () => {
             repository.completed.map((item) => item.orderId),
             ["0xsecond"],
         );
+    });
+
+    it("always retries background cancellations offchain (strategy origin) and schedules nextRetryAt on 5m window error", async () => {
+        const failedUpdates: Array<{
+            jobId: string;
+            orderId: string;
+            cancellationError: string;
+            nextRetryAt?: string | null;
+        }> = [];
+        const repository = new (class extends FakeFailedCancellationRepository {
+            override markOfferCancellationFailed(failure: {
+                jobId: string;
+                orderId: string;
+                cancellationError: string;
+                nextRetryAt?: string | null;
+            }): void {
+                failedUpdates.push(failure);
+            }
+        })([
+            {
+                ...FAILED_CANCELLATION_RECORD,
+                placedAt: new Date().toISOString(),
+                expirationTimeMs: Date.now() + 600_000,
+            },
+        ]);
+        const biddingService = new FakeBiddingService();
+        biddingService.result = {
+            status: BIDDING_ORDER_RECOVERY_STATUS.Active,
+            order: {
+                id: "0xmine",
+                maker: "0xmaker",
+                price: 1n,
+                protocolAddress: "0xprotocol",
+                placedAt: new Date().toISOString(),
+            },
+        };
+        const err = new Error(
+            "Server Error: Orders created recently must be cancelled onchain",
+        ) as Error & { statusCode?: number; codes?: string[] };
+        err.statusCode = 400;
+        err.codes = [OPEN_SEA_ERROR_CODE.ValidationError];
+        biddingService.cancelError = err;
+
+        const reconciler = createReconciler(repository, biddingService, false);
+        const completedCount = await reconciler.reconcileFailedCancellations();
+
+        assert.equal(completedCount, 0);
+        assert.equal(
+            biddingService.cancelContexts[0]?.cancelOrigin,
+            TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+        );
+        assert.equal(failedUpdates.length, 1);
+        assert.ok(failedUpdates[0]!.nextRetryAt);
     });
 });

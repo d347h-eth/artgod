@@ -62,6 +62,10 @@ pub(crate) const BIDDING_TX_MAX_FEE_ENV_KEY: &str = "BIDDING_TX_MAX_FEE_GWEI";
 pub(crate) const BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ENV_KEY: &str =
     "BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH";
 
+/// Env key for the maximum total network fee of one explicit onchain Seaport cancel transaction.
+pub(crate) const BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ENV_KEY: &str =
+    "BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH";
+
 /// Env key for the fail-only pending transaction policy.
 pub(crate) const BIDDING_TX_PENDING_NONCE_POLICY_ENV_KEY: &str = "BIDDING_TX_PENDING_NONCE_POLICY";
 

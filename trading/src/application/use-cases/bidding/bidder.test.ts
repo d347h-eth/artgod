@@ -8,6 +8,8 @@ import {
 } from "@artgod/shared/trading/open-sea-offer-price";
 import { OPEN_SEA_ERROR_CODE } from "@artgod/shared/trading/open-sea-error-codes";
 import {
+    TRADING_BIDDING_CANCEL_ORIGIN,
+    TRADING_BIDDING_CANCELLATION_METHOD,
     TRADING_BIDDING_JOB_RUNTIME_BID_POSITION,
     TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT,
     TRADING_BIDDING_POLICY_DEFERRAL_REASON,
@@ -36,6 +38,7 @@ import {
     BIDDER_REFRESH_TRIGGER,
     BIDDER_SCAN_RESULT,
     Bidder,
+    type BiddingJobOfferCancellationSnapshot,
     type BiddingJobRuntimeStateSnapshot,
     type BidderObservabilityPort,
     type BidderScanResult,
@@ -45,9 +48,13 @@ import {
     type BiddingWorkStage,
 } from "./bidding-work-observability.js";
 import {
+    BIDDING_ONCHAIN_CANCEL_ERROR_CODE,
     BIDDING_ORDER_RECOVERY_REASON,
     BIDDING_ORDER_RECOVERY_STATUS,
+    type BiddingCancelOfferResult,
     type BiddingOrderRecoveryResult,
+    type BiddingServiceCancelContext,
+    type Order,
 } from "./bidding-service.js";
 import { OfferPolicyGate } from "./offer-policy-gate.js";
 
@@ -140,7 +147,11 @@ class FakeBiddingService {
         };
     }
 
-    async cancelOffer(_job: BidderJob, order: { id: string }): Promise<void> {
+    async cancelOffer(
+        _job: BidderJob,
+        order: Order,
+        _context?: BiddingServiceCancelContext,
+    ): Promise<BiddingCancelOfferResult | void> {
         if (this.cancelError) {
             throw this.cancelError;
         }
@@ -4464,6 +4475,209 @@ describe("Bidder stream refresh", () => {
                 ),
             );
             assert.deepEqual(refreshed, ["token-hot-defer"]);
+        });
+
+        it("defers < 5m strategy cancels for free offchain retry without failing the pass or repeating before eligibility", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            service.placedExpirationTime =
+                Math.floor(Date.now() / 1000) + 14_400;
+            const placedAt = new Date().toISOString();
+            const oldOrder: Order = {
+                id: "0xold-recent",
+                price: parseEther("1"),
+                maker: "0xmaker",
+                protocolAddress: "0xseaport",
+                placedAt,
+                expirationTime: Math.floor(Date.now() / 1000) + 14_400,
+                offerScope: "item",
+            };
+            const competitorOrder: Order = {
+                id: "0xcomp",
+                price: parseEther("1.02"),
+                maker: "0xcompetitor",
+                offerScope: "item",
+            };
+            service.activeOffers = [oldOrder, competitorOrder];
+            const cancelCalls: Array<{
+                orderId: string;
+                cancelOrigin?: string;
+            }> = [];
+            service.cancelOffer = async (
+                _job: BidderJob,
+                order: Order,
+                context?: BiddingServiceCancelContext,
+            ) => {
+                cancelCalls.push({
+                    orderId: order.id,
+                    cancelOrigin: context?.cancelOrigin,
+                });
+                const err = new Error(
+                    "Server Error: Orders created recently must be cancelled onchain",
+                ) as Error & { statusCode?: number; codes?: string[] };
+                err.statusCode = 400;
+                err.codes = [OPEN_SEA_ERROR_CODE.ValidationError];
+                throw err;
+            };
+
+            const cancellations: BiddingJobOfferCancellationSnapshot[] = [];
+            const bidder = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+                undefined,
+                undefined,
+                {
+                    persistJobRuntimeState: () => undefined,
+                    recordJobOfferCancellation: (snapshot) => {
+                        cancellations.push(snapshot);
+                    },
+                },
+            );
+            const job = makeJob(
+                "token-strategy-5m",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                undefined,
+                {
+                    floor: parseEther("0.9"),
+                    ceiling: parseEther("2"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            bidder.addJob(job);
+
+            await bidder.refreshJobForCommand(job.id);
+            assert.equal(cancelCalls.length, 1);
+            assert.equal(
+                cancelCalls[0]!.cancelOrigin,
+                TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+            );
+            assert.ok(job.state.activeOrderId);
+            const deferredRecord = cancellations.at(-1);
+            assert.equal(
+                deferredRecord?.cancelOrigin,
+                TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+            );
+            assert.equal(deferredRecord?.completedAt, null);
+            assert.ok(deferredRecord?.nextRetryAt);
+
+            // Second scan while still inside the 5-minute window skips hammering offchain cancel for the same order.
+            service.activeOffers = [
+                oldOrder,
+                competitorOrder,
+                {
+                    id: job.state.activeOrderId!,
+                    price: job.state.currentPrice!,
+                    maker: "0xmaker",
+                    protocolAddress: "0xseaport",
+                    expirationTime: Math.floor(Date.now() / 1000) + 14_400,
+                    offerScope: "item",
+                },
+            ];
+            await bidder.scanOnce();
+            assert.equal(cancelCalls.length, 1);
+        });
+
+        it("persists onchain tx hash on explicit command cancel and defers cleanly when onchain cancel is opted out", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            const recentOrder: Order = {
+                id: "0xrecent-explicit",
+                price: parseEther("1"),
+                maker: "0xmaker",
+                protocolAddress: "0xseaport",
+                placedAt: new Date().toISOString(),
+                expirationTime: Math.floor(Date.now() / 1000) + 14_400,
+                offerScope: "item",
+            };
+            service.activeOffers = [recentOrder];
+
+            const txHash =
+                "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+            const recordedOnchain: BiddingJobOfferCancellationSnapshot[] = [];
+            service.cancelOffer = async (
+                _job: BidderJob,
+                _order: Order,
+                context?: BiddingServiceCancelContext,
+            ): Promise<BiddingCancelOfferResult> => {
+                assert.equal(
+                    context?.cancelOrigin,
+                    TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+                );
+                context?.onOnchainTxSubmitted?.(txHash);
+                return {
+                    method: TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+                    onchainTxHash: txHash,
+                };
+            };
+
+            const bidderOnchain = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+                undefined,
+                undefined,
+                {
+                    persistJobRuntimeState: () => undefined,
+                    recordJobOfferCancellation: (snapshot) => {
+                        recordedOnchain.push(snapshot);
+                    },
+                },
+            );
+            const jobOnchain = makeJob("token-explicit-onchain", "terraforms", {
+                type: BIDDER_TARGET_TYPE.Token,
+                tokenId: "123",
+            });
+            jobOnchain.state.activeOrderId = recentOrder.id;
+            await bidderOnchain.cancelActiveOffersForCommand(jobOnchain);
+            assert.equal(recordedOnchain.length, 3);
+            assert.equal(recordedOnchain[1]!.onchainTxHash, txHash);
+            assert.equal(recordedOnchain[1]!.completedAt, null);
+            assert.equal(
+                recordedOnchain[2]!.cancellationMethod,
+                TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+            );
+            assert.equal(recordedOnchain[2]!.onchainTxHash, txHash);
+            assert.ok(recordedOnchain[2]!.completedAt);
+
+            // Opt-out (maxGas=0) records deferred cancellation with nextRetryAt without throwing.
+            const recordedDisabled: BiddingJobOfferCancellationSnapshot[] = [];
+            service.cancelOffer = async () => {
+                const err = new Error("Onchain cancel is disabled") as Error & {
+                    code?: string;
+                };
+                err.code = BIDDING_ONCHAIN_CANCEL_ERROR_CODE.Disabled;
+                throw err;
+            };
+            const bidderDisabled = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+                undefined,
+                undefined,
+                {
+                    persistJobRuntimeState: () => undefined,
+                    recordJobOfferCancellation: (snapshot) => {
+                        recordedDisabled.push(snapshot);
+                    },
+                },
+            );
+            const jobDisabled = makeJob(
+                "token-explicit-disabled",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+            );
+            jobDisabled.state.activeOrderId = recentOrder.id;
+            await bidderDisabled.cancelActiveOffersForCommand(jobDisabled);
+            const finalRow = recordedDisabled.at(-1);
+            assert.equal(
+                finalRow?.cancelOrigin,
+                TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+            );
+            assert.equal(finalRow?.completedAt, null);
+            assert.ok(finalRow?.nextRetryAt);
         });
     });
 });

@@ -1,7 +1,13 @@
 import {
+    classifyOpenSeaError,
+    OPEN_SEA_ERROR_CATEGORY,
+} from "@artgod/shared/trading/open-sea-error-codes";
+import { TRADING_BIDDING_CANCEL_ORIGIN } from "@artgod/shared/types";
+import {
     BIDDING_SERVICE_REQUEST_PRIORITY,
     BIDDING_ORDER_RECOVERY_STATUS,
     BiddingService,
+    computeOffchainCancelEligibleAtIso,
     type Order,
 } from "./bidding-service.js";
 import {
@@ -20,6 +26,7 @@ export type RecoverableOfferCancellationRecord = {
     collectionSlug: string;
     tokenId: string | null;
     cancellationError: string | null;
+    nextRetryAt?: string | null;
     terminalCommandError: string | null;
     hasTerminalCommand: boolean;
 };
@@ -35,6 +42,7 @@ export interface FailedOfferCancellationRepositoryPort {
         chainId: number;
         limit: number;
         retryCutoff: string;
+        nowIso?: string;
     }):
         | Promise<RecoverableOfferCancellationRecord[]>
         | RecoverableOfferCancellationRecord[];
@@ -45,6 +53,7 @@ export interface FailedOfferCancellationRepositoryPort {
         jobId: string;
         orderId: string;
         cancellationError: string;
+        nextRetryAt?: string | null;
     }): Promise<void> | void;
 }
 
@@ -95,13 +104,15 @@ export class FailedOfferCancellationReconciler {
     async reconcileFailedCancellations(): Promise<number> {
         if (!this.acceptingRecords) return 0;
 
+        const nowMs = Date.now();
         const records = await this.repository.listRecoverableOfferCancellations(
             {
                 chainId: this.config.chainId,
                 limit: this.config.batchSize,
                 retryCutoff: new Date(
-                    Date.now() - this.config.cancellationRetryMs,
+                    nowMs - this.config.cancellationRetryMs,
                 ).toISOString(),
+                nowIso: new Date(nowMs).toISOString(),
             },
         );
         let completedCount = 0;
@@ -244,9 +255,10 @@ export class FailedOfferCancellationReconciler {
         );
 
         try {
-            // Retry only in live mode after OpenSea proved the tracked order is active.
+            // Background remediation always settles offchain for free (never spends gas in background).
             await this.biddingService.cancelRecoveredOrder(order, {
                 priority: BIDDING_SERVICE_REQUEST_PRIORITY.Background,
+                cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
             });
             const completedAt = new Date().toISOString();
             await this.repository.markOfferCancellationCompleted({
@@ -267,10 +279,22 @@ export class FailedOfferCancellationReconciler {
         } catch (error) {
             const cancellationError =
                 error instanceof Error ? error.message : String(error);
+            const classified = classifyOpenSeaError(error);
+            const nextRetryAt =
+                classified.category ===
+                OPEN_SEA_ERROR_CATEGORY.OnchainCancelRequired
+                    ? computeOffchainCancelEligibleAtIso(
+                          order.placedAt ?? record.placedAt,
+                          Date.now(),
+                      )
+                    : record.nextRetryAt
+                      ? null
+                      : undefined;
             await this.repository.markOfferCancellationFailed({
                 jobId: record.jobId,
                 orderId: record.orderId,
                 cancellationError,
+                ...(nextRetryAt !== undefined ? { nextRetryAt } : {}),
             });
             log.warn(
                 FAILED_OFFER_CANCELLATION_RECONCILER_LOG_ACTION.RetryFailed,

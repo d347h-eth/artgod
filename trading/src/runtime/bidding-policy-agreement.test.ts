@@ -20,8 +20,16 @@ describe("bidding policy agreement", () => {
     });
 
     it.each([
-        ["allowance", (config: EnabledBiddingConfig) => (config.wethAllowanceCapWei = 101n)],
-        ["trait trust", (config: EnabledBiddingConfig) => (config.trustOpenSeaSignedZoneTraitOffers = false)],
+        [
+            "allowance",
+            (config: EnabledBiddingConfig) =>
+                (config.wethAllowanceCapWei = 101n),
+        ],
+        [
+            "trait trust",
+            (config: EnabledBiddingConfig) =>
+                (config.trustOpenSeaSignedZoneTraitOffers = false),
+        ],
         [
             "minimum priority fee",
             (config: EnabledBiddingConfig) =>
@@ -32,7 +40,16 @@ describe("bidding policy agreement", () => {
             (config: EnabledBiddingConfig) =>
                 (config.transactionPolicy.fees.maxFeePerGasWei = 11n),
         ],
-        ["maximum total fee", (config: EnabledBiddingConfig) => (config.wethApprovalMaxGasFeeWei = 1001n)],
+        [
+            "maximum total fee",
+            (config: EnabledBiddingConfig) =>
+                (config.wethApprovalMaxGasFeeWei = 1001n),
+        ],
+        [
+            "onchain cancel maximum total fee",
+            (config: EnabledBiddingConfig) =>
+                (config.onchainCancelMaxGasFeeWei = 2001n),
+        ],
     ])("rejects %s drift", (_label, mutate) => {
         const config = biddingConfig();
         mutate(config);
@@ -56,6 +73,7 @@ function biddingMandate(): BiddingMandate {
                     maxTotalGasFeeWei: "1000",
                     pendingNoncePolicy: "fail",
                 },
+                onchainCancelMaxGasFeeWei: "2000",
             },
             collections: [
                 {
@@ -78,6 +96,7 @@ function biddingConfig(): EnabledBiddingConfig {
         enabled: true,
         wethAllowanceCapWei: 100n,
         wethApprovalMaxGasFeeWei: 1000n,
+        onchainCancelMaxGasFeeWei: 2000n,
         trustOpenSeaSignedZoneTraitOffers: true,
         transactionPolicy: {
             fees: {

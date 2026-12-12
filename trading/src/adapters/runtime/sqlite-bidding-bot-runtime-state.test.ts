@@ -114,6 +114,7 @@ function mandate(
                 maxTotalGasFeeWei: "3",
                 pendingNoncePolicy: "fail",
             },
+            onchainCancelMaxGasFeeWei: "4",
         },
         collections: [
             {

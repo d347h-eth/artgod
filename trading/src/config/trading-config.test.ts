@@ -20,6 +20,7 @@ import {
     BIDDING_DEFAULT_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS,
     BIDDING_DEFAULT_ITEM_OFFER_EXPIRATION_SECONDS,
     BIDDING_DEFAULT_OPEN_SEA_OFFERS_PAGE_SIZE,
+    BIDDING_DEFAULT_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH,
     BIDDING_DEFAULT_WETH_APPROVAL_MAX_GAS_FEE_ETH,
     BIDDING_RUNTIME_ENV_KEY,
 } from "./bidding-defaults.js";
@@ -127,6 +128,10 @@ describe("loadTradingConfig", () => {
         assert.equal(
             config.bidding.wethApprovalMaxGasFeeWei,
             parseEther(BIDDING_DEFAULT_WETH_APPROVAL_MAX_GAS_FEE_ETH),
+        );
+        assert.equal(
+            config.bidding.onchainCancelMaxGasFeeWei,
+            parseEther(BIDDING_DEFAULT_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH),
         );
         assert.deepEqual(config.bidding.transactionPolicy, {
             fees: {
@@ -317,6 +322,7 @@ describe("loadTradingConfig", () => {
                 BIDDING_TX_BASE_FEE_MULTIPLIER: "1.5",
                 [BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei]: "120",
                 [BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth]: "0.02",
+                [BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth]: "0",
                 [BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds]: "7200",
                 [BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds]:
                     "1800",
@@ -359,6 +365,7 @@ describe("loadTradingConfig", () => {
             config.bidding.wethApprovalMaxGasFeeWei,
             parseEther("0.02"),
         );
+        assert.equal(config.bidding.onchainCancelMaxGasFeeWei, 0n);
         assert.equal(config.bidding.hotRefreshBroadCooldownMs, 25_000);
         assert.equal(config.bidding.hotRefreshItemCooldownMs, 3_000);
         assert.equal(config.bidding.bidBookProjectionThrottleMs, 30_000);

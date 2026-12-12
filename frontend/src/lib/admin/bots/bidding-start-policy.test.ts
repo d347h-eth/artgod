@@ -21,6 +21,10 @@ describe('buildBiddingSettingsSummary', () => {
 			entry(BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei, '10 Gwei per gas'),
 			entry(BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth, '0.005 ETH per approval transaction'),
 			entry(
+				BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth,
+				'0.01 ETH per onchain cancel transaction'
+			),
+			entry(
 				BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy,
 				'fail if the wallet already has pending transactions'
 			),
@@ -169,7 +173,8 @@ describe('buildBiddingSettingsSummary', () => {
 				maxFeePerGasWei: '10000000000',
 				maxTotalGasFeeWei: '5000000000000000',
 				pendingNoncePolicy: 'fail'
-			}
+			},
+			onchainCancelMaxGasFeeWei: '10000000000000000'
 		});
 
 		expect(summary.map((entry) => entry.value)).toEqual([
@@ -178,6 +183,7 @@ describe('buildBiddingSettingsSummary', () => {
 			'0.25 Gwei per gas',
 			'10 Gwei per gas',
 			'0.005 ETH per approval transaction',
+			'0.01 ETH per onchain cancel transaction',
 			'fail if the wallet already has pending transactions'
 		]);
 		expect(
@@ -188,6 +194,30 @@ describe('buildBiddingSettingsSummary', () => {
 				(entry) => entry.key === BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds
 			)
 		).toBe(false);
+	});
+
+	it('formats zero onchain cancel max gas fee as disabled across current and active summaries', () => {
+		const current = buildBiddingSettingsSummary(
+			makeConfig({ [BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth]: '0' })
+		);
+		expect(
+			current.find((entry) => entry.key === BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth)?.value
+		).toBe('disabled (waits 5 min for offchain cancel)');
+
+		const active = buildActiveBiddingPolicySummary(makeConfig(), {
+			wethAllowanceCapWei: '1500000000000000000',
+			trustOpenSeaSignedZoneTraitOffers: true,
+			wethApproval: {
+				minPriorityFeePerGasWei: '250000000',
+				maxFeePerGasWei: '10000000000',
+				maxTotalGasFeeWei: '5000000000000000',
+				pendingNoncePolicy: 'fail'
+			},
+			onchainCancelMaxGasFeeWei: '0'
+		});
+		expect(
+			active.find((entry) => entry.key === BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth)?.value
+		).toBe('disabled (waits 5 min for offchain cancel)');
 	});
 });
 
@@ -200,6 +230,7 @@ const CONFIG_FIELD_KEYS = [
 	BIDDING_CONFIG_ENV_KEY.TxBaseFeeMultiplier,
 	BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei,
 	BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth,
+	BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth,
 	BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy,
 	BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds,
 	BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds
@@ -211,6 +242,7 @@ const EXPECTED_SUMMARY_KEYS = [
 	BIDDING_CONFIG_ENV_KEY.TxMinPriorityFeeGwei,
 	BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei,
 	BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth,
+	BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth,
 	BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy,
 	BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds,
 	BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds
@@ -245,6 +277,7 @@ function makeConfig(
 			[BIDDING_CONFIG_ENV_KEY.TxBaseFeeMultiplier]: '1.25',
 			[BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei]: '10',
 			[BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth]: '0.005',
+			[BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth]: '0.01',
 			[BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy]: 'fail',
 			[BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds]: '13920',
 			[BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds]: '13920',

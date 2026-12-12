@@ -20,6 +20,7 @@ export const BIDDING_LOG_COMPONENT = {
     OpenSeaCollectionOfferSource: "OpenSeaCollectionOfferSource",
     OpenSeaEventStream: "OpenSeaEventStream",
     OpenSeaSdk: "OpenSeaSdk",
+    SeaportOrderCancelService: "SeaportOrderCancelService",
     SqliteBiddingBidBookProjection: "SqliteBiddingBidBookProjection",
     WethAllowanceApprovalService: "WethAllowanceApprovalService",
 } as const;

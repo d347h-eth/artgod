@@ -9,6 +9,7 @@ import { createMigrationRunner } from "@artgod/shared/migrations";
 import {
     COLLECTION_STANDARD,
     COLLECTION_STATUS,
+    TRADING_BIDDING_CANCEL_ORIGIN,
     TRADING_BIDDING_POLICY_DEFERRAL_REASON,
     TRADING_BOT_KIND,
     TRADING_JOB_COMMAND_KIND,
@@ -617,5 +618,44 @@ describe("SqliteBiddingJobRuntimeState", () => {
                 blockedPriceWei: "1000000000000000000",
             },
         });
+    });
+
+    it("gates recoverable offer cancellations by next_retry_at when scheduled for the 5-minute window", () => {
+        const runtimeState = new SqliteBiddingJobRuntimeState();
+        runtimeState.recordJobOfferCancellation({
+            jobId: "job-token",
+            jobRevision: 1,
+            orderId: "0xdeferred-5m",
+            priceWei: "1000000000000000000",
+            protocolAddress: "0x0000000000000068f116a894984e2db1123eb395",
+            placedAt: "2026-12-12T10:00:00.000Z",
+            expirationTimeMs: 1_900_000_000_000,
+            makerAddress: "0xmaker",
+            requestedAt: "2026-12-12T10:01:00.000Z",
+            completedAt: null,
+            cancellationError:
+                "Orders created recently must be cancelled onchain",
+            cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+            nextRetryAt: "2026-12-12T10:05:15.000Z",
+        });
+
+        const beforeEligible = runtimeState.listRecoverableOfferCancellations({
+            chainId: 1,
+            limit: 10,
+            retryCutoff: RECOVERABLE_RETRY_CUTOFF,
+            nowIso: "2026-12-12T10:04:00.000Z",
+        });
+        assert.deepEqual(beforeEligible, []);
+
+        const afterEligible = runtimeState.listRecoverableOfferCancellations({
+            chainId: 1,
+            limit: 10,
+            retryCutoff: BEFORE_RECORDED_RETRY_CUTOFF,
+            nowIso: "2026-12-12T10:05:15.000Z",
+        });
+        assert.deepEqual(
+            afterEligible.map((row) => row.orderId),
+            ["0xdeferred-5m"],
+        );
     });
 });

@@ -779,6 +779,9 @@ fn build_prompt_mandate_summary(
                 .max_total_gas_fee_wei
                 .as_str(),
         )?,
+        onchain_cancel_max_gas_fee_eth: format_wei_as_eth(
+            mandate.start_policy.onchain_cancel_max_gas_fee_wei.as_str(),
+        )?,
         pending_nonce_policy: mandate
             .start_policy
             .weth_approval
@@ -1356,6 +1359,7 @@ mod tests {
                     max_total_gas_fee_wei: "10000000000000000".to_owned(),
                     pending_nonce_policy: BiddingPendingNoncePolicy::Fail,
                 },
+                onchain_cancel_max_gas_fee_wei: "10000000000000000".to_owned(),
             },
             collections: vec![BiddingCollectionMandate {
                 collection_id: 7,
@@ -1429,6 +1433,10 @@ mod tests {
             value["startPolicy"]["wethApproval"]["pendingNoncePolicy"],
             "fail"
         );
+        assert_eq!(
+            value["startPolicy"]["onchainCancelMaxGasFeeWei"],
+            "10000000000000000"
+        );
     }
 
     #[test]
@@ -1460,6 +1468,12 @@ mod tests {
         let mut total_fee = reviewed.clone();
         total_fee.start_policy.weth_approval.max_total_gas_fee_wei = "3".to_owned();
         mutations.push(total_fee);
+
+        let mut onchain_cancel_fee = reviewed.clone();
+        onchain_cancel_fee
+            .start_policy
+            .onchain_cancel_max_gas_fee_wei = "0".to_owned();
+        mutations.push(onchain_cancel_fee);
 
         for current in mutations {
             assert!(

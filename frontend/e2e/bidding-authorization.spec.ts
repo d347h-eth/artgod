@@ -56,6 +56,7 @@ test('renders active policy and collection caps from one frozen mandate', async 
 	await expect(page.getByText('running', { exact: true })).toBeVisible();
 	await expect(page.getByText('0.1 Gwei per gas')).toHaveCount(2);
 	await expect(page.getByText('0.01 ETH per approval transaction')).toHaveCount(2);
+	await expect(page.getByText('0.01 ETH per onchain cancel transaction')).toHaveCount(2);
 	const activeAuthorization = page.getByRole('region', { name: 'Active bidding authorization' });
 	await expect(activeAuthorization.getByText('1.25 WETH', { exact: true })).toBeVisible();
 	await expect(activeAuthorization.getByText('1', { exact: true })).toBeVisible();
@@ -79,6 +80,12 @@ test('keeps active authority frozen when Config changes', async ({ page }, testI
 	await expect(nextStartSettings.getByText('20 Gwei per gas')).toBeVisible();
 	await expect(activeAuthorization.getByText('0.01 ETH per approval transaction')).toBeVisible();
 	await expect(nextStartSettings.getByText('0.2 ETH per approval transaction')).toBeVisible();
+	await expect(
+		activeAuthorization.getByText('0.01 ETH per onchain cancel transaction')
+	).toBeVisible();
+	await expect(
+		nextStartSettings.getByText('disabled (waits 5 min for offchain cancel)')
+	).toBeVisible();
 	await expect(
 		activeAuthorization.getByText('fail if the wallet already has pending transactions')
 	).toBeVisible();

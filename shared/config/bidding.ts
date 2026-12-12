@@ -31,6 +31,7 @@ export const BIDDING_CONFIG_ENV_KEY = {
     TxBaseFeeMultiplier: "BIDDING_TX_BASE_FEE_MULTIPLIER",
     TxMaxFeeGwei: "BIDDING_TX_MAX_FEE_GWEI",
     WethApprovalMaxGasFeeEth: "BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH",
+    OnchainCancelMaxGasFeeEth: "BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH",
     TxPendingNoncePolicy: "BIDDING_TX_PENDING_NONCE_POLICY",
     ItemOfferExpirationSeconds: "BIDDING_ITEM_OFFER_EXPIRATION_SECONDS",
     CollectionTraitOfferExpirationSeconds:

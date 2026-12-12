@@ -4,7 +4,7 @@ use super::bidding_mandate::BiddingMandate;
 use crate::wallet::domain::{BotKind, WalletId, WalletPrivateKey};
 
 const SECRET_ENVELOPE_MAGIC: &[u8; 8] = b"AGBOTKEY";
-const SECRET_ENVELOPE_VERSION: u8 = 3;
+const SECRET_ENVELOPE_VERSION: u8 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -143,7 +143,7 @@ mod tests {
 
     fn load_fixture() -> TradingSecretEnvelopeFixture {
         let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../trading/src/runtime/fixtures/secret-envelope-v3.json");
+            .join("../trading/src/runtime/fixtures/secret-envelope-v4.json");
         let raw = fs::read_to_string(&fixture_path).expect("fixture file should load");
         serde_json::from_str(&raw).expect("fixture json should parse")
     }
@@ -221,6 +221,7 @@ mod tests {
                     max_total_gas_fee_wei: "10000000000000000".to_owned(),
                     pending_nonce_policy: BiddingPendingNoncePolicy::Fail,
                 },
+                onchain_cancel_max_gas_fee_wei: "10000000000000000".to_owned(),
             },
             collections: vec![BiddingCollectionMandate {
                 collection_id: 7,

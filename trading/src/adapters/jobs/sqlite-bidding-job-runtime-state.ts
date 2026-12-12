@@ -61,6 +61,8 @@ type SeedJobDeferralRow = {
 };
 
 type MarkOfferCancellationFailedParams = BiddingOfferCancellationFailure & {
+    updateNextRetryAt: 0 | 1;
+    nextRetryAt: string | null;
     updatedAt: string;
 };
 
@@ -68,6 +70,7 @@ type ListRecoverableOfferCancellationsParams = {
     chainId: number;
     limit: number;
     retryCutoff: string;
+    nowIso: string;
     botKind: typeof TRADING_BOT_KIND.Bidding;
     cancelCommandKind: typeof TRADING_JOB_COMMAND_KIND.CancelActiveOffer;
     completedStatus: typeof TRADING_JOB_COMMAND_STATUS.Completed;
@@ -84,6 +87,7 @@ type RecoverableOfferCancellationRow = {
     collection_slug: string;
     token_id: string | null;
     cancellation_error: string | null;
+    next_retry_at: string | null;
     terminal_command_error: string | null;
     has_terminal_command: number;
 };
@@ -177,6 +181,7 @@ export class SqliteBiddingJobRuntimeState
                 "UPDATE trading_bidding_order_cancellations " +
                     "SET cancellation_error = @cancellationError, " +
                     "completed_at = NULL, " +
+                    "next_retry_at = CASE WHEN @updateNextRetryAt = 1 THEN @nextRetryAt ELSE next_retry_at END, " +
                     "updated_at = @updatedAt " +
                     "WHERE job_id = @jobId AND order_id = @orderId " +
                     "AND completed_at IS NULL",
@@ -187,6 +192,7 @@ export class SqliteBiddingJobRuntimeState
                 "UPDATE trading_bidding_order_cancellations " +
                     "SET completed_at = @completedAt, " +
                     "cancellation_error = NULL, " +
+                    "next_retry_at = NULL, " +
                     "updated_at = @completedAt " +
                     "WHERE job_id = @jobId AND order_id = @orderId",
             ) as BetterSqlite3NamedStatement<CompletedOfferCancellation>;
@@ -194,7 +200,7 @@ export class SqliteBiddingJobRuntimeState
         this.selectRecoverableOfferCancellations =
             db.prepare<ListRecoverableOfferCancellationsParams>(
                 "SELECT c.job_id, c.order_id, c.protocol_address, " +
-                    "c.placed_at, c.expiration_time_ms, c.cancellation_error, " +
+                    "c.placed_at, c.expiration_time_ms, c.cancellation_error, c.next_retry_at, " +
                     "EXISTS (" +
                     "SELECT 1 FROM trading_job_commands commands " +
                     "WHERE commands.job_id = c.job_id " +
@@ -220,7 +226,10 @@ export class SqliteBiddingJobRuntimeState
                     "WHERE c.chain_id = @chainId " +
                     "AND c.completed_at IS NULL " +
                     "AND (" +
-                    "(c.cancellation_error IS NOT NULL AND datetime(c.updated_at) <= datetime(@retryCutoff)) " +
+                    "(c.cancellation_error IS NOT NULL AND (" +
+                    "(c.next_retry_at IS NULL AND datetime(c.updated_at) <= datetime(@retryCutoff)) " +
+                    "OR (c.next_retry_at IS NOT NULL AND datetime(c.next_retry_at) <= datetime(@nowIso))" +
+                    ")) " +
                     "OR (c.cancellation_error IS NULL AND EXISTS (" +
                     "SELECT 1 FROM trading_job_commands commands " +
                     "WHERE commands.job_id = c.job_id " +
@@ -230,7 +239,7 @@ export class SqliteBiddingJobRuntimeState
                     "AND commands.status IN (@completedStatus, @failedTerminalStatus)" +
                     "))" +
                     ") " +
-                    "ORDER BY c.updated_at ASC, c.requested_at ASC " +
+                    "ORDER BY COALESCE(c.next_retry_at, c.updated_at) ASC, c.requested_at ASC " +
                     "LIMIT @limit",
             ) as BetterSqlite3NamedStatement<ListRecoverableOfferCancellationsParams>;
 
@@ -331,6 +340,8 @@ export class SqliteBiddingJobRuntimeState
         // Mark terminal cancellation failure so read models do not leave the order in a pending state.
         this.markOfferCancellationFailedStatement.run({
             ...failure,
+            updateNextRetryAt: failure.nextRetryAt !== undefined ? 1 : 0,
+            nextRetryAt: failure.nextRetryAt ?? null,
             updatedAt,
         });
     }
@@ -346,10 +357,12 @@ export class SqliteBiddingJobRuntimeState
         chainId: number;
         limit: number;
         retryCutoff: string;
+        nowIso?: string;
     }): RecoverableOfferCancellationRecord[] {
         // Load unresolved rows that either failed already or have a terminal cancel command to audit.
         const rows = this.selectRecoverableOfferCancellations.all({
             ...params,
+            nowIso: params.nowIso ?? new Date().toISOString(),
             botKind: TRADING_BOT_KIND.Bidding,
             cancelCommandKind: TRADING_JOB_COMMAND_KIND.CancelActiveOffer,
             completedStatus: TRADING_JOB_COMMAND_STATUS.Completed,
@@ -365,6 +378,9 @@ export class SqliteBiddingJobRuntimeState
             collectionSlug: row.collection_slug,
             tokenId: row.token_id,
             cancellationError: row.cancellation_error,
+            ...(row.next_retry_at !== null
+                ? { nextRetryAt: row.next_retry_at }
+                : {}),
             terminalCommandError: row.terminal_command_error,
             hasTerminalCommand: Boolean(row.has_terminal_command),
         }));

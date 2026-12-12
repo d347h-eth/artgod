@@ -53,6 +53,7 @@ import {
 import { TokenBucketRateLimiter } from "../adapters/support/token-bucket-rate-limiter.js";
 import { SqliteBiddingBotRuntimeState } from "../adapters/runtime/sqlite-bidding-bot-runtime-state.js";
 import { ViemWethAllowanceApprovalService } from "../adapters/wallet/viem-weth-allowance-approval-service.js";
+import { ViemSeaportOrderCancelService } from "../adapters/wallet/viem-seaport-order-cancel-service.js";
 import { ViemMakerWethBalanceService } from "../adapters/wallet/viem-maker-weth-balance-service.js";
 import { Bidder } from "../application/use-cases/bidding/bidder.js";
 import {
@@ -654,6 +655,16 @@ export async function startBiddingRuntime(
         },
     );
 
+    const seaportOrderCancelService = new ViemSeaportOrderCancelService(
+        readOnlyPublicClient,
+        allowanceWalletClient,
+        OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+        {
+            transactionPolicy: approvalTransactionPolicy,
+            maxTotalGasFeeWei:
+                params.biddingMandate.startPolicy.onchainCancelMaxGasFeeWei,
+        },
+    );
     const biddingService = new OpenSeaBiddingService(biddingSdk, makerAddress, {
         collectionOfferSnapshotProvider: collectionOfferSnapshotService,
         tokenMetadataRepository,
@@ -678,6 +689,8 @@ export async function startBiddingRuntime(
             params.biddingConfig.competitiveTraitMaxLookupSelectors,
         trustOpenSeaSignedZoneTraitOffers:
             params.biddingMandate.startPolicy.trustOpenSeaSignedZoneTraitOffers,
+        seaportOrderCancelService,
+        dryRun: params.biddingConfig.dryRun,
     });
     const offerPolicyGate = new OfferPolicyGate();
     offerPolicyGate.seedFromPersistedState(
