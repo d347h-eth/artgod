@@ -59,6 +59,7 @@
 	} from '$lib/bidding-delta-input';
 	import { biddingAuthorizationRecoveryMessage } from '$lib/bidding-authorization';
 	import { ownBiddingJobStateBadges } from '$lib/bidding-bid-book-own-status';
+	import { buildBiddingPanelNotices } from '$lib/bidding-panel-notices';
 	import {
 		BIDDING_AUTOMATION_DRAFT_TARGET_TYPE,
 		BIDDING_AUTOMATION_PRICING_MODE,
@@ -320,6 +321,17 @@
 	);
 	const showSelectionJobActions = $derived(
 		showActivateSelectionJobs || showPauseSelectionJobs || showArchiveSelectionJobs
+	);
+	const panelNotices = $derived(
+		buildBiddingPanelNotices({
+			authorizationRecoveryMessage,
+			runtimeLastError: currentJob?.runtime?.lastError ?? null,
+			policyDeferral: currentJob?.runtime?.policyDeferral ?? null,
+			traitOfferTrustRequired,
+			traitOfferTrustRequiredMessage: BIDDING_TRAIT_OFFER_TRUST_REQUIRED_MESSAGE,
+			selectedDraftUnsupported,
+			selectedDraftUnsupportedMessage
+		})
 	);
 
 	$effect(() => {
@@ -992,24 +1004,25 @@
 				</div>
 			{/if}
 		</div>
-		{#if authorizationRecoveryMessage}
-			<p class="runtime-warn token-bidding-feedback" role="alert">
-				{authorizationRecoveryMessage}
-			</p>
-		{:else if currentJob?.runtime?.lastError}
-			<p class="runtime-error token-bidding-feedback" role="alert">{currentJob.runtime.lastError}</p>
-		{/if}
-		{#if traitOfferTrustRequired}
-			<p class="runtime-warn token-bidding-feedback" role="alert">
-				{BIDDING_TRAIT_OFFER_TRUST_REQUIRED_MESSAGE}
-			</p>
+		{#if panelNotices.length > 0}
+			<div class="token-bidding-notices">
+				{#each panelNotices as notice (notice.id)}
+					<div
+						class={`token-bidding-notice token-bidding-notice-${notice.severity}`}
+						data-notice-id={notice.id}
+						role={notice.severity === 'info' ? 'status' : 'alert'}
+					>
+						<span class="token-bidding-notice-label">{notice.label}</span>
+						<p class="token-bidding-notice-message">{notice.message}</p>
+						{#if notice.detail}
+							<p class="token-bidding-notice-detail mono">{notice.detail}</p>
+						{/if}
+					</div>
+				{/each}
+			</div>
 		{/if}
 
-		{#if selectedDraftUnsupported}
-			<p class="runtime-error token-bidding-feedback" role="alert">
-				{selectedDraftUnsupportedMessage}
-			</p>
-		{:else if !traitOfferTrustRequired || hasExistingJob}
+		{#if !selectedDraftUnsupported && (!traitOfferTrustRequired || hasExistingJob)}
 			<form
 				class="bootstrap-form token-bidding-form"
 				onsubmit={(event) => {

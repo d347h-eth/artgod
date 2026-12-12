@@ -22,6 +22,7 @@ import {
 	type TradingBiddingBidBookOwnJobPhase,
 	type TradingBiddingJobRuntimeBidPosition,
 	type TradingBiddingJobRuntimeConstraint,
+	type TradingBiddingPolicyDeferralReason,
 	type TradingBotLifecycleStatus,
 	type TradingBiddingJobPricingSource,
 	type TradingBiddingTierSelectionMode,
@@ -521,6 +522,12 @@ export type ApiBiddingJobTarget =
 			competitorTraits: ApiTradingTraitCriterion[];
 	  };
 
+export type ApiBiddingJobPolicyDeferral = {
+	reason: TradingBiddingPolicyDeferralReason;
+	until: string;
+	blockedPriceEth: string | null;
+};
+
 export type ApiBiddingJobRuntimeState = {
 	currentPriceEth: string | null;
 	activeOrderId: string | null;
@@ -533,6 +540,7 @@ export type ApiBiddingJobRuntimeState = {
 	competitorPriceEth: string | null;
 	lastRunAt: string | null;
 	lastError: string | null;
+	policyDeferral?: ApiBiddingJobPolicyDeferral | null;
 	updatedAt: string;
 };
 

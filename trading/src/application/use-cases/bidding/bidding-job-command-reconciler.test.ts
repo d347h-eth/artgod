@@ -1,16 +1,19 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
 import {
+    TRADING_BIDDING_POLICY_DEFERRAL_REASON,
     TRADING_JOB_COMMAND_KIND,
     TRADING_JOB_COMMAND_STATUS,
     TRADING_JOB_STATUS,
     type TradingJobStatus,
 } from "@artgod/shared/types";
+import { OPEN_SEA_ERROR_CODE } from "@artgod/shared/trading/open-sea-error-codes";
 import {
     BIDDER_TARGET_TYPE,
     type BidderJob,
 } from "../../../domain/market/strategy/job.js";
 import { Bidder } from "./bidder.js";
+import { OfferPolicyGate } from "./offer-policy-gate.js";
 import { startBiddingCommandReconciliationLoop } from "../../../runtime/bidding-command-reconciliation-loop.js";
 import {
     BIDDING_ORDER_RECOVERY_REASON,
@@ -1365,5 +1368,98 @@ describe("BiddingJobCommandReconciler", () => {
         assert.equal(job.revision, 2);
         assert.deepEqual(reconciled, [[]]);
         assert.deepEqual(repository.completed, [1]);
+    });
+
+    it("completes policy-deferred job_created commands cleanly so subsequent cancel commands are never blocked", async () => {
+        const jobA = makeJob("job-deferred");
+        const jobB = makeJob("job-to-cancel");
+        jobB.state.activeOrderId = "0xactive-cancel";
+        jobB.state.activeProtocolAddress =
+            "0x00000000006c3852cbef3e08e8df289169ede581";
+
+        const repository = new FakeCommandRepository([
+            makeCommand(1, jobA.id, TRADING_JOB_COMMAND_KIND.JobCreated),
+            makeCommand(
+                2,
+                jobB.id,
+                TRADING_JOB_COMMAND_KIND.CancelActiveOffer,
+                {
+                    jobId: jobB.id,
+                    activeOrderId: "0xactive-cancel",
+                    activeProtocolAddress:
+                        "0x00000000006c3852cbef3e08e8df289169ede581",
+                },
+            ),
+        ]);
+        const source = new FakeJobSource(
+            new Map([
+                [jobA.id, makeRecord(jobA, TRADING_JOB_STATUS.Enabled)],
+                [jobB.id, makeRecord(jobB, TRADING_JOB_STATUS.Paused)],
+            ]),
+        );
+        const biddingService = new FakeBiddingService([]);
+        const creditsError = Object.assign(
+            new Error("Server Error: Offer credits exhausted"),
+            {
+                statusCode: 400,
+                codes: [OPEN_SEA_ERROR_CODE.OfferCreditsExhausted],
+            },
+        );
+        biddingService.placeError = creditsError;
+        biddingService.orderLookupResult = {
+            status: BIDDING_ORDER_RECOVERY_STATUS.Active,
+            order: {
+                id: "0xactive-cancel",
+                maker: makerAddress,
+                price: 100n,
+                protocolAddress: "0x00000000006c3852cbef3e08e8df289169ede581",
+                offerScope: "item",
+            },
+        };
+        const gate = new OfferPolicyGate();
+        const persistedDeferrals: Array<string | null> = [];
+        const bidder = new Bidder(
+            biddingService,
+            makerAddress,
+            60_000,
+            { offerPolicyGate: gate },
+            undefined,
+            undefined,
+            {
+                persistJobRuntimeState: (snapshot) => {
+                    persistedDeferrals.push(
+                        snapshot.policyDeferral?.reason ?? null,
+                    );
+                },
+                recordJobOfferCancellation: () => undefined,
+            },
+        );
+        const reconciler = new BiddingJobCommandReconciler(
+            repository,
+            source,
+            bidder,
+            {
+                prepareEnabledJob: async () => undefined,
+                reconcileEnabledJobs: async () => undefined,
+            },
+            {
+                batchSize: 10,
+                claimTimeoutMs: 300_000,
+                maxAttempts: 3,
+            },
+        );
+
+        const processed = await reconciler.processPendingCommands(
+            BIDDING_COMMAND_TRIGGER.Poll,
+        );
+
+        assert.equal(processed, 2);
+        assert.deepEqual(repository.completed, [1, 2]);
+        assert.deepEqual(repository.retryFailures, []);
+        assert.deepEqual(biddingService.cancelled, ["0xactive-cancel"]);
+        assert.equal(
+            persistedDeferrals[0],
+            TRADING_BIDDING_POLICY_DEFERRAL_REASON.CreditsExhausted,
+        );
     });
 });

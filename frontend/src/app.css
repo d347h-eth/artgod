@@ -3664,7 +3664,8 @@ a.bid-book-own-status:focus-visible {
 }
 
 .bidding-automation-panel .token-bidding-runtime-grid,
-.bidding-automation-panel > .token-bidding-feedback {
+.bidding-automation-panel > .token-bidding-feedback,
+.bidding-automation-panel > .token-bidding-notices {
 	width: var(--token-bidding-content-width);
 	max-width: 100%;
 	margin-inline: auto;
@@ -3672,6 +3673,84 @@ a.bid-book-own-status:focus-visible {
 
 .bidding-automation-panel > .token-bidding-feedback {
 	text-align: center;
+}
+
+.token-bidding-notices {
+	display: grid;
+	gap: 0.4rem;
+	margin-block: 0.1rem 0.45rem;
+}
+
+.token-bidding-notice {
+	margin: 0;
+	padding: 0.42rem 0.55rem;
+	border: 1px solid var(--c-blue);
+	border-left-width: 2px;
+	background: color-mix(in srgb, var(--c-blue) 10%, var(--c-bg));
+	display: grid;
+	gap: 0.18rem;
+	text-align: left;
+	font-size: 0.74rem;
+	line-height: 1.38;
+	min-width: 0;
+}
+
+.token-bidding-notice-error {
+	border-color: color-mix(in srgb, var(--c-pink) 55%, var(--c-bg));
+	border-left-color: var(--c-pink);
+	background: color-mix(in srgb, var(--c-pink) 10%, var(--c-bg));
+}
+
+.token-bidding-notice-warn {
+	border-color: color-mix(in srgb, var(--c-orange) 55%, var(--c-bg));
+	border-left-color: var(--c-orange);
+	background: color-mix(in srgb, var(--c-orange) 10%, var(--c-bg));
+}
+
+.token-bidding-notice-info {
+	border-color: color-mix(in srgb, var(--c-cyan) 45%, var(--c-bg));
+	border-left-color: var(--c-cyan);
+	background: color-mix(in srgb, var(--c-cyan) 8%, var(--c-bg));
+}
+
+.token-bidding-notice-label {
+	font-size: 0.66rem;
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	color: var(--c-cyan);
+}
+
+.token-bidding-notice-error .token-bidding-notice-label {
+	color: var(--c-pink);
+}
+
+.token-bidding-notice-warn .token-bidding-notice-label {
+	color: var(--c-orange);
+}
+
+.token-bidding-notice-message {
+	margin: 0;
+	color: var(--c-ice);
+	overflow-wrap: anywhere;
+	word-break: normal;
+}
+
+.token-bidding-notice-info .token-bidding-notice-message,
+.token-bidding-notice-warn .token-bidding-notice-message {
+	color: var(--c-sand);
+}
+
+.token-bidding-notice-detail {
+	margin: 0.1rem 0 0;
+	padding-top: 0.25rem;
+	border-top: 1px solid color-mix(in srgb, var(--c-blue) 35%, transparent);
+	color: var(--c-sand);
+	font-size: 0.7rem;
+	line-height: 1.32;
+	max-height: 4.5rem;
+	overflow-y: auto;
+	overflow-wrap: anywhere;
+	word-break: normal;
 }
 
 .token-bidding-form {

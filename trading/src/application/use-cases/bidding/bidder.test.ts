@@ -10,6 +10,7 @@ import { OPEN_SEA_ERROR_CODE } from "@artgod/shared/trading/open-sea-error-codes
 import {
     TRADING_BIDDING_JOB_RUNTIME_BID_POSITION,
     TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT,
+    TRADING_BIDDING_POLICY_DEFERRAL_REASON,
     type TradingBiddingJobRuntimeBidPosition,
     type TradingBiddingJobRuntimeConstraint,
 } from "@artgod/shared/types";
@@ -48,6 +49,7 @@ import {
     BIDDING_ORDER_RECOVERY_STATUS,
     type BiddingOrderRecoveryResult,
 } from "./bidding-service.js";
+import { OfferPolicyGate } from "./offer-policy-gate.js";
 
 class FakeBiddingService {
     // This strategy test double accepts every integer unit price.
@@ -4288,6 +4290,180 @@ describe("Bidder stream refresh", () => {
                 persisted.at(-1)?.activeOrderId,
                 "0xexisting-on-opensea",
             );
+        });
+
+        it("defers placement via OfferPolicyGate without failing commands or cancelling existing bids and resumes on band escape", async () => {
+            const nowMs = Date.now();
+            const gate = new OfferPolicyGate({ now: () => nowMs });
+            const service = new FakeOpenSeaBiddingService();
+            service.placedExpirationTime = Math.floor(nowMs / 1000) + 13920;
+            const job = makeJob(
+                "token-policy-gate",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                undefined,
+                {
+                    floor: parseEther("1.3"),
+                    ceiling: parseEther("1.5"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            gate.recordOrderCancelled({
+                job,
+                cancelledPriceWei: parseEther("1.3"),
+            });
+
+            const persisted: BiddingJobRuntimeStateSnapshot[] = [];
+            const bidder = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false, offerPolicyGate: gate },
+                undefined,
+                undefined,
+                {
+                    persistJobRuntimeState: (snapshot) => {
+                        persisted.push(snapshot);
+                    },
+                    recordJobOfferCancellation: () => undefined,
+                },
+            );
+            bidder.addJob(job);
+
+            // Command refresh hits repost cooldown near 1.3 ETH -> deferred cleanly without throwing.
+            await bidder.refreshJobForCommand(job.id);
+            assert.deepEqual(service.placedAmounts, []);
+            assert.equal(persisted.at(-1)?.lastError, null);
+            assert.equal(
+                persisted.at(-1)?.policyDeferral?.reason,
+                TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
+            );
+
+            // Competitor raises to 1.35 ETH -> desired 1.37 ETH escapes ±1.1% band -> places immediately!
+            service.activeOffers = [
+                {
+                    id: "0xcomp",
+                    price: parseEther("1.35"),
+                    maker: "0xother",
+                    offerScope: "item",
+                },
+            ];
+            await bidder.refreshJob(job.id);
+            assert.deepEqual(service.placedAmounts, [parseEther("1.37")]);
+            assert.equal(persisted.at(-1)?.policyDeferral, null);
+        });
+
+        it("re-evaluates once on BASIC_ITEM_OFFER_MIN_OUTBID_INCREMENT race and succeeds at updated price", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            service.placedExpirationTime =
+                Math.floor(Date.now() / 1000) + 13920;
+            let reads = 0;
+            service.activeOffersImpl = async () => {
+                reads += 1;
+                return [
+                    {
+                        id: reads === 1 ? "0xcomp-1" : "0xcomp-2",
+                        price:
+                            reads === 1
+                                ? parseEther("1.3")
+                                : parseEther("1.35"),
+                        maker: "0xother",
+                        offerScope: "item",
+                    },
+                ];
+            };
+            let placeCalls = 0;
+            const origPlace = service.placeOffer.bind(service);
+            service.placeOffer = async (j, amount) => {
+                placeCalls += 1;
+                if (placeCalls === 1) {
+                    const err = new Error(
+                        "Server Error: outbid increment too small",
+                    ) as Error & { statusCode?: number; codes?: string[] };
+                    err.statusCode = 400;
+                    err.codes = [
+                        OPEN_SEA_ERROR_CODE.BasicItemOfferMinOutbidIncrement,
+                    ];
+                    throw err;
+                }
+                return await origPlace(j, amount);
+            };
+
+            const bidder = new Bidder(service as any, "0xmaker", 60_000, {
+                dryRun: false,
+            });
+            const job = makeJob(
+                "token-race",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                undefined,
+                {
+                    floor: parseEther("1.3"),
+                    ceiling: parseEther("1.5"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            bidder.addJob(job);
+
+            await bidder.refreshJobForCommand(job.id);
+
+            assert.equal(reads, 2);
+            assert.equal(placeCalls, 2);
+            assert.deepEqual(service.placedAmounts, [parseEther("1.37")]);
+            assert.equal(job.state.currentPrice, parseEther("1.37"));
+        });
+
+        it("gates hot-refresh events inside repost cooldown band and allows immediate refresh on band escape", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            const bidder = new Bidder(service as any, "0xmaker", 60_000, {
+                dryRun: false,
+            });
+            const job = makeJob(
+                "token-hot-defer",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                parseEther("1.0"),
+                {
+                    floor: parseEther("1.0"),
+                    ceiling: parseEther("2.0"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            job.state.policyDeferral = {
+                reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
+                until: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+                blockedPriceWei: parseEther("1.05").toString(),
+            };
+            bidder.addJob(job);
+
+            const refreshed: string[] = [];
+            bidder.refreshJob = async (jobId) => {
+                refreshed.push(jobId);
+            };
+
+            // Event at 1.04 -> desired 1.05 -> inside cooldown band around 1.05 -> suppressed.
+            await bidder.refreshMatchingJobs(
+                makeEvent(
+                    Type.ItemReceivedBid,
+                    Scope.Item,
+                    "terraforms",
+                    "123",
+                    parseEther("1.04"),
+                ),
+            );
+            assert.deepEqual(refreshed, []);
+
+            // Event at 1.10 -> desired 1.11 -> escapes ±1.1% band around 1.05 -> reacts immediately!
+            await bidder.refreshMatchingJobs(
+                makeEvent(
+                    Type.ItemReceivedBid,
+                    Scope.Item,
+                    "terraforms",
+                    "123",
+                    parseEther("1.1"),
+                ),
+            );
+            assert.deepEqual(refreshed, ["token-hot-defer"]);
         });
     });
 });

@@ -15,6 +15,7 @@ import type {
     TradingBiddingJobRuntimeBidPosition,
     TradingBiddingJobRuntimeConstraint,
     TradingBiddingJobPricingSource,
+    TradingBiddingPolicyDeferralReason,
     TradingJobStatus,
     TradingTraitCriterion,
     TradingCompetitionPresetVersion,
@@ -65,6 +66,11 @@ export type BiddingJobView = {
         competitorPriceEth: string | null;
         lastRunAt: string | null;
         lastError: string | null;
+        policyDeferral?: {
+            reason: TradingBiddingPolicyDeferralReason;
+            until: string;
+            blockedPriceEth: string | null;
+        } | null;
         updatedAt: string;
     } | null;
 };
@@ -247,6 +253,15 @@ export function mapPersistedBiddingJobToView(
               ),
               lastRunAt: job.runtime.lastRunAt,
               lastError: job.runtime.lastError,
+              policyDeferral: job.runtime.policyDeferral
+                  ? {
+                        reason: job.runtime.policyDeferral.reason,
+                        until: job.runtime.policyDeferral.until,
+                        blockedPriceEth: formatOptionalWeiAsEth(
+                            job.runtime.policyDeferral.blockedPriceWei,
+                        ),
+                    }
+                  : null,
               updatedAt: job.runtime.updatedAt,
           }
         : null;
