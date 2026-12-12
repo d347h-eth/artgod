@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createPrometheusMetrics } from "@artgod/shared/observability/metrics";
 import type { Metrics } from "@artgod/shared/observability/metrics";
-import { TRADING_JOB_COMMAND_KIND } from "@artgod/shared/types";
+import {
+    TRADING_BIDDING_POLICY_DEFERRAL_REASON,
+    TRADING_JOB_COMMAND_KIND,
+} from "@artgod/shared/types";
 import { BIDDER_TARGET_TYPE } from "../../domain/market/strategy/job.js";
 import {
     BIDDER_MARKET_ACTION,
@@ -26,7 +29,10 @@ import {
     HOT_REFRESH_SIGNAL_OUTCOME,
 } from "../../application/use-cases/market/pipeline/lib/hot-refresh-backpressure.js";
 import { Scope, Type } from "../../domain/market/event.js";
-import { OPEN_SEA_BIDDING_OPERATION } from "../opensea/open-sea-bidding-service.js";
+import {
+    OPEN_SEA_BIDDING_OPERATION,
+    OPEN_SEA_ONCHAIN_CANCEL_OUTCOME,
+} from "../opensea/open-sea-bidding-service.js";
 import { OPEN_SEA_STREAM_EVENT_OUTCOME } from "../opensea/open-sea-event-stream.js";
 import {
     TOKEN_BUCKET_RATE_LIMIT_PRIORITY,
@@ -240,6 +246,15 @@ describe("BiddingRuntimeMetrics", () => {
                 succeeded,
             });
         }
+        observability.onPolicyDeferral({
+            outcome: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
+            targetType: BIDDER_TARGET_TYPE.Token,
+        });
+        observability
+            .createOpenSeaOperationObserver(BIDDING_OPEN_SEA_LANE.Bidding)
+            .onOnchainCancelOutcome({
+                outcome: OPEN_SEA_ONCHAIN_CANCEL_OUTCOME.Cancelled,
+            });
         observability.onSignal({
             laneKind: HOT_REFRESH_LANE_KIND.Item,
             eventType: Type.ItemReceivedBid,
@@ -345,6 +360,12 @@ describe("BiddingRuntimeMetrics", () => {
             ).toMatch(new RegExp(` ${count}$`));
         }
         expect(scrape).toContain(metric(BIDDING_RUNTIME_METRIC_NAME.Jobs));
+        expect(scrape).toContain(
+            metric(BIDDING_RUNTIME_METRIC_NAME.PolicyDeferrals),
+        );
+        expect(scrape).toContain(
+            metric(BIDDING_RUNTIME_METRIC_NAME.OnchainCancels),
+        );
         expect(scrape).toContain(
             metric(BIDDING_RUNTIME_METRIC_NAME.CommandClaimToStrategy),
         );

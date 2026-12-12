@@ -36,6 +36,7 @@ import {
     roundOpenSeaOfferPriceUp,
 } from "@artgod/shared/trading/open-sea-offer-price";
 import {
+    BIDDING_ONCHAIN_CANCEL_ERROR_CODE,
     BIDDING_ORDER_RECOVERY_REASON,
     BIDDING_ORDER_RECOVERY_STATUS,
     BIDDING_SERVICE_REQUEST_PRIORITY,
@@ -44,6 +45,7 @@ import {
     BiddingService,
     BiddingServiceCancelContext,
     BiddingServiceRequestContext,
+    getBiddingOnchainCancelErrorCode,
     OfferDiscoverySource,
     Order,
 } from "../../application/use-cases/bidding/bidding-service.js";
@@ -149,6 +151,19 @@ export const OPEN_SEA_BIDDING_OPERATION = {
 export type OpenSeaBiddingOperation =
     (typeof OPEN_SEA_BIDDING_OPERATION)[keyof typeof OPEN_SEA_BIDDING_OPERATION];
 
+// Bounded outcome labels for explicit onchain Seaport cancel fallbacks.
+export const OPEN_SEA_ONCHAIN_CANCEL_OUTCOME = {
+    Cancelled: "cancelled",
+    AlreadyInactive: "already_inactive",
+    DryRun: "dry_run",
+    Disabled: "disabled",
+    GasCapExceeded: "gas_cap_exceeded",
+    Failed: "failed",
+} as const;
+
+export type OpenSeaOnchainCancelOutcome =
+    (typeof OPEN_SEA_ONCHAIN_CANCEL_OUTCOME)[keyof typeof OPEN_SEA_ONCHAIN_CANCEL_OUTCOME];
+
 // OpenSeaBiddingServiceObservabilityPort reports SDK timing and retry pressure without order identity.
 export interface OpenSeaBiddingServiceObservabilityPort {
     onOpenSeaOperationStarted?(input: {
@@ -165,6 +180,9 @@ export interface OpenSeaBiddingServiceObservabilityPort {
     onOpenSeaRetry(input: {
         operation: OpenSeaBiddingOperation;
         priority: TokenBucketRateLimitPriority;
+    }): void;
+    onOnchainCancelOutcome?(input: {
+        outcome: OpenSeaOnchainCancelOutcome;
     }): void;
 }
 
@@ -1103,36 +1121,62 @@ export class OpenSeaBiddingService implements BiddingService {
         context: BiddingServiceCancelContext,
     ): Promise<BiddingCancelOfferResult> {
         const protocolAddress = order.protocolAddress!;
-        const resolved = await this.resolveOrderComponentsForOnchainCancel(
-            order,
-            protocolAddress,
-            context,
-        );
-        if (resolved.alreadyInactive) {
+        const observeOutcome = (outcome: OpenSeaOnchainCancelOutcome): void => {
+            observeBestEffort(() =>
+                this.observability?.onOnchainCancelOutcome?.({ outcome }),
+            );
+        };
+        try {
+            const resolved = await this.resolveOrderComponentsForOnchainCancel(
+                order,
+                protocolAddress,
+                context,
+            );
+            if (resolved.alreadyInactive) {
+                observeOutcome(OPEN_SEA_ONCHAIN_CANCEL_OUTCOME.AlreadyInactive);
+                return {
+                    method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
+                    onchainTxHash: null,
+                };
+            }
+
+            const result = await this.seaportOrderCancelService!.cancelOrder({
+                makerAddress: this.makerAddress,
+                protocolAddress,
+                orderHash: order.id,
+                orderComponents: resolved.orderComponents,
+                dryRun: this.dryRun,
+                onTransactionSubmitted: context.onOnchainTxSubmitted,
+            });
+            if (result.status === SEAPORT_ONCHAIN_CANCEL_STATUS.Cancelled) {
+                observeOutcome(OPEN_SEA_ONCHAIN_CANCEL_OUTCOME.Cancelled);
+                return {
+                    method: TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+                    onchainTxHash: result.transactionHash,
+                };
+            }
+            if (result.status === SEAPORT_ONCHAIN_CANCEL_STATUS.DryRun) {
+                observeOutcome(OPEN_SEA_ONCHAIN_CANCEL_OUTCOME.DryRun);
+            } else {
+                observeOutcome(OPEN_SEA_ONCHAIN_CANCEL_OUTCOME.AlreadyInactive);
+            }
             return {
                 method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
                 onchainTxHash: null,
             };
+        } catch (error) {
+            const code = getBiddingOnchainCancelErrorCode(error);
+            if (code === BIDDING_ONCHAIN_CANCEL_ERROR_CODE.Disabled) {
+                observeOutcome(OPEN_SEA_ONCHAIN_CANCEL_OUTCOME.Disabled);
+            } else if (
+                code === BIDDING_ONCHAIN_CANCEL_ERROR_CODE.GasCapExceeded
+            ) {
+                observeOutcome(OPEN_SEA_ONCHAIN_CANCEL_OUTCOME.GasCapExceeded);
+            } else {
+                observeOutcome(OPEN_SEA_ONCHAIN_CANCEL_OUTCOME.Failed);
+            }
+            throw error;
         }
-
-        const result = await this.seaportOrderCancelService!.cancelOrder({
-            makerAddress: this.makerAddress,
-            protocolAddress,
-            orderHash: order.id,
-            orderComponents: resolved.orderComponents,
-            dryRun: this.dryRun,
-            onTransactionSubmitted: context.onOnchainTxSubmitted,
-        });
-        if (result.status === SEAPORT_ONCHAIN_CANCEL_STATUS.Cancelled) {
-            return {
-                method: TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
-                onchainTxHash: result.transactionHash,
-            };
-        }
-        return {
-            method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
-            onchainTxHash: null,
-        };
     }
 
     private async resolveOrderComponentsForOnchainCancel(

@@ -15,6 +15,7 @@ import {
     type TradingBiddingCancelOrigin,
     type TradingBiddingCancellationMethod,
     type TradingBiddingJobPolicyDeferral,
+    type TradingBiddingPolicyDeferralReason,
     type TradingBiddingJobRuntimeBidPosition,
     type TradingBiddingJobRuntimeConstraint,
 } from "@artgod/shared/types";
@@ -191,6 +192,10 @@ export interface BidderObservabilityPort extends BiddingWorkObservabilityPort {
         dryRun: boolean;
         durationMs: number;
         succeeded: boolean;
+    }): void;
+    onPolicyDeferral?(input: {
+        outcome: TradingBiddingPolicyDeferralReason;
+        targetType: BidderJob["target"]["type"];
     }): void;
 }
 
@@ -2887,6 +2892,12 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             if (!policyCheck.allowed) {
                 job.state.policyDeferral = policyCheck.deferral;
                 this.persistJobRuntimeState(job, null);
+                observeBestEffort(() =>
+                    this.observability?.onPolicyDeferral?.({
+                        outcome: policyCheck.deferral.reason,
+                        targetType: job.target.type,
+                    }),
+                );
                 log.info(
                     "offerPlacePolicyDeferred",
                     "Deferred offer placement due to active OpenSea policy window",
@@ -2962,6 +2973,12 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             if (policyDeferral) {
                 job.state.policyDeferral = policyDeferral;
                 this.persistJobRuntimeState(job, null);
+                observeBestEffort(() =>
+                    this.observability?.onPolicyDeferral?.({
+                        outcome: policyDeferral.reason,
+                        targetType: job.target.type,
+                    }),
+                );
                 log.warn(
                     "offerPlacePolicyRejectedDeferred",
                     "OpenSea rejected offer due to policy limit; deferring placement without failing command queue",

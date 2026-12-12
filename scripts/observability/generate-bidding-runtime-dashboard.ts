@@ -61,6 +61,8 @@ export const BIDDING_DASHBOARD_PANEL = {
     FreshnessTtl: "Configured Market Data Freshness Bounds",
     FreshnessMultiplier: "Configured Fetch Duration Multiplier",
     Decisions: "Bidding Decision Intents",
+    PolicyDeferrals: "OpenSea Policy Deferrals",
+    OnchainCancels: "Explicit Onchain Cancel Outcomes",
     Positions: "Last-Known Job Positions",
     Constraints: "Last-Known Job Constraints",
     Effects: "Marketplace Action Outcomes",
@@ -840,6 +842,35 @@ export function buildDashboard(): Record<string, unknown> {
             ),
         ],
         "Process-lifetime place/cancel action outcomes. Success with dry_run=false means the action path completed; dry_run=true is simulated, not a marketplace write. Failure can include local tracking failure after an external effect, so it does not prove no offer was placed or cancelled.",
+    );
+    layout.timeseries(
+        BIDDING_DASHBOARD_PANEL.PolicyDeferrals,
+        "short",
+        [
+            target(
+                sumOf(BIDDING_RUNTIME_METRIC_NAME.PolicyDeferrals, [
+                    ...runtimeLabels,
+                    label.Outcome,
+                    label.TargetType,
+                ]),
+                legend(label.Outcome, label.TargetType),
+            ),
+        ],
+        "Process-lifetime OpenSea policy deferrals (repost cooldown, rate limits, offer credits, or active offer cap) handled cleanly without failing the durable command queue.",
+    );
+    layout.timeseries(
+        BIDDING_DASHBOARD_PANEL.OnchainCancels,
+        "short",
+        [
+            target(
+                sumOf(BIDDING_RUNTIME_METRIC_NAME.OnchainCancels, [
+                    ...runtimeLabels,
+                    label.Outcome,
+                ]),
+                legend(label.Outcome),
+            ),
+        ],
+        "Process-lifetime explicit onchain Seaport 1.6 cancel outcomes triggered only for user pause/archive commands inside OpenSea's 5-minute onchain-cancel window.",
     );
     layout.timeseries(
         BIDDING_DASHBOARD_PANEL.WorkProgress,

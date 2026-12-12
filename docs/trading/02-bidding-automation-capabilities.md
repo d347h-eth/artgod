@@ -32,10 +32,13 @@ quantity caps, but there is no aggregate strategy budget or balance reservation
 across jobs and open orders. Aggregate strategy abuse within those per-offer
 limits is an accepted public-alpha risk.
 
-Pause and archive actions may request offchain cancellation for tracked orders.
-Cancellation intentionally remains available outside the placement mandate so
-previously tracked orders can still be handled. The canonical custody and
-threat-model boundary is in
+Pause and archive actions request active-offer cancellation for tracked orders:
+free offchain cancellation by default, with direct Seaport 1.6 onchain fallback
+when an explicit pause/archive hits OpenSea's 5-minute recent-order window and
+`BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH` is above `0`. Cancellation
+intentionally remains available outside the placement mandate so previously
+tracked orders can still be handled. The canonical custody and threat-model
+boundary is in
 [Wallet Keystore and Bot Unlock](../desktop/03-wallet-keystore-and-bot-unlock.md);
 the local-origin trust boundary is in
 [Local Runtime Trust](../desktop/07-local-runtime-trust.md).
@@ -90,8 +93,10 @@ Identity and limits must remain explicit across all three states:
 
 The global policy states the exact WETH allowance for the OpenSea conduit,
 minimum priority fee and maximum fee in Gwei per gas, maximum network fee in ETH
-per one WETH approval transaction, fail-only pending-transaction behavior, and
-whether the pinned OpenSea SignedZone is trusted for trait offers.
+per one WETH approval transaction, maximum network fee in ETH per explicit
+onchain cancel transaction (`0` disables onchain cancel fallback), fail-only
+pending-transaction behavior, and whether the pinned OpenSea SignedZone is
+trusted for trait offers.
 
 The NFT count is a per-offer cap, not cumulative exposure across jobs or open
 orders. Userland currently creates only one-NFT offers, so Admin does not send
@@ -120,17 +125,19 @@ independently orders the final edited caps from highest to lowest.
 The read-only `BIDDING SETTINGS` summary uses the same field order, labels, help
 popups, and effective values as Config. In Config order, it shows trait
 SignedZone trust, the WETH allowance cap, minimum priority fee, maximum fee per
-gas, maximum total WETH-approval network fee, pending-nonce policy, and offer
-expiration. Offer expiration is the lifetime in seconds for each newly created
-offer. The summary shows the exact seconds followed by the equivalent days,
-hours, and minutes, omitting day or hour chunks below those thresholds. This
-display does not change already signed offers or imply a separate product hard
-maximum. It remains an operational Config setting rather than part of the native
-bidding authorization review. The summary does not display the dry-run setting.
+gas, maximum total WETH-approval network fee, maximum total onchain-cancel
+network fee, pending-nonce policy, item offer expiration, and collection/trait
+offer expiration. Offer expirations are the lifetimes in seconds for newly
+created item vs. collection/trait offers. The summary shows the exact seconds
+followed by the equivalent days, hours, and minutes, omitting day or hour chunks
+below those thresholds. This display does not change already signed offers or
+imply a separate product hard maximum. Offer expirations remain operational
+Config settings rather than part of the native bidding authorization review. The
+summary does not display the dry-run setting.
 When the bot is bootstrapping or active, `active bidding authorization` renders
 the frozen global policy and collection limits held by that exact generation.
 Newly edited Config is shown separately and compactly as `next-start bidding
-settings`; it never replaces the active policy. Offer expiration appears only
+settings`; it never replaces the active policy. Offer expirations appear only
 in that Config summary, not in the active or native authorization.
 
 Admin does not render controls for staged or nonexistent bot kinds. The local
@@ -260,6 +267,7 @@ Panel layout:
 - Label/input rows use grid-aligned columns.
 - Repeated action buttons use stable widths and stable left/right action sections.
 - Tier-selected prices remain visible but are not editable; switching back to manual keeps the last resolved values for reuse.
+- A unified structured notice area displays concise OpenSea policy deferrals (such as repost cooldown, rate limit, offer credits, active offer cap, or deferred cancel window), non-blocking `< 5m` onchain-cancel notices when pausing or archiving recent offers, and condensed runtime errors with expandable full detail. Bid-book badges and filter tabs stay unchanged.
 
 ## Price Tiers
 

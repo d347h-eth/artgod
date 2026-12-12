@@ -70,9 +70,8 @@ must reduce the request or surface the limit.
 | Indexer   | domain-worker                      | Offchain order validation and domain maintenance                       | `indexer/src/infra/rpc/viem.ts`                                | `RPC_URL_LIST`                            | `domain-http-rpc`                                                                    | Yes           | Yes             | Yes        | Reads Seaport order status, counters, ownership/approval state, WETH balances/allowance, native ETH balance, and conduit data.                                                                                                                                                                                                                               |
 | Indexer   | reorg-worker                       | Stored block verification and repair scheduling                        | `indexer/src/infra/rpc/viem.ts`                                | `RPC_URL_LIST`                            | `reorg-http-rpc`                                                                     | Yes           | Yes             | Yes        | Reads block hashes and current head to detect reorgs and publish recovery backfills.                                                                                                                                                                                                                                                                         |
 | Indexer   | collection-extension-worker        | Extension artifact refresh                                             | `indexer/src/infra/rpc/viem.ts`                                | `RPC_URL_LIST`                            | `collection-extension-http-rpc`                                                      | Yes           | Yes             | Yes        | Extension code can read transactions and contracts through the same indexer provider.                                                                                                                                                                                                                                                                        |
-| Trading   | bidding-bot                        | Viem read-only public client                                           | `shared/evm/weighted-rpc-transport.ts`                         | `RPC_URL_LIST`                            | `bidding-read-only-viem-rpc`                                                         | Yes           | Yes             | Yes        | WETH balance reads, allowance reads, fee simulation, transaction lookup, and receipt waits retry through the weighted pool with shared per-endpoint resilience.                                                                                                                                                                                              |
-| Trading   | bidding-bot                        | Viem write-capable wallet client                                       | `shared/evm/weighted-rpc-transport.ts`                         | `RPC_URL_LIST`                            | `bidding-write-capable-viem-rpc`                                                     | No            | No              | No         | Startup WETH approval submission uses one weighted endpoint attempt per viem request. Viem internal transport retries are disabled for this lane.                                                                                                                                                                                                            |
-| Trading   | bidding-bot                        | OpenSea SDK Seaport bridge                                             | `trading/src/runtime/opensea-sdk-rpc-connection.ts`            | `RPC_URL_LIST`                            | `bidding-opensea-sdk-rpc`                                                            | No            | No              | No         | OpenSea SDK bridge requests are observed and weighted without importing ethers directly. HTTP, invalid JSON, and JSON-RPC errors demote the selected endpoint.                                                                                                                                                                                               |
+| Trading   | bidding-bot                        | Viem read-only public client                                           | `shared/evm/weighted-rpc-transport.ts`                         | `RPC_URL_LIST`                            | `bidding-read-only-viem-rpc`                                                         | Yes           | Yes             | Yes        | WETH balance reads, allowance reads, OpenSea SDK v16 Seaport reads, Seaport `getOrderStatus` checks, fee simulation, transaction lookup, and receipt waits retry through the weighted pool with shared per-endpoint resilience.                                                                                                                              |
+| Trading   | bidding-bot                        | Viem write-capable wallet client                                       | `shared/evm/weighted-rpc-transport.ts`                         | `RPC_URL_LIST`                            | `bidding-write-capable-viem-rpc`                                                     | No            | No              | No         | Startup WETH approval and explicit-only Seaport 1.6 onchain cancel submissions use one weighted endpoint attempt per viem request. Viem internal transport retries are disabled for this lane.                                                                                                                                                               |
 | Trading   | sniping-bot                        | No current HTTP JSON-RPC runtime                                       | None                                                           | None                                      | None                                                                                 | N/A           | N/A             | N/A        | The supervisor can emit a ready lifecycle payload, but the real sniping runtime is not functionally ported.                                                                                                                                                                                                                                                  |
 
 ## Backend Details
@@ -330,8 +329,11 @@ writes; see [orders](../indexer/07-domain-orders.md#bounded-status-aggregates).
 - RPC method paths:
     - WETH `balanceOf` for maker balance checks.
     - WETH `allowance` during startup allowance bootstrap.
+    - read-only Seaport reads issued by `@opensea/sdk` v16 (viem `PublicClient`)
+      and Seaport 1.6 `getOrderStatus` checks before/after explicit onchain
+      cancellation.
     - fee simulation, transaction lookup, and receipt-wait calls used by the
-      allowance flow and viem public client.
+      allowance flow, explicit onchain cancel flow, and viem public client.
 - Resilience: weighted endpoint selection, dynamic endpoint weight drift,
   adapter retry, per-endpoint rate limiting, and per-endpoint circuit breaker.
 - Safety boundary: state-changing JSON-RPC methods are rejected before endpoint
@@ -345,25 +347,15 @@ writes; see [orders](../indexer/07-domain-orders.md#bounded-status-aggregates).
 - HTTP lane: `bidding-write-capable-viem-rpc`.
 - Config: `RPC_URL_LIST`.
 - RPC method paths:
-    - WETH `approve` submission when startup allowance must be increased.
+    - WETH `approve` submission when startup allowance must be reconciled.
+    - direct Seaport 1.6 `cancel(OrderComponents[])` submission via
+      `ViemSeaportOrderCancelService` when an explicit inbound
+      `cancel_active_offer` command hits OpenSea's 5-minute recent-order window
+      and `BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH > 0`.
 - Resilience: weighted endpoint selection and dynamic endpoint weight drift only.
 - Safety boundary: viem internal transport retries are disabled. Retry policy for
   transaction writes remains owned by explicit transaction orchestration, not the
   generic JSON-RPC transport.
-
-### OpenSea SDK Seaport Bridge Lane
-
-- Runtime: `trading/src/runtime/bidding-runtime.ts`.
-- Adapter: `trading/src/runtime/opensea-sdk-rpc-connection.ts`.
-- HTTP lane: `bidding-opensea-sdk-rpc`.
-- Config: `RPC_URL_LIST`.
-- RPC method paths: Ethereum JSON-RPC requests made by the OpenSea SDK bridge
-  during offer creation, collection-offer creation, and offchain cancellation.
-- Resilience: weighted endpoint selection and dynamic endpoint weight drift only.
-- Audit note: OpenSea REST discovery/recovery calls have their own retry and
-  rate limiter, and cancellation is retried at the OpenSea service layer.
-  Placement uses the OpenSea service rate limiter. None of that is JSON-RPC
-  transport resilience for this lane.
 
 ## Developer Scripts and Tests
 

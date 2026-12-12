@@ -40,6 +40,8 @@ export const BIDDING_RUNTIME_METRIC_NAME = {
     HealthSampleSuccess: "bidding_health_sample_success",
     HealthLastSuccess: "bidding_health_last_success_at_seconds",
     Decisions: "bidding_decisions_total",
+    PolicyDeferrals: "bidding_policy_deferrals_total",
+    OnchainCancels: "bidding_onchain_cancels_total",
     JobPositions: "bidding_job_positions",
     JobConstraints: "bidding_job_constraints",
     StreamEvents: "bidding_stream_events_total",

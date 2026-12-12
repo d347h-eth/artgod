@@ -387,9 +387,10 @@ For bot startup, the bounded operation is:
   parent-liveness lease
 - drop plaintext buffers in the main Rust process
 
-The handoff uses secret-envelope version 3. Bidding metadata must contain the
-complete `startPolicy`; version 2 and missing-policy frames are rejected without
-a compatibility path. Sniping metadata still rejects bidding-only fields.
+The handoff uses secret-envelope version 4. Bidding metadata must contain the
+complete `startPolicy` (including `onchainCancelMaxGasFeeWei`); version 3 and
+missing-policy frames are rejected without a compatibility path. Sniping
+metadata still rejects bidding-only fields.
 
 Important:
 
@@ -1106,6 +1107,7 @@ Current bidding metadata shape:
         "startPolicy": {
             "wethAllowanceCapWei": "500000000000000000",
             "trustOpenSeaSignedZoneTraitOffers": true,
+            "onchainCancelMaxGasFeeWei": "10000000000000000",
             "wethApproval": {
                 "minPriorityFeePerGasWei": "100000000",
                 "maxFeePerGasWei": "10000000000",
@@ -1133,9 +1135,10 @@ Current bidding metadata shape:
 
 Protocol requirements:
 
-- protocol version 3 requires the complete `startPolicy`; version 2 and a
-  missing policy are rejected without fallback
-- Rust and TypeScript validate the same committed version-3 golden frame
+- protocol version 4 requires the complete `startPolicy` including
+  `onchainCancelMaxGasFeeWei`; version 3 and a missing policy are rejected
+  without fallback
+- Rust and TypeScript validate the same committed version-4 golden frame
 - metadata is non-secret
 - raw key bytes are binary, not hex text
 - child process derives the exact frame length from the bounded header and does
@@ -1158,8 +1161,8 @@ The bot entrypoint must:
 - read the exact framed payload into a `Buffer` before stdin reaches EOF
 - parse and validate the metadata and immutable bidding mandate before runtime composition
 - load typed Config and reject any disagreement in allowance, trait trust,
-  approval per-gas or total-fee caps, or pending-nonce policy; after that check,
-  the mandate remains the authority
+  onchain-cancel gas cap, approval per-gas or total-fee caps, or pending-nonce
+  policy; after that check, the mandate remains the authority
 - construct exactly one viem private-key account at the Node entry boundary
 - verify the account address against the envelope metadata
 - overwrite the aliased key bytes and every byte of the original mutable frame
@@ -1479,11 +1482,11 @@ Rules:
 - freeze one validated bundled-runtime launch snapshot before prompting and use
   that same snapshot through child spawn
 - parse security-relevant bidding policy from that frozen snapshot; Rust prompt
-  display, the version-3 envelope, Node policy, and active supervisor DTO all use
+  display, the version-4 envelope, Node policy, and active supervisor DTO all use
   the same immutable values
 - keep fee-history block count, reward percentile, and base-fee multiplier as
-  estimator tuning bounded by the reviewed approval caps; keep offer expiration
-  outside native authorization
+  estimator tuning bounded by the reviewed transaction caps; keep offer
+  expirations outside native authorization
 - fail fast on missing required wallet runtime config
 
 ## Verification Coverage and Release Matrix
@@ -1547,7 +1550,7 @@ The dependency-security and release gates also run `yarn cargo:crypto-check`.
 ### Node Bot Tests
 
 - stdin secret envelope parsing
-- shared Rust/TypeScript version-3 golden frame and fail-closed version-2 or
+- shared Rust/TypeScript version-4 golden frame and fail-closed version-3 or
   missing-policy rejection
 - malformed envelope rejection
 - startup failure on missing secret
@@ -1556,7 +1559,9 @@ The dependency-security and release gates also run `yarn cargo:crypto-check`.
   later bootstrap failure
 - signer operation after source-buffer erasure
 - one account construction with no returned or downstream raw-key fields
-- restricted OpenSea signing capability and allowance-only transaction client
+- restricted OpenSea signing capability and narrow transaction adapters
+  (WETH allowance reconciliation plus explicit-only Seaport 1.6 onchain cancel
+  when enabled by mandate)
 - exact typed-Config agreement followed by mandate-owned allowance, approval,
   nonce, trait-trust, lifecycle, and logging behavior
 - final pre-write target, calldata, per-gas, priority, and total-fee assertions
