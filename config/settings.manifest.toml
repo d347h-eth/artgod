@@ -1349,11 +1349,21 @@ default = "3"
 help = "Number of bidding jobs bootstrapped in parallel when the bot starts."
 
 [[settings]]
-key = "BIDDING_OFFER_EXPIRATION_SECONDS"
+key = "BIDDING_ITEM_OFFER_EXPIRATION_SECONDS"
 group = "bidding"
-label = "bidding offer expiration seconds"
+label = "item offer expiration seconds"
 default = "13920"
-help = "Lifetime in seconds for each newly created OpenSea offer."
+validation = "positive_integer"
+help = "Lifetime in seconds for each newly created token-scoped OpenSea offer (minimum 3900, maximum 15552000; synced with OpenSea duration limits)."
+view = "basic"
+
+[[settings]]
+key = "BIDDING_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS"
+group = "bidding"
+label = "collection and trait offer expiration seconds"
+default = "13920"
+validation = "positive_integer"
+help = "Lifetime in seconds for each newly created collection or trait OpenSea offer (minimum 900, maximum 15552000; synced with OpenSea duration limits)."
 view = "basic"
 
 [[settings]]

@@ -108,7 +108,10 @@ export function createAdminBotsAuthorizationFixture(scenario: AdminBotsAuthoriza
 	botPort: AdminBotPort;
 	walletPort: AdminWalletPort;
 } {
-	let record = botRecord(resolveState(scenario), hasActiveMandate(scenario) ? ACTIVE_MANDATE : null);
+	let record = botRecord(
+		resolveState(scenario),
+		hasActiveMandate(scenario) ? ACTIVE_MANDATE : null
+	);
 	const botPort: AdminBotPort = {
 		async listBots() {
 			return [record];
@@ -184,7 +187,10 @@ function hasActiveMandate(scenario: AdminBotsAuthorizationScenario): boolean {
 	);
 }
 
-function botRecord(state: AdminBotState, biddingMandate: AdminBiddingMandate | null): AdminBotRecord {
+function botRecord(
+	state: AdminBotState,
+	biddingMandate: AdminBiddingMandate | null
+): AdminBotRecord {
 	return {
 		botKind: TRADING_BOT_KIND.Bidding,
 		processName: 'trading-bidding-bot',
@@ -214,7 +220,8 @@ function configState(scenario: AdminBotsAuthorizationScenario): AdminConfigState
 		[BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei]: '10',
 		[BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth]: '0.01',
 		[BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy]: EVM_PENDING_NONCE_POLICY.Fail,
-		[BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds]: '13920'
+		[BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds]: '13920',
+		[BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds]: '13920'
 	};
 	if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.ConfigDrift) {
 		Object.assign(values, {
@@ -226,7 +233,7 @@ function configState(scenario: AdminBotsAuthorizationScenario): AdminConfigState
 		});
 	}
 	if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.ValidationError) {
-		delete values[BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds];
+		delete values[BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds];
 	}
 	const fields = biddingSettingFields();
 	return {
@@ -275,9 +282,14 @@ function biddingSettingFields(): AdminConfigField[] {
 			'Fail the start before approval when the wallet already has pending transactions.'
 		),
 		field(
-			BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds,
-			'bidding offer expiration seconds',
-			'Lifetime in seconds for each newly created OpenSea offer.'
+			BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds,
+			'item offer expiration seconds',
+			'Lifetime in seconds for each newly created OpenSea token-scoped item offer.'
+		),
+		field(
+			BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds,
+			'collection and trait offer expiration seconds',
+			'Lifetime in seconds for each newly created OpenSea collection or trait offer.'
 		)
 	];
 }

@@ -1225,14 +1225,25 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 					validation: null
 				},
 				{
-					key: 'BIDDING_OFFER_EXPIRATION_SECONDS',
-					label: 'bidding offer expiration seconds',
+					key: 'BIDDING_ITEM_OFFER_EXPIRATION_SECONDS',
+					label: 'item offer expiration seconds',
 					inputKind: 'text',
 					secret: false,
 					options: [],
-					help: 'Lifetime in seconds for each newly created OpenSea offer.',
+					help: 'Lifetime in seconds for each newly created token-scoped OpenSea offer (minimum 3900, maximum 15552000; synced with OpenSea duration limits).',
 					requiredForLaunch: false,
-					validation: null,
+					validation: 'positive_integer',
+					view: 'basic'
+				},
+				{
+					key: 'BIDDING_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS',
+					label: 'collection and trait offer expiration seconds',
+					inputKind: 'text',
+					secret: false,
+					options: [],
+					help: 'Lifetime in seconds for each newly created collection or trait OpenSea offer (minimum 900, maximum 15552000; synced with OpenSea duration limits).',
+					requiredForLaunch: false,
+					validation: 'positive_integer',
 					view: 'basic'
 				},
 				{
@@ -1592,7 +1603,8 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 		BIDDING_SCAN_SLEEP_MS: '60000',
 		BIDDING_MAX_CONCURRENT_JOBS: '1',
 		BIDDING_BOOTSTRAP_CONCURRENCY: '3',
-		BIDDING_OFFER_EXPIRATION_SECONDS: '13920',
+		BIDDING_ITEM_OFFER_EXPIRATION_SECONDS: '13920',
+		BIDDING_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS: '13920',
 		BIDDING_COLLECTION_OFFERS_POLL_MS: '60000',
 		BIDDING_COLLECTION_OFFERS_TTL_MS: '15000',
 		BIDDING_COLLECTION_OFFERS_MAX_TTL_MS: '300000',

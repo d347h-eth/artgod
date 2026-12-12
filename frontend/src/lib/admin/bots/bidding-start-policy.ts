@@ -16,7 +16,8 @@ const BIDDING_SETTINGS_SUMMARY_KEYS = new Set<string>([
 	BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei,
 	BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth,
 	BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy,
-	BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds
+	BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds,
+	BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds
 ]);
 
 const ACTIVE_BIDDING_POLICY_KEYS = new Set<string>([
@@ -90,7 +91,10 @@ function formatCurrentSettingValue(key: string, value: string): string {
 		const enabled = parseBoolean(value, key, false);
 		return enabled ? "enabled · OpenSea's pinned SignedZone is trusted" : 'disabled';
 	}
-	if (key === BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds) {
+	if (
+		key === BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds ||
+		key === BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds
+	) {
 		return formatOfferExpiration(value, key);
 	}
 	if (key === BIDDING_CONFIG_ENV_KEY.WethAllowanceCapEth) {

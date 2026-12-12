@@ -2204,4 +2204,207 @@ describe("OpenSeaBiddingService", () => {
             OPEN_SEA_ERROR_CATEGORY.MinOutbidIncrement,
         );
     });
+
+    it("applies separate expiration durations for item vs collection/trait offers and syncs live duration_limits", async () => {
+        const sdk = new MockOpenSeaSdk();
+        const fetchedTypes: string[] = [];
+        sdk.api.getDurationLimits = async (orderType) => {
+            fetchedTypes.push(orderType);
+            if (orderType === "item_offer") {
+                return {
+                    minDurationSeconds: 7200,
+                    maxDurationSeconds: 2592000,
+                    presetDurationsSeconds: [],
+                };
+            }
+            return {
+                minDurationSeconds: 900,
+                maxDurationSeconds: 2592000,
+                presetDurationsSeconds: [],
+            };
+        };
+
+        const observedOps: string[] = [];
+        const service = new OpenSeaBiddingService(sdk as any, makerAddress, {
+            itemOfferExpirationSeconds: 5000,
+            collectionTraitOfferExpirationSeconds: 1800,
+            trustOpenSeaSignedZoneTraitOffers: true,
+            observability: {
+                onOpenSeaOperationFinished: ({ operation }) => {
+                    observedOps.push(operation);
+                },
+                onOpenSeaRetry: () => undefined,
+            },
+        });
+
+        const capturedItemExpirations: number[] = [];
+        sdk.createOffer = async (input) => {
+            capturedItemExpirations.push(input.expirationTime);
+            return {
+                orderHash,
+                protocolAddress,
+                expirationTime: input.expirationTime,
+            };
+        };
+        const capturedCollectionExpirations: number[] = [];
+        sdk.createCollectionOffer = async (input) => {
+            capturedCollectionExpirations.push(input.expirationTime);
+            return {
+                orderHash,
+                protocolAddress,
+                expirationTime: input.expirationTime,
+            };
+        };
+
+        const tokenJob: BidderJob = {
+            id: "token-exp",
+            revision: 1,
+            network: "eth",
+            collectionId: 1,
+            collectionSlug,
+            collectionAddress,
+            target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+            config: { floor: 1n, ceiling: 2n, delta: 1n },
+            state: {},
+        };
+        const collectionJob: BidderJob = {
+            id: "collection-exp",
+            revision: 1,
+            network: "eth",
+            collectionId: 1,
+            collectionSlug,
+            collectionAddress,
+            target: { type: BIDDER_TARGET_TYPE.Collection, quantity: 1 },
+            config: { floor: 1n, ceiling: 2n, delta: 1n },
+            state: {},
+        };
+
+        const beforeInitial = Math.floor(Date.now() / 1000);
+        await service.placeOffer(tokenJob, parseEther("1"));
+        await service.placeOffer(collectionJob, parseEther("1"));
+        assert.ok(
+            Math.abs(capturedItemExpirations[0]! - (beforeInitial + 5000)) <= 5,
+        );
+        assert.ok(
+            Math.abs(
+                capturedCollectionExpirations[0]! - (beforeInitial + 1800),
+            ) <= 5,
+        );
+
+        await service.syncOfferDurationLimits();
+        assert.deepEqual(fetchedTypes, [
+            "item_offer",
+            "collection_offer",
+            "trait_offer",
+        ]);
+        assert.ok(
+            observedOps.includes(OPEN_SEA_BIDDING_OPERATION.GetDurationLimits),
+        );
+
+        const beforeSynced = Math.floor(Date.now() / 1000);
+        await service.placeOffer(tokenJob, parseEther("1"));
+        // Live item minimum 7200 + 300s signing buffer = 7500s overrides configured 5000s.
+        assert.ok(
+            Math.abs(capturedItemExpirations[1]! - (beforeSynced + 7500)) <= 5,
+        );
+    });
+
+    it("reactively adjusts duration and performs one retry on TOO_SOON and TOO_DISTANT rejections", async () => {
+        const sdk = new MockOpenSeaSdk();
+        sdk.api.getDurationLimits = async () => ({
+            minDurationSeconds: 7200,
+            maxDurationSeconds: 86400,
+            presetDurationsSeconds: [],
+        });
+        const service = new OpenSeaBiddingService(sdk as any, makerAddress, {
+            itemOfferExpirationSeconds: 5000,
+            collectionTraitOfferExpirationSeconds: 1800,
+        });
+        const tokenJob: BidderJob = {
+            id: "token-reactive-exp",
+            revision: 1,
+            network: "eth",
+            collectionId: 1,
+            collectionSlug,
+            collectionAddress,
+            target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+            config: { floor: 1n, ceiling: 2n, delta: 1n },
+            state: {},
+        };
+
+        const seenExpirations: number[] = [];
+        let attempts = 0;
+        sdk.createOffer = async (input) => {
+            attempts += 1;
+            seenExpirations.push(input.expirationTime);
+            if (attempts === 1) {
+                const err = new Error(
+                    "Server Error: expiration too soon",
+                ) as Error & { statusCode?: number; codes?: string[] };
+                err.statusCode = 400;
+                err.codes = [
+                    OPEN_SEA_ERROR_CODE.BasicItemOfferExpirationTooSoon,
+                ];
+                throw err;
+            }
+            return {
+                orderHash,
+                protocolAddress,
+                expirationTime: input.expirationTime,
+            };
+        };
+
+        const placed = await service.placeOffer(tokenJob, parseEther("1"));
+        assert.equal(placed.orderHash, orderHash);
+        assert.equal(attempts, 2);
+        assert.ok(seenExpirations[1]! - seenExpirations[0]! >= 2400);
+
+        // Now simulate TOO_DISTANT lowering the cap on a collection offer.
+        const distantService = new OpenSeaBiddingService(
+            sdk as any,
+            makerAddress,
+            {
+                itemOfferExpirationSeconds: 13920,
+                collectionTraitOfferExpirationSeconds: 172800,
+            },
+        );
+        const collectionJob: BidderJob = {
+            id: "collection-reactive-distant",
+            revision: 1,
+            network: "eth",
+            collectionId: 1,
+            collectionSlug,
+            collectionAddress,
+            target: { type: BIDDER_TARGET_TYPE.Collection, quantity: 1 },
+            config: { floor: 1n, ceiling: 2n, delta: 1n },
+            state: {},
+        };
+        const distantExpirations: number[] = [];
+        let distantAttempts = 0;
+        sdk.createCollectionOffer = async (input) => {
+            distantAttempts += 1;
+            distantExpirations.push(input.expirationTime);
+            if (distantAttempts === 1) {
+                const err = new Error(
+                    "Server Error: expiration too distant",
+                ) as Error & { statusCode?: number; codes?: string[] };
+                err.statusCode = 400;
+                err.codes = [OPEN_SEA_ERROR_CODE.ExpirationTooDistant];
+                throw err;
+            }
+            return {
+                orderHash,
+                protocolAddress,
+                expirationTime: input.expirationTime,
+            };
+        };
+
+        const placedCollection = await distantService.placeOffer(
+            collectionJob,
+            parseEther("1"),
+        );
+        assert.equal(placedCollection.orderHash, orderHash);
+        assert.equal(distantAttempts, 2);
+        assert.ok(distantExpirations[1]! < distantExpirations[0]!);
+    });
 });
