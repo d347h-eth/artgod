@@ -331,11 +331,32 @@
 	const showSelectionJobActions = $derived(
 		showActivateSelectionJobs || showPauseSelectionJobs || showArchiveSelectionJobs
 	);
+	const currentJobCancelingOffers = $derived.by(() => {
+		if (!currentJob || !bidBook) {
+			return [];
+		}
+		const activeJobId = currentJob.jobId;
+		return bidBook.bids.flatMap((bid) =>
+			bid.materialization.kind ===
+				TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent &&
+			bid.materialization.jobId === activeJobId &&
+			bid.materialization.phase === TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling
+				? [
+						{
+							orderId: bid.orderId,
+							placedAt: bid.placedAt,
+							nextRetryAt: bid.materialization.cancellation?.nextRetryAt ?? null
+						}
+					]
+				: []
+		);
+	});
 	const onchainCancelWindowNotice = $derived(
 		resolveOnchainCancelWindowNotice({
 			isBatchTokenDraft,
 			currentJob,
 			canCancelCurrentJob: canPauseJob || canArchiveJob,
+			relatedCancelingOffers: currentJobCancelingOffers,
 			selectionJobs: selectionLookupResult?.jobs ?? [],
 			canCancelSelectionJobs: showPauseSelectionJobs || showArchiveSelectionJobs,
 			nowMs: noticeNowMs
@@ -356,22 +377,14 @@
 	);
 
 	const cancelingRetryAtMs = $derived.by(() => {
-		if (!currentJob || !bidBook) {
-			return null;
-		}
 		let earliest: number | null = null;
-		for (const bid of bidBook.bids) {
-			if (
-				bid.materialization.kind ===
-					TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent &&
-				bid.materialization.jobId === currentJob.jobId &&
-				bid.materialization.phase === TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling &&
-				bid.materialization.cancellation?.nextRetryAt
-			) {
-				const retryMs = Date.parse(bid.materialization.cancellation.nextRetryAt);
-				if (Number.isFinite(retryMs) && (earliest === null || retryMs < earliest)) {
-					earliest = retryMs;
-				}
+		for (const offer of currentJobCancelingOffers) {
+			if (!offer.nextRetryAt) {
+				continue;
+			}
+			const retryMs = Date.parse(offer.nextRetryAt);
+			if (Number.isFinite(retryMs) && (earliest === null || retryMs < earliest)) {
+				earliest = retryMs;
 			}
 		}
 		return earliest;

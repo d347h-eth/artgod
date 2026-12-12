@@ -661,6 +661,9 @@ describe("SqliteBiddingJobRuntimeState", () => {
 
     it("excludes strategy cancels superseded by a strictly higher active offer from cooldown seeding", () => {
         const runtimeState = new SqliteBiddingJobRuntimeState();
+        db.prepare(
+            "UPDATE trading_jobs SET status = @status WHERE job_id = 'job-token'",
+        ).run({ status: TRADING_JOB_STATUS.Enabled });
         runtimeState.persistJobRuntimeState({
             jobId: "job-token",
             jobRevision: 2,
@@ -700,5 +703,107 @@ describe("SqliteBiddingJobRuntimeState", () => {
         });
 
         assert.deepEqual(seed.recentItemCancellations, []);
+    });
+
+    it("reports retired order IDs and evaluates settled cancellation policy context accurately", () => {
+        const runtimeState = new SqliteBiddingJobRuntimeState();
+        db.prepare(
+            "UPDATE trading_jobs SET status = @status WHERE job_id = 'job-token'",
+        ).run({ status: TRADING_JOB_STATUS.Enabled });
+        runtimeState.persistJobRuntimeState({
+            jobId: "job-token",
+            jobRevision: 2,
+            currentPriceWei: "1100000000000000000",
+            activeOrderId: "0xhigher-live",
+            activeProtocolAddress: "0x0000000000000068f116a894984e2db1123eb395",
+            activeOrderPlacedAt: "2026-12-12T10:00:00.000Z",
+            activeOrderVerifiedAt: "2026-12-12T10:00:00.000Z",
+            activeExpirationTimeMs: 1_900_000_000_000,
+            bidPosition: "winning",
+            bidConstraints: [],
+            competitorPriceWei: "1050000000000000000",
+            lastRunAt: "2026-12-12T10:00:00.000Z",
+            lastError: null,
+            policyDeferral: null,
+        });
+        runtimeState.recordJobOfferCancellation({
+            jobId: "job-token",
+            jobRevision: 1,
+            orderId: "0xretiring-lower",
+            priceWei: "1000000000000000000",
+            protocolAddress: "0x0000000000000068f116a894984e2db1123eb395",
+            placedAt: "2026-12-12T09:58:00.000Z",
+            expirationTimeMs: 1_900_000_000_000,
+            makerAddress: "0xmaker",
+            requestedAt: "2026-12-12T10:00:01.000Z",
+            completedAt: null,
+            cancellationError: "deferred 5m",
+            cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+            nextRetryAt: "2026-12-12T10:03:15.000Z",
+        });
+
+        assert.deepEqual(
+            [
+                ...runtimeState.listRetiredOfferOrderIds([
+                    "0xretiring-lower",
+                    "0xhigher-live",
+                    "0xunknown",
+                ]),
+            ],
+            ["0xretiring-lower"],
+        );
+
+        // Lower order cancelled while strictly higher enabled active order is live -> superseded.
+        assert.deepEqual(
+            runtimeState.resolveSettledCancellationPolicyContext({
+                jobId: "job-token",
+                orderId: "0xretiring-lower",
+                cancelledPriceWei: "1000000000000000000",
+            }),
+            {
+                targetKind: "token",
+                hasStrictlyHigherLiveOwnOffer: true,
+            },
+        );
+
+        // Higher order cancelled while active order is lower -> NOT superseded (cooldown applies).
+        assert.deepEqual(
+            runtimeState.resolveSettledCancellationPolicyContext({
+                jobId: "job-token",
+                orderId: "0xretiring-higher",
+                cancelledPriceWei: "1200000000000000000",
+            }),
+            {
+                targetKind: "token",
+                hasStrictlyHigherLiveOwnOffer: false,
+            },
+        );
+
+        // If the higher active order itself enters cancellation, it no longer supersedes lower cancels.
+        runtimeState.recordJobOfferCancellation({
+            jobId: "job-token",
+            jobRevision: 2,
+            orderId: "0xhigher-live",
+            priceWei: "1100000000000000000",
+            protocolAddress: "0x0000000000000068f116a894984e2db1123eb395",
+            placedAt: "2026-12-12T10:00:00.000Z",
+            expirationTimeMs: 1_900_000_000_000,
+            makerAddress: "0xmaker",
+            requestedAt: "2026-12-12T10:01:00.000Z",
+            completedAt: null,
+            cancellationError: null,
+            cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+        });
+        assert.deepEqual(
+            runtimeState.resolveSettledCancellationPolicyContext({
+                jobId: "job-token",
+                orderId: "0xretiring-lower",
+                cancelledPriceWei: "1000000000000000000",
+            }),
+            {
+                targetKind: "token",
+                hasStrictlyHigherLiveOwnOffer: false,
+            },
+        );
     });
 });

@@ -4882,5 +4882,218 @@ describe("Bidder stream refresh", () => {
             });
             assert.equal(nextStandardCheck.allowed, false);
         });
+
+        it("never re-adopts a retiring deferred-cancel order on Up->Down or Down->Up spec reversals inside 5m", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            const nowMs = Date.now();
+            const placedAt = new Date(nowMs - 30_000).toISOString();
+            const expTime = Math.floor(nowMs / 1000) + 14_400;
+            service.placedExpirationTime = expTime;
+
+            const order0007: Order = {
+                id: "0x0007-original",
+                price: parseEther("0.0007"),
+                maker: "0xmaker",
+                protocolAddress: "0xseaport",
+                placedAt,
+                expirationTime: expTime,
+                offerScope: "item",
+            };
+            service.activeOffers = [order0007];
+            let placedSeq = 0;
+            service.placeOffer = async (_job, amount) => {
+                placedSeq += 1;
+                service.placedAmounts.push(amount);
+                return {
+                    orderHash: `0xplaced-${placedSeq}`,
+                    protocolAddress: "0xseaport",
+                    placedAt: new Date().toISOString(),
+                    expirationTime: expTime,
+                };
+            };
+            const retiredIds = new Set<string>();
+            service.cancelOffer = async () => {
+                const err = new Error(
+                    "Server Error: Orders created recently must be cancelled onchain",
+                ) as Error & { statusCode?: number; codes?: string[] };
+                err.statusCode = 400;
+                err.codes = [OPEN_SEA_ERROR_CODE.ValidationError];
+                throw err;
+            };
+
+            const bidder = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+                undefined,
+                undefined,
+                {
+                    persistJobRuntimeState: () => undefined,
+                    recordJobOfferCancellation: (snapshot) => {
+                        retiredIds.add(snapshot.orderId);
+                    },
+                    listRetiredOfferOrderIds: (orderIds) =>
+                        new Set(orderIds.filter((id) => retiredIds.has(id))),
+                },
+            );
+            const job = makeJob(
+                "token-reverse-up-down",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "28689" },
+                undefined,
+                {
+                    floor: parseEther("0.0009"),
+                    ceiling: parseEther("0.001"),
+                    delta: parseEther("0.0001"),
+                },
+            );
+            job.state.activeOrderId = order0007.id;
+            job.state.activeOrderPlacedAt = placedAt;
+            job.state.currentPrice = order0007.price;
+            bidder.addJob(job);
+
+            // Step 1: Up to 0.0009 -> places 0.0009 and retires 0x0007-original into deferred cancel.
+            await bidder.refreshJobForCommand(job.id);
+            const order0009Id = job.state.activeOrderId!;
+            assert.notEqual(order0009Id, order0007.id);
+            assert.ok(retiredIds.has(order0007.id));
+
+            // Both 0.0007 (retiring) and 0.0009 (active) remain visible on OpenSea during the 5m window.
+            const order0009: Order = {
+                id: order0009Id,
+                price: parseEther("0.0009"),
+                maker: "0xmaker",
+                protocolAddress: "0xseaport",
+                placedAt: job.state.activeOrderPlacedAt,
+                expirationTime: expTime,
+                offerScope: "item",
+            };
+            service.activeOffers = [order0009, order0007];
+
+            // Step 2: Reverse back down to 0.0007 ceiling/floor -> must NOT re-adopt retiring 0x0007-original.
+            job.config.floor = parseEther("0.0007");
+            job.config.ceiling = parseEther("0.0007");
+            await bidder.refreshJobForCommand(job.id);
+            const freshOrder0007Id = job.state.activeOrderId!;
+            assert.notEqual(freshOrder0007Id, order0007.id);
+            assert.notEqual(freshOrder0007Id, order0009Id);
+            assert.ok(retiredIds.has(order0009Id));
+            assert.equal(job.state.currentPrice, parseEther("0.0007"));
+
+            // Step 3: Reverse back UP to floor 0.0008 / ceiling 0.0012 -> must NOT re-adopt retiring 0x0009 via AntiBaitHold.
+            const freshOrder0007: Order = {
+                id: freshOrder0007Id,
+                price: parseEther("0.0007"),
+                maker: "0xmaker",
+                protocolAddress: "0xseaport",
+                placedAt: job.state.activeOrderPlacedAt,
+                expirationTime: expTime,
+                offerScope: "item",
+            };
+            service.activeOffers = [order0009, order0007, freshOrder0007];
+            job.config.floor = parseEther("0.0008");
+            job.config.ceiling = parseEther("0.0012");
+            await bidder.refreshJobForCommand(job.id);
+            assert.notEqual(job.state.activeOrderId, order0009Id);
+            assert.equal(job.state.currentPrice, parseEther("0.0008"));
+
+            // Explicit Pause/Archive command STILL cancels every live maker offer (including retiring ones).
+            const latestOrder: Order = {
+                id: job.state.activeOrderId!,
+                price: parseEther("0.0008"),
+                maker: "0xmaker",
+                protocolAddress: "0xseaport",
+                placedAt: job.state.activeOrderPlacedAt,
+                expirationTime: expTime,
+                offerScope: "item",
+            };
+            service.activeOffers = [
+                order0009,
+                latestOrder,
+                order0007,
+                freshOrder0007,
+            ];
+            const explicitCancelledIds: string[] = [];
+            service.cancelOffer = async (_job, order, ctx) => {
+                assert.equal(
+                    ctx?.cancelOrigin,
+                    TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+                );
+                explicitCancelledIds.push(order.id);
+            };
+            await bidder.cancelActiveOffersForCommand(job);
+            assert.deepEqual(
+                explicitCancelledIds.sort(),
+                [
+                    order0007.id,
+                    order0009.id,
+                    freshOrder0007.id,
+                    latestOrder.id,
+                ].sort(),
+            );
+        });
+
+        it("honors durable retired order IDs across restarts and blocks ORDER_ALREADY_EXISTS resurrection", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            const expTime = Math.floor(Date.now() / 1000) + 14_400;
+            const retiredOrder: Order = {
+                id: "0xretired-before-restart",
+                price: parseEther("0.001"),
+                maker: "0xmaker",
+                protocolAddress: "0xseaport",
+                expirationTime: expTime,
+                offerScope: "item",
+            };
+            service.activeOffers = [retiredOrder];
+            let placeAttempts = 0;
+            service.placeOffer = async () => {
+                placeAttempts += 1;
+                const err = new Error("Order already exists") as Error & {
+                    statusCode?: number;
+                    codes?: string[];
+                };
+                err.statusCode = 400;
+                err.codes = [OPEN_SEA_ERROR_CODE.OrderAlreadyExists];
+                throw err;
+            };
+
+            // Fresh Bidder with empty in-memory state; retirement comes solely from runtimeStatePort.
+            const bidder = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+                undefined,
+                undefined,
+                {
+                    persistJobRuntimeState: () => undefined,
+                    recordJobOfferCancellation: () => undefined,
+                    listRetiredOfferOrderIds: (orderIds) =>
+                        new Set(
+                            orderIds.filter((id) => id === retiredOrder.id),
+                        ),
+                },
+            );
+            const job = makeJob(
+                "token-restart-retired",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "42934" },
+                undefined,
+                {
+                    floor: parseEther("0.001"),
+                    ceiling: parseEther("0.001"),
+                    delta: parseEther("0.0001"),
+                },
+            );
+            job.state.activeOrderId = retiredOrder.id;
+            job.state.currentPrice = retiredOrder.price;
+            bidder.addJob(job);
+
+            await assert.rejects(() => bidder.refreshJobForCommand(job.id));
+            assert.equal(placeAttempts, 1);
+            // Must NOT have resurrected the retired order into activeOrderId.
+            assert.equal(job.state.activeOrderId, undefined);
+        });
     });
 });

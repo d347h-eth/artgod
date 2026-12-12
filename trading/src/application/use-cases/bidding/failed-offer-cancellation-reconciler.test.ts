@@ -1,7 +1,14 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
 import { OPEN_SEA_ERROR_CODE } from "@artgod/shared/trading/open-sea-error-codes";
-import { TRADING_BIDDING_CANCEL_ORIGIN } from "@artgod/shared/types";
+import {
+    TRADING_BIDDING_CANCEL_ORIGIN,
+    TRADING_JOB_TARGET_KIND,
+} from "@artgod/shared/types";
+import {
+    BIDDER_TARGET_TYPE,
+    type BidderJob,
+} from "../../../domain/market/strategy/job.js";
 import {
     BIDDING_ORDER_RECOVERY_REASON,
     BIDDING_ORDER_RECOVERY_STATUS,
@@ -14,9 +21,12 @@ import {
     FailedOfferCancellationReconciler,
     UNSETTLED_TERMINAL_CANCELLATION_ERROR,
     type CompletedOfferCancellation,
+    type FailedOfferCancellationPolicyPort,
     type RecoverableOfferCancellationRecord,
     type FailedOfferCancellationRepositoryPort,
+    type SettledCancellationPolicyContext,
 } from "./failed-offer-cancellation-reconciler.js";
+import { OfferPolicyGate } from "./offer-policy-gate.js";
 
 const FAILED_CANCELLATION_RECORD = {
     jobId: "job-token",
@@ -156,13 +166,19 @@ function createReconciler(
     repository: FailedOfferCancellationRepositoryPort,
     biddingService: BiddingService,
     dryRun: boolean,
+    policyPort?: FailedOfferCancellationPolicyPort,
 ): FailedOfferCancellationReconciler {
-    return new FailedOfferCancellationReconciler(repository, biddingService, {
-        chainId: 1,
-        batchSize: 10,
-        cancellationRetryMs: 300_000,
-        dryRun,
-    });
+    return new FailedOfferCancellationReconciler(
+        repository,
+        biddingService,
+        {
+            chainId: 1,
+            batchSize: 10,
+            cancellationRetryMs: 300_000,
+            dryRun,
+        },
+        policyPort,
+    );
 }
 
 describe("FailedOfferCancellationReconciler", () => {
@@ -581,5 +597,138 @@ describe("FailedOfferCancellationReconciler", () => {
         );
         assert.equal(failedUpdates.length, 1);
         assert.ok(failedUpdates[0]!.nextRetryAt);
+    });
+
+    it("notifies OfferPolicyGate when settling a deferred downward cancel, skips cooldown when superseded, and ignores natural expiry", async () => {
+        const nowMs = Date.now();
+        const gate = new OfferPolicyGate({ now: () => nowMs });
+        const tokenJob: BidderJob = {
+            id: "job-token",
+            revision: 1,
+            network: "eth",
+            collectionId: 1,
+            collectionAddress: "0xcollection",
+            collectionSlug: "terraforms",
+            target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+            config: {
+                floor: 1_000_000_000_000_000n,
+                ceiling: 2_000_000_000_000_000n,
+                delta: 100_000_000_000_000n,
+            },
+            state: {},
+        };
+
+        const policyPort: FailedOfferCancellationPolicyPort = {
+            recordSettledOfferCancellation: (event) => {
+                gate.recordTargetOrderCancelled(event);
+            },
+        };
+
+        // 1. Superseded by a strictly higher live offer -> NO 2h repost cooldown recorded.
+        const supersededRepo =
+            new (class extends FakeFailedCancellationRepository {
+                resolveSettledCancellationPolicyContext(): SettledCancellationPolicyContext {
+                    return {
+                        targetKind: TRADING_JOB_TARGET_KIND.Token,
+                        hasStrictlyHigherLiveOwnOffer: true,
+                    };
+                }
+            })([
+                {
+                    ...FAILED_CANCELLATION_RECORD,
+                    expirationTimeMs: nowMs + 600_000,
+                },
+            ]);
+        const biddingService = new FakeBiddingService();
+        biddingService.result = {
+            status: BIDDING_ORDER_RECOVERY_STATUS.Active,
+            order: {
+                id: "0xmine",
+                maker: "0xmaker",
+                price: 1_000_000_000_000_000n,
+                protocolAddress: "0xprotocol",
+            },
+        };
+        const supersededReconciler = createReconciler(
+            supersededRepo,
+            biddingService,
+            false,
+            policyPort,
+        );
+        assert.equal(
+            await supersededReconciler.reconcileFailedCancellations(),
+            1,
+        );
+        assert.equal(
+            gate.checkPlacement({
+                job: tokenJob,
+                desiredPriceWei: 1_000_000_000_000_000n,
+            }).allowed,
+            true,
+        );
+
+        // 2. InactiveOrMissing (natural expiry / fill) -> NO 2h repost cooldown recorded.
+        const missingRepo =
+            new (class extends FakeFailedCancellationRepository {
+                resolveSettledCancellationPolicyContext(): SettledCancellationPolicyContext {
+                    return {
+                        targetKind: TRADING_JOB_TARGET_KIND.Token,
+                        hasStrictlyHigherLiveOwnOffer: false,
+                    };
+                }
+            })([FAILED_CANCELLATION_RECORD]);
+        const missingService = new FakeBiddingService();
+        missingService.result = {
+            status: BIDDING_ORDER_RECOVERY_STATUS.InactiveOrMissing,
+        };
+        const missingReconciler = createReconciler(
+            missingRepo,
+            missingService,
+            false,
+            policyPort,
+        );
+        assert.equal(await missingReconciler.reconcileFailedCancellations(), 1);
+        assert.equal(
+            gate.checkPlacement({
+                job: tokenJob,
+                desiredPriceWei: 1_000_000_000_000_000n,
+            }).allowed,
+            true,
+        );
+
+        // 3. Deferred downward / paused cancel settled actively -> 2h repost cooldown recorded immediately.
+        const downwardRepo =
+            new (class extends FakeFailedCancellationRepository {
+                resolveSettledCancellationPolicyContext(): SettledCancellationPolicyContext {
+                    return {
+                        targetKind: TRADING_JOB_TARGET_KIND.Token,
+                        hasStrictlyHigherLiveOwnOffer: false,
+                    };
+                }
+            })([
+                {
+                    ...FAILED_CANCELLATION_RECORD,
+                    expirationTimeMs: nowMs + 600_000,
+                },
+            ]);
+        const downwardReconciler = createReconciler(
+            downwardRepo,
+            biddingService,
+            false,
+            policyPort,
+        );
+        assert.equal(
+            await downwardReconciler.reconcileFailedCancellations(),
+            1,
+        );
+        const check = gate.checkPlacement({
+            job: tokenJob,
+            desiredPriceWei: 1_000_000_000_000_000n,
+        });
+        assert.equal(check.allowed, false);
+        if (!check.allowed) {
+            assert.equal(check.deferral.reason, "repost_cooldown");
+            assert.equal(check.deferral.blockedPriceWei, "1000000000000000");
+        }
     });
 });

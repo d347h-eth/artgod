@@ -260,6 +260,9 @@ export interface BiddingJobRuntimeStatePort {
     recordJobOfferCancellation(
         snapshot: BiddingJobOfferCancellationSnapshot,
     ): Promise<void> | void;
+    listRetiredOfferOrderIds?(
+        orderIds: readonly string[],
+    ): Promise<ReadonlySet<string>> | ReadonlySet<string>;
 }
 
 export interface BidderRefreshPort {
@@ -410,6 +413,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         string,
         number
     >();
+    private readonly retiredOrderIds = new Set<string>();
     private cachedMakerWethBalance?: bigint;
     private readonly jobExecutionSemaphore: Semaphore;
     private readonly maxConcurrentJobs: number;
@@ -1438,6 +1442,14 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         });
 
         const requestContext = options.requestContext ?? {};
+        if (
+            job.state.activeOrderId &&
+            (await this.loadRetiredOrderIds([job.state.activeOrderId])).has(
+                job.state.activeOrderId,
+            )
+        ) {
+            this.clearTrackedOrder(job);
+        }
         const offers = await this.readActiveOffers(job, requestContext);
         const trackedOrder = await this.resolveTrackedActiveOrder(
             job,
@@ -1482,9 +1494,16 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         const isMakerOffer = (offer: Order): boolean =>
             offer.maker.toLowerCase() === myAddress;
         const visibleMyOffers = sortedOffers.filter(isMakerOffer);
-        // Preserve tracked placement timestamps on own orders before a replacement overwrites job.state.
-        const myOffers = visibleMyOffers
-            .filter((offer) => this.isOfferManagedByJob(job, offer))
+        const managedMyOffers = visibleMyOffers.filter((offer) =>
+            this.isOfferManagedByJob(job, offer),
+        );
+        const retiredOrderIds = await this.loadRetiredOrderIds(
+            managedMyOffers.map((offer) => offer.id),
+        );
+        // Never adopt or evaluate orders already entered into the durable cancellation ledger.
+        // Preserve tracked placement timestamps on active own orders before replacement overwrites job.state.
+        const myOffers = managedMyOffers
+            .filter((offer) => !retiredOrderIds.has(offer.id))
             .map((offer) =>
                 !offer.placedAt &&
                 job.state.activeOrderId === offer.id &&
@@ -2289,6 +2308,13 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                     ),
             );
             if (!activeOffer) {
+                return false;
+            }
+            if (
+                (await this.loadRetiredOrderIds([activeOffer.id])).has(
+                    activeOffer.id,
+                )
+            ) {
                 return false;
             }
 
@@ -3160,13 +3186,17 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         try {
             const offers = await this.readActiveOffers(job, requestContext);
             const myAddress = this.makerAddress.toLowerCase();
-            const matching = offers
-                .filter(
-                    (offer) =>
-                        offer.maker.toLowerCase() === myAddress &&
-                        offer.price === amount &&
-                        this.isOfferManagedByJob(job, offer),
-                )
+            const candidates = offers.filter(
+                (offer) =>
+                    offer.maker.toLowerCase() === myAddress &&
+                    offer.price === amount &&
+                    this.isOfferManagedByJob(job, offer),
+            );
+            const retiredOrderIds = await this.loadRetiredOrderIds(
+                candidates.map((offer) => offer.id),
+            );
+            const matching = candidates
+                .filter((offer) => !retiredOrderIds.has(offer.id))
                 .sort((left, right) => {
                     const leftExp =
                         this.resolveKnownExpirationTimeMs(job, left) ?? -1;
@@ -3446,6 +3476,56 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         this.deferredStrategyCancelUntilByOrderId.set(orderId, untilMs);
     }
 
+    private rememberRetiredOrderId(orderId: string): void {
+        if (!orderId) {
+            return;
+        }
+        if (this.retiredOrderIds.has(orderId)) {
+            return;
+        }
+        if (this.retiredOrderIds.size >= 2_048) {
+            const oldest = this.retiredOrderIds.values().next().value;
+            if (oldest !== undefined) {
+                this.retiredOrderIds.delete(oldest);
+            }
+        }
+        this.retiredOrderIds.add(orderId);
+    }
+
+    private async loadRetiredOrderIds(
+        orderIds: readonly string[],
+    ): Promise<Set<string>> {
+        const retired = new Set<string>();
+        if (orderIds.length === 0) {
+            return retired;
+        }
+        const unresolved: string[] = [];
+        for (const orderId of orderIds) {
+            if (!orderId) {
+                continue;
+            }
+            if (this.retiredOrderIds.has(orderId)) {
+                retired.add(orderId);
+            } else {
+                unresolved.push(orderId);
+            }
+        }
+        if (
+            unresolved.length > 0 &&
+            this.runtimeStatePort?.listRetiredOfferOrderIds
+        ) {
+            const persisted =
+                await this.runtimeStatePort.listRetiredOfferOrderIds(
+                    unresolved,
+                );
+            for (const orderId of persisted) {
+                this.rememberRetiredOrderId(orderId);
+                retired.add(orderId);
+            }
+        }
+        return retired;
+    }
+
     private trackCurrentOrder(job: BidderJob, order: Order): void {
         const nextExpirationTimeMs =
             this.toExpirationTimeMs(order.expirationTime) ??
@@ -3662,6 +3742,8 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             nextRetryAt?: string | null;
         },
     ): void {
+        // Monotonic retirement: once an order enters cancellation, strategy never re-adopts it.
+        this.rememberRetiredOrderId(order.id);
         if (!this.runtimeStatePort) {
             return;
         }
@@ -3721,6 +3803,9 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             cancellationError: string | null;
         },
     ): void {
+        if (job.state.activeOrderId) {
+            this.rememberRetiredOrderId(job.state.activeOrderId);
+        }
         if (!this.runtimeStatePort || !job.state.activeOrderId) {
             return;
         }
