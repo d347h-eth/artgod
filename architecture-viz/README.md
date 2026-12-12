@@ -1,8 +1,8 @@
 # ArtGod Interactive 3D Architecture & History Studio
 
 Self-contained, codebase-driven 3D architectural visualization and commit-history
-studio for ArtGod, isolated inside `architecture-viz/` without modifying
-ArtGod's root `package.json` or `yarn.lock`.
+studio for ArtGod, organized under `architecture-viz/` with its web app wired as
+the `@artgod/architecture-viz` Yarn workspace.
 
 ## Primary Interactive Web Studio (`web/`)
 
@@ -27,31 +27,26 @@ present):
 
 ### Quick Start
 
-1. Extract the live git-history timeline (`data/timeline.json` and
-   `web/public/data/timeline.json`):
+1. Install root workspace dependencies (if not already installed):
 
 ```sh
-node architecture-viz/scripts/extract-timeline.mjs
+yarn install --immutable
 ```
 
-2. Install local web dependencies (first time only, isolated in
-   `architecture-viz/web/`):
+2. Run the interactive studio in development mode (automatically extracts fresh
+   `timeline.json` from `main`):
 
 ```sh
-npm --prefix architecture-viz/web install
+yarn workspace @artgod/architecture-viz dev
 ```
 
-3. Run the interactive studio in development or preview mode:
+Or build the standalone static site (`architecture-viz/web/dist/`), preview it,
+or stage it for `landing-worker`:
 
 ```sh
-npm --prefix architecture-viz/web run dev
-```
-
-Or build the standalone static site (`architecture-viz/web/dist/`) and preview:
-
-```sh
-npm --prefix architecture-viz/web run build
-npm --prefix architecture-viz/web run preview
+yarn workspace @artgod/architecture-viz build
+yarn workspace @artgod/architecture-viz preview
+yarn build:landing:timeline
 ```
 
 ### Verification

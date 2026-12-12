@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Extracts the latest `main` architectural timeline, builds the isolated
- * Three.js web app (`architecture-viz/web/dist/`), and stages the production
+ * Extracts the latest `main` architectural timeline, builds the Yarn workspace
+ * Three.js web app (`@artgod/architecture-viz`), and stages the production
  * static files (excluding .map sourcemaps) into gitignored
  * `landing-worker/public/timeline/` for Cloudflare Worker preview/deploy.
  */
@@ -14,16 +14,8 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VIZ_ROOT = path.resolve(__dirname, "..");
 const REPO_ROOT = path.resolve(VIZ_ROOT, "..");
-const WEB_DIR = path.join(VIZ_ROOT, "web");
-const DIST_DIR = path.join(WEB_DIR, "dist");
+const DIST_DIR = path.join(VIZ_ROOT, "web", "dist");
 const TARGET_DIR = path.join(REPO_ROOT, "landing-worker", "public", "timeline");
-
-if (!fs.existsSync(path.join(WEB_DIR, "node_modules"))) {
-    console.error(
-        "Missing visualization web dependencies. Run:\n  npm --prefix architecture-viz/web install",
-    );
-    process.exit(1);
-}
 
 console.log("[1/3] Extracting architectural timeline from git main...");
 execFileSync(process.execPath, [path.join(__dirname, "extract-timeline.mjs")], {
@@ -31,8 +23,8 @@ execFileSync(process.execPath, [path.join(__dirname, "extract-timeline.mjs")], {
     stdio: "inherit",
 });
 
-console.log("[2/3] Building Three.js web studio...");
-execFileSync("npm", ["--prefix", WEB_DIR, "run", "build"], {
+console.log("[2/3] Building @artgod/architecture-viz via Yarn...");
+execFileSync("yarn", ["workspace", "@artgod/architecture-viz", "build"], {
     cwd: REPO_ROOT,
     stdio: "inherit",
 });

@@ -10,6 +10,7 @@
         "node": "24.22.1"
     },
     "workspaces": [
+        "architecture-viz/web",
         "backend",
         "database",
         "frontend",

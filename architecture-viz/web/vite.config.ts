@@ -18,8 +18,9 @@ export default defineConfig({
         chunkSizeWarningLimit: 900,
         rollupOptions: {
             output: {
-                manualChunks: {
-                    three: ["three"],
+                manualChunks(id) {
+                    if (id.includes("three")) return "three";
+                    return undefined;
                 },
             },
         },

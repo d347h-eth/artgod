@@ -14,8 +14,7 @@ static assets for the interactive 3D development timeline at `/timeline/`.
 
 ## Stage timeline assets
 
-Before running `wrangler dev` or `wrangler deploy`, install the isolated
-visualization dependencies once (`npm --prefix architecture-viz/web install`),
+Ensure root workspace dependencies are installed (`yarn install --immutable`),
 then extract and stage the static `/timeline/` bundle:
 
 ```sh
