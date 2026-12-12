@@ -152,6 +152,21 @@ try {
     assert.equal(nowState.activeComponentCount, totalCatalogCount);
     await page.screenshot({ path: path.join(OUT_DIR, "01-now-clean.png") });
 
+    // 1b. Verify FLOW toggle switches active state and re-renders cleanly
+    await page.click("#btn-flow");
+    await waitFrames(page, 3);
+    const flowActiveAfterOff = await page.evaluate(() =>
+        document.getElementById("btn-flow").classList.contains("is-active"),
+    );
+    assert.equal(flowActiveAfterOff, false);
+    await page.screenshot({ path: path.join(OUT_DIR, "01b-now-flow-off.png") });
+    await page.click("#btn-flow");
+    await waitFrames(page, 3);
+    const flowActiveAfterOn = await page.evaluate(() =>
+        document.getElementById("btn-flow").classList.contains("is-active"),
+    );
+    assert.equal(flowActiveAfterOn, true);
+
     // 2. Capture Inspector Drawer open on Bidding Bot + Vault camera preset
     await page.evaluate(() => {
         window.__ARTGOD_STUDIO__.selectComponent("bot-engine");
@@ -192,7 +207,7 @@ try {
     assert.equal(pageErrors.length, 0, `Page errors: ${pageErrors.join("; ")}`);
 
     console.log("Playwright WebGL2 verification passed with 0 errors.");
-    console.log("Captured 5 screenshots in architecture-viz/renders/web-verify/");
+    console.log("Captured 6 screenshots in architecture-viz/renders/web-verify/");
 } finally {
     if (browser) await browser.close();
     server.close();

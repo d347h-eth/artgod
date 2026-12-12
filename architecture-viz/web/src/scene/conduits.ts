@@ -66,10 +66,12 @@ function buildOrthogonalWaypoints(
         ];
     }
     if (a.id === "bot-engine" && b.id === "db-sqlite") {
+        // Exit Bidding Bot's north face into the open east PCB corridor (x = 4.55),
+        // well clear of Image Cache (xMax = 2.80), then turn directly into SQLite Core's east face.
         return [
-            new THREE.Vector3(4.3, 1.1, 5.15),
-            new THREE.Vector3(2.55, 1.1, 5.15),
-            new THREE.Vector3(2.55, 1.1, 2.6),
+            new THREE.Vector3(4.55, 0.8, 4.1),
+            new THREE.Vector3(4.55, 0.8, 1.2),
+            new THREE.Vector3(2.95, 0.8, 1.2),
         ];
     }
     if (a.id === "bot-engine" && b.id === "ext-opensea") {
@@ -161,7 +163,9 @@ export function createConduitSystem(
             active: false,
             speed: isSecret ? 0.42 : edge.kind === "queue" ? 0.34 : 0.25,
             phaseOffset: (idx * 0.173) % 1,
-            color: new THREE.Color(colNum).multiplyScalar(1.5),
+            color: new THREE.Color(colNum)
+                .lerp(new THREE.Color(P.ice), 0.55)
+                .multiplyScalar(1.35),
         });
         idx++;
     }
@@ -169,7 +173,7 @@ export function createConduitSystem(
     // Instanced glowing energy pulses gliding smoothly along active conduits (2 pulses per conduit)
     const PULSES_PER_EDGE = 2;
     const maxPulses = Math.max(1, paths.size * PULSES_PER_EDGE);
-    const pulseGeo = new THREE.SphereGeometry(0.068, 8, 6);
+    const pulseGeo = new THREE.SphereGeometry(0.095, 10, 8);
     const pulseMat = new THREE.MeshBasicMaterial({
         color: P.ice,
         toneMapped: false,
@@ -177,7 +181,18 @@ export function createConduitSystem(
     ownedGeos.push(pulseGeo);
     ownedMats.push(pulseMat);
     const pulseInst = new THREE.InstancedMesh(pulseGeo, pulseMat, maxPulses);
+    // Instances move dynamically across the whole motherboard; never cull against
+    // the initial pre-frame bounding sphere.
+    pulseInst.frustumCulled = false;
     pulseInst.raycast = () => {};
+    // Pre-allocate instanceColor before the first render to avoid lazy shader recompiles.
+    const defaultPulseColor = new THREE.Color(P.ice);
+    for (let i = 0; i < maxPulses; i++) {
+        pulseInst.setColorAt(i, defaultPulseColor);
+    }
+    if (pulseInst.instanceColor) {
+        pulseInst.instanceColor.needsUpdate = true;
+    }
     group.add(pulseInst);
 
     const dummy = new THREE.Object3D();
@@ -198,12 +213,12 @@ export function createConduitSystem(
                     !focusedCompId ||
                     cp.spec.from === focusedCompId ||
                     cp.spec.to === focusedCompId;
-                cp.tubeMat.opacity = related ? 0.85 : 0.16;
+                cp.tubeMat.opacity = related ? 0.68 : 0.14;
                 cp.tubeMat.emissiveIntensity = related
                     ? cp.spec.kind === "secret"
-                        ? 1.45
-                        : 0.78
-                    : 0.18;
+                        ? 1.35
+                        : 0.56
+                    : 0.16;
             }
         },
         setFlowEnabled(enabled) {
@@ -228,12 +243,12 @@ export function createConduitSystem(
                         cp.curve.getPointAt(t, tmpPos);
                         dummy.position.copy(tmpPos);
                         dummy.scale.setScalar(
-                            cp.spec.kind === "secret" ? 1.35 : 0.92,
+                            cp.spec.kind === "secret" ? 1.25 : 1.0,
                         );
                         pulseInst.setColorAt(pIdx, cp.color);
                     } else {
-                        dummy.position.set(0, -50, 0);
-                        dummy.scale.setScalar(0.001);
+                        dummy.position.set(0, 0, 0);
+                        dummy.scale.setScalar(0);
                     }
                     dummy.updateMatrix();
                     pulseInst.setMatrixAt(pIdx, dummy.matrix);
