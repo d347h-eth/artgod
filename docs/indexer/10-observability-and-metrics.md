@@ -729,8 +729,9 @@ Immediate RPC logs use stable fields:
 
 - `workspace`: `backend`, `indexer`, or `trading`
 - `rpcComponent`: low-cardinality adapter lane, such as `backend-rpc`,
-  `primary-http-rpc`, `backfill-http-rpc`, `metadata-rpc`, or
-  `scheduler-ws-rpc`, `bidding-viem-rpc`, or `bidding-opensea-sdk-rpc`
+  `primary-http-rpc`, `backfill-http-rpc`, `metadata-rpc`,
+  `scheduler-ws-rpc`, `bidding-read-only-viem-rpc`, or
+  `bidding-write-capable-viem-rpc`
 - `protocol`: `http` or `websocket`
 - `method`: RPC method or websocket watch operation
 - `workClass`: `main` or `gap_repair` for allocated indexer requests, taken from

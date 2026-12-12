@@ -41,10 +41,12 @@ import {
     BIDDING_COMMAND_RECONCILIATION_RESULT,
 } from "../../trading/src/application/use-cases/bidding/bidding-job-command-reconciler.js";
 import { COLLECTION_OFFER_FRESHNESS } from "../../trading/src/application/use-cases/bidding/collection-offer-snapshot-service.js";
+import { OPEN_SEA_ONCHAIN_CANCEL_OUTCOME } from "../../trading/src/adapters/opensea/open-sea-bidding-service.js";
 import { OPEN_SEA_SNAPSHOT_OPERATION } from "../../trading/src/adapters/opensea/open-sea-collection-offer-source.js";
 import { TOKEN_BUCKET_RATE_LIMIT_PRIORITY_LABEL } from "../../trading/src/adapters/support/token-bucket-rate-limiter.js";
 import {
     TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT,
+    TRADING_BIDDING_POLICY_DEFERRAL_REASON,
     TRADING_JOB_COMMAND_KIND,
 } from "../../shared/types/index.js";
 
@@ -289,6 +291,22 @@ async function main(): Promise<void> {
                         }),
                     ),
                 ),
+            ),
+        ),
+        check(
+            expression(BIDDING_DASHBOARD_PANEL.PolicyDeferrals),
+            Object.values(TRADING_BIDDING_POLICY_DEFERRAL_REASON).map(
+                (outcome) =>
+                    sample(1, {
+                        [label.Outcome]: outcome,
+                        [label.TargetType]: BIDDER_TARGET_TYPE.Token,
+                    }),
+            ),
+        ),
+        check(
+            expression(BIDDING_DASHBOARD_PANEL.OnchainCancels),
+            Object.values(OPEN_SEA_ONCHAIN_CANCEL_OUTCOME).map((outcome) =>
+                sample(1, { [label.Outcome]: outcome }),
             ),
         ),
     ];

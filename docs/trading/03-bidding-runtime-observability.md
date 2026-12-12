@@ -195,6 +195,16 @@ and cancellation attempts and dry-run mode. A successful dry-run is simulated.
 A failed action can include local tracking failure after an external effect;
 do not infer that the provider definitely did nothing, or automatically retry.
 
+`OpenSea Policy Deferrals` (`bidding_policy_deferrals_total`, labelled by
+bounded `outcome` and `target_type`) records strategy and command deferrals
+caused by OpenSea orderbook rules (`repost_cooldown`, `rate_limited`,
+`credits_exhausted`, `active_offer_cap`, `duration_too_soon`,
+`onchain_cancel_required`). `Explicit Onchain Cancel Outcomes`
+(`bidding_onchain_cancels_total`, labelled by bounded `outcome`: `cancelled`,
+`already_inactive`, `dry_run`, `disabled`, `gas_cap_exceeded`, `failed`) tracks
+direct Seaport 1.6 onchain cancel fallbacks triggered by explicit user
+pause/archive commands inside OpenSea's 5-minute recent-order window.
+
 Job positions and constraints describe last-known bot-owned observations for
 currently scheduled jobs, including unobserved positions. They may have been
 restored from persistence or become stale, so they do not independently prove

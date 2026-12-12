@@ -2,6 +2,7 @@ import { createPrometheusMetrics } from "../../shared/observability/metrics/inde
 import { RUNTIME_METRIC_DEFAULT_LABEL } from "../../shared/observability/metrics/runtime.js";
 import {
     TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT,
+    TRADING_BIDDING_POLICY_DEFERRAL_REASON,
     TRADING_JOB_COMMAND_KIND,
 } from "../../shared/types/index.js";
 import { BiddingRuntimeMetrics } from "../../trading/src/adapters/observability/bidding-runtime-metrics.js";
@@ -26,6 +27,7 @@ import { BIDDING_WORK_STAGE } from "../../trading/src/application/use-cases/bidd
 import { BIDDING_BID_BOOK_PROJECTION_OUTCOME } from "../../trading/src/application/use-cases/bidding/bidding-bid-book-projection.js";
 import { BIDDING_HEALTH_COMPONENT } from "../../trading/src/application/use-cases/bidding/sample-bidding-runtime-health.js";
 import { COLLECTION_OFFER_FRESHNESS } from "../../trading/src/application/use-cases/bidding/collection-offer-snapshot-service.js";
+import { OPEN_SEA_ONCHAIN_CANCEL_OUTCOME } from "../../trading/src/adapters/opensea/open-sea-bidding-service.js";
 import { OPEN_SEA_SNAPSHOT_OPERATION } from "../../trading/src/adapters/opensea/open-sea-collection-offer-source.js";
 import { TOKEN_BUCKET_RATE_LIMIT_PRIORITY } from "../../trading/src/adapters/support/token-bucket-rate-limiter.js";
 import {
@@ -152,6 +154,16 @@ export async function biddingRuntimePromqlFixture(chainId: string) {
                     durationMs: 10,
                     targetType: BIDDER_TARGET_TYPE.Token,
                 });
+    for (const outcome of Object.values(TRADING_BIDDING_POLICY_DEFERRAL_REASON))
+        observer.onPolicyDeferral({
+            outcome,
+            targetType: BIDDER_TARGET_TYPE.Token,
+        });
+    const biddingOpenSeaObserver = observer.createOpenSeaOperationObserver(
+        BIDDING_OPEN_SEA_LANE.Bidding,
+    );
+    for (const outcome of Object.values(OPEN_SEA_ONCHAIN_CANCEL_OUTCOME))
+        biddingOpenSeaObserver.onOnchainCancelOutcome({ outcome });
     const positions = zeros(BIDDER_OBSERVED_POSITION);
     positions[BIDDER_OBSERVED_POSITION.Unobserved] = 1;
     positions[BIDDER_OBSERVED_POSITION.Losing] = 2;

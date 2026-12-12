@@ -1,3 +1,4 @@
+import type { TradingBiddingPolicyDeferralReason } from "@artgod/shared/types";
 import type {
     Metrics,
     MetricLabels,
@@ -36,6 +37,7 @@ import type {
     HotRefreshSignalOutcome,
 } from "../../application/use-cases/market/pipeline/lib/hot-refresh-backpressure.js";
 import type { Type } from "../../domain/market/event.js";
+import type { OpenSeaOnchainCancelOutcome } from "../opensea/open-sea-bidding-service.js";
 import type {
     OpenSeaEventStreamObservabilityPort,
     OpenSeaStreamEventOutcome,
@@ -107,6 +109,9 @@ export type OpenSeaOperationMetricsObserver = {
     onOpenSeaRetry(input: {
         operation: string;
         priority: TokenBucketRateLimitPriority;
+    }): void;
+    onOnchainCancelOutcome(input: {
+        outcome: OpenSeaOnchainCancelOutcome;
     }): void;
 };
 
@@ -202,6 +207,15 @@ export class BiddingRuntimeMetrics
                             input.operation,
                         [BIDDING_RUNTIME_METRIC_LABEL.Priority]:
                             rateLimitPriorityLabel(input.priority),
+                    },
+                );
+            },
+            onOnchainCancelOutcome: (input) => {
+                this.metrics.increment(
+                    BIDDING_RUNTIME_METRIC_NAME.OnchainCancels,
+                    1,
+                    {
+                        [BIDDING_RUNTIME_METRIC_LABEL.Outcome]: input.outcome,
                     },
                 );
             },
@@ -602,6 +616,16 @@ export class BiddingRuntimeMetrics
             [BIDDING_RUNTIME_METRIC_LABEL.Decision]: input.decision,
             [BIDDING_RUNTIME_METRIC_LABEL.TargetType]: input.targetType,
             [BIDDING_RUNTIME_METRIC_LABEL.DryRun]: String(input.dryRun),
+        });
+    }
+
+    public onPolicyDeferral(input: {
+        outcome: TradingBiddingPolicyDeferralReason;
+        targetType: BidderJob["target"]["type"];
+    }): void {
+        this.metrics.increment(BIDDING_RUNTIME_METRIC_NAME.PolicyDeferrals, 1, {
+            [BIDDING_RUNTIME_METRIC_LABEL.Outcome]: input.outcome,
+            [BIDDING_RUNTIME_METRIC_LABEL.TargetType]: input.targetType,
         });
     }
 

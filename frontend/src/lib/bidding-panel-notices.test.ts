@@ -161,7 +161,7 @@ describe('resolveOnchainCancelWindowNotice', () => {
 				runtime: {
 					activeOrderId: '0xorder',
 					activeOrderPlacedAt: '2026-12-12T10:00:00.000Z'
-				} as any
+				}
 			},
 			canCancelCurrentJob: true,
 			nowMs
@@ -178,7 +178,7 @@ describe('resolveOnchainCancelWindowNotice', () => {
 				runtime: {
 					activeOrderId: '0xorder',
 					activeOrderPlacedAt: '2026-12-12T09:56:00.000Z'
-				} as any
+				}
 			},
 			canCancelCurrentJob: true,
 			nowMs
@@ -197,19 +197,19 @@ describe('resolveOnchainCancelWindowNotice', () => {
 					runtime: {
 						activeOrderId: '0xrecent-1',
 						activeOrderPlacedAt: '2026-12-12T09:58:00.000Z'
-					} as any
+					}
 				},
 				{
 					runtime: {
 						activeOrderId: '0xrecent-2',
 						activeOrderPlacedAt: '2026-12-12T10:01:00.000Z'
-					} as any
+					}
 				},
 				{
 					runtime: {
 						activeOrderId: '0xold',
 						activeOrderPlacedAt: '2026-12-12T09:50:00.000Z'
-					} as any
+					}
 				}
 			],
 			nowMs

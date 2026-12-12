@@ -108,12 +108,19 @@ export type OnchainCancelWindowNotice = {
 	expiresAtMs: number | null;
 };
 
+type OnchainCancelWindowJob = {
+	runtime?: Pick<
+		NonNullable<ApiBiddingJob['runtime']>,
+		'activeOrderId' | 'activeOrderPlacedAt'
+	> | null;
+};
+
 // Computes a non-blocking notice when pause/archive falls inside OpenSea's 5-minute onchain-cancel window.
 export function resolveOnchainCancelWindowNotice(input: {
 	isBatchTokenDraft: boolean;
-	currentJob: Pick<ApiBiddingJob, 'runtime'> | null;
+	currentJob: OnchainCancelWindowJob | null;
 	canCancelCurrentJob: boolean;
-	selectionJobs?: ReadonlyArray<Pick<ApiBiddingJob, 'runtime'>>;
+	selectionJobs?: ReadonlyArray<OnchainCancelWindowJob>;
 	canCancelSelectionJobs?: boolean;
 	nowMs?: number;
 }): OnchainCancelWindowNotice {
@@ -157,7 +164,7 @@ export function resolveOnchainCancelWindowNotice(input: {
 }
 
 function activeOfferOnchainCancelWindowExpiresAtMs(
-	runtime: ApiBiddingJob['runtime'] | null | undefined
+	runtime: OnchainCancelWindowJob['runtime']
 ): number | null {
 	if (!runtime?.activeOrderId || !runtime.activeOrderPlacedAt) {
 		return null;
