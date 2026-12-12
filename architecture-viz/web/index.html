@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>ArtGod — Interactive 3D Architecture &amp; Timeline</title>
+    </head>
+    <body>
+        <div id="viewport" class="viewport"></div>
+
+        <header class="hud-top">
+            <section class="card title-card" aria-label="Active timeline snapshot">
+                <div class="title-row">
+                    <h1 class="app-title">ARTGOD</h1>
+                    <span class="version-pill" id="hud-version"></span>
+                    <span class="release-pill" id="hud-release" hidden></span>
+                    <span class="era-pill" id="hud-era"></span>
+                </div>
+                <div class="commit-row">
+                    <time id="hud-date" class="commit-date"></time>
+                    <code id="hud-sha" class="commit-sha"></code>
+                    <span id="hud-commit-title" class="commit-title"></span>
+                </div>
+                <div class="metrics-strip" id="hud-metrics"></div>
+            </section>
+
+            <nav class="card controls-card" aria-label="Camera and display controls">
+                <div class="control-group" id="camera-presets"></div>
+                <div class="control-divider"></div>
+                <div class="control-group">
+                    <button type="button" id="btn-labels">LABELS: HOVER</button>
+                    <button type="button" id="btn-flow" class="is-active">FLOW</button>
+                    <button type="button" id="btn-bloom" class="is-active">BLOOM</button>
+                    <button type="button" id="btn-orbit">ORBIT</button>
+                </div>
+            </nav>
+        </header>
+
+        <aside id="inspector" class="card inspector" hidden aria-label="Component details">
+            <div class="inspector-head">
+                <div>
+                    <div class="inspector-zone" id="ins-zone"></div>
+                    <h2 class="inspector-title" id="ins-title"></h2>
+                </div>
+                <button type="button" id="ins-close" class="icon-btn" aria-label="Close inspector">×</button>
+            </div>
+            <div class="inspector-meta" id="ins-meta"></div>
+            <p class="inspector-role" id="ins-role"></p>
+            <div class="inspector-section" id="ins-invariants-wrap">
+                <div class="section-kicker">INVARIANTS</div>
+                <ul class="invariant-list" id="ins-invariants"></ul>
+            </div>
+            <div class="inspector-section" id="ins-links-wrap">
+                <div class="section-kicker">ACTIVE CONNECTIONS</div>
+                <div class="link-chips" id="ins-links"></div>
+            </div>
+            <div class="inspector-actions">
+                <button type="button" id="ins-focus">FOCUS CAMERA</button>
+                <button type="button" id="ins-jump-birth"></button>
+            </div>
+        </aside>
+
+        <footer class="card timeline-deck" aria-label="Architecture history timeline">
+            <div class="timeline-top-row">
+                <div class="transport-group">
+                    <button type="button" id="btn-play" class="btn-primary">PLAY</button>
+                    <button type="button" id="btn-prev" aria-label="Previous step">◀</button>
+                    <button type="button" id="btn-next" aria-label="Next step">▶</button>
+                    <button type="button" id="btn-speed">SPEED: 2×</button>
+                    <button type="button" id="btn-genesis">DEC 2025</button>
+                    <button type="button" id="btn-now">NOW</button>
+                </div>
+                <div class="changed-strip" id="changed-strip"></div>
+                <div class="frame-counter" id="frame-counter"></div>
+            </div>
+
+            <div class="milestones-bar" id="milestones-bar"></div>
+
+            <div class="scrubber-wrap">
+                <input
+                    id="timeline-slider"
+                    class="timeline-slider"
+                    type="range"
+                    min="0"
+                    max="0"
+                    step="1"
+                    value="0"
+                    aria-label="Architecture timeline position"
+                />
+            </div>
+        </footer>
+
+        <div id="loading" class="loading-overlay">LOADING ARCHITECTURE TIMELINE...</div>
+        <script type="module" src="/src/main.ts"></script>
+    </body>
+</html>

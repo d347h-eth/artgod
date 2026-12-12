@@ -1,0 +1,23 @@
+{
+    "name": "artgod-architecture-studio",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "extract": "node ../scripts/extract-timeline.mjs",
+        "predev": "node ../scripts/extract-timeline.mjs",
+        "dev": "vite --host 127.0.0.1 --port 42780",
+        "typecheck": "tsc --noEmit",
+        "build": "tsc --noEmit && vite build",
+        "stage:landing": "node ../scripts/stage-landing-timeline.mjs",
+        "preview": "vite preview --host 127.0.0.1 --port 42781"
+    },
+    "dependencies": {
+        "three": "^0.176.0"
+    },
+    "devDependencies": {
+        "@types/three": "^0.176.0",
+        "typescript": "^5.8.3",
+        "vite": "^6.3.5"
+    }
+}

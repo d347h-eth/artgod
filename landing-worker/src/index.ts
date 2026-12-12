@@ -11,6 +11,10 @@ const ARTGOD_X_URL = "https://x.com/artgod_eth";
 const ARTGOD_ENS_ETHERSCAN_URL = "https://etherscan.io/address/artgod.eth";
 const ARTGOD_DONATIONS_ETHERSCAN_URL =
     "https://etherscan.io/address/donations.artgod.eth";
+const ARTGOD_TERRAFORMS_URL = "https://terraforms.artgod.network";
+const ARTGOD_111K_URL = "https://111k.artgod.network";
+const ARTGOD_TIMELINE_BASE_PATH = "/timeline";
+const ARTGOD_TIMELINE_PATH = "/timeline/";
 
 const LANDING_PAGE_HTML = `<!doctype html>
 <html lang="en">
@@ -101,6 +105,18 @@ const LANDING_PAGE_HTML = `<!doctype html>
             border-bottom: 1px solid var(--sky-dark);
             background: var(--sky-dark);
             color: var(--cta-text);
+        }
+
+        .cta + .cta {
+            margin-top: 0.9rem;
+        }
+
+        .cta-public {
+            border-left-color: var(--sky);
+        }
+
+        .cta-timeline {
+            border-left-color: var(--cta-link);
         }
 
         .cta strong {
@@ -219,6 +235,16 @@ const LANDING_PAGE_HTML = `<!doctype html>
                 <a href="${ARTGOD_X_URL}" target="_blank" rel="noreferrer noopener">X account</a>, and
                 <a href="${ARTGOD_ENS_ETHERSCAN_URL}" target="_blank" rel="noreferrer noopener">artgod.eth</a>.
             </section>
+            <section class="cta cta-public" aria-label="Public read-only ArtGod instance">
+                A public read-only ArtGod instance is live for
+                <a href="${ARTGOD_TERRAFORMS_URL}" target="_blank" rel="noreferrer noopener">Terraforms</a>
+                and
+                <a href="${ARTGOD_111K_URL}" target="_blank" rel="noreferrer noopener">111K</a>.
+            </section>
+            <section class="cta cta-timeline" aria-label="Interactive development timeline">
+                <a href="${ARTGOD_TIMELINE_PATH}" target="_blank" rel="noreferrer noopener">Interactive 3D development timeline</a>
+                tracing ArtGod's architecture from December 2025 to the present.
+            </section>
             <section class="release-key" aria-labelledby="release-key-heading">
                 <h2 id="release-key-heading">Release signing key fingerprints</h2>
                 <dl>
@@ -266,6 +292,17 @@ export default {
             return new Response(LANDING_PAGE_HTML, {
                 status: 200,
                 headers: HTML_HEADERS,
+            });
+        }
+
+        // Canonicalize /timeline -> /timeline/ so relative static asset paths
+        // (./assets/* and ./data/timeline.json) resolve under the /timeline/ directory.
+        if (url.pathname === ARTGOD_TIMELINE_BASE_PATH) {
+            return new Response(null, {
+                status: 308,
+                headers: {
+                    location: `${ARTGOD_TIMELINE_PATH}${url.search}`,
+                },
             });
         }
 

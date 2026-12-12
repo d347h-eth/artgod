@@ -1,0 +1,477 @@
+:root {
+    /* ArtGod official UI chrome palette (from frontend/src/app.css) */
+    --c-bg: #292726;
+    --c-bg-deep: #161414;
+    --c-cyan: #93d1de;
+    --c-blue: #718dbc;
+    --c-pink: #f9a4cb;
+    --c-sand: #dad7cc;
+    --c-ice: #f8fefe;
+    --c-yellow: #f6e518;
+    --c-orange: #ec7e15;
+    --c-surface: rgb(25 23 23 / 86%);
+    --font-mono: "Courier New", "Monaco", "Menlo", "DejaVu Sans Mono", monospace;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+html,
+body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--c-bg-deep);
+    color: var(--c-ice);
+    font-family: var(--font-mono);
+    font-size: 12px;
+}
+
+.viewport {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+}
+
+.viewport canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+/* 3D projected labels (CSS2DRenderer) */
+.tag-3d {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    padding: 0.22rem 0.48rem;
+    background: rgb(22 20 20 / 88%);
+    border: 1px solid var(--c-blue);
+    border-left-width: 3px;
+    font-size: 0.68rem;
+    line-height: 1.2;
+    letter-spacing: 0.05em;
+    white-space: nowrap;
+    pointer-events: none;
+    transform: translateY(-8px);
+}
+
+.tag-3d.is-hovered {
+    border-color: var(--c-yellow);
+}
+
+.tag-3d.is-selected {
+    border-color: var(--c-orange);
+    background: rgb(28 24 22 / 94%);
+}
+
+.tag-3d-name {
+    font-weight: 700;
+}
+
+.tag-3d-meta {
+    color: var(--c-sand);
+    font-size: 0.62rem;
+}
+
+/* Shared brutalist HUD cards */
+.card {
+    background: var(--c-surface);
+    border: 1px solid var(--c-blue);
+    backdrop-filter: blur(6px);
+}
+
+button {
+    font-family: inherit;
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    background: var(--c-bg);
+    color: var(--c-cyan);
+    border: 1px solid var(--c-blue);
+    padding: 0.3rem 0.52rem;
+    cursor: pointer;
+    line-height: 1.15;
+    white-space: nowrap;
+}
+
+button:hover,
+button:focus-visible {
+    color: var(--c-yellow);
+    border-color: var(--c-yellow);
+    outline: none;
+}
+
+button.is-active {
+    background: var(--c-orange);
+    color: var(--c-bg);
+    border-color: var(--c-orange);
+    font-weight: 700;
+}
+
+button.btn-primary {
+    border-color: var(--c-cyan);
+    min-width: 4.6rem;
+}
+
+/* Top HUD bar */
+.hud-top {
+    position: fixed;
+    top: 0.75rem;
+    left: 0.75rem;
+    right: 0.75rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.65rem;
+    pointer-events: none;
+    z-index: 20;
+}
+
+.hud-top > * {
+    pointer-events: auto;
+}
+
+.title-card {
+    border-left: 3px solid var(--c-yellow);
+    padding: 0.55rem 0.75rem;
+    display: grid;
+    gap: 0.35rem;
+    max-width: min(39rem, 100%);
+}
+
+.title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.app-title {
+    margin: 0;
+    font-size: 0.95rem;
+    color: var(--c-yellow);
+    letter-spacing: 0.12em;
+}
+
+.version-pill,
+.release-pill,
+.era-pill {
+    font-size: 0.66rem;
+    padding: 0.1rem 0.38rem;
+    border: 1px solid var(--c-blue);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+.version-pill {
+    color: var(--c-cyan);
+}
+
+.release-pill {
+    color: var(--c-bg);
+    background: var(--c-yellow);
+    border-color: var(--c-yellow);
+    font-weight: 700;
+}
+
+.era-pill {
+    color: var(--c-sand);
+}
+
+.commit-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.45rem;
+    font-size: 0.74rem;
+}
+
+.commit-date {
+    color: var(--c-cyan);
+    font-weight: 700;
+}
+
+.commit-sha {
+    color: var(--c-pink);
+    font-size: 0.7rem;
+}
+
+.commit-title {
+    color: var(--c-ice);
+}
+
+.metrics-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    font-size: 0.66rem;
+    color: var(--c-sand);
+    border-top: 1px solid rgb(113 141 188 / 35%);
+    padding-top: 0.32rem;
+}
+
+.metric-item strong {
+    color: var(--c-ice);
+    margin-left: 0.22rem;
+}
+
+.controls-card {
+    padding: 0.45rem 0.55rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.control-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    align-items: center;
+}
+
+.control-divider {
+    width: 1px;
+    height: 1.25rem;
+    background: rgb(113 141 188 / 45%);
+}
+
+/* Right slide-in component inspector */
+.inspector {
+    position: fixed;
+    top: 5.5rem;
+    right: 0.75rem;
+    width: min(23rem, calc(100vw - 1.5rem));
+    max-height: calc(100vh - 14.5rem);
+    overflow-y: auto;
+    padding: 0.75rem;
+    display: grid;
+    gap: 0.6rem;
+    border-left: 3px solid var(--c-orange);
+    z-index: 25;
+}
+
+.inspector[hidden] {
+    display: none;
+}
+
+.inspector-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.5rem;
+}
+
+.inspector-zone {
+    font-size: 0.65rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--c-sand);
+}
+
+.inspector-title {
+    margin: 0.15rem 0 0;
+    font-size: 0.88rem;
+    color: var(--c-yellow);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.icon-btn {
+    padding: 0.12rem 0.42rem;
+    font-size: 0.9rem;
+}
+
+.inspector-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    font-size: 0.68rem;
+}
+
+.meta-chip {
+    border: 1px solid var(--c-blue);
+    padding: 0.15rem 0.4rem;
+    color: var(--c-cyan);
+    background: rgb(0 0 0 / 28%);
+}
+
+.inspector-role {
+    margin: 0;
+    font-size: 0.74rem;
+    line-height: 1.45;
+    color: var(--c-ice);
+}
+
+.inspector-section {
+    display: grid;
+    gap: 0.3rem;
+}
+
+.section-kicker {
+    font-size: 0.65rem;
+    letter-spacing: 0.08em;
+    color: var(--c-sand);
+}
+
+.invariant-list {
+    margin: 0;
+    padding-left: 1rem;
+    display: grid;
+    gap: 0.25rem;
+    font-size: 0.7rem;
+    line-height: 1.38;
+    color: var(--c-sand);
+}
+
+.link-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+}
+
+.link-chip {
+    font-size: 0.65rem;
+    padding: 0.2rem 0.42rem;
+}
+
+.inspector-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    padding-top: 0.25rem;
+    border-top: 1px solid rgb(113 141 188 / 35%);
+}
+
+/* Bottom Timeline Deck */
+.timeline-deck {
+    position: fixed;
+    left: 0.75rem;
+    right: 0.75rem;
+    bottom: 0.75rem;
+    padding: 0.55rem 0.75rem 0.62rem;
+    display: grid;
+    gap: 0.45rem;
+    z-index: 20;
+}
+
+.timeline-top-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.transport-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    align-items: center;
+}
+
+.changed-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem;
+    flex: 1;
+    min-width: 10rem;
+}
+
+.changed-label {
+    font-size: 0.65rem;
+    color: var(--c-sand);
+    text-transform: uppercase;
+}
+
+.changed-chip {
+    font-size: 0.64rem;
+    padding: 0.16rem 0.38rem;
+    border-color: var(--c-pink);
+    color: var(--c-pink);
+}
+
+.changed-chip:hover {
+    border-color: var(--c-yellow);
+    color: var(--c-yellow);
+}
+
+.frame-counter {
+    font-size: 0.7rem;
+    color: var(--c-sand);
+    white-space: nowrap;
+}
+
+.milestones-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.26rem;
+}
+
+.ms-btn {
+    font-size: 0.62rem;
+    padding: 0.16rem 0.36rem;
+    color: var(--c-sand);
+    border-color: rgb(113 141 188 / 50%);
+}
+
+.ms-btn.is-passed {
+    color: var(--c-cyan);
+    border-color: var(--c-blue);
+}
+
+.ms-btn.is-current {
+    background: var(--c-orange);
+    color: var(--c-bg);
+    border-color: var(--c-orange);
+    font-weight: 700;
+}
+
+.scrubber-wrap {
+    display: flex;
+    align-items: center;
+}
+
+.timeline-slider {
+    width: 100%;
+    margin: 0;
+    accent-color: var(--c-orange);
+    cursor: pointer;
+    height: 1.15rem;
+}
+
+.loading-overlay {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: var(--c-bg-deep);
+    color: var(--c-yellow);
+    letter-spacing: 0.12em;
+    font-size: 0.85rem;
+    z-index: 50;
+}
+
+.loading-overlay[hidden] {
+    display: none;
+}
+
+@media (max-width: 900px) {
+    .milestones-bar {
+        overflow-x: auto;
+        flex-wrap: nowrap;
+        padding-bottom: 0.15rem;
+    }
+    .inspector {
+        top: auto;
+        bottom: 9.2rem;
+        max-height: 45vh;
+    }
+}
