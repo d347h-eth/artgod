@@ -1117,6 +1117,11 @@ export async function startBiddingRuntime(
                     params.biddingConfig.cancellationRemediationRetryMs,
                     params.biddingConfig.dryRun,
                 ),
+                {
+                    recordSettledOfferCancellation: (event) => {
+                        offerPolicyGate.recordTargetOrderCancelled(event);
+                    },
+                },
             );
         const failedCancellationLoop =
             startBiddingFailedCancellationReconciliationLoop(

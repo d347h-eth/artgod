@@ -10,6 +10,7 @@ import {
     isTradingBiddingPolicyDeferralReason,
     type TradingBiddingCancelOrigin,
     type TradingBiddingCancellationMethod,
+    type TradingJobTargetKind,
 } from "@artgod/shared/types";
 import type {
     BiddingJobOfferCancellationSnapshot,
@@ -24,6 +25,7 @@ import type {
 import type {
     CompletedOfferCancellation,
     RecoverableOfferCancellationRecord,
+    SettledCancellationPolicyContext,
     FailedOfferCancellationRepositoryPort,
 } from "../../application/use-cases/bidding/failed-offer-cancellation-reconciler.js";
 
@@ -50,6 +52,14 @@ type SeedItemCancellationRow = {
     price_wei: string;
     completed_at: string;
     cancel_origin: string | null;
+    job_status: string | null;
+    active_order_id: string | null;
+    active_price_wei: string | null;
+};
+
+type SettledCancellationPolicyRow = {
+    target_kind: TradingJobTargetKind;
+    job_status: string | null;
     active_order_id: string | null;
     active_price_wei: string | null;
 };
@@ -113,6 +123,12 @@ export class SqliteBiddingJobRuntimeState
     private readonly selectRecoverableOfferCancellations: BetterSqlite3NamedStatement<ListRecoverableOfferCancellationsParams>;
     private readonly markOfferCancellationFailedStatement: BetterSqlite3NamedStatement<MarkOfferCancellationFailedParams>;
     private readonly markOfferCancellationCompletedStatement: BetterSqlite3NamedStatement<CompletedOfferCancellation>;
+    private readonly selectOrderCancellationExists: BetterSqlite3NamedStatement<{
+        orderId: string;
+    }>;
+    private readonly selectSettledCancellationPolicyContext: BetterSqlite3NamedStatement<{
+        jobId: string;
+    }>;
     private readonly invalidateEnabledActiveOrderVerificationStatement: BetterSqlite3NamedStatement<InvalidateActiveOrderVerificationParams>;
     private readonly selectRecentItemCancellationsForPolicySeed: BetterSqlite3NamedStatement<{
         chainId: number;
@@ -201,6 +217,24 @@ export class SqliteBiddingJobRuntimeState
                     "WHERE job_id = @jobId AND order_id = @orderId",
             ) as BetterSqlite3NamedStatement<CompletedOfferCancellation>;
 
+        this.selectOrderCancellationExists = db.prepare<{ orderId: string }>(
+            "SELECT 1 AS present FROM trading_bidding_order_cancellations WHERE order_id = @orderId LIMIT 1",
+        ) as BetterSqlite3NamedStatement<{ orderId: string }>;
+
+        this.selectSettledCancellationPolicyContext = db.prepare<{
+            jobId: string;
+        }>(
+            "SELECT j.target_kind, j.status AS job_status, " +
+                "r.active_order_id, r.current_price_wei AS active_price_wei " +
+                "FROM trading_jobs j " +
+                "LEFT JOIN trading_bidding_job_runtime_state r ON r.job_id = j.job_id " +
+                "AND NOT EXISTS (" +
+                "SELECT 1 FROM trading_bidding_order_cancellations c2 " +
+                "WHERE c2.order_id = r.active_order_id" +
+                ") " +
+                "WHERE j.job_id = @jobId",
+        ) as BetterSqlite3NamedStatement<{ jobId: string }>;
+
         this.selectRecoverableOfferCancellations =
             db.prepare<ListRecoverableOfferCancellationsParams>(
                 "SELECT c.job_id, c.order_id, c.protocol_address, " +
@@ -265,11 +299,15 @@ export class SqliteBiddingJobRuntimeState
             targetKind: typeof TRADING_JOB_TARGET_KIND.Token;
         }>(
             "SELECT c.order_id, collections.address AS collection_address, j.token_id, c.price_wei, c.completed_at, " +
-                "c.cancel_origin, r.active_order_id, r.current_price_wei AS active_price_wei " +
+                "c.cancel_origin, j.status AS job_status, r.active_order_id, r.current_price_wei AS active_price_wei " +
                 "FROM trading_bidding_order_cancellations c " +
                 "JOIN trading_jobs j ON j.job_id = c.job_id " +
                 "JOIN collections ON collections.collection_id = c.collection_id " +
-                "LEFT JOIN trading_bidding_job_runtime_state r ON r.job_id = c.job_id " +
+                "LEFT JOIN trading_bidding_job_runtime_state r ON r.job_id = j.job_id " +
+                "AND NOT EXISTS (" +
+                "SELECT 1 FROM trading_bidding_order_cancellations c2 " +
+                "WHERE c2.order_id = r.active_order_id" +
+                ") " +
                 "WHERE c.chain_id = @chainId " +
                 "AND LOWER(c.maker) = LOWER(@makerAddress) " +
                 "AND j.target_kind = @targetKind " +
@@ -357,6 +395,42 @@ export class SqliteBiddingJobRuntimeState
     ): void {
         // Mark proven-absent cancellations complete so bid-book reads can suppress stale indexed echoes.
         this.markOfferCancellationCompletedStatement.run(cancellation);
+    }
+
+    listRetiredOfferOrderIds(orderIds: readonly string[]): Set<string> {
+        const retired = new Set<string>();
+        for (const orderId of orderIds) {
+            if (!orderId) {
+                continue;
+            }
+            if (this.selectOrderCancellationExists.get({ orderId })) {
+                retired.add(orderId);
+            }
+        }
+        return retired;
+    }
+
+    resolveSettledCancellationPolicyContext(params: {
+        jobId: string;
+        orderId: string;
+        cancelledPriceWei: string;
+    }): SettledCancellationPolicyContext | null {
+        const row = this.selectSettledCancellationPolicyContext.get({
+            jobId: params.jobId,
+        }) as SettledCancellationPolicyRow | undefined;
+        if (!row) {
+            return null;
+        }
+        return {
+            targetKind: row.target_kind,
+            hasStrictlyHigherLiveOwnOffer: wasSupersededByStrictlyHigherOffer({
+                order_id: params.orderId,
+                price_wei: params.cancelledPriceWei,
+                job_status: row.job_status,
+                active_order_id: row.active_order_id,
+                active_price_wei: row.active_price_wei,
+            }),
+        };
     }
 
     listRecoverableOfferCancellations(params: {
@@ -460,11 +534,15 @@ export class SqliteBiddingJobRuntimeState
     }
 }
 
-function wasSupersededByStrictlyHigherOffer(
-    row: SeedItemCancellationRow,
-): boolean {
+function wasSupersededByStrictlyHigherOffer(row: {
+    order_id: string;
+    price_wei: string;
+    job_status: string | null;
+    active_order_id: string | null;
+    active_price_wei: string | null;
+}): boolean {
     if (
-        row.cancel_origin !== TRADING_BIDDING_CANCEL_ORIGIN.Strategy ||
+        row.job_status !== TRADING_JOB_STATUS.Enabled ||
         !row.active_order_id ||
         row.active_order_id === row.order_id ||
         !row.active_price_wei

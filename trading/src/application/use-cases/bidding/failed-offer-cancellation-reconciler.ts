@@ -2,7 +2,11 @@ import {
     classifyOpenSeaError,
     OPEN_SEA_ERROR_CATEGORY,
 } from "@artgod/shared/trading/open-sea-error-codes";
-import { TRADING_BIDDING_CANCEL_ORIGIN } from "@artgod/shared/types";
+import {
+    TRADING_BIDDING_CANCEL_ORIGIN,
+    TRADING_JOB_TARGET_KIND,
+    type TradingJobTargetKind,
+} from "@artgod/shared/types";
 import {
     BIDDING_SERVICE_REQUEST_PRIORITY,
     BIDDING_ORDER_RECOVERY_STATUS,
@@ -37,6 +41,25 @@ export type CompletedOfferCancellation = {
     completedAt: string;
 };
 
+export type SettledCancellationPolicyContext = {
+    targetKind: TradingJobTargetKind;
+    hasStrictlyHigherLiveOwnOffer: boolean;
+};
+
+export type SettledOfferCancellationPolicyEvent = {
+    targetKind: TradingJobTargetKind;
+    collectionAddress: string;
+    tokenId: string | null;
+    cancelledPriceWei: bigint;
+    hasStrictlyHigherLiveOwnOffer: boolean;
+};
+
+export interface FailedOfferCancellationPolicyPort {
+    recordSettledOfferCancellation(
+        event: SettledOfferCancellationPolicyEvent,
+    ): void;
+}
+
 export interface FailedOfferCancellationRepositoryPort {
     listRecoverableOfferCancellations(params: {
         chainId: number;
@@ -55,6 +78,14 @@ export interface FailedOfferCancellationRepositoryPort {
         cancellationError: string;
         nextRetryAt?: string | null;
     }): Promise<void> | void;
+    resolveSettledCancellationPolicyContext?(params: {
+        jobId: string;
+        orderId: string;
+        cancelledPriceWei: string;
+    }):
+        | Promise<SettledCancellationPolicyContext | null>
+        | SettledCancellationPolicyContext
+        | null;
 }
 
 export type FailedOfferCancellationReconcilerConfig = {
@@ -94,6 +125,7 @@ export class FailedOfferCancellationReconciler {
         private readonly repository: FailedOfferCancellationRepositoryPort,
         private readonly biddingService: BiddingService,
         private readonly config: FailedOfferCancellationReconcilerConfig,
+        private readonly policyPort?: FailedOfferCancellationPolicyPort,
     ) {}
 
     // An admitted record may settle, but no later record may start after Stop.
@@ -266,6 +298,7 @@ export class FailedOfferCancellationReconciler {
                 orderId: record.orderId,
                 completedAt,
             });
+            await this.notifyPolicyGateOfSettledCancellation(record, order);
             log.info(
                 FAILED_OFFER_CANCELLATION_RECONCILER_LOG_ACTION.RetrySucceeded,
                 "Retried failed offer cancellation successfully",
@@ -308,6 +341,34 @@ export class FailedOfferCancellationReconciler {
             );
             return false;
         }
+    }
+
+    private async notifyPolicyGateOfSettledCancellation(
+        record: RecoverableOfferCancellationRecord,
+        cancelledOrder: Order,
+    ): Promise<void> {
+        if (!this.policyPort) {
+            return;
+        }
+        const policyContext =
+            await this.repository.resolveSettledCancellationPolicyContext?.({
+                jobId: record.jobId,
+                orderId: record.orderId,
+                cancelledPriceWei: cancelledOrder.price.toString(),
+            });
+        const targetKind =
+            policyContext?.targetKind ??
+            (record.tokenId !== null
+                ? TRADING_JOB_TARGET_KIND.Token
+                : TRADING_JOB_TARGET_KIND.Collection);
+        this.policyPort.recordSettledOfferCancellation({
+            targetKind,
+            collectionAddress: record.collectionAddress,
+            tokenId: record.tokenId,
+            cancelledPriceWei: cancelledOrder.price,
+            hasStrictlyHigherLiveOwnOffer:
+                policyContext?.hasStrictlyHigherLiveOwnOffer ?? false,
+        });
     }
 
     private mergeRecoveredOrder(

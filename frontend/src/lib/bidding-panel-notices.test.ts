@@ -257,4 +257,48 @@ describe('resolveOnchainCancelWindowNotice', () => {
 			expiresAtMs: Date.parse('2026-12-12T10:03:00.000Z')
 		});
 	});
+
+	it('counts stacked <5m offers on one job, deduplicates matching order IDs, and keeps warning while a deferred cancel is <5m old', () => {
+		const stacked = resolveOnchainCancelWindowNotice({
+			isBatchTokenDraft: false,
+			currentJob: {
+				runtime: {
+					activeOrderId: '0x0009',
+					activeOrderPlacedAt: '2026-12-12T10:01:00.000Z'
+				}
+			},
+			relatedCancelingOffers: [
+				{ orderId: '0x0009', placedAt: '2026-12-12T10:01:00.000Z' },
+				{ orderId: '0x0007', placedAt: '2026-12-12T09:59:00.000Z' },
+				{ orderId: '0xexpired', placedAt: '2026-12-12T09:50:00.000Z' }
+			],
+			canCancelCurrentJob: true,
+			nowMs
+		});
+		expect(stacked).toEqual({
+			message:
+				'2 offers on this job are under 5 min old (all free offchain by 10:06:00 UTC (in 4m)). Pause or archive cancels each onchain now (network fees apply); modifying the job waits for free offchain cancel.',
+			expiresAtMs: Date.parse('2026-12-12T10:04:00.000Z')
+		});
+
+		const onlyCancelingRecent = resolveOnchainCancelWindowNotice({
+			isBatchTokenDraft: false,
+			currentJob: {
+				runtime: {
+					activeOrderId: '0xolder-active',
+					activeOrderPlacedAt: '2026-12-12T09:50:00.000Z'
+				}
+			},
+			relatedCancelingOffers: [
+				{ orderId: '0x0011-deferred', placedAt: '2026-12-12T10:00:00.000Z' }
+			],
+			canCancelCurrentJob: true,
+			nowMs
+		});
+		expect(onlyCancelingRecent).toEqual({
+			message:
+				'Free offchain cancel opens at 10:05:00 UTC (in 3m). Pause or archive cancels onchain now (network fee applies); modifying the job waits for free offchain cancel.',
+			expiresAtMs: Date.parse('2026-12-12T10:05:00.000Z')
+		});
+	});
 });

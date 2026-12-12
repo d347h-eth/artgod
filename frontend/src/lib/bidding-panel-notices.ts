@@ -126,11 +126,18 @@ type OnchainCancelWindowJob = {
 	> | null;
 };
 
+type OnchainCancelWindowOffer = {
+	orderId: string;
+	placedAt: string | null;
+	nextRetryAt?: string | null;
+};
+
 // Computes a non-blocking notice when pause/archive falls inside OpenSea's 5-minute onchain-cancel window.
 export function resolveOnchainCancelWindowNotice(input: {
 	isBatchTokenDraft: boolean;
 	currentJob: OnchainCancelWindowJob | null;
 	canCancelCurrentJob: boolean;
+	relatedCancelingOffers?: ReadonlyArray<OnchainCancelWindowOffer>;
 	selectionJobs?: ReadonlyArray<OnchainCancelWindowJob>;
 	canCancelSelectionJobs?: boolean;
 	nowMs?: number;
@@ -172,15 +179,59 @@ export function resolveOnchainCancelWindowNotice(input: {
 	if (!input.canCancelCurrentJob || !input.currentJob) {
 		return { message: null, expiresAtMs: null };
 	}
-	const expiresAtMs = activeOfferOnchainCancelWindowExpiresAtMs(input.currentJob.runtime);
-	if (expiresAtMs === null || expiresAtMs <= nowMs) {
+	const recentExpiryByOrderId = new Map<string, number>();
+	const activeOrderId = input.currentJob.runtime?.activeOrderId;
+	const activeExpiresAtMs = activeOfferOnchainCancelWindowExpiresAtMs(input.currentJob.runtime);
+	if (activeOrderId && activeExpiresAtMs !== null && activeExpiresAtMs > nowMs) {
+		recentExpiryByOrderId.set(activeOrderId, activeExpiresAtMs);
+	}
+	for (const offer of input.relatedCancelingOffers ?? []) {
+		if (!offer.orderId || recentExpiryByOrderId.has(offer.orderId)) {
+			continue;
+		}
+		const offerExpiresAtMs = resolveOfferOnchainCancelWindowExpiresAtMs(offer);
+		if (offerExpiresAtMs !== null && offerExpiresAtMs > nowMs) {
+			recentExpiryByOrderId.set(offer.orderId, offerExpiresAtMs);
+		}
+	}
+	if (recentExpiryByOrderId.size === 0) {
 		return { message: null, expiresAtMs: null };
 	}
-	const untilLabel = formatNoticeTimestamp(expiresAtMs, nowMs, { showSeconds: true });
+	let earliestExpiryMs = Number.POSITIVE_INFINITY;
+	let latestExpiryMs = 0;
+	for (const expiresAtMs of recentExpiryByOrderId.values()) {
+		if (expiresAtMs < earliestExpiryMs) earliestExpiryMs = expiresAtMs;
+		if (expiresAtMs > latestExpiryMs) latestExpiryMs = expiresAtMs;
+	}
+	const untilLabel = formatNoticeTimestamp(latestExpiryMs, nowMs, { showSeconds: true });
+	if (recentExpiryByOrderId.size === 1) {
+		return {
+			message: `Free offchain cancel opens at ${untilLabel}. Pause or archive cancels onchain now (network fee applies); modifying the job waits for free offchain cancel.`,
+			expiresAtMs: earliestExpiryMs
+		};
+	}
 	return {
-		message: `Free offchain cancel opens at ${untilLabel}. Pause or archive cancels onchain now (network fee applies); modifying the job waits for free offchain cancel.`,
-		expiresAtMs
+		message: `${recentExpiryByOrderId.size} offers on this job are under 5 min old (all free offchain by ${untilLabel}). Pause or archive cancels each onchain now (network fees apply); modifying the job waits for free offchain cancel.`,
+		expiresAtMs: earliestExpiryMs
 	};
+}
+
+function resolveOfferOnchainCancelWindowExpiresAtMs(
+	offer: OnchainCancelWindowOffer
+): number | null {
+	if (offer.placedAt) {
+		const placedAtMs = Date.parse(offer.placedAt);
+		if (Number.isFinite(placedAtMs)) {
+			return placedAtMs + OPEN_SEA_ONCHAIN_CANCEL_WINDOW_MS;
+		}
+	}
+	if (offer.nextRetryAt) {
+		const retryAtMs = Date.parse(offer.nextRetryAt);
+		if (Number.isFinite(retryAtMs)) {
+			return retryAtMs;
+		}
+	}
+	return null;
 }
 
 function activeOfferOnchainCancelWindowExpiresAtMs(

@@ -8,7 +8,9 @@ import {
 } from "@artgod/shared/trading/open-sea-offer-price";
 import {
     TRADING_BIDDING_POLICY_DEFERRAL_REASON,
+    TRADING_JOB_TARGET_KIND,
     type TradingBiddingJobPolicyDeferral,
+    type TradingJobTargetKind,
 } from "@artgod/shared/types";
 import {
     BIDDER_TARGET_TYPE,
@@ -380,6 +382,31 @@ export class OfferPolicyGate {
         cancelledPriceWei: bigint;
         hasStrictlyHigherLiveOwnOffer?: boolean;
     }): void {
+        this.recordTargetOrderCancelled({
+            targetKind:
+                params.job.target.type === BIDDER_TARGET_TYPE.Token
+                    ? TRADING_JOB_TARGET_KIND.Token
+                    : params.job.target.type ===
+                        BIDDER_TARGET_TYPE.CompetitiveTrait
+                      ? TRADING_JOB_TARGET_KIND.CompetitiveTrait
+                      : TRADING_JOB_TARGET_KIND.Collection,
+            collectionAddress: params.job.collectionAddress,
+            tokenId:
+                params.job.target.type === BIDDER_TARGET_TYPE.Token
+                    ? params.job.target.tokenId
+                    : null,
+            cancelledPriceWei: params.cancelledPriceWei,
+            hasStrictlyHigherLiveOwnOffer: params.hasStrictlyHigherLiveOwnOffer,
+        });
+    }
+
+    public recordTargetOrderCancelled(params: {
+        targetKind: TradingJobTargetKind;
+        collectionAddress: string;
+        tokenId: string | null;
+        cancelledPriceWei: bigint;
+        hasStrictlyHigherLiveOwnOffer?: boolean;
+    }): void {
         const nowMs = this.now();
         // Cancelling an order immediately frees a wallet active-order slot.
         this.maxActiveOrdersUntilMs = 0;
@@ -390,14 +417,12 @@ export class OfferPolicyGate {
         }
 
         if (
-            params.job.target.type === BIDDER_TARGET_TYPE.Token &&
+            params.targetKind === TRADING_JOB_TARGET_KIND.Token &&
+            params.tokenId &&
             params.cancelledPriceWei > 0n
         ) {
             this.setRepostCooldown(
-                makeTokenTargetKey(
-                    params.job.collectionAddress,
-                    params.job.target.tokenId,
-                ),
+                makeTokenTargetKey(params.collectionAddress, params.tokenId),
                 {
                     cancelledPriceWei: params.cancelledPriceWei,
                     untilMs: nowMs + OPEN_SEA_REPOST_COOLDOWN_MS,
