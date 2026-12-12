@@ -166,6 +166,10 @@ class FakeBiddingService implements BiddingService {
         return amount;
     }
 
+    computeMinItemOutbidPrice(bestItemOfferPrice: bigint): bigint {
+        return bestItemOfferPrice;
+    }
+
     cancelled: string[] = [];
     cancellationRevisions: number[] = [];
     placeError: Error | null = null;

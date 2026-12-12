@@ -2,9 +2,13 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
 import { parseEther } from "viem";
 import {
+    OPEN_SEA_ONCHAIN_CANCEL_WINDOW_MS,
+    OPEN_SEA_REPOST_COOLDOWN_MS,
+    computeOpenSeaMinItemOutbidWei,
     getOpenSeaBidDeltaStepWei,
     getOpenSeaOfferPriceStepWei,
     isValidOpenSeaBidDeltaWei,
+    isWithinOpenSeaRepostCooldownBand,
     nearestOpenSeaBidDeltaWei,
     roundOpenSeaOfferPriceDown,
     roundOpenSeaOfferPriceUp,
@@ -140,3 +144,83 @@ function expectStep(floor: string, ceiling: string, step: string): void {
         getOpenSeaBidDeltaStepWei(0n, parseEther(ceiling)),
     );
 }
+
+describe("OpenSea item outbid and repost cooldown helpers", () => {
+    it("exports canonical OpenSea policy window durations", () => {
+        assert.equal(OPEN_SEA_ONCHAIN_CANCEL_WINDOW_MS, 5 * 60 * 1000);
+        assert.equal(OPEN_SEA_REPOST_COOLDOWN_MS, 2 * 60 * 60 * 1000);
+    });
+
+    it.each([
+        ["0", "0"],
+        ["0.0001", "0.0002"],
+        ["0.05", "0.0505"],
+        ["0.099", "0.1"],
+        ["0.5", "0.505"],
+        ["1", "1.01"],
+        ["1.32", "1.34"],
+        ["2.5", "2.53"],
+    ])(
+        "computes >= +1% legal item outbid for %s WETH as %s WETH",
+        (best, expected) => {
+            const bestWei = parseEther(best);
+            const minOutbid = computeOpenSeaMinItemOutbidWei(bestWei);
+            assert.equal(minOutbid, parseEther(expected));
+            assert.equal(roundOpenSeaOfferPriceUp(minOutbid), minOutbid);
+            if (bestWei > 0n) {
+                assert.ok(minOutbid * 10_000n >= bestWei * 10_100n);
+            }
+        },
+    );
+
+    it("rejects negative prices in computeOpenSeaMinItemOutbidWei", () => {
+        assert.throws(
+            () => computeOpenSeaMinItemOutbidWei(-1n),
+            /non-negative/,
+        );
+    });
+
+    it.each([
+        ["1", "1", true],
+        ["1.01", "1", true],
+        ["0.99", "1", true],
+        ["1.011", "1", true],
+        ["1.012", "1", false],
+        ["0.988", "1", false],
+        ["1", "0", false],
+    ])(
+        "classifies candidate %s vs cancelled %s within default repost cooldown band as %s",
+        (candidate, cancelled, expected) => {
+            assert.equal(
+                isWithinOpenSeaRepostCooldownBand(
+                    parseEther(candidate),
+                    parseEther(cancelled),
+                ),
+                expected,
+            );
+        },
+    );
+
+    it("supports custom tolerance bps and rejects negative inputs", () => {
+        assert.equal(
+            isWithinOpenSeaRepostCooldownBand(
+                parseEther("1.02"),
+                parseEther("1"),
+                200n,
+            ),
+            true,
+        );
+        assert.throws(
+            () => isWithinOpenSeaRepostCooldownBand(-1n, 1n),
+            /non-negative/,
+        );
+        assert.throws(
+            () => isWithinOpenSeaRepostCooldownBand(1n, -1n),
+            /non-negative/,
+        );
+        assert.throws(
+            () => isWithinOpenSeaRepostCooldownBand(1n, 1n, -1n),
+            /non-negative/,
+        );
+    });
+});

@@ -23,6 +23,8 @@ export type OpenSeaBiddingOfferScope =
     | "trait"
     | "unknown";
 
+export type OpenSeaBiddingTokenStandard = "erc721" | "erc1155" | "unknown";
+
 export type OpenSeaBiddingOfferDiscoverySource =
     | "itemOffers"
     | "collectionOffers"
@@ -59,6 +61,7 @@ export type ParsedOpenSeaBiddingOffer = {
     criteriaRoot: string | null;
     rawOrder: unknown;
     offerScope: OpenSeaBiddingOfferScope;
+    tokenStandard: OpenSeaBiddingTokenStandard;
     discoverySource: OpenSeaBiddingOfferDiscoverySource;
     priceSource: string;
     source: string;
@@ -191,6 +194,10 @@ export function parseOpenSeaBiddingOffer(
         ),
         rawOrder: rawOffer,
         offerScope: inferOpenSeaOfferScope(rawOffer),
+        tokenStandard: inferOpenSeaTokenStandard(
+            rawOffer,
+            options.collectionAddress,
+        ),
         discoverySource: options.discoverySource ?? "collectionOffers",
         priceSource: extracted.source,
         source: extracted.source,
@@ -574,6 +581,21 @@ export function inferOpenSeaNftSelectionKind(
         return "criteria";
     }
 
+    return "unknown";
+}
+
+// Infers the NFT token standard from Seaport NFT leg item types (2/4 = ERC-721, 3/5 = ERC-1155).
+export function inferOpenSeaTokenStandard(
+    rawOrder: unknown,
+    collectionAddress?: string,
+): OpenSeaBiddingTokenStandard {
+    const nftItems = getOpenSeaNftItems(rawOrder, collectionAddress);
+    if (nftItems.some((item) => [2, 4].includes(readItemType(item)))) {
+        return "erc721";
+    }
+    if (nftItems.some((item) => [3, 5].includes(readItemType(item)))) {
+        return "erc1155";
+    }
     return "unknown";
 }
 

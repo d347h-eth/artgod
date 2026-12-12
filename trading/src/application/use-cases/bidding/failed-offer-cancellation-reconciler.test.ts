@@ -74,6 +74,10 @@ class FakeBiddingService implements BiddingService {
         throw new Error("unused");
     }
 
+    computeMinItemOutbidPrice(): bigint {
+        throw new Error("unused");
+    }
+
     lookups: RecoverableOfferCancellationRecord[] = [];
     result: BiddingOrderRecoveryResult = {
         status: BIDDING_ORDER_RECOVERY_STATUS.InactiveOrMissing,

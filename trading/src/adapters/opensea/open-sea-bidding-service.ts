@@ -29,6 +29,7 @@ import {
     OPEN_SEA_ERROR_CATEGORY,
 } from "@artgod/shared/trading/open-sea-error-codes";
 import {
+    computeOpenSeaMinItemOutbidWei,
     roundOpenSeaOfferPriceDown,
     roundOpenSeaOfferPriceUp,
 } from "@artgod/shared/trading/open-sea-offer-price";
@@ -253,6 +254,10 @@ export class OpenSeaBiddingService implements BiddingService {
 
     public roundOfferPriceUp(amount: bigint): bigint {
         return roundOpenSeaOfferPriceUp(amount);
+    }
+
+    public computeMinItemOutbidPrice(bestItemOfferPrice: bigint): bigint {
+        return computeOpenSeaMinItemOutbidWei(bestItemOfferPrice);
     }
 
     public async syncOfferDurationLimits(
