@@ -1,0 +1,151 @@
+import { describe, expect, it } from 'vitest';
+import { TRADING_BIDDING_POLICY_DEFERRAL_REASON } from '@artgod/shared/types';
+import {
+	buildBiddingPanelNotices,
+	formatBiddingPanelError,
+	formatPolicyDeferralNotice
+} from './bidding-panel-notices';
+
+describe('formatBiddingPanelError', () => {
+	it('keeps concise errors intact while stripping redundant Server Error prefixes', () => {
+		expect(formatBiddingPanelError('Server Error: Error: insufficient WETH balance')).toEqual({
+			message: 'insufficient WETH balance',
+			detail: null
+		});
+		expect(formatBiddingPanelError('native bidding mandate rejected offer')).toEqual({
+			message: 'native bidding mandate rejected offer',
+			detail: null
+		});
+	});
+
+	it('splits long raw error slabs into a clean summary line and bounded secondary detail', () => {
+		const raw =
+			'Server Error: OpenSea rejected offer placement after validation checks failed. ' +
+			'Raw diagnostics payload with repeated upstream trace fields and extended metadata that would otherwise flood the compact bidding panel.';
+		const formatted = formatBiddingPanelError(raw);
+		expect(formatted.message).toBe(
+			'OpenSea rejected offer placement after validation checks failed.'
+		);
+		expect(formatted.detail).toContain('Raw diagnostics payload');
+	});
+});
+
+describe('formatPolicyDeferralNotice', () => {
+	const nowMs = Date.parse('2026-12-12T10:00:00.000Z');
+
+	it('formats active repost cooldown with blocked WETH price and hides expired deferrals', () => {
+		const active = formatPolicyDeferralNotice(
+			{
+				reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
+				until: '2026-12-12T11:30:00.000Z',
+				blockedPriceEth: '1.25'
+			},
+			nowMs
+		);
+		expect(active).toEqual({
+			id: 'policy-deferral-repost-cooldown',
+			severity: 'info',
+			label: 'repost cooldown',
+			message:
+				'Item offer deferred until 11:30 UTC (in 1h 30m) after recent cancel near 1.25 WETH (resumes earlier if target moves > 1.1%).'
+		});
+
+		const expired = formatPolicyDeferralNotice(
+			{
+				reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
+				until: '2026-12-12T09:59:00.000Z',
+				blockedPriceEth: '1.25'
+			},
+			nowMs
+		);
+		expect(expired).toBeNull();
+	});
+
+	it('formats rate limit, offer credits, and active offer cap deferrals distinctly', () => {
+		expect(
+			formatPolicyDeferralNotice(
+				{
+					reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RateLimited,
+					until: '2026-12-12T10:15:00.000Z',
+					blockedPriceEth: null
+				},
+				nowMs
+			)
+		).toMatchObject({
+			severity: 'warn',
+			label: 'rate limit',
+			message: 'OpenSea wallet offer rate limit reached; retrying at 10:15 UTC (in 15m).'
+		});
+
+		expect(
+			formatPolicyDeferralNotice(
+				{
+					reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.CreditsExhausted,
+					until: '2026-12-12T10:08:00.000Z',
+					blockedPriceEth: null
+				},
+				nowMs
+			)
+		).toMatchObject({
+			severity: 'warn',
+			label: 'offer credits',
+			message: 'OpenSea offer credits exhausted; retrying at 10:08 UTC (in 8m).'
+		});
+
+		expect(
+			formatPolicyDeferralNotice(
+				{
+					reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.MaxActiveOrders,
+					until: '2026-12-12T10:05:00.000Z',
+					blockedPriceEth: null
+				},
+				nowMs
+			)
+		).toMatchObject({
+			severity: 'warn',
+			label: 'active offer cap',
+			message: 'Wallet active offer limit reached; retrying at 10:05 UTC (in 5m).'
+		});
+	});
+});
+
+describe('buildBiddingPanelNotices', () => {
+	it('prioritizes authorization recovery over raw runtime errors and renders uniform info/error stacks', () => {
+		const authNotices = buildBiddingPanelNotices({
+			authorizationRecoveryMessage: 'Authorize collection in Admin Bots.',
+			runtimeLastError: 'native bidding mandate rejected offer',
+			policyDeferral: {
+				reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RateLimited,
+				until: '2026-12-12T10:15:00.000Z',
+				blockedPriceEth: null
+			},
+			traitOfferTrustRequired: false,
+			traitOfferTrustRequiredMessage: 'Trust trait offers in Admin Config.',
+			selectedDraftUnsupported: false,
+			selectedDraftUnsupportedMessage: 'Unsupported target.',
+			nowMs: Date.parse('2026-12-12T10:00:00.000Z')
+		});
+		expect(authNotices.map((n) => n.id)).toEqual(['authorization-recovery']);
+
+		const combined = buildBiddingPanelNotices({
+			authorizationRecoveryMessage: null,
+			runtimeLastError: 'Server Error: transient orderbook error',
+			policyDeferral: {
+				reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
+				until: '2026-12-12T11:00:00.000Z',
+				blockedPriceEth: '1.1'
+			},
+			traitOfferTrustRequired: false,
+			traitOfferTrustRequiredMessage: 'Trust trait offers in Admin Config.',
+			selectedDraftUnsupported: false,
+			selectedDraftUnsupportedMessage: 'Unsupported target.',
+			onchainCancelNoticeMessage: 'Offer placed under 5m ago; pause/archive cancels onchain.',
+			nowMs: Date.parse('2026-12-12T10:00:00.000Z')
+		});
+		expect(combined.map((n) => ({ id: n.id, severity: n.severity }))).toEqual([
+			{ id: 'runtime-error', severity: 'error' },
+			{ id: 'policy-deferral-repost-cooldown', severity: 'info' },
+			{ id: 'onchain-cancel-window', severity: 'info' }
+		]);
+	});
+});

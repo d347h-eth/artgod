@@ -10,6 +10,7 @@ import {
 	TRADING_BIDDING_JOB_RUNTIME_BID_POSITION,
 	TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT,
 	TRADING_BIDDING_JOB_PRICING_SOURCE_KIND,
+	TRADING_BIDDING_POLICY_DEFERRAL_REASON,
 	TRADING_BIDDING_TIER_SELECTION_MODE,
 	TRADING_BOT_LIFECYCLE_STATUS,
 	TRADING_JOB_TARGET_KIND,
@@ -636,9 +637,7 @@ describe('BiddingAutomationPanel', () => {
 			}
 		});
 
-		expect(body).toContain(
-			'selected trait target is not available for marketplace bidding'
-		);
+		expect(body).toContain('selected trait target is not available for marketplace bidding');
 		expect(body).not.toContain('id="bidding-automation-pricing-select"');
 		expect(body).not.toContain(`data-testid="${TEST_IDS.BiddingPanelCreate}"`);
 	});
@@ -660,9 +659,7 @@ describe('BiddingAutomationPanel', () => {
 			}
 		});
 
-		expect(body).toContain(
-			'selected token target is not available for marketplace bidding'
-		);
+		expect(body).toContain('selected token target is not available for marketplace bidding');
 		expect(body).not.toContain('id="bidding-automation-pricing-select"');
 		expect(body).not.toContain(`data-testid="${TEST_IDS.BiddingPanelCreate}"`);
 	});
@@ -720,38 +717,41 @@ describe('BiddingAutomationPanel', () => {
 			},
 			runtime: null
 		};
-		const draft = buildBiddingAutomationDraftFromBid({
-			orderId: '0xtrait-bid',
-			source: 'orders',
-			materialization: {
-				kind: TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.MarketBid,
-				jobId: null,
-				status: null,
-				phase: null
+		const draft = buildBiddingAutomationDraftFromBid(
+			{
+				orderId: '0xtrait-bid',
+				source: 'orders',
+				materialization: {
+					kind: TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.MarketBid,
+					jobId: null,
+					status: null,
+					phase: null
+				},
+				scope: {
+					kind: TRADING_BIDDING_BID_SCOPE_KIND.Trait,
+					label: 'Biome=42',
+					tokenId: null,
+					traits: [{ type: 'Biome', value: '42' }]
+				},
+				maker: {
+					address: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+					label: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+					isOwn: false
+				},
+				price: exactPrice('300000000000000000', '0.3'),
+				bidLimits: null,
+				quantity: '1',
+				currencyAddress: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
+				currencySymbol: 'WETH',
+				protocolAddress: null,
+				validUntil: 1_900_000_000,
+				placedAt: '2026-01-02T00:00:00Z',
+				snapshotRefreshedAtMs: null,
+				seenAt: '2026-01-02T00:00:00Z',
+				ownStatus: null
 			},
-			scope: {
-				kind: TRADING_BIDDING_BID_SCOPE_KIND.Trait,
-				label: 'Biome=42',
-				tokenId: null,
-				traits: [{ type: 'Biome', value: '42' }]
-			},
-			maker: {
-				address: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-				label: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-				isOwn: false
-			},
-			price: exactPrice('300000000000000000', '0.3'),
-			bidLimits: null,
-			quantity: '1',
-			currencyAddress: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
-			currencySymbol: 'WETH',
-			protocolAddress: null,
-			validUntil: 1_900_000_000,
-			placedAt: '2026-01-02T00:00:00Z',
-			snapshotRefreshedAtMs: null,
-			seenAt: '2026-01-02T00:00:00Z',
-			ownStatus: null
-		}, existingTraitJob);
+			existingTraitJob
+		);
 
 		const { body } = render(BiddingAutomationPanel, {
 			props: {
@@ -1020,6 +1020,40 @@ describe('BiddingAutomationPanel', () => {
 		expect(body).toContain('value="0.12"');
 		expect(body).toContain('value="0.15"');
 		expect(body).toContain('value="0.01"');
+	});
+
+	it('renders uniform policy deferral and condensed error notices in the bidding panel feedback region', () => {
+		const job = testTokenJob(TRADING_JOB_STATUS.Enabled);
+		if (job.runtime) {
+			job.runtime.lastError =
+				'Server Error: OpenSea orderbook rejected placement after validation checks failed. ' +
+				'Extended diagnostic payload that should stay separated from the primary lead line so the panel remains readable.';
+			job.runtime.policyDeferral = {
+				reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
+				until: new Date(Date.now() + 45 * 60 * 1000).toISOString(),
+				blockedPriceEth: '0.15'
+			};
+		}
+
+		const { body } = render(BiddingAutomationPanel, {
+			props: {
+				open: true,
+				chain: testChain(),
+				collection: testCollection(),
+				token: testToken(),
+				job,
+				onClose: () => {},
+				onJobChange: () => {}
+			}
+		});
+
+		expect(body).toContain('token-bidding-notices');
+		expect(body).toContain('data-notice-id="runtime-error"');
+		expect(body).toContain('OpenSea orderbook rejected placement after validation checks failed.');
+		expect(body).toContain('token-bidding-notice-detail');
+		expect(body).toContain('data-notice-id="policy-deferral-repost-cooldown"');
+		expect(body).toContain('repost cooldown');
+		expect(body).toContain('0.15 WETH');
 	});
 });
 

@@ -1,0 +1,532 @@
+import {
+    OPEN_SEA_ERROR_CATEGORY,
+    classifyOpenSeaError,
+} from "@artgod/shared/trading/open-sea-error-codes";
+import {
+    OPEN_SEA_REPOST_COOLDOWN_MS,
+    isWithinOpenSeaRepostCooldownBand,
+} from "@artgod/shared/trading/open-sea-offer-price";
+import {
+    TRADING_BIDDING_POLICY_DEFERRAL_REASON,
+    type TradingBiddingJobPolicyDeferral,
+} from "@artgod/shared/types";
+import {
+    BIDDER_TARGET_TYPE,
+    type BidderJob,
+} from "../../../domain/market/strategy/job.js";
+
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const TWENTY_FOUR_HOURS_MS = 24 * ONE_HOUR_MS;
+const EXEMPT_FIRST_ITEM_BID_PACING_MS = 60 * 1000;
+const DEFAULT_RATE_LIMIT_BACKOFF_MS = 5 * 60 * 1000;
+const DEFAULT_MAX_ACTIVE_ORDERS_BACKOFF_MS = 5 * 60 * 1000;
+const CREDITS_EXHAUSTED_BASE_BACKOFF_MS = 2 * 60 * 1000;
+const CREDITS_EXHAUSTED_MAX_BACKOFF_MS = 60 * 60 * 1000;
+const MAX_TRACKED_TARGETS = 10_000;
+
+export const DEFAULT_OFFER_POLICY_GATE_LIMITS = {
+    itemHourlyLimit: 50,
+    itemDailyLimit: 250,
+    traitHourlyLimit: 50,
+    traitDailyLimit: 250,
+} as const;
+
+type PolicyScope = "item" | "trait" | "collection";
+
+type RepostCooldownEntry = {
+    cancelledPriceWei: bigint;
+    untilMs: number;
+};
+
+export type OfferPolicyGateOptions = {
+    now?: () => number;
+    itemHourlyLimit?: number;
+    itemDailyLimit?: number;
+    traitHourlyLimit?: number;
+    traitDailyLimit?: number;
+};
+
+export type OfferPolicyGateSeedCancellation = {
+    collectionAddress: string;
+    tokenId: string;
+    priceWei: string;
+    completedAt: string;
+};
+
+export type OfferPolicyGateSeedDeferral = {
+    collectionAddress: string;
+    tokenId: string | null;
+    targetKind: "token" | "collection" | "competitive_trait";
+    hasTraits: boolean;
+    deferral: TradingBiddingJobPolicyDeferral;
+};
+
+export type OfferPolicyGateSeedData = {
+    recentItemCancellations: OfferPolicyGateSeedCancellation[];
+    activeJobDeferrals: OfferPolicyGateSeedDeferral[];
+};
+
+export type OfferPolicyGateCheckResult =
+    | { allowed: true }
+    | { allowed: false; deferral: TradingBiddingJobPolicyDeferral };
+
+// Tracks OpenSea offer-creation policy windows (repost cooldowns, per-scope rate limits,
+// exempt-first-bid pacing, offer credits, and active-order caps) without blocking cancellations.
+export class OfferPolicyGate {
+    private readonly now: () => number;
+    private readonly itemHourlyLimit: number;
+    private readonly itemDailyLimit: number;
+    private readonly traitHourlyLimit: number;
+    private readonly traitDailyLimit: number;
+
+    private readonly repostCooldowns = new Map<string, RepostCooldownEntry>();
+    private readonly lastItemPlacementAtMs = new Map<string, number>();
+    private readonly placementTimestamps: Record<"item" | "trait", number[]> = {
+        item: [],
+        trait: [],
+    };
+    private readonly scopeRateLimitUntilMs: Record<PolicyScope, number> = {
+        item: 0,
+        trait: 0,
+        collection: 0,
+    };
+    private creditsExhaustedUntilMs = 0;
+    private creditsConsecutiveHits = 0;
+    private maxActiveOrdersUntilMs = 0;
+
+    constructor(options: OfferPolicyGateOptions = {}) {
+        this.now = options.now ?? Date.now;
+        this.itemHourlyLimit =
+            options.itemHourlyLimit ??
+            DEFAULT_OFFER_POLICY_GATE_LIMITS.itemHourlyLimit;
+        this.itemDailyLimit =
+            options.itemDailyLimit ??
+            DEFAULT_OFFER_POLICY_GATE_LIMITS.itemDailyLimit;
+        this.traitHourlyLimit =
+            options.traitHourlyLimit ??
+            DEFAULT_OFFER_POLICY_GATE_LIMITS.traitHourlyLimit;
+        this.traitDailyLimit =
+            options.traitDailyLimit ??
+            DEFAULT_OFFER_POLICY_GATE_LIMITS.traitDailyLimit;
+    }
+
+    public seedFromPersistedState(seed: OfferPolicyGateSeedData): void {
+        const nowMs = this.now();
+        for (const item of seed.recentItemCancellations) {
+            const completedAtMs = Date.parse(item.completedAt);
+            if (!Number.isFinite(completedAtMs)) {
+                continue;
+            }
+            const untilMs = completedAtMs + OPEN_SEA_REPOST_COOLDOWN_MS;
+            if (untilMs <= nowMs) {
+                continue;
+            }
+            const priceWei = parsePositiveBigInt(item.priceWei);
+            if (priceWei === null) {
+                continue;
+            }
+            this.setRepostCooldown(
+                makeTokenTargetKey(item.collectionAddress, item.tokenId),
+                { cancelledPriceWei: priceWei, untilMs },
+            );
+        }
+
+        for (const entry of seed.activeJobDeferrals) {
+            const untilMs = Date.parse(entry.deferral.until);
+            if (!Number.isFinite(untilMs) || untilMs <= nowMs) {
+                continue;
+            }
+            const { reason, blockedPriceWei } = entry.deferral;
+            if (
+                reason ===
+                    TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown &&
+                entry.targetKind === "token" &&
+                entry.tokenId
+            ) {
+                const parsedPrice = parsePositiveBigInt(blockedPriceWei);
+                if (parsedPrice !== null) {
+                    this.setRepostCooldown(
+                        makeTokenTargetKey(
+                            entry.collectionAddress,
+                            entry.tokenId,
+                        ),
+                        { cancelledPriceWei: parsedPrice, untilMs },
+                    );
+                }
+            } else if (
+                reason ===
+                TRADING_BIDDING_POLICY_DEFERRAL_REASON.CreditsExhausted
+            ) {
+                this.creditsExhaustedUntilMs = Math.max(
+                    this.creditsExhaustedUntilMs,
+                    untilMs,
+                );
+            } else if (
+                reason ===
+                TRADING_BIDDING_POLICY_DEFERRAL_REASON.MaxActiveOrders
+            ) {
+                this.maxActiveOrdersUntilMs = Math.max(
+                    this.maxActiveOrdersUntilMs,
+                    untilMs,
+                );
+            } else if (
+                reason === TRADING_BIDDING_POLICY_DEFERRAL_REASON.RateLimited
+            ) {
+                const scope: PolicyScope =
+                    entry.targetKind === "token"
+                        ? "item"
+                        : entry.targetKind === "competitive_trait" ||
+                            entry.hasTraits
+                          ? "trait"
+                          : "collection";
+                this.scopeRateLimitUntilMs[scope] = Math.max(
+                    this.scopeRateLimitUntilMs[scope],
+                    untilMs,
+                );
+            }
+        }
+    }
+
+    public checkPlacement(params: {
+        job: BidderJob;
+        desiredPriceWei: bigint;
+        isFirstItemBidOverCollection?: boolean;
+    }): OfferPolicyGateCheckResult {
+        const nowMs = this.now();
+
+        if (this.creditsExhaustedUntilMs > nowMs) {
+            return {
+                allowed: false,
+                deferral: {
+                    reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.CreditsExhausted,
+                    until: new Date(this.creditsExhaustedUntilMs).toISOString(),
+                    blockedPriceWei: null,
+                },
+            };
+        }
+
+        if (this.maxActiveOrdersUntilMs > nowMs) {
+            return {
+                allowed: false,
+                deferral: {
+                    reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.MaxActiveOrders,
+                    until: new Date(this.maxActiveOrdersUntilMs).toISOString(),
+                    blockedPriceWei: null,
+                },
+            };
+        }
+
+        const scope = resolvePolicyScope(params.job);
+        if (
+            scope === "item" &&
+            params.job.target.type === BIDDER_TARGET_TYPE.Token
+        ) {
+            const targetKey = makeTokenTargetKey(
+                params.job.collectionAddress,
+                params.job.target.tokenId,
+            );
+            const cooldown = this.repostCooldowns.get(targetKey);
+            if (cooldown) {
+                if (cooldown.untilMs <= nowMs) {
+                    this.repostCooldowns.delete(targetKey);
+                } else if (
+                    isWithinOpenSeaRepostCooldownBand(
+                        params.desiredPriceWei,
+                        cooldown.cancelledPriceWei,
+                    )
+                ) {
+                    return {
+                        allowed: false,
+                        deferral: {
+                            reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
+                            until: new Date(cooldown.untilMs).toISOString(),
+                            blockedPriceWei:
+                                cooldown.cancelledPriceWei.toString(),
+                        },
+                    };
+                }
+            }
+
+            if (params.isFirstItemBidOverCollection) {
+                const lastPlacedAt = this.lastItemPlacementAtMs.get(targetKey);
+                if (lastPlacedAt !== undefined) {
+                    const paceUntilMs =
+                        lastPlacedAt + EXEMPT_FIRST_ITEM_BID_PACING_MS;
+                    if (paceUntilMs > nowMs) {
+                        return {
+                            allowed: false,
+                            deferral: {
+                                reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RateLimited,
+                                until: new Date(paceUntilMs).toISOString(),
+                                blockedPriceWei: null,
+                            },
+                        };
+                    }
+                    this.lastItemPlacementAtMs.delete(targetKey);
+                }
+            }
+        }
+
+        if (this.scopeRateLimitUntilMs[scope] > nowMs) {
+            return {
+                allowed: false,
+                deferral: {
+                    reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RateLimited,
+                    until: new Date(
+                        this.scopeRateLimitUntilMs[scope],
+                    ).toISOString(),
+                    blockedPriceWei: null,
+                },
+            };
+        }
+
+        // Collection-wide offers are exempt from OpenSea's wallet item/trait offer rate caps.
+        if (scope === "item" || scope === "trait") {
+            const limitUntilMs = this.checkRollingRateLimits(scope, nowMs);
+            if (limitUntilMs !== null) {
+                return {
+                    allowed: false,
+                    deferral: {
+                        reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RateLimited,
+                        until: new Date(limitUntilMs).toISOString(),
+                        blockedPriceWei: null,
+                    },
+                };
+            }
+        }
+
+        return { allowed: true };
+    }
+
+    public recordPlacementSuccess(params: { job: BidderJob }): void {
+        const nowMs = this.now();
+        this.creditsConsecutiveHits = 0;
+        this.creditsExhaustedUntilMs = 0;
+
+        const scope = resolvePolicyScope(params.job);
+        if (scope === "item" || scope === "trait") {
+            this.pruneTimestamps(scope, nowMs);
+            this.placementTimestamps[scope].push(nowMs);
+        }
+        if (params.job.target.type === BIDDER_TARGET_TYPE.Token) {
+            this.setBoundedMapEntry(
+                this.lastItemPlacementAtMs,
+                makeTokenTargetKey(
+                    params.job.collectionAddress,
+                    params.job.target.tokenId,
+                ),
+                nowMs,
+            );
+        }
+    }
+
+    public recordOrderCancelled(params: {
+        job: BidderJob;
+        cancelledPriceWei: bigint;
+    }): void {
+        const nowMs = this.now();
+        // Cancelling an order immediately frees a wallet active-order slot.
+        this.maxActiveOrdersUntilMs = 0;
+
+        if (
+            params.job.target.type === BIDDER_TARGET_TYPE.Token &&
+            params.cancelledPriceWei > 0n
+        ) {
+            this.setRepostCooldown(
+                makeTokenTargetKey(
+                    params.job.collectionAddress,
+                    params.job.target.tokenId,
+                ),
+                {
+                    cancelledPriceWei: params.cancelledPriceWei,
+                    untilMs: nowMs + OPEN_SEA_REPOST_COOLDOWN_MS,
+                },
+            );
+        }
+    }
+
+    public recordPlacementRejection(params: {
+        job: BidderJob;
+        amountWei: bigint;
+        error: unknown;
+    }): TradingBiddingJobPolicyDeferral | null {
+        const nowMs = this.now();
+        const classified = classifyOpenSeaError(params.error);
+        const retryAfterMs =
+            classified.retryAfterSeconds !== null
+                ? classified.retryAfterSeconds * 1000
+                : null;
+
+        if (
+            classified.category === OPEN_SEA_ERROR_CATEGORY.ItemRepostCooldown
+        ) {
+            const untilMs = nowMs + OPEN_SEA_REPOST_COOLDOWN_MS;
+            if (params.job.target.type === BIDDER_TARGET_TYPE.Token) {
+                this.setRepostCooldown(
+                    makeTokenTargetKey(
+                        params.job.collectionAddress,
+                        params.job.target.tokenId,
+                    ),
+                    { cancelledPriceWei: params.amountWei, untilMs },
+                );
+            }
+            return {
+                reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
+                until: new Date(untilMs).toISOString(),
+                blockedPriceWei: params.amountWei.toString(),
+            };
+        }
+
+        if (
+            classified.category === OPEN_SEA_ERROR_CATEGORY.ItemRateLimited ||
+            classified.category === OPEN_SEA_ERROR_CATEGORY.TraitRateLimited ||
+            classified.category === OPEN_SEA_ERROR_CATEGORY.RateLimited
+        ) {
+            const scope: PolicyScope =
+                classified.category === OPEN_SEA_ERROR_CATEGORY.ItemRateLimited
+                    ? "item"
+                    : classified.category ===
+                        OPEN_SEA_ERROR_CATEGORY.TraitRateLimited
+                      ? "trait"
+                      : resolvePolicyScope(params.job);
+            const untilMs = Math.max(
+                this.scopeRateLimitUntilMs[scope],
+                nowMs + (retryAfterMs ?? DEFAULT_RATE_LIMIT_BACKOFF_MS),
+            );
+            this.scopeRateLimitUntilMs[scope] = untilMs;
+            return {
+                reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RateLimited,
+                until: new Date(untilMs).toISOString(),
+                blockedPriceWei: null,
+            };
+        }
+
+        if (classified.category === OPEN_SEA_ERROR_CATEGORY.CreditsExhausted) {
+            this.creditsConsecutiveHits += 1;
+            const exponentialBackoffMs = Math.min(
+                CREDITS_EXHAUSTED_MAX_BACKOFF_MS,
+                CREDITS_EXHAUSTED_BASE_BACKOFF_MS *
+                    2 ** Math.min(10, this.creditsConsecutiveHits - 1),
+            );
+            const untilMs = Math.max(
+                this.creditsExhaustedUntilMs,
+                nowMs + Math.max(retryAfterMs ?? 0, exponentialBackoffMs),
+            );
+            this.creditsExhaustedUntilMs = untilMs;
+            return {
+                reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.CreditsExhausted,
+                until: new Date(untilMs).toISOString(),
+                blockedPriceWei: null,
+            };
+        }
+
+        if (
+            classified.category ===
+            OPEN_SEA_ERROR_CATEGORY.MaxActiveOrdersReached
+        ) {
+            const untilMs = Math.max(
+                this.maxActiveOrdersUntilMs,
+                nowMs + (retryAfterMs ?? DEFAULT_MAX_ACTIVE_ORDERS_BACKOFF_MS),
+            );
+            this.maxActiveOrdersUntilMs = untilMs;
+            return {
+                reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.MaxActiveOrders,
+                until: new Date(untilMs).toISOString(),
+                blockedPriceWei: null,
+            };
+        }
+
+        return null;
+    }
+
+    private checkRollingRateLimits(
+        scope: "item" | "trait",
+        nowMs: number,
+    ): number | null {
+        const timestamps = this.pruneTimestamps(scope, nowMs);
+        const hourlyLimit =
+            scope === "item" ? this.itemHourlyLimit : this.traitHourlyLimit;
+        const dailyLimit =
+            scope === "item" ? this.itemDailyLimit : this.traitDailyLimit;
+
+        if (timestamps.length >= dailyLimit) {
+            const oldestDaily = timestamps[timestamps.length - dailyLimit]!;
+            return oldestDaily + TWENTY_FOUR_HOURS_MS;
+        }
+
+        const oneHourCutoff = nowMs - ONE_HOUR_MS;
+        const recentHourly = timestamps.filter((ts) => ts > oneHourCutoff);
+        if (recentHourly.length >= hourlyLimit) {
+            const oldestHourly =
+                recentHourly[recentHourly.length - hourlyLimit]!;
+            return oldestHourly + ONE_HOUR_MS;
+        }
+
+        return null;
+    }
+
+    private pruneTimestamps(scope: "item" | "trait", nowMs: number): number[] {
+        const cutoff = nowMs - TWENTY_FOUR_HOURS_MS;
+        const retained = this.placementTimestamps[scope].filter(
+            (ts) => ts > cutoff,
+        );
+        this.placementTimestamps[scope] = retained;
+        return retained;
+    }
+
+    private setRepostCooldown(
+        targetKey: string,
+        entry: RepostCooldownEntry,
+    ): void {
+        const existing = this.repostCooldowns.get(targetKey);
+        if (existing && existing.untilMs > entry.untilMs) {
+            return;
+        }
+        this.setBoundedMapEntry(this.repostCooldowns, targetKey, entry);
+    }
+
+    private setBoundedMapEntry<T>(
+        map: Map<string, T>,
+        key: string,
+        value: T,
+    ): void {
+        if (map.has(key)) {
+            map.delete(key);
+        } else if (map.size >= MAX_TRACKED_TARGETS) {
+            const oldestKey = map.keys().next().value;
+            if (oldestKey !== undefined) {
+                map.delete(oldestKey);
+            }
+        }
+        map.set(key, value);
+    }
+}
+
+function resolvePolicyScope(job: BidderJob): PolicyScope {
+    if (job.target.type === BIDDER_TARGET_TYPE.Token) {
+        return "item";
+    }
+    if (job.target.type === BIDDER_TARGET_TYPE.CompetitiveTrait) {
+        return "trait";
+    }
+    return (job.target.traits?.length ?? 0) > 0 ? "trait" : "collection";
+}
+
+function makeTokenTargetKey(
+    collectionAddress: string,
+    tokenId: string,
+): string {
+    return `${collectionAddress.toLowerCase()}:${tokenId}`;
+}
+
+function parsePositiveBigInt(value: string | null | undefined): bigint | null {
+    if (!value) {
+        return null;
+    }
+    try {
+        const parsed = BigInt(value);
+        return parsed > 0n ? parsed : null;
+    } catch {
+        return null;
+    }
+}

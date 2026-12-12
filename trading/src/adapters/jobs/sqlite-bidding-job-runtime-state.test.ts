@@ -9,6 +9,7 @@ import { createMigrationRunner } from "@artgod/shared/migrations";
 import {
     COLLECTION_STANDARD,
     COLLECTION_STATUS,
+    TRADING_BIDDING_POLICY_DEFERRAL_REASON,
     TRADING_BOT_KIND,
     TRADING_JOB_COMMAND_KIND,
     TRADING_JOB_COMMAND_STATUS,
@@ -551,6 +552,70 @@ describe("SqliteBiddingJobRuntimeState", () => {
             expiration_time_ms: 1_900_000_000_000,
             requested_at: "2026-05-17T00:00:00Z",
             completed_at: "2026-05-17T00:00:03Z",
+        });
+    });
+
+    it("persists policy deferrals and loads OfferPolicyGate seed data across restarts", () => {
+        const runtimeState = new SqliteBiddingJobRuntimeState();
+        runtimeState.persistJobRuntimeState({
+            jobId: "job-token",
+            jobRevision: 1,
+            currentPriceWei: null,
+            activeOrderId: null,
+            activeProtocolAddress: null,
+            activeOrderPlacedAt: null,
+            activeOrderVerifiedAt: null,
+            activeExpirationTimeMs: null,
+            bidPosition: null,
+            bidConstraints: [],
+            competitorPriceWei: null,
+            lastRunAt: "2026-12-12T10:00:00.000Z",
+            lastError: null,
+            policyDeferral: {
+                reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
+                until: "2026-12-12T12:00:00.000Z",
+                blockedPriceWei: "1000000000000000000",
+            },
+        });
+        runtimeState.recordJobOfferCancellation({
+            jobId: "job-token",
+            jobRevision: 1,
+            orderId: "0xcancelled-item",
+            priceWei: "1000000000000000000",
+            protocolAddress: "0x0000000000000068f116a894984e2db1123eb395",
+            placedAt: "2026-12-12T09:50:00.000Z",
+            expirationTimeMs: 1_900_000_000_000,
+            makerAddress: "0xAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAa",
+            requestedAt: "2026-12-12T09:59:00.000Z",
+            completedAt: "2026-12-12T10:00:00.000Z",
+            cancellationError: null,
+        });
+
+        const seed = runtimeState.loadPolicyGateSeedData({
+            chainId: 1,
+            makerAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            sinceIso: "2026-12-12T08:00:00.000Z",
+            nowIso: "2026-12-12T10:05:00.000Z",
+        });
+
+        assert.equal(seed.recentItemCancellations.length, 1);
+        assert.deepEqual(seed.recentItemCancellations[0], {
+            collectionAddress: "0x1111111111111111111111111111111111111111",
+            tokenId: "123",
+            priceWei: "1000000000000000000",
+            completedAt: "2026-12-12T10:00:00.000Z",
+        });
+        assert.equal(seed.activeJobDeferrals.length, 1);
+        assert.deepEqual(seed.activeJobDeferrals[0], {
+            collectionAddress: "0x1111111111111111111111111111111111111111",
+            tokenId: "123",
+            targetKind: "token",
+            hasTraits: false,
+            deferral: {
+                reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
+                until: "2026-12-12T12:00:00.000Z",
+                blockedPriceWei: "1000000000000000000",
+            },
         });
     });
 });

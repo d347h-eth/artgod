@@ -1,5 +1,6 @@
 import { setDbPath } from "@artgod/shared/database";
 import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
+import { OPEN_SEA_REPOST_COOLDOWN_MS } from "@artgod/shared/trading/open-sea-offer-price";
 import {
     createResilientWeightedRpcTransport,
     createWeightedRpcTransport,
@@ -72,6 +73,7 @@ import {
     FailedOfferCancellationReconciler,
     type FailedOfferCancellationReconcilerConfig,
 } from "../application/use-cases/bidding/failed-offer-cancellation-reconciler.js";
+import { OfferPolicyGate } from "../application/use-cases/bidding/offer-policy-gate.js";
 import { AttrFilter } from "../application/use-cases/market/pipeline/lib/attr-filter.js";
 import { BidderRefresh } from "../application/use-cases/market/pipeline/lib/bidder-refresh.js";
 import { CollectionOfferSnapshotRefresh } from "../application/use-cases/market/pipeline/lib/collection-offer-snapshot-refresh.js";
@@ -677,6 +679,16 @@ export async function startBiddingRuntime(
         trustOpenSeaSignedZoneTraitOffers:
             params.biddingMandate.startPolicy.trustOpenSeaSignedZoneTraitOffers,
     });
+    const offerPolicyGate = new OfferPolicyGate();
+    offerPolicyGate.seedFromPersistedState(
+        biddingJobRuntimeState.loadPolicyGateSeedData({
+            chainId: params.config.chainId,
+            makerAddress,
+            sinceIso: new Date(
+                Date.now() - OPEN_SEA_REPOST_COOLDOWN_MS,
+            ).toISOString(),
+        }),
+    );
     const bidder = new Bidder(
         biddingService,
         makerAddress,
@@ -685,6 +697,7 @@ export async function startBiddingRuntime(
             dryRun: params.biddingConfig.dryRun,
             maxConcurrentJobs: params.biddingConfig.maxConcurrentJobs,
             bootstrapConcurrency: params.biddingConfig.bootstrapConcurrency,
+            offerPolicyGate,
         },
         tokenMetadataRepository,
         makerWethBalanceService,

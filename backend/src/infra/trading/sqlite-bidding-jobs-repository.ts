@@ -36,6 +36,7 @@ import {
     type TradingTraitCriterion,
     isTradingBiddingJobRuntimeBidPosition,
     isTradingBiddingJobRuntimeConstraint,
+    isTradingBiddingPolicyDeferralReason,
     normalizeTradingTraitCriteria,
     tradingBiddingJobTargetKey,
     tradingTraitCriteriaKey,
@@ -92,6 +93,9 @@ type BiddingJobRow = BiddingCompetitionPresetRow & {
     competitor_price_wei: string | null;
     last_run_at: string | null;
     last_error: string | null;
+    policy_deferral_reason: string | null;
+    policy_deferral_until: string | null;
+    policy_deferral_blocked_price_wei: string | null;
     cancellation_requested_at: string | null;
     cancellation_completed_at: string | null;
     cancellation_error: string | null;
@@ -133,7 +137,7 @@ const BIDDING_JOB_SELECT =
     BIDDING_COMPETITION_PRESET_SQL.fields +
     "r.job_revision AS runtime_job_revision, r.current_price_wei, r.active_order_id, r.active_protocol_address, r.active_order_placed_at, r.active_order_verified_at, r.active_expiration_time_ms, " +
     "r.bid_position, r.bid_constraints_json, r.competitor_price_wei, " +
-    "r.last_run_at, r.last_error, r.cancellation_requested_at, r.cancellation_completed_at, r.cancellation_error, r.updated_at AS runtime_updated_at " +
+    "r.last_run_at, r.last_error, r.policy_deferral_reason, r.policy_deferral_until, r.policy_deferral_blocked_price_wei, r.cancellation_requested_at, r.cancellation_completed_at, r.cancellation_error, r.updated_at AS runtime_updated_at " +
     "FROM trading_jobs j " +
     "JOIN trading_bidding_job_specs s ON s.job_id = j.job_id " +
     BIDDING_COMPETITION_PRESET_SQL.joins +
@@ -1512,6 +1516,19 @@ export class SqliteBiddingJobsRepository
             competitorPriceWei: row.competitor_price_wei,
             lastRunAt: row.last_run_at,
             lastError: row.last_error,
+            policyDeferral:
+                isTradingBiddingPolicyDeferralReason(
+                    row.policy_deferral_reason,
+                ) &&
+                row.policy_deferral_until &&
+                row.policy_deferral_until.trim() !== ""
+                    ? {
+                          reason: row.policy_deferral_reason,
+                          until: row.policy_deferral_until,
+                          blockedPriceWei:
+                              row.policy_deferral_blocked_price_wei,
+                      }
+                    : null,
             cancellationRequestedAt: row.cancellation_requested_at,
             cancellationCompletedAt: row.cancellation_completed_at,
             cancellationError: row.cancellation_error,
