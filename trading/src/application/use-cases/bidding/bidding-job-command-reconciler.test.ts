@@ -981,6 +981,77 @@ describe("BiddingJobCommandReconciler", () => {
         assert.deepEqual(repository.completed, [1]);
     });
 
+    it("refreshes immediately when job_updated changes pricing on an active job with a verified order", async () => {
+        const initialJob = makeJob("job-updated-active");
+        initialJob.revision = 1;
+        initialJob.config.floor = 6_000_000_000_000_000n;
+        initialJob.config.ceiling = 6_700_000_000_000_000n;
+        initialJob.state.activeOrderId = "0xold-high";
+        initialJob.state.activeProtocolAddress =
+            "0x00000000006c3852cbef3e08e8df289169ede581";
+        initialJob.state.activeOrderVerifiedAt = "2026-12-12T19:42:38Z";
+        initialJob.state.currentPrice = 6_000_000_000_000_000n;
+
+        const updatedJob = makeJob(initialJob.id);
+        updatedJob.revision = 2;
+        updatedJob.config.floor = 700_000_000_000_000n;
+        updatedJob.config.ceiling = 800_000_000_000_000n;
+        updatedJob.config.delta = 100_000_000_000_000n;
+        // DB mapRuntimeState returns {} when runtime_job_revision !== revision.
+        updatedJob.state = {};
+
+        const repository = new FakeCommandRepository([
+            makeCommand(1, updatedJob.id, TRADING_JOB_COMMAND_KIND.JobUpdated),
+        ]);
+        const source = new FakeJobSource(
+            new Map([
+                [
+                    updatedJob.id,
+                    makeRecord(updatedJob, TRADING_JOB_STATUS.Enabled),
+                ],
+            ]),
+        );
+        const biddingService = new FakeBiddingService([
+            {
+                id: "0xold-high",
+                maker: makerAddress,
+                price: 6_000_000_000_000_000n,
+                protocolAddress: "0x00000000006c3852cbef3e08e8df289169ede581",
+                offerScope: "item",
+            },
+        ]);
+        const bidder = new Bidder(biddingService, makerAddress, 60_000);
+        bidder.addJob(initialJob);
+        const reconciler = new BiddingJobCommandReconciler(
+            repository,
+            source,
+            bidder,
+            {
+                prepareEnabledJob: async () => undefined,
+                reconcileEnabledJobs: async () => undefined,
+            },
+            {
+                batchSize: 10,
+                claimTimeoutMs: 300_000,
+                maxAttempts: 3,
+            },
+        );
+
+        const processed = await reconciler.processPendingCommands(
+            BIDDING_COMMAND_TRIGGER.Signal,
+        );
+
+        assert.equal(processed, 1);
+        assert.deepEqual(repository.completed, [1]);
+        assert.equal(biddingService.activeOfferReads, 1);
+        assert.equal(biddingService.placements, 1);
+        assert.deepEqual(biddingService.cancelled, ["0xold-high"]);
+        assert.equal(
+            bidder.getJob(updatedJob.id)?.state.currentPrice,
+            700_000_000_000_000n,
+        );
+    });
+
     it("cancels maker offers before removing disabled jobs from scheduling", async () => {
         const job = makeJob("job-paused");
         job.state.activeOrderId = "0xactive";

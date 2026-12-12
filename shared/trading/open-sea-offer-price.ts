@@ -112,3 +112,38 @@ export function isWithinOpenSeaRepostCooldownBand(
             : cancelledWei - candidateWei;
     return diff * BPS_DENOMINATOR <= cancelledWei * toleranceBps;
 }
+
+export type OpenSeaRepostCooldownBypassPricesWei = {
+    minHigherWei: bigint;
+    maxLowerWei: bigint | null;
+};
+
+// Computes the closest valid OpenSea WETH offer prices strictly outside the repost cooldown band.
+export function computeOpenSeaRepostCooldownBypassPricesWei(
+    cancelledWei: bigint,
+    toleranceBps: bigint = OPEN_SEA_DEFAULT_REPOST_COOLDOWN_BAND_BPS,
+): OpenSeaRepostCooldownBypassPricesWei {
+    if (cancelledWei <= 0n) {
+        throw new RangeError("Cancelled offer price must be positive");
+    }
+    if (toleranceBps < 0n) {
+        throw new RangeError("Cooldown tolerance must be non-negative");
+    }
+
+    // Adding 1 wei clears the inclusive <= boundary in isWithinOpenSeaRepostCooldownBand.
+    const minEscapeOffsetWei =
+        (cancelledWei * toleranceBps) / BPS_DENOMINATOR + 1n;
+    const minHigherWei = roundOpenSeaOfferPriceUp(
+        cancelledWei + minEscapeOffsetWei,
+    );
+    const maxLowerRaw =
+        cancelledWei > minEscapeOffsetWei
+            ? cancelledWei - minEscapeOffsetWei
+            : 0n;
+    const maxLowerRounded = roundOpenSeaOfferPriceDown(maxLowerRaw);
+
+    return {
+        minHigherWei,
+        maxLowerWei: maxLowerRounded > 0n ? maxLowerRounded : null,
+    };
+}

@@ -494,10 +494,12 @@ export class BiddingJobCommandReconciler {
             BIDDING_WORK_STAGE.JobPreparation,
             () => this.jobPreparationPort.prepareEnabledJob(job),
         );
-        this.bidder.addJob(job);
+        // Re-check before addJob overwrites the live declaration in memory; a concurrent scan
+        // may have verified this exact declaration while preparation was awaited.
         if (this.completeAlreadySatisfiedJobCommand(command, job)) {
             return;
         }
+        this.bidder.addJob(job);
 
         log.info("enabledJobApplied", "Applied enabled bidding job", {
             ...commandLogFields(command),

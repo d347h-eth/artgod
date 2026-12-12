@@ -459,10 +459,18 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         const existingJob = this.jobs.get(job.id);
         if (existingJob) {
             if (this.hasSameTargetIdentity(existingJob, job)) {
-                job.state = {
+                const sameDeclaration = this.hasSameSatisfiedDeclaration(
+                    existingJob,
+                    job,
+                );
+                const mergedState: BidderJob["state"] = {
                     ...existingJob.state,
                     ...job.state,
                 };
+                if (!sameDeclaration && !job.state.activeOrderVerifiedAt) {
+                    mergedState.activeOrderVerifiedAt = undefined;
+                }
+                job.state = mergedState;
             }
             this.removeJobFromIndexes(existingJob);
             this.adjustJobTargetCount(existingJob.target.type, -1);
@@ -1487,6 +1495,14 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 ? competitorOffers.find((offer) => offer.offerScope === "item")
                 : undefined;
         const bestCompetitorItemPrice = bestCompetitorItemOffer?.price ?? 0n;
+        const bestCompetitorCollectionOffer =
+            job.target.type === BIDDER_TARGET_TYPE.Token
+                ? competitorOffers.find(
+                      (offer) => offer.offerScope === "collection",
+                  )
+                : undefined;
+        const bestCompetitorCollectionPrice =
+            bestCompetitorCollectionOffer?.price ?? 0n;
 
         const configuredFloor = runtimeOverride?.floor ?? job.config.floor;
         const configuredCeiling =
@@ -1501,10 +1517,6 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         const competitorPrice = competitorHighest
             ? competitorHighest.price
             : 0n;
-        const isFirstItemBidOverCollection =
-            job.target.type === BIDDER_TARGET_TYPE.Token &&
-            bestCompetitorItemPrice === 0n &&
-            competitorPrice > 0n;
 
         const formatOptionalUnit = (value: bigint | undefined): string =>
             value === undefined ? "None" : formatUnits(value, 18);
@@ -1560,10 +1572,21 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 myHighest,
                 renewalReason,
             });
+        // OpenSea Dec 11 exemption compares first item bids only against collection offers (>= +1%), never trait offers.
+        const isFirstItemBidOverCollection =
+            job.target.type === BIDDER_TARGET_TYPE.Token &&
+            bestCompetitorItemPrice === 0n &&
+            bestCompetitorCollectionPrice > 0n &&
+            desiredPrice >=
+                computeOpenSeaMinItemOutbidWei(bestCompetitorCollectionPrice);
         const isTraitScope =
             job.target.type === BIDDER_TARGET_TYPE.CompetitiveTrait ||
             (job.target.type === BIDDER_TARGET_TYPE.Collection &&
                 (job.target.traits?.length ?? 0) > 0);
+        const isSingleTraitScope =
+            job.target.type === BIDDER_TARGET_TYPE.CompetitiveTrait ||
+            (job.target.type === BIDDER_TARGET_TYPE.Collection &&
+                (job.target.traits?.length ?? 0) === 1);
         const isRateLimitExempt =
             job.target.type === BIDDER_TARGET_TYPE.Token
                 ? isFirstItemBidOverCollection ||
@@ -1571,9 +1594,11 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                       desiredPrice >=
                           computeOpenSeaMinItemOutbidWei(
                               bestCompetitorItemPrice,
-                          ))
+                          ) &&
+                      desiredPrice >= bestCompetitorCollectionPrice)
                 : isTraitScope
-                  ? competitorPrice > 0n &&
+                  ? isSingleTraitScope &&
+                    competitorPrice > 0n &&
                     desiredPrice >=
                         computeOpenSeaMinItemOutbidWei(competitorPrice)
                   : true;
@@ -2596,11 +2621,11 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             };
         }
 
-        // Preserve an existing non-expiring own item offer already leading the best competitor item offer.
+        // Preserve an existing non-expiring own item offer already leading the best competitor item offer and target.
         if (
             myHighest &&
             !renewalReason &&
-            myHighest.price === baseDesiredPrice &&
+            myHighest.price >= baseDesiredPrice &&
             myHighest.price <= ceiling &&
             myHighest.price > bestCompetitorItemPrice
         ) {

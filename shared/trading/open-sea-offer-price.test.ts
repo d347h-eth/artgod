@@ -5,6 +5,7 @@ import {
     OPEN_SEA_ONCHAIN_CANCEL_WINDOW_MS,
     OPEN_SEA_REPOST_COOLDOWN_MS,
     computeOpenSeaMinItemOutbidWei,
+    computeOpenSeaRepostCooldownBypassPricesWei,
     getOpenSeaBidDeltaStepWei,
     getOpenSeaOfferPriceStepWei,
     isValidOpenSeaBidDeltaWei,
@@ -220,6 +221,92 @@ describe("OpenSea item outbid and repost cooldown helpers", () => {
         );
         assert.throws(
             () => isWithinOpenSeaRepostCooldownBand(1n, 1n, -1n),
+            /non-negative/,
+        );
+    });
+
+    it.each([
+        ["0.0001", "0.0002", null],
+        ["0.0007", "0.0008", "0.0006"],
+        ["0.0999", "0.101", "0.0988"],
+        ["0.1", "0.102", "0.0988"],
+        ["0.15", "0.152", "0.148"],
+        ["1", "1.02", "0.988"],
+        ["1.25", "1.27", "1.23"],
+        ["10", "10.12", "9.88"],
+    ])(
+        "computes tightest valid WETH cooldown bypass prices for %s WETH (%s up, %s down)",
+        (cancelled, expectedHigher, expectedLower) => {
+            const cancelledWei = parseEther(cancelled);
+            const bypass =
+                computeOpenSeaRepostCooldownBypassPricesWei(cancelledWei);
+            assert.equal(bypass.minHigherWei, parseEther(expectedHigher));
+            assert.equal(
+                bypass.maxLowerWei,
+                expectedLower === null ? null : parseEther(expectedLower),
+            );
+            // Both returned bounds must be strictly outside the cooldown band and valid OpenSea steps.
+            assert.equal(
+                isWithinOpenSeaRepostCooldownBand(
+                    bypass.minHigherWei,
+                    cancelledWei,
+                ),
+                false,
+            );
+            assert.equal(
+                roundOpenSeaOfferPriceUp(bypass.minHigherWei),
+                bypass.minHigherWei,
+            );
+            const higherStep = getOpenSeaOfferPriceStepWei(
+                bypass.minHigherWei - 1n,
+            );
+            const oneStepBelowHigher = bypass.minHigherWei - higherStep;
+            if (oneStepBelowHigher >= cancelledWei) {
+                assert.equal(
+                    isWithinOpenSeaRepostCooldownBand(
+                        oneStepBelowHigher,
+                        cancelledWei,
+                    ),
+                    true,
+                );
+            }
+            if (bypass.maxLowerWei !== null) {
+                assert.equal(
+                    isWithinOpenSeaRepostCooldownBand(
+                        bypass.maxLowerWei,
+                        cancelledWei,
+                    ),
+                    false,
+                );
+                assert.equal(
+                    roundOpenSeaOfferPriceDown(bypass.maxLowerWei),
+                    bypass.maxLowerWei,
+                );
+                const lowerStep = getOpenSeaOfferPriceStepWei(
+                    bypass.maxLowerWei,
+                );
+                assert.equal(
+                    isWithinOpenSeaRepostCooldownBand(
+                        bypass.maxLowerWei + lowerStep,
+                        cancelledWei,
+                    ),
+                    true,
+                );
+            }
+        },
+    );
+
+    it("rejects non-positive cancelled price or negative tolerance in bypass helper", () => {
+        assert.throws(
+            () => computeOpenSeaRepostCooldownBypassPricesWei(0n),
+            /positive/,
+        );
+        assert.throws(
+            () =>
+                computeOpenSeaRepostCooldownBypassPricesWei(
+                    parseEther("1"),
+                    -1n,
+                ),
             /non-negative/,
         );
     });
