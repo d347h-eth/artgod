@@ -1,12 +1,10 @@
 import {
     EvmTransactionPolicyService,
-    formatEvmTransactionPolicyEvent,
     formatFeeMultiplierBps,
     formatOptionalGwei,
     formatWeiAsGwei,
     type EvmPreparedTransactionPolicy,
     type EvmTransactionPolicyConfig,
-    type EvmTransactionPolicyEvent,
     type EvmTransactionPolicyReader,
 } from "@artgod/shared/evm/transactions";
 import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
@@ -16,11 +14,15 @@ import {
     createBiddingComponentLogger,
     toErrorLogFields,
 } from "../../utils/bidding-log.js";
+import {
+    applyMandatedGasLimitHeadroom,
+    assertAuthorizedTransactionFeeBounds,
+    createTransactionPolicyEventLogger,
+    freezeTransactionPolicyConfig,
+    readRequiredPositiveGasEstimate,
+} from "./viem-mandated-transaction.js";
 
 const APPROVAL_RECEIPT_WAIT_LOG_INTERVAL_MS = 15_000;
-// WETH approval gas receives modest deterministic headroom above the node estimate.
-const APPROVAL_GAS_LIMIT_HEADROOM_BPS = 12_000n;
-const BASIS_POINTS_DENOMINATOR = 10_000n;
 const WETH_APPROVAL_LOG_FIELD = {
     GasEstimate: "gasEstimate",
     GasLimit: "gasLimit",
@@ -30,6 +32,12 @@ const WETH_APPROVAL_LOG_FIELD = {
 const log = createBiddingComponentLogger(
     BIDDING_LOG_COMPONENT.WethAllowanceApprovalService,
 );
+
+const logTransactionPolicyEvent = createTransactionPolicyEventLogger({
+    log,
+    warningMessage: "WETH approval transaction policy warning",
+    infoMessage: "WETH approval transaction policy event",
+});
 
 const erc20AllowanceApprovalAbi = [
     {
@@ -165,10 +173,9 @@ export class ViemWethAllowanceApprovalService {
         this.authorization = Object.freeze({
             allowanceWei: authorization.allowanceWei,
             maxTotalGasFeeWei: authorization.maxTotalGasFeeWei,
-            transactionPolicy: Object.freeze({
-                fees: Object.freeze({ ...authorization.transactionPolicy.fees }),
-                nonce: Object.freeze({ ...authorization.transactionPolicy.nonce }),
-            }),
+            transactionPolicy: freezeTransactionPolicyConfig(
+                authorization.transactionPolicy,
+            ),
         });
         this.transactionPolicyService = new EvmTransactionPolicyService(
             readClient,
@@ -498,16 +505,9 @@ export class ViemWethAllowanceApprovalService {
             throw error;
         }
 
-        const gasLimit = multiplyByBpsCeil(
-            gasEstimate,
-            APPROVAL_GAS_LIMIT_HEADROOM_BPS,
-        );
-        const worstCaseGasFeeWei =
-            gasLimit * transactionPolicy.maxFeePerGasWei;
-        if (
-            worstCaseGasFeeWei >
-            this.authorization.maxTotalGasFeeWei
-        ) {
+        const gasLimit = applyMandatedGasLimitHeadroom(gasEstimate);
+        const worstCaseGasFeeWei = gasLimit * transactionPolicy.maxFeePerGasWei;
+        if (worstCaseGasFeeWei > this.authorization.maxTotalGasFeeWei) {
             throw new Error(
                 `${WETH_APPROVAL_GAS_FEE_CAP_ERROR}: worstCase=${worstCaseGasFeeWei} wei, cap=${this.authorization.maxTotalGasFeeWei} wei`,
             );
@@ -577,7 +577,9 @@ export class ViemWethAllowanceApprovalService {
             this.wethAddress !==
             getAddress(OPENSEA_MAINNET_SECURITY_POLICY.wethAddress)
         ) {
-            throw new Error("WETH approval token does not match the pinned policy");
+            throw new Error(
+                "WETH approval token does not match the pinned policy",
+            );
         }
         if (
             this.spenderAddress !==
@@ -594,30 +596,15 @@ export class ViemWethAllowanceApprovalService {
         prepared: PreparedWethApprovalTransaction,
     ): void {
         this.assertPinnedApprovalTarget();
-        const authorizedFees = this.authorization.transactionPolicy.fees;
-        if (submission.maxFeePerGas > authorizedFees.maxFeePerGasWei) {
-            throw new Error(
-                "WETH approval maximum fee per gas exceeds the authorized cap",
-            );
-        }
-        if (
-            submission.maxPriorityFeePerGas <
-                authorizedFees.minPriorityFeePerGasWei ||
-            submission.maxPriorityFeePerGas > submission.maxFeePerGas
-        ) {
-            throw new Error(
-                "WETH approval priority fee is outside the authorized relationship",
-            );
-        }
-        const worstCaseGasFeeWei = submission.gas * submission.maxFeePerGas;
-        if (
-            worstCaseGasFeeWei !== prepared.worstCaseGasFeeWei ||
-            worstCaseGasFeeWei > this.authorization.maxTotalGasFeeWei
-        ) {
-            throw new Error(
-                "WETH approval worst-case gas fee is outside the authorized cap",
-            );
-        }
+        assertAuthorizedTransactionFeeBounds({
+            label: "WETH approval",
+            gasLimit: submission.gas,
+            maxFeePerGasWei: submission.maxFeePerGas,
+            maxPriorityFeePerGasWei: submission.maxPriorityFeePerGas,
+            expectedWorstCaseGasFeeWei: prepared.worstCaseGasFeeWei,
+            authorizedFees: this.authorization.transactionPolicy.fees,
+            maxTotalGasFeeWei: this.authorization.maxTotalGasFeeWei,
+        });
         if (
             submission.address !== this.wethAddress ||
             submission.functionName !== "approve" ||
@@ -634,37 +621,32 @@ export class ViemWethAllowanceApprovalService {
         ownerAddress: Address;
         desiredAllowanceWei: bigint;
     }): Promise<bigint> {
-        try {
-            // Estimate the exact approval call that will be submitted if allowance is still low.
-            const gasEstimate = await this.readClient.estimateContractGas({
-                account: params.ownerAddress,
-                address: this.wethAddress,
-                abi: erc20AllowanceApprovalAbi,
-                functionName: "approve",
-                args: [this.spenderAddress, params.desiredAllowanceWei],
-            });
-            if (gasEstimate <= 0n) {
-                throw new Error("RPC returned a non-positive gas estimate");
-            }
-            return gasEstimate;
-        } catch (error) {
-            log.error(
-                "approvalGasEstimateFailed",
-                "Failed to estimate approval gas",
-                {
-                    ownerAddress: params.ownerAddress,
-                    spenderAddress: this.spenderAddress,
-                    desiredAllowanceWei: params.desiredAllowanceWei.toString(),
-                    ...toErrorLogFields(error),
-                },
-            );
-            throw new Error(
+        // Estimate the exact approval call that will be submitted if allowance is still low.
+        return await readRequiredPositiveGasEstimate({
+            estimateGas: () =>
+                this.readClient.estimateContractGas({
+                    account: params.ownerAddress,
+                    address: this.wethAddress,
+                    abi: erc20AllowanceApprovalAbi,
+                    functionName: "approve",
+                    args: [this.spenderAddress, params.desiredAllowanceWei],
+                }),
+            onError: (error) => {
+                log.error(
+                    "approvalGasEstimateFailed",
+                    "Failed to estimate approval gas",
+                    {
+                        ownerAddress: params.ownerAddress,
+                        spenderAddress: this.spenderAddress,
+                        desiredAllowanceWei:
+                            params.desiredAllowanceWei.toString(),
+                        ...toErrorLogFields(error),
+                    },
+                );
+            },
+            failureMessage:
                 "Cannot enforce WETH approval gas fee cap without a gas estimate",
-                {
-                    cause: error,
-                },
-            );
-        }
+        });
     }
 
     private async readOptionalLatestBlock(): Promise<{
@@ -839,177 +821,12 @@ function formatWeth(amountWei: bigint): string {
     return `${formatEther(amountWei)} WETH`;
 }
 
-function multiplyByBpsCeil(value: bigint, basisPoints: bigint): bigint {
-    return (
-        (value * basisPoints + BASIS_POINTS_DENOMINATOR - 1n) /
-        BASIS_POINTS_DENOMINATOR
-    );
-}
-
 function formatElapsed(elapsedMs: number): string {
     return `${Math.floor(elapsedMs / 1000)}s`;
 }
 
 function formatOptionalInteger(value: bigint | number | null): string {
     return value === null ? "n/a" : value.toString();
-}
-
-function logTransactionPolicyEvent(event: EvmTransactionPolicyEvent): void {
-    const action = transactionPolicyEventAction(event);
-    const fields = transactionPolicyEventFields(event);
-    if (
-        event.type === "read_failed" ||
-        event.type === "pending_nonce_detected"
-    ) {
-        log.warn(action, "WETH approval transaction policy warning", fields);
-        return;
-    }
-    log.info(action, "WETH approval transaction policy event", fields);
-}
-
-function transactionPolicyEventAction(
-    event: EvmTransactionPolicyEvent,
-): string {
-    switch (event.type) {
-        case "read_started":
-            return "transactionPolicyReadStarted";
-        case "read_failed":
-            return "transactionPolicyReadFailed";
-        case "latest_block_read":
-            return "transactionPolicyLatestBlockRead";
-        case "fee_estimate_read":
-            return "transactionPolicyFeeEstimateRead";
-        case "fee_history_read":
-            return "transactionPolicyFeeHistoryRead";
-        case "nonce_read":
-            return "transactionPolicyNonceRead";
-        case "pending_nonce_detected":
-            return "transactionPolicyPendingNonceDetected";
-        case "fee_policy_resolved":
-            return "transactionPolicyResolved";
-    }
-}
-
-function transactionPolicyEventFields(
-    event: EvmTransactionPolicyEvent,
-): Record<string, unknown> {
-    const base = {
-        policyEventType: event.type,
-        policyContext: event.context,
-        fromAddress: event.fromAddress,
-        policySummary: formatEvmTransactionPolicyEvent(event),
-    };
-
-    switch (event.type) {
-        case "read_started":
-            return { ...base, readAction: event.action };
-        case "read_failed":
-            return {
-                ...base,
-                readAction: event.action,
-                errorMessage: event.error,
-            };
-        case "latest_block_read":
-            return {
-                ...base,
-                blockNumber: event.blockNumber?.toString() ?? null,
-                baseFeePerGasWei: event.baseFeePerGasWei?.toString() ?? null,
-                baseFeePerGasGwei: formatOptionalGwei(event.baseFeePerGasWei),
-            };
-        case "fee_estimate_read":
-            return {
-                ...base,
-                gasPriceWei: event.gasPriceWei?.toString() ?? null,
-                gasPriceGwei: formatOptionalGwei(event.gasPriceWei),
-                maxFeePerGasWei: event.maxFeePerGasWei?.toString() ?? null,
-                maxFeePerGasGwei: formatOptionalGwei(event.maxFeePerGasWei),
-                maxPriorityFeePerGasWei:
-                    event.maxPriorityFeePerGasWei?.toString() ?? null,
-                maxPriorityFeePerGasGwei: formatOptionalGwei(
-                    event.maxPriorityFeePerGasWei,
-                ),
-            };
-        case "fee_history_read":
-            return {
-                ...base,
-                blockCount: event.blockCount,
-                rewardPercentile: event.rewardPercentile,
-                rewardSampleWei: event.rewardSamples.map((sample) =>
-                    sample.toString(),
-                ),
-                selectedPriorityFeePerGasWei:
-                    event.selectedPriorityFeePerGasWei?.toString() ?? null,
-                selectedPriorityFeePerGasGwei: formatOptionalGwei(
-                    event.selectedPriorityFeePerGasWei,
-                ),
-            };
-        case "nonce_read":
-            return {
-                ...base,
-                blockTag: event.blockTag,
-                nonce: event.nonce,
-            };
-        case "pending_nonce_detected":
-            return {
-                ...base,
-                latestNonce: event.latestNonce,
-                pendingNonce: event.pendingNonce,
-                pendingCount: event.pendingNonce - event.latestNonce,
-            };
-        case "fee_policy_resolved":
-            return {
-                ...base,
-                blockNumber: event.blockNumber?.toString() ?? null,
-                baseFeePerGasWei: event.baseFeePerGasWei.toString(),
-                baseFeePerGasGwei: formatWeiAsGwei(event.baseFeePerGasWei),
-                nodeMaxFeePerGasWei:
-                    event.nodeMaxFeePerGasWei?.toString() ?? null,
-                nodeMaxFeePerGasGwei: formatOptionalGwei(
-                    event.nodeMaxFeePerGasWei,
-                ),
-                nodeMaxPriorityFeePerGasWei:
-                    event.nodeMaxPriorityFeePerGasWei?.toString() ?? null,
-                nodeMaxPriorityFeePerGasGwei: formatOptionalGwei(
-                    event.nodeMaxPriorityFeePerGasWei,
-                ),
-                feeHistoryPriorityFeePerGasWei:
-                    event.feeHistoryPriorityFeePerGasWei?.toString() ?? null,
-                feeHistoryPriorityFeePerGasGwei: formatOptionalGwei(
-                    event.feeHistoryPriorityFeePerGasWei,
-                ),
-                configuredMinPriorityFeePerGasWei:
-                    event.configuredMinPriorityFeePerGasWei.toString(),
-                configuredMinPriorityFeePerGasGwei: formatWeiAsGwei(
-                    event.configuredMinPriorityFeePerGasWei,
-                ),
-                configuredPriorityFeeHistoryBlockCount:
-                    event.configuredPriorityFeeHistoryBlockCount,
-                configuredPriorityFeeHistoryRewardPercentile:
-                    event.configuredPriorityFeeHistoryRewardPercentile,
-                configuredBaseFeeMultiplier: formatFeeMultiplierBps(
-                    event.configuredBaseFeeMultiplierBps,
-                ),
-                configuredMaxFeePerGasWei:
-                    event.configuredMaxFeePerGasWei.toString(),
-                configuredMaxFeePerGasGwei: formatWeiAsGwei(
-                    event.configuredMaxFeePerGasWei,
-                ),
-                maxPriorityFeePerGasWei:
-                    event.maxPriorityFeePerGasWei.toString(),
-                maxPriorityFeePerGasGwei: formatWeiAsGwei(
-                    event.maxPriorityFeePerGasWei,
-                ),
-                uncappedMaxFeePerGasWei:
-                    event.uncappedMaxFeePerGasWei.toString(),
-                uncappedMaxFeePerGasGwei: formatWeiAsGwei(
-                    event.uncappedMaxFeePerGasWei,
-                ),
-                maxFeePerGasWei: event.maxFeePerGasWei.toString(),
-                maxFeePerGasGwei: formatWeiAsGwei(event.maxFeePerGasWei),
-                latestNonce: event.latestNonce,
-                pendingNonce: event.pendingNonce,
-            };
-    }
 }
 
 function formatReceiptReplacementFields(

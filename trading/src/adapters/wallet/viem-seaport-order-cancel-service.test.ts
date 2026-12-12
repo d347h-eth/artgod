@@ -1,19 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
-import { getAddress, hashStruct, parseEther, parseGwei, type Hash } from "viem";
+import { getAddress, parseEther, parseGwei, type Hash } from "viem";
+import {
+    extractSeaportOrderComponentsFromRawOrder,
+    hashSeaportOrderComponents,
+    type SeaportOrderComponents,
+} from "@artgod/shared/evm/seaport-order-components";
 import {
     EVM_PENDING_NONCE_POLICY,
     EvmPendingNonceQueueError,
     type EvmTransactionPolicyConfig,
 } from "@artgod/shared/evm/transactions";
 import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
-import { SEAPORT_ORDER_TYPES } from "../opensea/open-sea-policy-wallet.js";
 import {
-    extractSeaportOrderComponentsFromRawOrder,
     SEAPORT_ONCHAIN_CANCEL_STATUS,
     SeaportOnchainCancelDisabledError,
     SeaportOnchainCancelGasCapExceededError,
     ViemSeaportOrderCancelService,
-    type SeaportOrderComponents,
 } from "./viem-seaport-order-cancel-service.js";
 
 const MAKER = "0x1111111111111111111111111111111111111111" as const;
@@ -59,11 +61,7 @@ function sampleComponents(
 }
 
 function hashOrder(components: SeaportOrderComponents): Hash {
-    return hashStruct({
-        data: components,
-        primaryType: "OrderComponents",
-        types: SEAPORT_ORDER_TYPES,
-    });
+    return hashSeaportOrderComponents(components);
 }
 
 function defaultPolicy(): EvmTransactionPolicyConfig {

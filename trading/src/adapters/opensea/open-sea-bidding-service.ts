@@ -97,9 +97,11 @@ import {
 } from "./open-sea-offer-duration-policy.js";
 import {
     extractSeaportOrderComponentsFromRawOrder,
+    type SeaportOrderComponents,
+} from "@artgod/shared/evm/seaport-order-components";
+import {
     SEAPORT_ONCHAIN_CANCEL_STATUS,
     type SeaportOrderCancelPort,
-    type SeaportOrderComponents,
 } from "../wallet/viem-seaport-order-cancel-service.js";
 
 type SnapshotScanSummary = {

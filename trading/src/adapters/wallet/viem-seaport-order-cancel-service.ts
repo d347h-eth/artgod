@@ -1,19 +1,20 @@
 import {
     formatEther,
     getAddress,
-    hashStruct,
-    maxUint256,
     parseAbi,
     type Address,
     type Hash,
-    type Hex,
 } from "viem";
 import {
+    hashSeaportOrderComponents,
+    normalizeSeaportOrderComponents,
+    requireSeaportBytes32,
+    type SeaportOrderComponents,
+} from "@artgod/shared/evm/seaport-order-components";
+import {
     EvmTransactionPolicyService,
-    formatEvmTransactionPolicyEvent,
     formatWeiAsGwei,
     type EvmTransactionPolicyConfig,
-    type EvmTransactionPolicyEvent,
     type EvmTransactionPolicyReader,
 } from "@artgod/shared/evm/transactions";
 import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
@@ -22,17 +23,24 @@ import {
     createBiddingComponentLogger,
     toErrorLogFields,
 } from "../../utils/bidding-log.js";
-import { SEAPORT_ORDER_TYPES } from "../opensea/open-sea-policy-wallet.js";
 import { BIDDING_ONCHAIN_CANCEL_ERROR_CODE } from "../../application/use-cases/bidding/bidding-service.js";
-
-const BASIS_POINTS_DENOMINATOR = 10_000n;
-const GAS_LIMIT_HEADROOM_BPS = 12_000n;
-const BYTES32_PATTERN = /^0x[0-9a-fA-F]{64}$/;
-const CANONICAL_UINT_STRING_PATTERN = /^(?:0|[1-9]\d*|0x[0-9a-fA-F]+)$/;
+import {
+    applyMandatedGasLimitHeadroom,
+    assertAuthorizedTransactionFeeBounds,
+    createTransactionPolicyEventLogger,
+    freezeTransactionPolicyConfig,
+    readRequiredPositiveGasEstimate,
+} from "./viem-mandated-transaction.js";
 
 const log = createBiddingComponentLogger(
     BIDDING_LOG_COMPONENT.SeaportOrderCancelService,
 );
+
+const logTransactionPolicyEvent = createTransactionPolicyEventLogger({
+    log,
+    warningMessage: "Seaport onchain cancel transaction policy warning",
+    infoMessage: "Seaport onchain cancel transaction policy event",
+});
 
 const seaportCancelAbi = parseAbi([
     "struct OfferItem { uint8 itemType; address token; uint256 identifierOrCriteria; uint256 startAmount; uint256 endAmount; }",
@@ -85,32 +93,6 @@ export class SeaportOnchainCancelGasCapExceededError extends Error {
         this.maxTotalGasFeeWei = params.maxTotalGasFeeWei;
     }
 }
-
-export type SeaportOfferItem = {
-    itemType: number;
-    token: Address;
-    identifierOrCriteria: bigint;
-    startAmount: bigint;
-    endAmount: bigint;
-};
-
-export type SeaportConsiderationItem = SeaportOfferItem & {
-    recipient: Address;
-};
-
-export type SeaportOrderComponents = {
-    offerer: Address;
-    zone: Address;
-    offer: SeaportOfferItem[];
-    consideration: SeaportConsiderationItem[];
-    orderType: number;
-    startTime: bigint;
-    endTime: bigint;
-    zoneHash: Hex;
-    salt: bigint;
-    conduitKey: Hex;
-    counter: bigint;
-};
 
 export type SeaportOrderCancelAuthorization = {
     transactionPolicy: EvmTransactionPolicyConfig;
@@ -175,7 +157,7 @@ type SeaportCancelWriteClient = {
 // Direct Seaport 1.6 onchain order cancellation bounded by ArtGod's native custody mandate.
 export class ViemSeaportOrderCancelService implements SeaportOrderCancelPort {
     private readonly seaportAddress: Address;
-    private readonly authorization: SeaportOrderCancelAuthorization;
+    private readonly authorization: Readonly<SeaportOrderCancelAuthorization>;
     private readonly transactionPolicyService: EvmTransactionPolicyService;
 
     constructor(
@@ -196,7 +178,12 @@ export class ViemSeaportOrderCancelService implements SeaportOrderCancelPort {
         if (authorization.maxTotalGasFeeWei < 0n) {
             throw new Error("maxTotalGasFeeWei must be non-negative");
         }
-        this.authorization = authorization;
+        this.authorization = Object.freeze({
+            maxTotalGasFeeWei: authorization.maxTotalGasFeeWei,
+            transactionPolicy: freezeTransactionPolicyConfig(
+                authorization.transactionPolicy,
+            ),
+        });
         this.transactionPolicyService = new EvmTransactionPolicyService(
             this.readClient,
             this.authorization.transactionPolicy,
@@ -221,8 +208,8 @@ export class ViemSeaportOrderCancelService implements SeaportOrderCancelPort {
             );
         }
 
-        const orderHash = requireBytes32(request.orderHash, "orderHash");
-        const orderComponents = normalizeOrderComponents(
+        const orderHash = requireSeaportBytes32(request.orderHash, "orderHash");
+        const orderComponents = normalizeSeaportOrderComponents(
             request.orderComponents,
         );
         if (orderComponents.offerer !== makerAddress) {
@@ -231,11 +218,7 @@ export class ViemSeaportOrderCancelService implements SeaportOrderCancelPort {
             );
         }
 
-        const computedHash = hashStruct({
-            data: orderComponents,
-            primaryType: "OrderComponents",
-            types: SEAPORT_ORDER_TYPES,
-        });
+        const computedHash = hashSeaportOrderComponents(orderComponents);
         if (computedHash.toLowerCase() !== orderHash.toLowerCase()) {
             throw new Error(
                 `Seaport order components hash ${computedHash} does not match target orderHash ${orderHash}`,
@@ -278,13 +261,35 @@ export class ViemSeaportOrderCancelService implements SeaportOrderCancelPort {
         }
 
         const [gasEstimate, preparedPolicy] = await Promise.all([
-            this.readRequiredGasEstimate(makerAddress, orderComponents),
+            readRequiredPositiveGasEstimate({
+                estimateGas: () =>
+                    this.readClient.estimateContractGas({
+                        account: makerAddress,
+                        address: this.seaportAddress,
+                        abi: seaportCancelAbi,
+                        functionName: "cancel",
+                        args: [[orderComponents]],
+                    }),
+                onError: (error) => {
+                    log.error(
+                        "onchainCancelGasEstimateFailed",
+                        "Failed to estimate Seaport onchain cancel gas",
+                        {
+                            makerAddress,
+                            seaportAddress: this.seaportAddress,
+                            ...toErrorLogFields(error),
+                        },
+                    );
+                },
+                failureMessage:
+                    "Cannot enforce Seaport onchain cancel gas fee cap without a gas estimate",
+            }),
             this.transactionPolicyService.prepare({
                 context: "seaport_onchain_cancel",
                 fromAddress: makerAddress,
             }),
         ]);
-        const gasLimit = multiplyByBpsCeil(gasEstimate, GAS_LIMIT_HEADROOM_BPS);
+        const gasLimit = applyMandatedGasLimitHeadroom(gasEstimate);
         const worstCaseGasFeeWei = gasLimit * preparedPolicy.maxFeePerGasWei;
 
         if (worstCaseGasFeeWei > this.authorization.maxTotalGasFeeWei) {
@@ -297,11 +302,14 @@ export class ViemSeaportOrderCancelService implements SeaportOrderCancelPort {
             });
         }
 
-        this.assertAuthorizedFeeBounds({
+        assertAuthorizedTransactionFeeBounds({
+            label: "Seaport onchain cancel",
             gasLimit,
             maxFeePerGasWei: preparedPolicy.maxFeePerGasWei,
             maxPriorityFeePerGasWei: preparedPolicy.maxPriorityFeePerGasWei,
-            worstCaseGasFeeWei,
+            expectedWorstCaseGasFeeWei: worstCaseGasFeeWei,
+            authorizedFees: this.authorization.transactionPolicy.fees,
+            maxTotalGasFeeWei: this.authorization.maxTotalGasFeeWei,
         });
 
         log.info(
@@ -395,38 +403,6 @@ export class ViemSeaportOrderCancelService implements SeaportOrderCancelPort {
         };
     }
 
-    private assertAuthorizedFeeBounds(params: {
-        gasLimit: bigint;
-        maxFeePerGasWei: bigint;
-        maxPriorityFeePerGasWei: bigint;
-        worstCaseGasFeeWei: bigint;
-    }): void {
-        const authorizedFees = this.authorization.transactionPolicy.fees;
-        if (params.maxFeePerGasWei > authorizedFees.maxFeePerGasWei) {
-            throw new Error(
-                "Seaport onchain cancel max fee per gas exceeds the authorized cap",
-            );
-        }
-        if (
-            params.maxPriorityFeePerGasWei <
-                authorizedFees.minPriorityFeePerGasWei ||
-            params.maxPriorityFeePerGasWei > params.maxFeePerGasWei
-        ) {
-            throw new Error(
-                "Seaport onchain cancel priority fee is outside the authorized relationship",
-            );
-        }
-        if (
-            params.gasLimit * params.maxFeePerGasWei !==
-                params.worstCaseGasFeeWei ||
-            params.worstCaseGasFeeWei > this.authorization.maxTotalGasFeeWei
-        ) {
-            throw new Error(
-                "Seaport onchain cancel worst-case gas fee exceeds the authorized cap",
-            );
-        }
-    }
-
     private async readOrderStatus(orderHash: Hash): Promise<{
         isValidated: boolean;
         isCancelled: boolean;
@@ -442,90 +418,6 @@ export class ViemSeaportOrderCancelService implements SeaportOrderCancelPort {
             });
         return { isValidated, isCancelled, totalFilled, totalSize };
     }
-
-    private async readRequiredGasEstimate(
-        makerAddress: Address,
-        orderComponents: SeaportOrderComponents,
-    ): Promise<bigint> {
-        try {
-            const gasEstimate = await this.readClient.estimateContractGas({
-                account: makerAddress,
-                address: this.seaportAddress,
-                abi: seaportCancelAbi,
-                functionName: "cancel",
-                args: [[orderComponents]],
-            });
-            if (gasEstimate <= 0n) {
-                throw new Error("RPC returned a non-positive gas estimate");
-            }
-            return gasEstimate;
-        } catch (error) {
-            log.error(
-                "onchainCancelGasEstimateFailed",
-                "Failed to estimate Seaport onchain cancel gas",
-                {
-                    makerAddress,
-                    seaportAddress: this.seaportAddress,
-                    ...toErrorLogFields(error),
-                },
-            );
-            throw new Error(
-                "Cannot enforce Seaport onchain cancel gas fee cap without a gas estimate",
-                { cause: error },
-            );
-        }
-    }
-}
-
-// Extracts and validates canonical Seaport 1.6 OrderComponents from a raw OpenSea order payload.
-export function extractSeaportOrderComponentsFromRawOrder(
-    rawOrder: unknown,
-): SeaportOrderComponents | null {
-    const root = asRecord(rawOrder);
-    if (!root) {
-        return null;
-    }
-    const protocolData =
-        asRecord(root.protocol_data) ?? asRecord(root.protocolData);
-    const parameters =
-        asRecord(protocolData?.parameters) ??
-        asRecord(root.parameters) ??
-        (typeof root.offerer === "string" ? root : null);
-    if (!parameters) {
-        return null;
-    }
-
-    try {
-        const offerRaw = Array.isArray(parameters.offer)
-            ? parameters.offer
-            : null;
-        const considerationRaw = Array.isArray(parameters.consideration)
-            ? parameters.consideration
-            : null;
-        if (!offerRaw || !considerationRaw) {
-            return null;
-        }
-
-        const offer = offerRaw.map((item) => parseOfferItem(item));
-        const consideration = considerationRaw.map((item) =>
-            parseConsiderationItem(item),
-        );
-        return normalizeOrderComponents({
-            offerer: getAddress(requireString(parameters.offerer, "offerer")),
-            zone: getAddress(requireString(parameters.zone, "zone")),
-            offer,
-            consideration,
-            orderType: parseUint8(parameters.orderType, "orderType"),
-            startTime: parseUint256(parameters.startTime, "startTime"),
-            endTime: parseUint256(parameters.endTime, "endTime"),
-            zoneHash: requireBytes32(parameters.zoneHash, "zoneHash"),
-            salt: parseUint256(parameters.salt, "salt"),
-            conduitKey: requireBytes32(parameters.conduitKey, "conduitKey"),
-            counter: parseUint256(parameters.counter, "counter"),
-        });
-    } catch {
-        return null;
-    }
 }
 
 function isOrderAlreadyInactive(status: {
@@ -536,163 +428,5 @@ function isOrderAlreadyInactive(status: {
     return (
         status.isCancelled ||
         (status.totalSize > 0n && status.totalFilled >= status.totalSize)
-    );
-}
-
-function normalizeOrderComponents(
-    input: SeaportOrderComponents,
-): SeaportOrderComponents {
-    return {
-        offerer: getAddress(input.offerer),
-        zone: getAddress(input.zone),
-        offer: input.offer.map((item) => ({
-            itemType: parseUint8(item.itemType, "offer.itemType"),
-            token: getAddress(item.token),
-            identifierOrCriteria: parseUint256(
-                item.identifierOrCriteria,
-                "offer.identifierOrCriteria",
-            ),
-            startAmount: parseUint256(item.startAmount, "offer.startAmount"),
-            endAmount: parseUint256(item.endAmount, "offer.endAmount"),
-        })),
-        consideration: input.consideration.map((item) => ({
-            itemType: parseUint8(item.itemType, "consideration.itemType"),
-            token: getAddress(item.token),
-            identifierOrCriteria: parseUint256(
-                item.identifierOrCriteria,
-                "consideration.identifierOrCriteria",
-            ),
-            startAmount: parseUint256(
-                item.startAmount,
-                "consideration.startAmount",
-            ),
-            endAmount: parseUint256(item.endAmount, "consideration.endAmount"),
-            recipient: getAddress(item.recipient),
-        })),
-        orderType: parseUint8(input.orderType, "orderType"),
-        startTime: parseUint256(input.startTime, "startTime"),
-        endTime: parseUint256(input.endTime, "endTime"),
-        zoneHash: requireBytes32(input.zoneHash, "zoneHash"),
-        salt: parseUint256(input.salt, "salt"),
-        conduitKey: requireBytes32(input.conduitKey, "conduitKey"),
-        counter: parseUint256(input.counter, "counter"),
-    };
-}
-
-function parseOfferItem(raw: unknown): SeaportOfferItem {
-    const record = asRecord(raw);
-    if (!record) {
-        throw new Error("Invalid offer item");
-    }
-    return {
-        itemType: parseUint8(record.itemType, "offer.itemType"),
-        token: getAddress(requireString(record.token, "offer.token")),
-        identifierOrCriteria: parseUint256(
-            record.identifierOrCriteria,
-            "offer.identifierOrCriteria",
-        ),
-        startAmount: parseUint256(record.startAmount, "offer.startAmount"),
-        endAmount: parseUint256(record.endAmount, "offer.endAmount"),
-    };
-}
-
-function parseConsiderationItem(raw: unknown): SeaportConsiderationItem {
-    const record = asRecord(raw);
-    if (!record) {
-        throw new Error("Invalid consideration item");
-    }
-    return {
-        ...parseOfferItem(record),
-        recipient: getAddress(
-            requireString(record.recipient, "consideration.recipient"),
-        ),
-    };
-}
-
-function parseUint8(value: unknown, label: string): number {
-    const parsed = Number(parseUint256(value, label));
-    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 255) {
-        throw new Error(`Invalid uint8 ${label}`);
-    }
-    return parsed;
-}
-
-function parseUint256(value: unknown, label: string): bigint {
-    if (typeof value === "bigint") {
-        if (value < 0n || value > maxUint256) {
-            throw new Error(`Invalid uint256 ${label}`);
-        }
-        return value;
-    }
-    if (typeof value === "number") {
-        if (!Number.isSafeInteger(value) || value < 0) {
-            throw new Error(`Invalid uint256 ${label}`);
-        }
-        return BigInt(value);
-    }
-    if (typeof value === "string") {
-        const trimmed = value.trim();
-        if (!CANONICAL_UINT_STRING_PATTERN.test(trimmed)) {
-            throw new Error(`Invalid uint256 ${label}`);
-        }
-        const parsed = BigInt(trimmed);
-        if (parsed < 0n || parsed > maxUint256) {
-            throw new Error(`Invalid uint256 ${label}`);
-        }
-        return parsed;
-    }
-    throw new Error(`Invalid uint256 ${label}`);
-}
-
-function requireString(value: unknown, label: string): string {
-    if (typeof value !== "string" || value.trim() === "") {
-        throw new Error(`Missing ${label}`);
-    }
-    return value.trim();
-}
-
-function requireBytes32(value: unknown, label: string): Hash {
-    const text = requireString(value, label);
-    if (!BYTES32_PATTERN.test(text)) {
-        throw new Error(`Invalid bytes32 ${label}`);
-    }
-    return text.toLowerCase() as Hash;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, unknown>)
-        : null;
-}
-
-function multiplyByBpsCeil(value: bigint, basisPoints: bigint): bigint {
-    return (
-        (value * basisPoints + BASIS_POINTS_DENOMINATOR - 1n) /
-        BASIS_POINTS_DENOMINATOR
-    );
-}
-
-function logTransactionPolicyEvent(event: EvmTransactionPolicyEvent): void {
-    const fields = {
-        policyEventType: event.type,
-        policyContext: event.context,
-        fromAddress: event.fromAddress,
-        policySummary: formatEvmTransactionPolicyEvent(event),
-    };
-    if (
-        event.type === "read_failed" ||
-        event.type === "pending_nonce_detected"
-    ) {
-        log.warn(
-            "onchainCancelTransactionPolicyWarning",
-            "Seaport onchain cancel transaction policy warning",
-            fields,
-        );
-        return;
-    }
-    log.info(
-        "onchainCancelTransactionPolicyEvent",
-        "Seaport onchain cancel transaction policy event",
-        fields,
     );
 }

@@ -7,10 +7,14 @@ import {
     recoverAddress,
     recoverTypedDataAddress,
     stringToBytes,
-    toHex,
     type Hex,
     type Signature,
 } from "viem";
+import {
+    SEAPORT_ORDER_TYPES,
+    hashSeaportOrderComponents,
+    type SeaportOrderComponents,
+} from "@artgod/shared/evm/seaport-order-components";
 import type { SeaportOrderData } from "../../domain/orders.js";
 
 const SEAPORT_CONTRACT_NAME = "Seaport";
@@ -24,36 +28,7 @@ const SEAPORT_V1_6_PROTOCOL_ADDRESSES = new Map<string, string>([
     ],
 ]);
 
-export const EIP_712_ORDER_TYPE = {
-    OrderComponents: [
-        { name: "offerer", type: "address" },
-        { name: "zone", type: "address" },
-        { name: "offer", type: "OfferItem[]" },
-        { name: "consideration", type: "ConsiderationItem[]" },
-        { name: "orderType", type: "uint8" },
-        { name: "startTime", type: "uint256" },
-        { name: "endTime", type: "uint256" },
-        { name: "zoneHash", type: "bytes32" },
-        { name: "salt", type: "uint256" },
-        { name: "conduitKey", type: "bytes32" },
-        { name: "counter", type: "uint256" },
-    ],
-    OfferItem: [
-        { name: "itemType", type: "uint8" },
-        { name: "token", type: "address" },
-        { name: "identifierOrCriteria", type: "uint256" },
-        { name: "startAmount", type: "uint256" },
-        { name: "endAmount", type: "uint256" },
-    ],
-    ConsiderationItem: [
-        { name: "itemType", type: "uint8" },
-        { name: "token", type: "address" },
-        { name: "identifierOrCriteria", type: "uint256" },
-        { name: "startAmount", type: "uint256" },
-        { name: "endAmount", type: "uint256" },
-        { name: "recipient", type: "address" },
-    ],
-} as const;
+export const EIP_712_ORDER_TYPE = SEAPORT_ORDER_TYPES;
 
 const EIP_712_DOMAIN_TYPE = {
     EIP712Domain: [
@@ -83,32 +58,6 @@ const BULK_ORDER_DEPENDENCIES = (
                 .join(",")})`,
     )
     .join("");
-
-type SeaportOfferItem = {
-    itemType: number;
-    token: Hex;
-    identifierOrCriteria: bigint;
-    startAmount: bigint;
-    endAmount: bigint;
-};
-
-type SeaportConsiderationItem = SeaportOfferItem & {
-    recipient: Hex;
-};
-
-type SeaportOrderComponents = {
-    offerer: Hex;
-    zone: Hex;
-    offer: SeaportOfferItem[];
-    consideration: SeaportConsiderationItem[];
-    orderType: number;
-    startTime: bigint;
-    endTime: bigint;
-    zoneHash: Hex;
-    salt: bigint;
-    conduitKey: Hex;
-    counter: bigint;
-};
 
 export function resolveSeaportProtocolVersion(protocolAddress: string): string {
     const version = SEAPORT_V1_6_PROTOCOL_ADDRESSES.get(
@@ -154,7 +103,7 @@ export function buildSeaportOrderComponents(
 }
 
 export function computeSeaportOrderHash(seaportData: SeaportOrderData): Hex {
-    return deriveSeaportOrderHash(buildSeaportOrderComponents(seaportData));
+    return hashSeaportOrderComponents(buildSeaportOrderComponents(seaportData));
 }
 
 /** Components identify a protocol cancellation or fill without a signature.
@@ -214,7 +163,7 @@ export async function recoverSeaportSigner(
             signature.slice(indexOffset, proofOffset),
             16,
         );
-        let root = deriveSeaportOrderHash(orderComponents);
+        let root: Hex = hashSeaportOrderComponents(orderComponents);
         for (let level = 0; level < proofHeight; level++) {
             const offset =
                 proofOffset + level * SEAPORT_SIGNATURE.proofNodeBytes * 2;
@@ -288,84 +237,4 @@ export function buildSeaportTypedDataDomain(
         chainId: BigInt(chainId),
         verifyingContract: getAddress(protocolAddress),
     } as const;
-}
-
-// Provider-free local hash routine aligned with Seaport's EIP-712 order hash.
-function deriveSeaportOrderHash(orderComponents: SeaportOrderComponents): Hex {
-    const offerItemTypeString =
-        "OfferItem(uint8 itemType,address token,uint256 identifierOrCriteria,uint256 startAmount,uint256 endAmount)";
-    const considerationItemTypeString =
-        "ConsiderationItem(uint8 itemType,address token,uint256 identifierOrCriteria,uint256 startAmount,uint256 endAmount,address recipient)";
-    const orderComponentsTypeString =
-        "OrderComponents(address offerer,address zone,OfferItem[] offer,ConsiderationItem[] consideration,uint8 orderType,uint256 startTime,uint256 endTime,bytes32 zoneHash,uint256 salt,bytes32 conduitKey,uint256 counter)";
-    const orderTypeString = `${orderComponentsTypeString}${considerationItemTypeString}${offerItemTypeString}`;
-
-    const offerItemTypeHash = keccak256(stringToBytes(offerItemTypeString));
-    const considerationItemTypeHash = keccak256(
-        stringToBytes(considerationItemTypeString),
-    );
-    const orderTypeHash = keccak256(stringToBytes(orderTypeString));
-
-    const offerHash = keccak256Concat(
-        orderComponents.offer.map((offerItem) =>
-            keccak256(
-                concatHex([
-                    offerItemTypeHash,
-                    uintToWordHex(offerItem.itemType),
-                    hexToWord(offerItem.token),
-                    uintToWordHex(offerItem.identifierOrCriteria),
-                    uintToWordHex(offerItem.startAmount),
-                    uintToWordHex(offerItem.endAmount),
-                ]),
-            ),
-        ),
-    );
-
-    const considerationHash = keccak256Concat(
-        orderComponents.consideration.map((considerationItem) =>
-            keccak256(
-                concatHex([
-                    considerationItemTypeHash,
-                    uintToWordHex(considerationItem.itemType),
-                    hexToWord(considerationItem.token),
-                    uintToWordHex(considerationItem.identifierOrCriteria),
-                    uintToWordHex(considerationItem.startAmount),
-                    uintToWordHex(considerationItem.endAmount),
-                    hexToWord(considerationItem.recipient),
-                ]),
-            ),
-        ),
-    );
-
-    return keccak256(
-        concatHex([
-            orderTypeHash,
-            hexToWord(orderComponents.offerer),
-            hexToWord(orderComponents.zone),
-            offerHash,
-            considerationHash,
-            uintToWordHex(orderComponents.orderType),
-            uintToWordHex(orderComponents.startTime),
-            uintToWordHex(orderComponents.endTime),
-            hexToWord(orderComponents.zoneHash),
-            uintToWordHex(orderComponents.salt),
-            hexToWord(orderComponents.conduitKey),
-            uintToWordHex(orderComponents.counter),
-        ]),
-    );
-}
-
-function keccak256Concat(values: Hex[]): Hex {
-    if (values.length === 0) {
-        return keccak256("0x");
-    }
-    return keccak256(concatHex(values));
-}
-
-function hexToWord(value: Hex): Hex {
-    return toHex(BigInt(value), { size: 32 });
-}
-
-function uintToWordHex(value: bigint | number): Hex {
-    return toHex(value, { size: 32 });
 }
