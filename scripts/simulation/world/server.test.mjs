@@ -2,6 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { request as httpRequest } from "node:http";
 import { encodeFunctionData } from "viem";
+import { VvvListingsApiAdapter } from "../../../indexer/src/infra/offchain/vvv-listings-api.ts";
+import {
+    NFT111K_EXTENSION_KEY,
+    NFT111K_MAINNET_CONTRACT_ADDRESS,
+} from "../../../shared/extensions/111k.ts";
+import { MARKET_HOST } from "./contract.mjs";
+import { multiVenueWorld } from "./vvv.mjs";
 import { startWorldServer } from "./server.mjs";
 import { RPC_RESPONSE_EVENT, RESPONSE_GATE_FUNCTION } from "./contract.mjs";
 import { CONTRACT_ABI } from "./wire.mjs";
@@ -154,3 +161,59 @@ test(
         }
     },
 );
+
+test("the real VVV reader decodes only its isolated 111K wire response", async () => {
+    const server = await startWorldServer({
+        scenario: multiVenueWorld({
+            providers: { default: { branch: "B", head: 105 } },
+        }),
+    });
+    try {
+        // Only the test transport redirects the adapter's request to an ephemeral port.
+        // The VM uses its actual HTTPS origin via the guest hosts file.
+        const read = (url) =>
+            new Promise((resolve, reject) => {
+                const req = httpRequest(
+                    server.url + url.pathname,
+                    { headers: { host: url.host } },
+                    (res) => {
+                        const body = [];
+                        res.on("data", (chunk) => body.push(chunk));
+                        res.on("end", () =>
+                            resolve(
+                                new Response(Buffer.concat(body), {
+                                    status: res.statusCode,
+                                }),
+                            ),
+                        );
+                    },
+                );
+                req.on("error", reject);
+                req.end();
+            });
+        const reader = new VvvListingsApiAdapter(undefined, read);
+        const result = await reader.getListings(
+            NFT111K_EXTENSION_KEY,
+            {},
+            AbortSignal.timeout(5000),
+        );
+        assert.equal(result.contract, NFT111K_MAINNET_CONTRACT_ADDRESS);
+        assert.equal(result.count, 1);
+        assert.equal(result.listings[0].tokenId, "1");
+        assert.equal(result.listings[0].buyerPaysWei, "1014900000000000000");
+        assert.equal(
+            (
+                await read(
+                    new URL(`https://${MARKET_HOST.Vvv}/api/other/listings`),
+                )
+            ).status,
+            404,
+        );
+        assert.equal(
+            (await fetch(server.url + "/api/111k/listings")).status,
+            404,
+        );
+    } finally {
+        await server.close();
+    }
+});
