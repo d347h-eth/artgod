@@ -1,3 +1,5 @@
+import { listingDay } from "@artgod/shared/market-data/storage-policy";
+import type { ActivityUpsertPayload } from "./activity-jobs.js";
 import {
     ACTIVITY_KIND,
     ACTIVITY_SCOPE_KIND,
@@ -15,6 +17,18 @@ export {
     type ActivityScopeKind,
     type ActivitySourceKind,
 };
+
+/** Resolve the daily key before publishing so that redelivery cannot change
+ * it when the stream price overtakes a pending snapshot. Same-day evidence
+ * can still correct the earliest occurrence. */
+export function correlateStreamListing(
+    activity: ActivityUpsertPayload,
+    postedAt: number,
+): ActivityUpsertPayload {
+    return listingDay(postedAt) === listingDay(activity.occurredAt)
+        ? activity
+        : { ...activity, occurredAt: postedAt };
+}
 
 export const LISTING_MERGE = {
     Created: "created",

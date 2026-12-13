@@ -1,4 +1,4 @@
-import { ORDER_SIDE, ORDERBOOK_VENUE } from "@artgod/shared/market-data/orders";
+import { ORDER_SIDE } from "@artgod/shared/market-data/orders";
 import { db } from "@artgod/shared/database";
 import {
     allocateFillPayment,
@@ -22,7 +22,6 @@ import {
     ACTIVITY_SOURCE_KIND,
     type ActivityProjectionState,
 } from "../../domain/activities.js";
-import { listingPostingTime } from "../../domain/offchain-jobs.js";
 import type { ActivityUpsertPayload } from "../../domain/activity-jobs.js";
 import type {
     ActivityDomainPort,
@@ -248,28 +247,6 @@ export class SqliteActivityDomain implements ActivityDomainPort {
         });
     }
 
-    // Read under the same writer as the daily merge. A matching snapshot may
-    // have settled while the broker was offline, or may still await preparation.
-    // The daily price winner is mutable, so its order_id cannot identify this event.
-    private readonly snapshotOrigin = db.raw
-        .prepare(
-            `
-        SELECT COALESCE(p.listing_posted_at, (
-            SELECT json_extract(ch.raw_json,'$.snapshotListing')
-            FROM orderbook_changes ch
-            WHERE ch.market_id=m.market_id AND ch.native_id=@orderId
-              AND ch.settled_at IS NULL AND ch.present=1 AND json_valid(ch.raw_json)
-              AND json_type(ch.raw_json,'$.snapshotListing')='integer'
-            ORDER BY ch.position DESC,ch.change_id DESC LIMIT 1
-        ))
-        FROM collections c JOIN orderbook_markets m ON m.collection_id=c.collection_id
-            AND m.chain_id=c.chain_id AND m.slug=c.opensea_slug AND m.contract=@contract
-            AND m.venue=@sourceName
-        LEFT JOIN orderbook_placements p ON p.market_id=m.market_id AND p.native_id=@orderId
-        WHERE c.chain_id=@chainId AND c.collection_id=@collectionId`,
-        )
-        .pluck();
-
     async handleActivityUpsert(payload: ActivityUpsertPayload): Promise<void> {
         // Reject irrelevant or malformed history before acquiring the writer lock.
         if (
@@ -285,35 +262,9 @@ export class SqliteActivityDomain implements ActivityDomainPort {
         )
             return;
         const normalized = normalizeActivityUpsert(payload);
-        const run = db.writeTransaction(() => {
-            if (
-                normalized.kind === ACTIVITY_KIND.ListingCreated &&
-                normalized.sourceKind === ACTIVITY_SOURCE_KIND.Offchain &&
-                normalized.sourceName === ORDERBOOK_VENUE.OpenSea &&
-                normalized.orderId
-            ) {
-                const posted = listingPostingTime(
-                    this.snapshotOrigin.get({
-                        chainId: normalized.chainId,
-                        collectionId: normalized.collectionId,
-                        sourceName: normalized.sourceName,
-                        contract: normalized.contract,
-                        orderId: normalized.orderId.toLowerCase(),
-                    }),
-                    this.nowSeconds(),
-                );
-                // Preserve same-day stream evidence, including earlier corrections.
-                if (
-                    typeof posted === "number" &&
-                    listingDay(posted) !== listingDay(normalized.occurredAt)
-                )
-                    return this.applyActivityUpsert({
-                        ...normalized,
-                        occurredAt: posted,
-                    });
-            }
-            return this.applyActivityUpsert(normalized);
-        });
+        const run = db.writeTransaction(() =>
+            this.applyActivityUpsert(normalized),
+        );
         run();
     }
 

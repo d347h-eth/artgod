@@ -181,6 +181,27 @@ describe("durable source observations", () => {
         ]);
     });
 
+    it("uses an existing cutoff immediately while older prepared and raw work stays price-only", async () => {
+        at = 1_800_057_610_000;
+        const t = Math.floor(at / 1000);
+        await complete(postedListing(1, t), postedListing(2, t));
+        const [prepared, unprepared] = capturedMarketWork();
+        await preparePlacement(prepared!, book, sets, zeroAddress);
+        db.raw.exec("UPDATE orderbook_markets SET listing_baseline_at=NULL");
+        reconnect();
+        at += 10000;
+        await complete(
+            postedListing(1, t),
+            postedListing(2, t),
+            postedListing(3, t + 5),
+        );
+        await apply(prepared!);
+        await apply(unprepared!);
+        expect(history()).toEqual([]);
+        await apply(capturedMarketWork().at(-1)!);
+        expect(history()).toMatchObject([{ occurred_at: t + 5 }]);
+    });
+
     async function complete(...rows: OffchainOrderRawPayload[]) {
         const read = book.beginRead(market);
         try {
@@ -416,6 +437,28 @@ describe("durable source observations", () => {
         expect(history()).toEqual([]);
         await deliverStream();
         expect(history()).toMatchObject([{ occurred_at: t }]);
+    });
+
+    it("keeps a redelivered stream event on the same day if its own price superseded the pending snapshot", async () => {
+        const midnight =
+            Math.floor(Date.now() / 1000 / storagePolicy.utcDaySeconds) *
+            storagePolicy.utcDaySeconds;
+        at = (midnight - 30) * 1000;
+        await complete();
+        at = (midnight - 1) * 1000;
+        await complete(postedListing(1, midnight - 2));
+        at += 3000;
+        captureStream(midnight + 1);
+        await deliverStream();
+        const first = history();
+        expect(first).toHaveLength(1);
+        const jobs = capturedMarketWork();
+        expect(jobs).toHaveLength(2);
+        await apply(jobs[1]!);
+        await apply(jobs[0]!);
+        reconnect();
+        await deliverStream();
+        expect(history()).toEqual(first);
     });
 
     it("correlates a stream delivery before preparation and after another order wins the price", async () => {
