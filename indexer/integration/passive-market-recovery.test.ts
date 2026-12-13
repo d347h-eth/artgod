@@ -65,8 +65,12 @@ it(
             unavailable.listen(0, "127.0.0.1", ready);
         });
         const port = (unavailable.address() as { port: number }).port;
-        const fixture = await createBlockspaceFixture(),
-            registry = new SqliteOrderbook();
+        const fixture = await createBlockspaceFixture();
+        // Keep both receipts recent for the real worker processes, while the
+        // fixture advances exactly one source second beyond the empty book.
+        const posted = Math.floor(Date.now() / 1000);
+        let intakeMs = (posted - 1) * 1000;
+        const registry = new SqliteOrderbook(() => intakeMs);
         const id = fixture.collectionId,
             contract = "0x" + "1".repeat(40),
             slug = BLOCKSPACE_FIXTURE_SLUG;
@@ -144,7 +148,7 @@ it(
                     collectionId: id,
                     source: market.venue,
                     channel: OFFCHAIN_OBSERVATION_CHANNEL.Reconcile,
-                    receivedAt: Date.now(),
+                    receivedAt: intakeMs,
                     orderId: hash,
                     dedupeKey: hash,
                     eventType: OPENSEA_REST_EVENT_TYPE.Listing,
@@ -204,7 +208,16 @@ it(
                 )
                 .run(expiredAt);
             assert.equal(aged.changes, 40);
-            const posted = Math.floor(Date.now() / 1000);
+            assert.equal(
+                db.raw
+                    .prepare(
+                        "SELECT listing_baseline_at FROM orderbook_markets WHERE collection_id=? AND venue=?",
+                    )
+                    .pluck()
+                    .get(id, market.venue),
+                posted - 1,
+            );
+            intakeMs = posted * 1000;
             capture(129, posted);
             const ingest = start("offchain-ingest-worker");
             await waitForFixture(
