@@ -49,6 +49,7 @@ import {
     ORDER_SOURCE_STATUS,
 } from "../../../shared/market-data/orders.ts";
 import { resolveNatsJobStreamName } from "../../../shared/queue/nats-job-stream.ts";
+import { MARKET_HOST } from "../world/contract.mjs";
 import { startWorldServer } from "../world/server.mjs";
 import { QUEUE_OUTBOX_STATUS } from "../../../indexer/src/domain/queue-outbox.ts";
 import { MAKER_REVALIDATION_STATUS } from "../../../indexer/src/domain/maker-revalidation.ts";
@@ -426,7 +427,7 @@ export async function runDataPlane(
     const server = await startWorldServer({
         host: "127.0.0.1",
         port: 443,
-        urlHostname: "api.opensea.io",
+        urlHostname: MARKET_HOST.OpenSea,
         tls: {
             key: await readFile(path.join(root, "certs/server.key")),
             cert: await readFile(path.join(root, "certs/server.pem")),

@@ -34,7 +34,11 @@ import {
     CONTAINER_MOUNT_TARGET,
 } from "./docker.mjs";
 import { validateScenario } from "./guest/scenario-contract.mjs";
-import { prepareGuestCertificates } from "./guest-certificates.mjs";
+import {
+    GUEST_CERTIFICATE_HOSTS,
+    GUEST_CERTIFICATE_IP,
+    prepareGuestCertificates,
+} from "./guest-certificates.mjs";
 import { validateBuildConfiguration } from "./input-pins.mjs";
 export { validateBuildConfiguration } from "./input-pins.mjs";
 import { prepareScenarioDisk } from "./prepare-case.mjs";
@@ -542,7 +546,7 @@ export async function buildGuest(configurationPath) {
     await mkdir(path.join(rootfs, "sys"), { recursive: true });
     await writeFile(
         path.join(rootfs, "etc/hosts"),
-        "127.0.0.1 localhost api.opensea.io stream-api.opensea.io\n::1 localhost\n",
+        `${GUEST_CERTIFICATE_IP} ${GUEST_CERTIFICATE_HOSTS.join(" ")}\n::1 localhost\n`,
     );
 
     const raw = path.join(run, "guest.ext4");

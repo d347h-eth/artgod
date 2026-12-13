@@ -37,3 +37,10 @@ export const EVENT_HEIGHT_APPROVAL = Object.freeze({
     branch: "B",
     blockNumber: 104,
 });
+
+// These hostnames model the external wire. Guest DNS and TLS must agree.
+export const MARKET_HOST = Object.freeze({
+    OpenSea: "api.opensea.io",
+    Stream: "stream-api.opensea.io",
+    Vvv: "www.vvv.so",
+});
