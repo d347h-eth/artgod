@@ -7,8 +7,10 @@ For unified production-runtime sync/reorg/orderbook simulation, read the
 [strategy and tool comparison](../development/06-deterministic-system-testing-strategy.md)
 and [property/scenario catalog](../development/07-deterministic-system-testing-scenarios.md).
 The [execution guide](../development/08-simulation-workbench-execution.md) describes
-the whole-machine workbench currently being implemented. Existing tests below
-remain supporting evidence; their results do not qualify a system simulation.
+the whole-machine workbench, including
+[placement settlement and multi-venue pricing](../development/07-deterministic-system-testing-scenarios.md#passive-orderbook-scenarios).
+The tests below provide supporting evidence. System simulation results require
+the production guest and its replay checks.
 
 Primary files:
 

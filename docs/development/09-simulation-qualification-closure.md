@@ -13,6 +13,10 @@ commands; the [strategy](06-deterministic-system-testing-strategy.md) and
 [scenario catalog](07-deterministic-system-testing-scenarios.md) remain the
 architectural boundary.
 
+The December rebase retains the existing backlog identities on main. The
+three simulation items that overlapped those IDs now use `BKL-080` through
+`BKL-082`. The results below remain tied to the original source commits.
+
 ## Preserved Baseline
 
 Do not rewrite the existing reports or bless their failed properties. The sealed
@@ -35,7 +39,7 @@ and arbitrary-host portability remain unverified.
 
 ## 1. Native Runtime Failures
 
-Backlog: `BKL-073`.
+Backlog: `BKL-080`.
 
 Determine whether observed native exits belong to the application, a native
 dependency, Node/V8 or the simulation engine. Capture the actor that actually
@@ -58,7 +62,7 @@ merge implication without misclassifying runtime failure as a business oracle.
 
 ## 2. Permanent Proof Oracle
 
-Backlog: `BKL-074`.
+Backlog: `BKL-081`.
 
 Extend the existing read-only projection and owning convergence oracle to verify
 the current source revision and actual source-time/event-height requirements.
@@ -96,7 +100,7 @@ missed restart cut still earns no guard coverage.
 
 ## 3. Weighted-Fork Fairness
 
-Backlog: `BKL-075`.
+Backlog: `BKL-082`.
 
 Correct the external healing schedule that waits for rollback before publishing
 the head advancement needed to mature remaining canonical checks. Preserve
@@ -181,15 +185,15 @@ fresh full guest and frozen controller. All 26 declared cases actually recorded
 and replayed, with exact serial and full-disk parity, no missing cases and no
 retries or waivers. Sixteen pass their properties; ten remain failed. Seven of
 twelve authored causal histories complete. The
-[execution guide](08-simulation-workbench-execution.md#current-local-evidence)
+[execution guide](08-simulation-workbench-execution.md#november-9-local-evidence)
 owns the lane results, measured resources, diagnostic boundaries and retained
 evidence index.
 
 | Follow-up                      | Disposition                                | Evidence and remaining qualification                                                                                                                                                                                                                                                                                                                                                                          |
 | ------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| BKL-073: native failures       | Partial; bounded diagnostic work completed | Actual registered-context capture and independent inspection pass; a real earlier fault instruction and invalid operand are located in V8. The corruption origin remains unknown. Real native controls reach selected journeys, but do not clear seven final-cohort SIGSEGV histories or qualify every engine path.                                                                                           |
-| BKL-074: permanent oracle      | Done within the owning oracle scope        | Negative/positive supporting checks cover revision, source-time, numeric block floors and chain identity. All 158 observations of projected proof rows across checkpoints include actual fields; their block floors are null. A positive integer block-floor E2E journey remains unqualified. Cached coverage, witnessed retention, permitted terminal compatibility and fresh work have separate assertions. |
-| BKL-075: fair weighted healing | Done within the authored version-2 history | Native control `control-2GEhlF` at source `0a75bb3c` and the final `0fc446b4` VM journey supply recovery dependencies and converge. Final VM strict replay passes; its permitted bid cancellation earns no retention, stale-rejection or current executable bid-proof credit. Version-1's unfair wait and original failure remain preserved.                                                                  |
+| BKL-080: native failures       | Partial; bounded diagnostic work completed | Actual registered-context capture and independent inspection pass; a real earlier fault instruction and invalid operand are located in V8. The corruption origin remains unknown. Real native controls reach selected journeys, but do not clear seven final-cohort SIGSEGV histories or qualify every engine path.                                                                                           |
+| BKL-081: permanent oracle      | Done within the owning oracle scope        | Negative/positive supporting checks cover revision, source-time, numeric block floors and chain identity. All 158 observations of projected proof rows across checkpoints include actual fields; their block floors are null. A positive integer block-floor E2E journey remains unqualified. Cached coverage, witnessed retention, permitted terminal compatibility and fresh work have separate assertions. |
+| BKL-082: fair weighted healing | Done within the authored version-2 history | Native control `control-2GEhlF` at source `0a75bb3c` and the final `0fc446b4` VM journey supply recovery dependencies and converge. Final VM strict replay passes; its permitted bid cancellation earns no retention, stale-rejection or current executable bid-proof credit. Version-1's unfair wait and original failure remain preserved.                                                                  |
 | BKL-076: final source and CI   | Partial; complete local execution finished | Full-build M0/capture checks, all 26 strict pairs, actual history accounting, 429 supporting tests and artifact/resource review are complete. Default property gates remain red. GitHub publication and hosted matrix/artifact retrieval are blocked by unavailable SSH identity and missing OAuth workflow scope. No credentials were changed.                                                               |
 | BKL-077: storage/copies        | Done within the tested local environment   | Actual final-image full/reuse inventories and pinned inputs match, with the documented metadata exception. Ordinary independent-copy relocation of a genuine failed counterexample reproduces the original failure with exact serial/disk equality and unchanged originals. Arbitrary-host portability remains unproved.                                                                                      |
 
@@ -433,11 +437,10 @@ dated account above:
   engine-unqualified. Twelve pairs pass strict replay; the two startup failures
   earn no application or replay credit.
 
-Latest local supporting checks pass all 510 tests with zero skips. At this
-update, the startup-only budget correction `9190a909` and subsequent
-documentation updates await publication and hosted qualification. Final CI
-acceptance remains pending; these local results do not qualify every current
-case or erase historical failures.
+At this November checkpoint, all 510 local supporting tests passed with zero
+skips. The startup-only budget correction `9190a909` and subsequent
+documentation updates were awaiting hosted qualification. See the subsequent
+[hosted results](10-simulation-baseline-follow-up.md) for the accepted source.
 
 Runtime SIGSEGV and pre-Ready cryptography causes, a published complete engine
 closure, SC-03's coherent validation-B/persisted-A history without rollback, and

@@ -16,9 +16,64 @@ additional twelve campaign histories remain open on final source. The previous
 26-case cohort, including five failed campaign histories, retains its original
 verdicts.
 
+## December rebase
+
+The DST branch now builds on `98262c23`. The [current scenario descriptions](07-deterministic-system-testing-scenarios.md#passive-orderbook-scenarios)
+cover SQLite price preparation, venue settlement, source hydration, inline
+broker work and route selection. The default [CI plan](08-simulation-workbench-execution.md#continuous-integration)
+discovers 18 named cases. The extra twelve scheduled histories remain a
+separate decision. The November results below retain their original scope.
+
+The automatic merge combined two approaches to replacing the orders table.
+With foreign keys suspended, a retired order could leave a placement pointing
+to a missing order and abort recovery. The new two-venue test reproduced this.
+The branch now uses main's maintenance implementation. The same fixture
+preserves demand and links for surviving orders and detaches retired ones.
+
+### Local verification
+
+Executable source `99efbf0b` produced full guest `guest-UMZnFq`. Its eight
+substrate checks passed in `run-cCtAf7` with exact serial replay and complete
+disk equality. All 538 supporting checks passed without skips.
+
+On 13 December 2026 all 18 named PR scenarios passed their 105 declared
+checks on this guest. Each case used a fresh machine recording and replay.
+All pairs passed exact serial and full guest-disk comparison. The local
+runner used up to four concurrent guests and took about 41 minutes for the
+18 pairs, excluding guest build and preflight. The local receipt at
+`tmp/dst-rebase/vm-verification.json` identifies each report and its hashes.
+These are local results. Hosted CI and the twelve additional campaign
+histories have not run on this source.
+
+- In `run-wBFisx`, twelve real actors bootstrapped the 111K fixture at block
+  26,387,162. The displayed ask changed from 1 WETH on OpenSea to 1.0149 ETH
+  on VVV and back. The VVV seller amount of 0.995 ETH never substituted for
+  buyer cost. The unrelated indexed bid returned 1 WETH gross and 0.99 WETH
+  in seller proceeds.
+- In `run-S9oA31`, the first validation finished while the second generation
+  remained pending on the same order revision, then a distinct proof settled
+  it. In `run-yQBI9k`, the held pre-rollback attempt failed without consuming
+  the newer signed stream revision. This case still restarts the Reorg worker.
+- In `run-aNr5zv`, generation 2 retained its minimum block of 104 before and
+  after offline maintenance and at reopen. Proof at block 120 completed it.
+  Broker restart `run-zz58ne` and ingest restart `run-zjpeII` both recovered
+  the original SQLite change and the retained metadata notification.
+- Weighted fork `run-TfZuth` took the retained A105 check path. The distinct
+  early-resync case remains open. These executions do not attribute the
+  historical native failures.
+
+The initial OpenSea snapshot scheduled a read 900,000 ms later. Binding a
+shorter refresh interval did not move that saved deadline. The two-venue
+fixture uses genuine revalidation notices to request fresh reads. It verifies
+the responses and market cutoffs, without asserting a shorter polling cadence.
+Successful bootstrap tasks are reclaimed, so the test checks retained metadata
+and the completed step. On reopen the driver witnesses the retained listing
+before the next REST poll can replace it. The earlier diagnostic runs retain
+their original failure or incomplete status.
+
 ## Start Now
 
-These four items are the current implementation scope. Run runtime diagnosis
+These four items were selected on 11 November. Run runtime diagnosis
 and engine pinning alongside the new production histories where the inputs and
 file ownership allow it.
 
@@ -118,10 +173,10 @@ The complete archive and its tool bytes passed local load, admission and
 substrate qualification. The [published engine loader](08-simulation-workbench-execution.md#consume-a-published-engine)
 reuses the repository's pinned release download and the existing capsule
 admission. Tests cover provenance, archive bytes and OCI identity before Docker
-load. The prepared release candidate and CI activation diff are under
-`tmp/start-now-engine/`. Hosted activation requires the approved public
-testing asset and a pin to its actual release asset ID. Publication approval
-is pending.
+load. The engine remains unpublished. CI still builds the tool image for
+each lane. The rebase changes commit identities. Retain the original build
+provenance and reassess the target after maintainer signing before tagging
+or activating a release pin.
 
 The local verification receipt is `tmp/start-now-app/verification.json`.
 The earlier hosted result and the later decision scope are recorded separately
