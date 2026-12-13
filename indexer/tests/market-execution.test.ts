@@ -124,6 +124,17 @@ async function signed(
     });
     return { data, hash: computeSeaportOrderHash(data) };
 }
+async function baselineOpenSea() {
+    const first = new SqliteOrderbook(() => Date.now() - 60000).beginRead({
+        chainId: 1,
+        collectionId,
+        venue: ORDERBOOK_VENUE.OpenSea,
+        slug: "project",
+        contract,
+    });
+    await first.complete();
+    first.close();
+}
 async function settle(
     venue: string,
     order: Awaited<ReturnType<typeof signed>>,
@@ -172,6 +183,7 @@ async function settle(
               }
             : {
                   order_hash: hash,
+                  order_created_at: Math.floor(Date.now() / 1000) - 5,
                   chain: "ethereum",
                   protocol_data: protocol,
                   protocol_address: weak ? fee : data.protocolAddress,
@@ -200,6 +212,46 @@ async function settle(
     await preparePlacement(work, book, sets, weth);
     domain.settlePreparedPlacement(work, book);
 }
+it("uses the original marketplace identity even when the applied execution belongs to VVV", async () => {
+    await baselineOpenSea();
+    await settle(
+        ORDERBOOK_VENUE.OpenSea,
+        await signed("buy", SEAPORT_V16_ADDRESS, "2"),
+        "buy",
+    );
+    const order = await signed("sell");
+    await settle(ORDERBOOK_VENUE.Vvv, order, "sell");
+    expect(
+        db.raw.prepare("SELECT count(*) FROM activities").pluck().get(),
+    ).toBe(0);
+    await settle(ORDERBOOK_VENUE.OpenSea, order, "sell");
+    const applied = db.raw
+        .prepare(
+            "SELECT native_id,order_id,listing_posted_at FROM orderbook_placements WHERE listing_posted_at IS NOT NULL",
+        )
+        .get() as {
+        native_id: string;
+        order_id: string;
+        listing_posted_at: number;
+    };
+    expect(applied.native_id).toBe(order.hash);
+    expect(applied.order_id).not.toBe(order.hash);
+    expect(applied.listing_posted_at).toBeGreaterThan(0);
+    expect(
+        db.raw
+            .prepare(
+                "SELECT token_id,source_name,price,currency FROM activities",
+            )
+            .all(),
+    ).toEqual([
+        {
+            token_id: "42",
+            source_name: ORDERBOOK_VENUE.OpenSea,
+            price: "950000000000000000",
+            currency: weth,
+        },
+    ]);
+});
 it("links verified copies, keeps exchanges separate and preserves a fill under weaker later evidence", async () => {
     const first = await signed("sell");
     await settle(ORDERBOOK_VENUE.OpenSea, first, "sell");
@@ -243,6 +295,7 @@ it("links verified copies, keeps exchanges separate and preserves a fill under w
     ).toEqual([ORDERBOOK_VENUE.OpenSea]);
 });
 it("retains a matching protocol cancellation observed before either venue lists", async () => {
+    await baselineOpenSea();
     const order = await signed("sell");
     await domain.handleOrderUpdateById({
         chainId: 1,
@@ -254,6 +307,9 @@ it("retains a matching protocol cancellation observed before either venue lists"
     });
     await settle(ORDERBOOK_VENUE.Vvv, order, "sell");
     await settle(ORDERBOOK_VENUE.OpenSea, order, "sell");
+    expect(
+        db.raw.prepare("SELECT count(*) FROM activities").pluck().get(),
+    ).toBe(0);
     expect(
         db.raw
             .prepare(
