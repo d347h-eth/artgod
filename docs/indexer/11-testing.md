@@ -576,6 +576,27 @@ TMPDIR="$PWD/tmp" SQLITE_TMPDIR="$PWD/tmp" \
 These checks verify instrumentation locally. Live scrape/trace ingestion and
 rendered dashboards require separate runtime QA.
 
+## Snapshot listing history
+
+Use the isolated test environment above. Run the following focused checks
+from the repository root with disposable `ARTGOD_DB_PATH` and temporary directories.
+
+```sh
+yarn workspace @artgod/indexer test daily-listings.test.ts opensea-orderbook-retention.test.ts offchain-dispatch.test.ts opensea-api.test.ts market-execution.test.ts order-processing-inspection.test.ts
+yarn workspace @artgod/backend test integration/passive-orderbooks.integration.test.ts
+```
+
+The daily fixture feeds numeric token IDs through the VVV API adapter,
+normalization and settlement. It measures writes for 1,000 asks, one
+addition and repeated pages across midnight. OpenSea cases cover partial
+reads, stream overlap, price supersession, rollback, quarantine and restart.
+HTTP checks include token and maker reads and purge with a new local identity.
+The [passive worker fixture](21-market-order-ingestion-and-prices.md#capacity-evidence)
+requires the staged broker binary and public captures. Its offline case checks
+both the settled price and the permanent listing before broker connection.
+The separate [broker custody check](21-market-order-ingestion-and-prices.md#outstanding-broker-custody-check)
+remains a known failure.
+
 ## OpenSea Reconciliation Regression
 
 `tests/opensea-reconcile.test.ts` uses disposable migrated SQLite databases to

@@ -55,14 +55,14 @@ collection, market, original position, time and evidence. `indexer-offchain-inge
 reads unprepared positive observations directly from SQLite, verifies the marketplace terms
 and stores `terms_json`. `indexer-domain-worker` reads prepared rows and plain withdrawals
 directly. In one SQLite transaction Orders applies the current parts, updates the canonical
-order, admits any validation demand, refreshes the existing seller/day row in `activities`
-and marks the change settled. Activities owns creation of daily rows. A paired withdrawal
+order, admits validation demand, passes eligible introductions to Activities,
+refreshes today's seller price and marks work settled. A paired withdrawal
 waits while its replacement can still be prepared. If that replacement enters quarantine,
 Orders settles the confirmed withdrawal and retains the replacement for correction or replay.
-A ready pair commits together and refreshes the existing seller/day row once.
-A replacement recovered on a later UTC day updates the current price and that day's
-existing seller row. Earlier days retain their recorded prices. Committing a newer
-position can finish older price-only work for the same venue order.
+A ready pair commits together and resolves today's seller price once, after
+both parts apply. A delayed introduction can supply historical evidence for
+its own posting day. Current-price refreshes affect only today's existing row.
+Committing a newer position can finish older price-only work for the same venue order.
 
 Both workers discover outstanding rows on startup and yield between individual changes.
 They can prepare and settle during a JetStream outage. A fenced attempt which finishes
@@ -105,6 +105,51 @@ exchange and hash for a captured cancellation. Unknown expiries use the
 Older inline jobs retain their
 original admission time and local collection identity. Purging and
 bootstrapping the same contract creates a new local identity.
+
+## Snapshot listing history
+
+The first successful read of each exact market establishes a baseline, even
+for an empty book. Aborted or paused attempts before it contribute prices
+only. Workers capture the committed cutoff when the read starts. A late
+baseline settlement therefore cannot create history.
+
+After that baseline, intake checks the native ID against both applied and
+unsettled state. The first positive listing carries an optional
+`snapshotListing` value in its existing raw and prepared evidence. A pending
+correction inherits the original posting time. An applied order, confirmation,
+withdrawal or approval change supplies no new introduction. A different ID at
+the same price can qualify. An accepted positive can settle even if a later
+page fails and the previous absence cutoff stays in force.
+
+OpenSea history uses numeric `order_created_at` seconds from the collection
+listings response. Seaport `startTime` continues to govern validity.
+VVV uses `listedAt` and `buyerPaysWei`. The first complete read records
+VVV's `updatedAt` or OpenSea's read start. Posting must be strictly later
+than that original second. This excludes old baseline orders after withdrawal
+cleanup while admitting a cached VVV listing first seen after a later local
+poll. A posting during a multi-page OpenSea baseline can be newer than its
+start. After all identity evidence has expired, the time boundary alone
+cannot identify every such return.
+
+Only an applied, eligible token ask can create a snapshot row. A withdrawal
+that wins before application leaves no snapshot history. Expiry, terminal
+orders and the existing 24-hour admission limit on queued observations still
+apply. Replaying a quarantined change preserves its original clocks. A local
+failure rolls the whole transaction back for bounded retry. Snapshot history
+requires no broker job. [Activities](09-domain-activities.md#permanent-daily-listings)
+owns the daily merge, including seller price and source attribution.
+
+A stream introduction already represented in the book suppresses synthesis
+for that ID. For a snapshot seen first, stream intake checks the exact market
+and hash against pending and applied posting evidence. If the dates disagree
+across UTC midnight it pins the activity to that posting time **before**
+publication. Replaying the same job preserves its day even if its price
+overtakes the pending snapshot. Stream price clocks stay independent.
+
+An ask created and removed between reads during a stream outage is invisible.
+Exact cross-day correlation requires identity evidence at intake. A refused
+stream price can leave none, and a withdrawn placement can be pruned after
+24 hours. No receipt ledger or retained outbox is used to extend that window.
 
 ## Price selection
 
@@ -195,6 +240,13 @@ original messages with stream sequences 1, 2 and 3. Changing the upgrade of
 existing durables requires a separate scope decision.
 
 ## Upgrade and explicit alpha reset
+
+Migration 085 adds nullable timestamps without rewriting existing data.
+Existing markets with a positive cutoff collect new identities immediately.
+They have no original source horizon until their first successful upgraded
+read. Earlier raw and prepared work stays price-only. Existing daily rows
+remain readable. There is no historical import. A passive reset also clears
+the horizon and starts each market with a new baseline.
 
 Ordinary migrations retain tracked collections and adopt their existing
 OpenSea orders into applied placements. Previously queued price references can drain as redundant notices. Pending inline delivery and validation
