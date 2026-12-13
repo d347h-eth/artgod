@@ -82,6 +82,21 @@ export function latestConfirmation(state, orderId) {
     );
 }
 
+// Independent quote for the fixture's one-unit, fixed WETH offer. Signed
+// consideration contains the NFT first and any required fees after it.
+export function expectedBidProceeds(bid) {
+    const [nft, ...fees] = bid.components.consideration;
+    assert.equal(nft.itemType, 2);
+    const [payment] = bid.components.offer;
+    let net = BigInt(payment.startAmount);
+    for (const fee of fees) {
+        assert.equal(fee.itemType, 1);
+        assert.equal(fee.token, payment.token);
+        net -= BigInt(fee.startAmount);
+    }
+    return String(net);
+}
+
 export function assertOpenSeaPlacements(state, ledger, expectedSourceStatuses) {
     const matches = state.markets.filter(
         (row) => row.venue === ORDERBOOK_VENUE.OpenSea,
@@ -103,11 +118,11 @@ export function assertOpenSeaPlacements(state, ledger, expectedSourceStatuses) {
             (expectedSourceStatuses[order.orderHash] ??
                 ORDER_SOURCE_STATUS.Active) === ORDER_SOURCE_STATUS.Active;
         assert.equal(row.present, Number(present));
-        const payment =
+        const price =
             name === "bid"
-                ? order.components.offer[0]
-                : order.components.consideration[0];
-        assert.equal(row.price, present ? String(payment.startAmount) : null);
+                ? expectedBidProceeds(order)
+                : String(order.components.consideration[0].startAmount);
+        assert.equal(row.price, present ? price : null);
         assert.ok(row.settled_at > 0 && row.confirmed_at > 0);
         assert.equal(row.raw_retained, 0);
         assert.equal(row.terms_retained, 0);

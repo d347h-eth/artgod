@@ -77,6 +77,120 @@ function assertSnapshot(snapshot, world, anchor) {
         );
 }
 
+async function createRun(http, chainRef, world, embedded) {
+    const created = await http.post(buildCreateBootstrapRunPath(chainRef), {
+        slug: world.ledger.collectionSlug,
+        address: world.ledger.addresses.nft,
+        openseaSlug: world.ledger.collectionSlug,
+        standard: COLLECTION_STANDARD.Erc721,
+        metadataMode: BOOTSTRAP_METADATA_MODE.BestEffort,
+        scope: embedded
+            ? { mode: BOOTSTRAP_ENUMERATION_MODE.Enumerable }
+            : {
+                  mode: BOOTSTRAP_ENUMERATION_MODE.ManualTokenIds,
+                  tokenIds: [...TOKENS],
+              },
+        imageSourceField: "image",
+        imageCache: {
+            selectedSource: COLLECTION_CUSTOMIZATION_SOURCE_KIND.User,
+            imageCacheMode: IMAGE_CACHE_MODE.Off,
+            maxDimension: null,
+        },
+        deploymentBlock: embedded ? world.ledger.anchorBlock : 101,
+    });
+    assert.ok(
+        Number.isSafeInteger(created.runId) && created.runId > 0,
+        "The backend must admit a real run",
+    );
+    assert.ok(
+        Number.isSafeInteger(created.collectionId) && created.collectionId > 0,
+        "The backend must declare a real collection",
+    );
+    return created;
+}
+
+/** Start from the real operator API. The 111K extension discovers mints and
+ * reports anchored holders before the production live step enables VVV. */
+export async function bootstrapMultiVenue({
+    origin,
+    chainRef,
+    world,
+    eventually,
+    observeBootstrap,
+    onCreated,
+    onAnchored,
+}) {
+    const http = createOperatorHttp({ origin });
+    const created = await createRun(http, chainRef, world, true);
+    const { runId, collectionId } = created;
+    onCreated(created);
+    const anchor = world.ledger.firstBlock + 102;
+    const expectedHash = world.ledger.blockAt("B", anchor).hash;
+    const detail = () => http.get(buildBootstrapRunDetailPath(chainRef, runId));
+    let current;
+    await eventually(
+        async () => {
+            current = await detail();
+            assert.notEqual(
+                current.run.status,
+                BOOTSTRAP_RUN_STATUS.Failed,
+                JSON.stringify(current.run),
+            );
+            return (
+                current.run.anchorBlock === anchor &&
+                current.run.anchorBlockHash === expectedHash
+            );
+        },
+        "real 111K bootstrap anchor",
+        120_000,
+    );
+    onAnchored();
+    await eventually(
+        async () => {
+            current = await detail();
+            assert.notEqual(
+                current.run.status,
+                BOOTSTRAP_RUN_STATUS.Failed,
+                JSON.stringify(current.run),
+            );
+            return (
+                current.run.status === BOOTSTRAP_RUN_STATUS.Completed &&
+                current.collection.status === COLLECTION_STATUS.Live
+            );
+        },
+        "full-contract bootstrap reaches live",
+        180_000,
+    );
+    await eventually(
+        () => {
+            const snapshot = observeBootstrap({ runId, collectionId });
+            if (
+                !snapshot.coverage.some(
+                    (row) =>
+                        row.block_number === world.providerView("default").head,
+                )
+            )
+                return false;
+            assertSnapshot(snapshot, world, anchor);
+            return true;
+        },
+        "live extension ownership and catch-up",
+        120_000,
+    );
+    assert.equal(current.metadataTasks.succeeded, TOKENS.length);
+    const inventory = world.trace.find(
+        (row) =>
+            row.type === "read" &&
+            row.functionName === "getTokenInfos" &&
+            row.blockHash === expectedHash,
+    );
+    assert.ok(
+        inventory,
+        "The extension must read token inventory at the selected anchor",
+    );
+    return { runId, collectionId, anchor, expectedHash, inventory };
+}
+
 /**
  * External operator controls and read-only observations around the production
  * bootstrap worker. No use case is invoked and no bootstrap/projection row is
@@ -149,34 +263,12 @@ export async function executeCollectionBootstrap(
                 "Bootstrap metadata must use a stable external HTTP URI",
             );
         for (const id of TOKENS) world.setTokenMetadataDocument(id, "{");
-        const created = await http.post(buildCreateBootstrapRunPath(chainRef), {
-            slug: world.ledger.collectionSlug,
-            address: world.ledger.addresses.nft,
-            openseaSlug: world.ledger.collectionSlug,
-            standard: COLLECTION_STANDARD.Erc721,
-            metadataMode: BOOTSTRAP_METADATA_MODE.BestEffort,
-            scope: {
-                mode: BOOTSTRAP_ENUMERATION_MODE.ManualTokenIds,
-                tokenIds: [...TOKENS],
-            },
-            imageSourceField: "image",
-            imageCache: {
-                selectedSource: COLLECTION_CUSTOMIZATION_SOURCE_KIND.User,
-                imageCacheMode: IMAGE_CACHE_MODE.Off,
-                maxDimension: null,
-            },
-            deploymentBlock: 101,
-        });
-        assert.ok(
-            Number.isSafeInteger(created.runId) && created.runId > 0,
-            "The backend must admit a real run",
-        );
-        assert.ok(
-            Number.isSafeInteger(created.collectionId) &&
-                created.collectionId > 0,
-            "The backend must declare a real collection",
-        );
-        ({ runId, collectionId } = created);
+        ({ runId, collectionId } = await createRun(
+            http,
+            chainRef,
+            world,
+            false,
+        ));
         await onCreated({ runId, collectionId });
         evidence.reached.admitted = true;
         evidence.runId = runId;

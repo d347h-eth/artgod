@@ -1,3 +1,4 @@
+import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
 import {
     advanceTraitCatalog,
     installedCatalogMapper,
@@ -180,7 +181,7 @@ async function main() {
         }
         pollCatalog();
 
-        logger.info("Collection extension worker ready", {
+        logger.info(RUNTIME_READY_MESSAGE.CollectionExtensionWorker, {
             component: "CollectionExtensionWorker",
             action: "main",
         });

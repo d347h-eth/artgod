@@ -92,7 +92,12 @@ import { declareTradingIntent } from "./operator-inputs.mjs";
 import { DATA_PLANE_CHECK as CHECK } from "../qualification-protocol.mjs";
 import { observeRetainedRawInput } from "./queue-observation.mjs";
 import { verifyRefusedProof } from "./refused-proof.mjs";
-import { executeCollectionBootstrap } from "./bootstrap-journey.mjs";
+import { exerciseVenueSelection, assertVvvListing } from "./multi-venue.mjs";
+import { multiVenueWorld } from "../world/vvv.mjs";
+import {
+    executeCollectionBootstrap,
+    bootstrapMultiVenue,
+} from "./bootstrap-journey.mjs";
 import {
     assertPassiveBidBook,
     PASSIVE_BID_BOOK_STAGE,
@@ -438,6 +443,7 @@ export async function runDataPlane(
     const databasePath = path.join(state, "artgod.sqlite");
     const maintenanceJourney =
         scenario.journey === DATA_PLANE_JOURNEY.StartupMaintenance;
+    const multiVenue = scenario.journey === DATA_PLANE_JOURNEY.MultiVenue;
     const server = await startWorldServer({
         host: "127.0.0.1",
         port: 443,
@@ -448,7 +454,7 @@ export async function runDataPlane(
         },
         scenario: {
             epochSeconds: Math.floor(Date.now() / 1000),
-            ...scenario.world,
+            ...(multiVenue ? multiVenueWorld(scenario.world) : scenario.world),
             ...(scenario.eventHeight
                 ? eventHeightWorldOptions({ maintenance: maintenanceJourney })
                 : {}),
@@ -456,13 +462,14 @@ export async function runDataPlane(
     });
     const { ledger } = server.world;
     const bootstrapJourney =
+        multiVenue ||
         scenario.journey === DATA_PLANE_JOURNEY.CollectionBootstrap;
     const newerSourceRaceJourney =
         scenario.journey === DATA_PLANE_JOURNEY.NewerSourceRace;
     // The bootstrap fixture snapshots through the actual depth3 anchor, while
     // ordinary scenarios deliberately start with an already-live anchor100.
     const acquisitionLedger = bootstrapJourney
-        ? { ...ledger, anchorBlock: 102 }
+        ? { ...ledger, anchorBlock: ledger.firstBlock + 102 }
         : ledger;
     const processes = [];
     let broker;
@@ -502,7 +509,8 @@ export async function runDataPlane(
             headProgress = createHeadProgress({
                 world: server.world,
                 ledger,
-                maximumHead: scenario.headProgress.maximumHead,
+                maximumHead:
+                    ledger.firstBlock + scenario.headProgress.maximumHead,
                 providers: Object.keys(server.rpcUrls),
             });
         checks[activeCheck] = false;
@@ -558,7 +566,13 @@ export async function runDataPlane(
         await writeFile(env.ARTGOD_ENV_FILE, serializeEnv(env));
         for (const spec of [
             ...layout.processes,
-            ...(bootstrapJourney ? layout.bootstrapProcesses : []),
+            ...(bootstrapJourney
+                ? layout.bootstrapProcesses.filter(
+                      (spec) =>
+                          multiVenue ||
+                          spec.id === RUNTIME_PROCESS.CollectionBootstrap,
+                  )
+                : []),
         ])
             processes.push(
                 await launchRuntime(spec, {
@@ -781,7 +795,9 @@ export async function runDataPlane(
         if (bootstrapJourney) {
             activeCheck = CHECK.CollectionBootstrap;
             checks[activeCheck] = false;
-            const bootstrap = await executeCollectionBootstrap({
+            const bootstrap = await (
+                multiVenue ? bootstrapMultiVenue : executeCollectionBootstrap
+            )({
                 origin: "http://127.0.0.1:42722",
                 chainRef: "ethereum",
                 world: server.world,
@@ -872,14 +888,14 @@ export async function runDataPlane(
         checks[activeCheck] = false;
         await eventually(
             () => {
-                const orders = snapshot().orders;
-                return (
-                    orders.length === 2 &&
-                    orders.every(
+                const state = snapshot();
+                return Object.values(ledger.orders).every((expected) =>
+                    state.orders.some(
                         (order) =>
+                            order.id === expected.orderHash &&
                             order.validated_at > 0 &&
                             order.fillability_status === ORDER_STATUS.Fillable,
-                    )
+                    ),
                 );
             },
             "actual source admission and full order validation",
@@ -957,12 +973,24 @@ export async function runDataPlane(
         if (
             headProgress &&
             !scenario.eventHeight &&
-            ![
-                DATA_PLANE_JOURNEY.Fork,
-                DATA_PLANE_JOURNEY.CollectionBootstrap,
-            ].includes(scenario.journey)
+            !bootstrapJourney &&
+            scenario.journey !== DATA_PLANE_JOURNEY.Fork
         )
             headProgress.start();
+        if (multiVenue) {
+            activeCheck = CHECK.VenueSelection;
+            checks[activeCheck] = false;
+            const selections = await exerciseVenueSelection({
+                world: server.world,
+                observe: snapshot,
+                eventually,
+                origin: "http://127.0.0.1:42722",
+                collectionApi,
+                fetchJson,
+            });
+            checkpoints.push({ name: activeCheck, selections });
+            checks[activeCheck] = true;
+        }
         if (scenario.journey === DATA_PLANE_JOURNEY.RefusedProof) {
             activeCheck = CHECK.SafeRefusal;
             checks[activeCheck] = false;
@@ -1764,6 +1792,11 @@ export async function runDataPlane(
         activeCheck = CHECK.SourceIngestion;
         checks[activeCheck] = false;
         assertOpenSeaPlacements(settledState, ledger, expectedSourceStatuses);
+        if (multiVenue) assertVvvListing(settledState, ledger);
+        else {
+            assert.equal(settledState.markets.length, 1);
+            assert.equal(settledState.orders.length, 2);
+        }
         checks[activeCheck] = true;
         // Both orders need a final canonical status/proof oracle before HTTP
         // derives visibility from their stored state, including the PVD sentinel.

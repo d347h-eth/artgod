@@ -5,6 +5,7 @@ import {
     TOKEN_BROWSER_STATUS,
 } from "../../../shared/types/browse.ts";
 import {
+    ORDERBOOK_VENUE,
     ORDER_SOURCE_STATUS,
     ORDER_STATUS,
 } from "../../../shared/market-data/orders.ts";
@@ -84,12 +85,33 @@ function assertIdentity(response, ledger) {
     );
 }
 
-function assertAsk(token, expected) {
+export function openSeaAsk(ledger) {
+    const order = ledger.orders.listing;
+    const payment = order.components.consideration[0];
+    return {
+        price: String(payment.startAmount),
+        currency: payment.token.toLowerCase(),
+        venue: ORDERBOOK_VENUE.OpenSea,
+        nativeId: order.orderHash,
+        href: `https://opensea.io/item/ethereum/${ledger.addresses.nft}/${order.tokenId}`,
+    };
+}
+
+export function assertAsk(token, expected) {
     assert.equal(token.listingPrice, expected?.price ?? null);
     assert.equal(
         token.listingCurrency?.toLowerCase() ?? token.listingCurrency,
         expected?.currency ?? null,
     );
+    if (!expected) {
+        assert.equal(token.listingRoute, null);
+        return;
+    }
+    const route = token.listingRoute;
+    assert.equal(route?.venue, expected.venue);
+    assert.equal(route.nativeId, expected.nativeId);
+    assert.equal(route.href, expected.href);
+    assert.ok(Number.isSafeInteger(route.confirmedAt) && route.confirmedAt > 0);
 }
 
 /** Final passive HTTP projection of an independently checked fixed chain cut.
@@ -123,16 +145,7 @@ export async function assertHttpProjection({
         const bidVisible = visibleOrder(snapshot, ledger.orders.bid.orderHash);
         evidence.expectedAskVisible = askVisible;
         evidence.expectedBidVisible = bidVisible;
-        const expectedAsk = askVisible
-            ? {
-                  price: String(
-                      ledger.orders.listing.components.consideration[0]
-                          .startAmount,
-                  ),
-                  currency:
-                      ledger.orders.listing.components.consideration[0].token.toLowerCase(),
-              }
-            : null;
+        const expectedAsk = askVisible ? openSeaAsk(ledger) : null;
         const http = createOperatorHttp({ origin, fetchFn });
         property = HTTP_PROJECTION_PROPERTY.Collection;
         assertIdentity(collectionHttp, ledger);

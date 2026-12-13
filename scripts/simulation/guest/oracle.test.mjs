@@ -294,6 +294,7 @@ test("matching empty HTTP cannot bypass the final canonical bid sentinel", async
             currentHolder,
             listingPrice: null,
             listingCurrency: null,
+            listingRoute: null,
         }));
         const responses = new Map();
         for (const token of tokens) {

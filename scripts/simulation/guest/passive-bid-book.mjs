@@ -8,6 +8,8 @@ import {
     TRADING_JOB_STATUS,
 } from "../../../shared/types/trading.ts";
 import { buildTokenBiddingBidBookPath } from "../../../shared/http/trading-routes.ts";
+import { ORDERBOOK_VENUE } from "../../../shared/market-data/orders.ts";
+import { expectedBidProceeds } from "./market-state.mjs";
 import { createOperatorHttp } from "./operator-http.mjs";
 
 export const PASSIVE_BID_BOOK_PROPERTY = Object.freeze({
@@ -111,6 +113,19 @@ export async function assertPassiveMarketBidBook({
                 ledger.addresses.weth.toLowerCase(),
             );
             assert.equal(row.quantity, "1");
+            assert.equal(row.sellerProceedsWei, expectedBidProceeds(bid));
+            assert.equal(row.route?.venue, ORDERBOOK_VENUE.OpenSea);
+            assert.equal(row.route.nativeId, bid.orderHash);
+            assert.ok(
+                Number.isSafeInteger(row.route.confirmedAt) &&
+                    row.route.confirmedAt > 0,
+            );
+            assert.equal(row.route.href, null);
+            evidence.quote = {
+                route: row.route,
+                gross: row.price.wei,
+                proceeds: row.sellerProceedsWei,
+            };
         }
         evidence.passed = true;
         return evidence;

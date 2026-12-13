@@ -32,6 +32,7 @@ export const DATA_PLANE_JOURNEY = Object.freeze({
     RefusedProof: "refused-proof",
     StartupMaintenance: "startup-maintenance",
     CollectionBootstrap: "collection-bootstrap",
+    MultiVenue: "multi-venue",
     NewerSourceRace: "newer-source-race",
 });
 export const RUNTIME_PROFILE = Object.freeze({
@@ -81,6 +82,11 @@ export const SCENARIO_CHECKS = Object.freeze({
     [DATA_PLANE_JOURNEY.CollectionBootstrap]: [
         ...BASELINE_CHECKS,
         CHECK.CollectionBootstrap,
+    ],
+    [DATA_PLANE_JOURNEY.MultiVenue]: [
+        ...BASELINE_CHECKS,
+        CHECK.CollectionBootstrap,
+        CHECK.VenueSelection,
     ],
     [DATA_PLANE_JOURNEY.NewerSourceRace]: [
         ...BASELINE_CHECKS,
@@ -214,6 +220,19 @@ export function validateScenario(value) {
     )
         throw new Error(
             "Restart recovery requires an external HTTP metadata document",
+        );
+    if (
+        value.journey === DATA_PLANE_JOURNEY.MultiVenue &&
+        (value.world?.addresses !== undefined ||
+            value.world?.providers?.default?.head !== 105 ||
+            value.world?.providers?.default?.branch !== "B" ||
+            value.world?.metadataTransport !== METADATA_TRANSPORT.Http ||
+            !value.headProgress ||
+            value.world.maximumBlock !== value.headProgress.maximumHead ||
+            Object.keys(value.world.providers).length !== 1)
+    )
+        throw new Error(
+            "The two-venue bootstrap needs the embedded binding, HTTP metadata and one bounded B105 provider",
         );
     if (value.schedule !== undefined) {
         if (

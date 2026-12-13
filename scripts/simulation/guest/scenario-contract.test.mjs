@@ -221,3 +221,26 @@ test("a restart cannot silently lose its inline HTTP input", async () => {
     delete spec.world.metadataTransport;
     assert.throws(() => validateScenario(spec), /external HTTP metadata/);
 });
+
+test("a two-venue scenario cannot fall back to an unbound collection or a different anchor", async () => {
+    const spec = JSON.parse(
+        await readFile(
+            new URL("../scenarios/multi-venue.json", import.meta.url),
+            "utf8",
+        ),
+    );
+    for (const patch of [
+        { addresses: {} },
+        { metadataTransport: "data-uri" },
+        { providers: { default: { branch: "B", head: 104 } } },
+    ]) {
+        assert.throws(
+            () =>
+                validateScenario({
+                    ...spec,
+                    world: { ...spec.world, ...patch },
+                }),
+            /two-venue bootstrap/,
+        );
+    }
+});
