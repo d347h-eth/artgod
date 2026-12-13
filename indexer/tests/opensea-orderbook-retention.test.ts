@@ -238,19 +238,57 @@ describe("durable source observations", () => {
         },
     );
 
-    it("rejects an impossible reader build time before applying absence", async () => {
-        await complete(raw(1));
-        await apply(capturedMarketWork()[0]!);
-        const read = book.beginRead(market);
+    it("preserves a first baseline across clock rollback during completion and a delayed posting", async () => {
+        at = 1_800_000_010_000;
+        const started = at;
+        const first = book.beginRead(market);
+        at -= 2000;
         try {
-            await expect(read.complete(at)).rejects.toThrow(
-                "snapshot build time",
-            );
+            await first.complete();
         } finally {
-            read.close();
+            first.close();
         }
-        expect(capturedMarketWork()).toHaveLength(1);
-        expect(placed(1)).toMatchObject({ present: 1 });
+        const state = () =>
+            db.raw
+                .prepare(
+                    "SELECT listing_baseline_at,polled_at,successful_at,next_fetch_at-refresh_ms AS scheduled_from FROM orderbook_markets",
+                )
+                .get();
+        const original = started / 1000;
+        expect(state()).toEqual({
+            listing_baseline_at: original,
+            polled_at: started,
+            successful_at: started,
+            scheduled_from: started,
+        });
+        at = started + 900000;
+        await complete();
+        expect(state()).toMatchObject({
+            listing_baseline_at: original,
+            successful_at: at,
+            scheduled_from: at,
+        });
+        at += 900000;
+        await complete(postedListing(1, original + 5));
+        await apply(capturedMarketWork()[0]!);
+        expect(history()).toMatchObject([{ occurred_at: original + 5 }]);
+    });
+
+    it("recognizes a stored baseline even when the last completion predates its start", async () => {
+        at = 1_800_000_010_000;
+        await complete();
+        const original = at / 1000;
+        db.raw.exec(
+            "UPDATE orderbook_markets SET successful_at=polled_at-2000",
+        );
+        at += 900000;
+        await complete();
+        expect(
+            db.raw
+                .prepare("SELECT listing_baseline_at FROM orderbook_markets")
+                .pluck()
+                .get(),
+        ).toBe(original);
     });
 
     async function complete(...rows: OffchainOrderRawPayload[]) {
