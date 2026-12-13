@@ -19,6 +19,7 @@ import {
     type ActivityKind,
 } from "../../domain/activities.js";
 import type { ActivityUpsertPayload } from "../../domain/activity-jobs.js";
+import { admitsOrderObservation } from "../../domain/order-retention.js";
 import { offchainObservationSeconds } from "../../domain/offchain-jobs.js";
 import type { TokenSetSchema } from "../../domain/token-sets.js";
 import {
@@ -157,6 +158,28 @@ export function normalizeOffchainOrder(
                 : ORDER_SEAPORT_DATA_SOURCE_KIND.Rest,
         rawPayload: raw.payload,
     };
+}
+
+/** Apply the same source clock and real order expiry to pending revisions
+ * and ordinary preparation, before resolving any token sets. */
+export function normalizeAdmittedOrder(
+    payload: OffchainOrderRawPayload,
+    nowMs: number,
+    wethAddress?: string,
+) {
+    const normalized = normalizeOffchainOrder(payload, wethAddress);
+    if (!normalized) return null;
+    const observedAt =
+        normalized.rawSourceKind === ORDER_SEAPORT_DATA_SOURCE_KIND.Rest
+            ? Math.floor(payload.receivedAt / 1000)
+            : offchainObservationSeconds(payload);
+    return admitsOrderObservation(
+        normalized.validUntil,
+        observedAt,
+        Math.floor(nowMs / 1000),
+    )
+        ? { normalized, observedAt }
+        : null;
 }
 
 function toRawOrderPayload(value: Record<string, unknown>): RawOrderPayload {

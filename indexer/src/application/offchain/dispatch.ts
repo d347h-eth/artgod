@@ -11,7 +11,7 @@ import {
 import {
     normalizeOffchainActivity,
     normalizeOffchainMetadataRefresh,
-    normalizeOffchainOrder,
+    normalizeAdmittedOrder,
     normalizeOffchainOrderUpdateById,
     normalizeOffchainOrderUpdateByMaker,
 } from "./normalize.js";
@@ -29,7 +29,6 @@ import {
 } from "../../domain/order-jobs.js";
 import type { OffchainOrderRawPayload } from "../../domain/offchain-jobs.js";
 import { offchainObservationSeconds } from "../../domain/offchain-jobs.js";
-import { admitsOrderObservation } from "../../domain/order-retention.js";
 import type { JobEnvelope } from "../../domain/jobs.js";
 import { QUEUE_NAMES } from "../../domain/queues.js";
 import { orderUpdateQueue } from "../../domain/order-processing.js";
@@ -158,19 +157,9 @@ export function normalizeOrderUpsert(
     now = Date.now(),
     wethAddress?: string,
 ): OrderUpsertPayload | null {
-    const normalized = normalizeOffchainOrder(payload, wethAddress);
-    const observedAt =
-        normalized?.rawSourceKind === "rest"
-            ? Math.floor(payload.receivedAt / 1000)
-            : offchainObservationSeconds(payload);
-    if (
-        normalized &&
-        admitsOrderObservation(
-            normalized.validUntil,
-            observedAt,
-            Math.floor(now / 1000),
-        )
-    ) {
+    const admitted = normalizeAdmittedOrder(payload, now, wethAddress);
+    if (admitted) {
+        const { normalized, observedAt } = admitted;
         let tokenSetId: string | null = null;
         let tokenSetSchemaHash: string | null = null;
         let localTokenSetStatus =

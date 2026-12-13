@@ -696,42 +696,80 @@ describe("durable source observations", () => {
         expect(placed(1)).toMatchObject({ price: "800" });
     });
 
-    it("protects an unsettled snapshot if a malformed stream listing cannot produce activity or price", async () => {
-        at = Date.now() - 10000;
-        await complete();
-        const posted = Math.floor(at / 1000) + 1;
-        at += 2000;
-        await complete(postedListing(1, posted));
-        at += 2000;
-        const raw = streamListing();
-        const frame = {
-            ...raw.payload,
-            payload: {
-                ...raw.payload.payload,
-                base_price: undefined,
-                event_timestamp: new Date(at).toISOString(),
-            },
-        };
-        expect(() =>
-            buildOffchainActivityJob({ ...raw, payload: frame }),
-        ).toThrow();
-        const registry = new SqliteCollectionRegistry();
-        const observe = vi.spyOn(book, "observeStream");
-        await handleOpenSeaEvent(
-            { publish: vi.fn() },
-            book,
-            registry,
-            market.slug,
-            [registry.getCollection(1, 99)!],
-            frame,
-        );
-        expect(observe).toHaveBeenCalledOnce();
-        for (const work of capturedMarketWork().reverse()) await apply(work);
-        expect(history()).toMatchObject([
-            { occurred_at: posted, price: "800" },
-        ]);
-        expect(placed(1)).toMatchObject({ price: "800" });
-    });
+    it.each(["expired", "other contract"] as const)(
+        "retains a pending snapshot through a stream revision with cash terms (%s)",
+        async (reason) => {
+            at = Date.now() - 10000;
+            await complete();
+            const posted = Math.floor(at / 1000) + 1;
+            at += 2000;
+            await complete(postedListing(1, posted));
+            at += 2000;
+            const frame = streamListing();
+            const body = frame.payload.payload;
+            Object.assign(
+                body,
+                reason === "expired"
+                    ? { expiration_date: new Date(at).toISOString() }
+                    : { item: { nft_id: `ethereum/${maker}/42` } },
+            );
+            // Bypass the runtime contract prefilter to exercise the market binding
+            // at intake as well as the normalizer's expiration check.
+            book.observeStream(market, frame);
+            for (const work of capturedMarketWork().reverse())
+                await apply(work);
+            expect(history()).toMatchObject([
+                { occurred_at: posted, price: "800" },
+            ]);
+            expect(placed(1)).toMatchObject({ price: "800" });
+            expect(book.diagnostics(book.bind(market)!.marketId).pending).toBe(
+                0,
+            );
+        },
+    );
+    it.each(["base_price", "payment_token", "maker", "item"] as const)(
+        "does not queue a malformed positive stream frame missing %s",
+        async (field) => {
+            at = Date.now() - 10000;
+            await complete();
+            const posted = Math.floor(at / 1000) + 1;
+            at += 2000;
+            await complete(postedListing(1, posted));
+            at += 2000;
+            const raw = streamListing();
+            const frame = {
+                ...raw.payload,
+                payload: {
+                    ...raw.payload.payload,
+                    [field]: undefined,
+                    event_timestamp: new Date(at).toISOString(),
+                },
+            };
+            expect(() =>
+                buildOffchainActivityJob({ ...raw, payload: frame }),
+            ).toThrow();
+            const registry = new SqliteCollectionRegistry();
+            const observe = vi.spyOn(book, "observeStream");
+            await handleOpenSeaEvent(
+                { publish: vi.fn() },
+                book,
+                registry,
+                market.slug,
+                [registry.getCollection(1, 99)!],
+                frame,
+            );
+            expect(observe).not.toHaveBeenCalled();
+            expect(capturedMarketWork()).toHaveLength(1);
+            await apply(capturedMarketWork()[0]!);
+            expect(history()).toMatchObject([
+                { occurred_at: posted, price: "800" },
+            ]);
+            expect(placed(1)).toMatchObject({ price: "800" });
+            expect(book.diagnostics(book.bind(market)!.marketId).pending).toBe(
+                0,
+            );
+        },
+    );
     it("correlates a stream delivery before preparation and after another order wins the price", async () => {
         const midnight =
             Math.floor(Date.now() / 1000 / storagePolicy.utcDaySeconds) *

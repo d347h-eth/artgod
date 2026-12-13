@@ -683,7 +683,7 @@ export class SqliteOrderbook implements SourceIntake {
                 if (
                     stream &&
                     introduction !== undefined &&
-                    !canReviseSnapshotListing(raw)
+                    !canReviseSnapshotListing(raw, market.contract)
                 )
                     return previous.change_id;
             }
