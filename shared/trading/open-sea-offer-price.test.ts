@@ -296,6 +296,19 @@ describe("OpenSea item outbid and repost cooldown helpers", () => {
         },
     );
 
+    it("returns null lower bound when the escape offset reaches or exceeds the cancelled price", () => {
+        const dust = computeOpenSeaRepostCooldownBypassPricesWei(1n);
+        assert.equal(dust.minHigherWei, parseEther("0.0001"));
+        assert.equal(dust.maxLowerWei, null);
+
+        const fullBand = computeOpenSeaRepostCooldownBypassPricesWei(
+            parseEther("1"),
+            10_000n,
+        );
+        assert.equal(fullBand.minHigherWei, parseEther("2.01"));
+        assert.equal(fullBand.maxLowerWei, null);
+    });
+
     it("rejects non-positive cancelled price or negative tolerance in bypass helper", () => {
         assert.throws(
             () => computeOpenSeaRepostCooldownBypassPricesWei(0n),
