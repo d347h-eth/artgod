@@ -28,6 +28,7 @@ import {
 } from "../../domain/orderbook.js";
 import {
     describeSighting,
+    snapshotListing,
     isPlacementWithdrawal,
 } from "../../application/offchain/source-observation.js";
 import { SqliteQueueOutbox } from "../queue/sqlite-queue-outbox.js";
@@ -191,13 +192,17 @@ export class SqliteOrderbook implements SourceIntake {
     }
 
     private advance(id: number) {
-        return (
-            this.conn
-                .prepare(
-                    "UPDATE orderbook_markets SET position=position+1 WHERE market_id=? RETURNING position",
-                )
-                .get(id) as { position: number }
-        ).position;
+        return this.conn
+            .prepare(
+                "UPDATE orderbook_markets SET position=position+1 WHERE market_id=? RETURNING position,cutoff,listing_baseline_at,confirmed_at,polled_at",
+            )
+            .get(id) as {
+            position: number;
+            cutoff: number;
+            listing_baseline_at: number | null;
+            confirmed_at: number;
+            polled_at: number;
+        };
     }
 
     change(id: number, collectionId: number) {
@@ -246,7 +251,7 @@ export class SqliteOrderbook implements SourceIntake {
             this.accept(
                 market,
                 raw.orderId!.toLowerCase(),
-                this.advance(market.marketId),
+                this.advance(market.marketId).position,
                 raw.receivedAt,
                 raw,
                 description,
@@ -304,8 +309,13 @@ export class SqliteOrderbook implements SourceIntake {
         finish?: () => void,
     ): SourceRead {
         if (!guard()) throw new Error("Orderbook fetch claim expired");
-        const market = db.writeTransaction(() => this.bind(binding))();
-        if (!market)
+        const read = db.writeTransaction(() => {
+            const market = this.bind(binding);
+            if (!market) return;
+            this.promoteConfirmations(binding.venue, binding.chainId);
+            return { market, freshness: this.advance(market.marketId) };
+        })();
+        if (!read)
             return {
                 observe() {},
                 async complete() {
@@ -313,15 +323,14 @@ export class SqliteOrderbook implements SourceIntake {
                 },
                 close() {},
             };
-        const id = market.marketId;
+        const { market, freshness } = read;
         const startedAt = this.now();
-        this.promoteConfirmations(binding.venue, binding.chainId);
-        const freshness = this.conn
-            .prepare(
-                "SELECT confirmed_at,polled_at FROM orderbook_markets WHERE market_id=?",
-            )
-            .get(id) as { confirmed_at: number; polled_at: number };
-        const position = this.advance(id);
+        const id = market.marketId;
+        const { position } = freshness;
+        const baseline =
+            freshness.cutoff > 0
+                ? (freshness.listing_baseline_at ?? 0)
+                : undefined;
         const table = `source_read_${++nextRead}`;
         this.conn
             .exec(`CREATE TEMP TABLE ${table}(native_id TEXT PRIMARY KEY, change_id INTEGER, seller_target TEXT) WITHOUT ROWID;
@@ -401,12 +410,13 @@ export class SqliteOrderbook implements SourceIntake {
                               undefined,
                               false,
                               needsConfirmation,
+                              baseline,
                           )
                         : null,
                 )();
                 seen.run(nativeId, changeId, description.sellerTarget);
             },
-            complete: async () => {
+            complete: async (sourceTime) => {
                 let after = "",
                     withdrawn = 0;
                 while (check()) {
@@ -465,10 +475,11 @@ export class SqliteOrderbook implements SourceIntake {
                         .get(id, position, id, position);
                     this.conn
                         .prepare(
-                            "UPDATE orderbook_markets SET cutoff=?,polled_at=?,successful_at=?,next_fetch_at=?+refresh_ms,confirmed_at=CASE WHEN ? THEN confirmed_at ELSE ? END WHERE market_id=? AND cutoff<?",
+                            "UPDATE orderbook_markets SET cutoff=?,listing_baseline_at=COALESCE(listing_baseline_at,?),polled_at=?,successful_at=?,next_fetch_at=?+refresh_ms,confirmed_at=CASE WHEN ? THEN confirmed_at ELSE ? END WHERE market_id=? AND cutoff<?",
                         )
                         .run(
                             position,
+                            sourceTime ?? Math.floor(startedAt / 1000),
                             startedAt,
                             this.now(),
                             this.now(),
@@ -495,6 +506,7 @@ export class SqliteOrderbook implements SourceIntake {
         replacement?: number,
         withdrawal = false,
         forceConfirmation = false,
+        baseline?: number,
     ) {
         const previous = this.latest.get({
             marketId: market.marketId,
@@ -588,6 +600,22 @@ export class SqliteOrderbook implements SourceIntake {
             }
             throw new MarketIntakePaused(market.marketId, !full);
         }
+        // Only a pending positive revision can transfer an introduction. A
+        // baseline, stream price, withdrawal or applied placement owns none.
+        let introduction: OffchainOrderRawPayload["snapshotListing"];
+        if (raw && present && !stream && baseline !== undefined) {
+            if (!previous) introduction = snapshotListing(raw, baseline);
+            else if (previous.pending && previous.present) {
+                const prior = this.change(
+                    previous.change_id,
+                    market.collectionId,
+                );
+                if (prior?.raw_json)
+                    introduction = (
+                        JSON.parse(prior.raw_json) as OffchainOrderRawPayload
+                    ).snapshotListing;
+            }
+        }
         const result = this.insert.run({
             marketId: market.marketId,
             nativeId,
@@ -596,7 +624,9 @@ export class SqliteOrderbook implements SourceIntake {
             present,
             time,
             confirmation,
-            raw: raw ? JSON.stringify(raw) : null,
+            raw: raw
+                ? JSON.stringify({ ...raw, snapshotListing: introduction })
+                : null,
             sellerTarget:
                 description.sellerTarget ?? previous?.seller_target ?? null,
             replacement: replacement ?? null,

@@ -319,6 +319,7 @@ export async function placementTerms(
     if (order.side === "buy")
         price = sellerProceeds(price, order.quantity, data, weth);
     return {
+        snapshotListing: raw.snapshotListing,
         order: { ...order, rawPayload: undefined },
         price,
         restricted: isSellerRestricted(change.venue, change.chain_id, data),

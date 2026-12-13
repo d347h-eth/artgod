@@ -147,6 +147,7 @@ export class VvvListingsOrderbookSync {
                         },
                     );
                 }
+                return snapshot.updatedAt;
             },
         );
     };

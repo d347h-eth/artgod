@@ -7,6 +7,8 @@ import {
 } from "@artgod/shared/opensea/payload";
 import {
     OFFCHAIN_OBSERVATION_CHANNEL,
+    LISTING_DATE_ISSUE,
+    type SnapshotListing,
     OPENSEA_REST_EVENT_TYPE,
     type OffchainOrderRawPayload,
     VVV_ORDER_SIDE,
@@ -47,6 +49,38 @@ export function isPlacementRevalidation(raw: OffchainOrderRawPayload) {
         (raw.eventType === STREAM.OrderRevalidate ||
             raw.eventType === STREAM.OrderRevalidation)
     );
+}
+
+/** Called only for a new identity after its market has completed a read.
+ * Seaport startTime controls validity, not when the listing was posted. */
+export function snapshotListing(
+    raw: OffchainOrderRawPayload,
+    baseline: number,
+): SnapshotListing | undefined {
+    const body = asRecord(raw.payload);
+    let posted: unknown;
+    if (
+        raw.source === ORDERBOOK_VENUE.OpenSea &&
+        raw.eventType === OPENSEA_REST_EVENT_TYPE.Listing
+    )
+        posted = body.order_created_at;
+    else if (
+        raw.source === ORDERBOOK_VENUE.Vvv &&
+        raw.eventType === VVV_ORDER_SIDE.Listing &&
+        body.orderHash
+    )
+        posted = body.listedAt;
+    else return;
+    if (posted == null) return LISTING_DATE_ISSUE.Missing;
+    if (
+        typeof posted !== "number" ||
+        !Number.isSafeInteger(posted) ||
+        posted <= 0 ||
+        posted > Math.floor(raw.receivedAt / 1000)
+    )
+        return LISTING_DATE_ISSUE.Invalid;
+    // Returning baseline identities can outlive both receipts and placements.
+    return posted > baseline ? posted : undefined;
 }
 
 // Compare source terms before allocating a durable job. Transport times and debug fields
