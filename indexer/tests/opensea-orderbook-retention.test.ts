@@ -1,3 +1,7 @@
+import { SqliteActivityDomain } from "../src/infra/domain/activities.js";
+import { SqliteQueueOutbox } from "../src/infra/queue/sqlite-queue-outbox.js";
+import { buildOffchainActivityJob } from "../src/application/offchain/dispatch.js";
+import { MARKET_DATA_STORAGE_POLICY as storagePolicy } from "@artgod/shared/market-data/storage-policy";
 import { LISTING_MERGE } from "../src/domain/activities.js";
 import { LISTING_DATE_ISSUE } from "../src/domain/offchain-jobs.js";
 import { OpenSeaOrderbookSync } from "../src/application/offchain/opensea-orderbook-sync.js";
@@ -334,6 +338,106 @@ describe("durable source observations", () => {
         expect(await recording.metrics.metricsText()).not.toContain(maker);
     });
 
+    function captureStream(eventAt: number) {
+        const raw = { ...streamListing(), sourceEventAt: eventAt };
+        const activity = buildOffchainActivityJob(raw);
+        expect(activity).toBeTruthy();
+        book.observeStream(market, raw, activity!);
+    }
+    async function deliverStream() {
+        const jobs = new SqliteQueueOutbox().listDue(Date.now() + 10000, 10);
+        expect(jobs).toHaveLength(1);
+        const activity = new SqliteActivityDomain([zeroAddress], () =>
+            Math.floor(at / 1000),
+        );
+        const payload = JSON.parse(jobs[0]!.jobJson).payload;
+        await activity.handleActivityUpsert(payload);
+        await activity.handleActivityUpsert(payload);
+    }
+
+    it.each(["stream first", "snapshot first", "overlap"] as const)(
+        "keeps one day for conflicting OpenSea clocks after restart (%s)",
+        async (order) => {
+            const midnight =
+                Math.floor(Date.now() / 1000 / storagePolicy.utcDaySeconds) *
+                storagePolicy.utcDaySeconds;
+            const posting = midnight - 2,
+                eventTime = midnight + 1;
+            at = (posting - 10) * 1000;
+            await complete();
+            at = (eventTime + 1) * 1000;
+            if (order === "stream first") captureStream(eventTime);
+            await complete(postedListing(1, posting));
+            if (order === "snapshot first")
+                await apply(capturedMarketWork()[0]!);
+            if (order !== "stream first") captureStream(eventTime);
+            // The broker can deliver after both prices settle and the worker restarts.
+            for (const w of capturedMarketWork()) await apply(w);
+            reconnect();
+            at += storagePolicy.utcDaySeconds * 1000;
+            await deliverStream();
+            const first = order === "stream first" ? eventTime : posting;
+            expect(history()).toMatchObject([{ occurred_at: first }]);
+            if (order !== "stream first") {
+                await complete(
+                    postedListing(1, posting),
+                    postedListing(2, eventTime, "700"),
+                );
+                await apply(capturedMarketWork().at(-1)!);
+                expect(history()).toMatchObject([
+                    { occurred_at: posting },
+                    { occurred_at: eventTime, price: "700" },
+                ]);
+            }
+        },
+    );
+
+    it("keeps actual stream activity while an interrupted, paused first read is retried", async () => {
+        book = new SqliteOrderbook(() => at, { newOrders: 1, total: 1 });
+        const first = book.beginRead(market);
+        const t = Math.floor(at / 1000);
+        first.observe(postedListing(2, t));
+        expect(() => first.observe(postedListing(3, t))).toThrow(
+            "waiting for settlement",
+        );
+        captureStream(t);
+        first.close();
+        reconnect();
+        await complete(
+            postedListing(1, t),
+            postedListing(2, t),
+            postedListing(3, t),
+        );
+        for (const w of capturedMarketWork()) await apply(w);
+        expect(history()).toEqual([]);
+        await deliverStream();
+        expect(history()).toMatchObject([{ occurred_at: t }]);
+    });
+
+    it("correlates a stream delivery before preparation and after another order wins the price", async () => {
+        const midnight =
+            Math.floor(Date.now() / 1000 / storagePolicy.utcDaySeconds) *
+            storagePolicy.utcDaySeconds;
+        at = (midnight - 30) * 1000;
+        await complete();
+        at = (midnight - 1) * 1000;
+        await complete(
+            postedListing(1, midnight - 4),
+            postedListing(2, midnight - 3, "700"),
+        );
+        captureStream(midnight + 1);
+        await deliverStream();
+        expect(history()).toMatchObject([{ occurred_at: midnight - 4 }]);
+        for (const work of capturedMarketWork()) await apply(work);
+        expect(
+            db.raw.prepare("SELECT order_id FROM activities").pluck().get(),
+        ).toBe(hash(2));
+        at += 5000;
+        await deliverStream();
+        expect(history()).toMatchObject([
+            { occurred_at: midnight - 4, price: "700" },
+        ]);
+    });
     async function apply(work: MarketWork) {
         await preparePlacement(work, book, sets, zeroAddress);
         domain.settlePreparedPlacement(work, book);
@@ -353,7 +457,7 @@ describe("durable source observations", () => {
         await apply(capturedMarketWork()[0]!);
         at += 1000;
         const next = book.beginRead(market);
-        next.observe(replacement);
+        next.observe({ ...replacement, receivedAt: at });
         await next.complete();
         next.close();
         const [, positive, withdrawal] = capturedMarketWork();
@@ -364,10 +468,14 @@ describe("durable source observations", () => {
         return { positive: positive!, withdrawal: withdrawal! };
     }
 
-    it.each(["invalid", "exhausted"] as const)(
+    it.each(["invalid", "exhausted", "stale"] as const)(
         "settles a proven withdrawal when its replacement is %s and preserves recovery",
         async (failure) => {
-            const replacement = raw(2, "700");
+            // Allow a next-day replay both inside and outside the existing
+            // 24-hour admission window, independent of wall-clock test time.
+            at = 1_800_057_000_000;
+            const posted = Math.floor(at / 1000) + 1;
+            const replacement = postedListing(2, posted, "700");
             if (failure === "invalid")
                 replacement.payload = {
                     ...asRecord(replacement.payload),
@@ -410,6 +518,7 @@ describe("durable source observations", () => {
             );
             expect(placed(1)).toMatchObject({ present: 0, price: null });
             expect(placed(2)).toBeUndefined();
+            expect(history()).toEqual([]);
             expect(
                 book.change(positive.changeId, market.collectionId)?.raw_json,
             ).toBeTruthy();
@@ -419,7 +528,7 @@ describe("durable source observations", () => {
             await repeat.complete();
             repeat.close();
             expect(book.due(prepare, 1)).toHaveLength(0);
-            at += 24 * 3600000;
+            at += (failure === "stale" ? 24 : 1) * 3600000;
             if (failure === "invalid") {
                 const corrected = book.beginRead(market);
                 corrected.observe(raw(2, "700"));
@@ -440,6 +549,11 @@ describe("durable source observations", () => {
                 book,
             );
             expect(placed(2)).toMatchObject({ price: "700" });
+            expect(history()).toMatchObject(
+                failure === "stale"
+                    ? []
+                    : [{ occurred_at: posted, price: "700" }],
+            );
             expect(
                 book.change(positive.changeId, market.collectionId)?.raw_json,
             ).toBeNull();

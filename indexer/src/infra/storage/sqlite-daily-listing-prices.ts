@@ -1,7 +1,10 @@
 import type { db } from "@artgod/shared/database";
 import { ORDER_SIDE } from "@artgod/shared/market-data/orders";
 import { SqliteCurrentAsks } from "@artgod/shared/database/current-asks";
-import { MARKET_DATA_STORAGE_POLICY as POLICY } from "@artgod/shared/market-data/storage-policy";
+import {
+    listingDay,
+    MARKET_DATA_STORAGE_POLICY as POLICY,
+} from "@artgod/shared/market-data/storage-policy";
 
 type Seller = {
     chain_id: number;
@@ -44,7 +47,7 @@ export class SqliteDailyListingPrices {
             "UPDATE activities SET order_id=@orderId,price=@price,currency=@currency,amount=@amount,listing_price_at=@observedAt," +
                 "updated_at=CASE WHEN (price,currency,amount) IS NOT (@price,@currency,@amount) THEN CURRENT_TIMESTAMP ELSE updated_at END " +
                 "WHERE id=@id AND COALESCE(listing_price_at,0)<=@observedAt " +
-                "AND ((@winner AND order_id IS NOT @orderId) OR (price,currency,amount) IS NOT (@price,@currency,@amount) OR COALESCE(listing_price_at,0)<@observedAt)",
+                "AND ((@winner AND order_id IS NOT @orderId) OR (price,currency,amount) IS NOT (@price,@currency,@amount) OR COALESCE(listing_price_at,0)<@evidenceAt)",
         );
         this.selectOrder = conn.prepare(
             `SELECT chain_id,collection_id,token_id,maker FROM orders WHERE chain_id=? AND id=? AND side='${ORDER_SIDE.Sell}'`,
@@ -80,8 +83,18 @@ export class SqliteDailyListingPrices {
 
     /** Newer observations advance ordering even at the same price. Otherwise a
      * delayed historical event could replace a more recently observed price. */
-    recordPrice(observation: PriceObservation, currentWinner = false): void {
-        this.update.run({ ...observation, winner: Number(currentWinner) });
+    recordPrice(
+        observation: PriceObservation,
+        currentWinner = false,
+        evidenceAt = observation.observedAt,
+    ): void {
+        // A redelivered event with the same winner supplies no new evidence
+        // just because the consumer looked up that price again later.
+        this.update.run({
+            ...observation,
+            evidenceAt: Math.min(evidenceAt, observation.observedAt),
+            winner: Number(currentWinner),
+        });
     }
 
     private priceUpdate(seller: Seller, now: number): PriceObservation | null {
@@ -91,7 +104,7 @@ export class SqliteDailyListingPrices {
             seller.collection_id,
             seller.token_id,
             seller.maker,
-            Math.floor(now / POLICY.utcDaySeconds),
+            listingDay(now),
         ) as
             | {
                   id: number;
@@ -125,7 +138,7 @@ export class SqliteDailyListingPrices {
 
     /** The cursor resumes on the next bounded pass if the current one runs out of time. */
     refreshBatch(now: number): number {
-        const day = Math.floor(now / POLICY.utcDaySeconds);
+        const day = listingDay(now);
         if (day !== this.day) {
             this.day = day;
             this.cursor = 0;

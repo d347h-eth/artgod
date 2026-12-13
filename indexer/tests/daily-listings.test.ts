@@ -361,6 +361,8 @@ describe("permanent daily listings and current asks", () => {
         await event("c", FIRST + 20, OTHER);
         await event("d", FIRST + 30, SELLER, "2");
         const before = db.raw.prepare("SELECT total_changes() AS n").get();
+        now++;
+        await event("a");
         for (let i = 0; i < 1_000; i++) await event(`spam-${i}`, FIRST + 50);
         expect(db.raw.prepare("SELECT total_changes() AS n").get()).toEqual(
             before,
