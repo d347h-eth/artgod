@@ -3,10 +3,12 @@ import { asRecord } from "@artgod/shared/offchain/normalizer-utils";
 import {
     getOpenSeaPayload,
     getOpenSeaProtocolData,
+    getOpenSeaProtocolParameters,
     OPENSEA_STREAM_EVENT_TYPE as STREAM,
 } from "@artgod/shared/opensea/payload";
 import {
     OFFCHAIN_OBSERVATION_CHANNEL,
+    offchainObservationSeconds,
     isReceivedSnapshotSecond,
     LISTING_DATE_ISSUE,
     type SnapshotListing,
@@ -14,6 +16,7 @@ import {
     type OffchainOrderRawPayload,
     VVV_ORDER_SIDE,
 } from "../../domain/offchain-jobs.js";
+import { admitsOrderObservation } from "../../domain/order-retention.js";
 import { ORDERBOOK_VENUE } from "../../domain/orderbook.js";
 
 const positiveStreamEvents = new Set<string>([
@@ -49,6 +52,47 @@ export function isPlacementRevalidation(raw: OffchainOrderRawPayload) {
         !!raw.orderId &&
         (raw.eventType === STREAM.OrderRevalidate ||
             raw.eventType === STREAM.OrderRevalidation)
+    );
+}
+
+export function hasOpenSeaCashTerms(raw: OffchainOrderRawPayload) {
+    const body = getOpenSeaPayload(raw.payload),
+        params = getOpenSeaProtocolParameters(body);
+    const sell =
+        raw.eventType === OPENSEA_REST_EVENT_TYPE.Listing ||
+        raw.eventType === STREAM.ItemListed;
+    const pay = sell ? params.consideration : params.offer;
+    if (Array.isArray(pay) && pay.length) {
+        // A signed NFT leg on the payment side makes this barter even when
+        // the venue supplies a convenient numeric display value.
+        if (
+            pay.some(
+                (item) => ![0, 1].includes(Number(asRecord(item).itemType)),
+            )
+        )
+            return false;
+        if (pay.some((item) => asRecord(item).startAmount != null)) return true;
+    }
+    const price = asRecord(body.price);
+    return (
+        body.base_price != null ||
+        body.current_price != null ||
+        price.value != null ||
+        asRecord(price.current).value != null
+    );
+}
+
+/** A stream frame known to fail price admission cannot replace the
+ * only pending listing evidence. Preparation still verifies the full order. */
+export function canReviseSnapshotListing(raw: OffchainOrderRawPayload) {
+    return (
+        raw.eventType === STREAM.ItemListed &&
+        hasOpenSeaCashTerms(raw) &&
+        admitsOrderObservation(
+            null,
+            offchainObservationSeconds(raw),
+            Math.floor(raw.receivedAt / 1000),
+        )
     );
 }
 

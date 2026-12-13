@@ -1,3 +1,4 @@
+import { handleOpenSeaEvent } from "../src/runtime/opensea-stream-event.js";
 import { SqliteActivityDomain } from "../src/infra/domain/activities.js";
 import { SqliteQueueOutbox } from "../src/infra/queue/sqlite-queue-outbox.js";
 import { buildOffchainActivityJob } from "../src/application/offchain/dispatch.js";
@@ -657,6 +658,42 @@ describe("durable source observations", () => {
         expect(placed(1)).toMatchObject({ price: "800" });
     });
 
+    it("protects an unsettled snapshot if a malformed stream listing cannot produce activity or price", async () => {
+        at = Date.now() - 10000;
+        await complete();
+        const posted = Math.floor(at / 1000) + 1;
+        at += 2000;
+        await complete(postedListing(1, posted));
+        at += 2000;
+        const raw = streamListing();
+        const frame = {
+            ...raw.payload,
+            payload: {
+                ...raw.payload.payload,
+                base_price: undefined,
+                event_timestamp: new Date(at).toISOString(),
+            },
+        };
+        expect(() =>
+            buildOffchainActivityJob({ ...raw, payload: frame }),
+        ).toThrow();
+        const registry = new SqliteCollectionRegistry();
+        const observe = vi.spyOn(book, "observeStream");
+        await handleOpenSeaEvent(
+            { publish: vi.fn() },
+            book,
+            registry,
+            market.slug,
+            [registry.getCollection(1, 99)!],
+            frame,
+        );
+        expect(observe).toHaveBeenCalledOnce();
+        for (const work of capturedMarketWork().reverse()) await apply(work);
+        expect(history()).toMatchObject([
+            { occurred_at: posted, price: "800" },
+        ]);
+        expect(placed(1)).toMatchObject({ price: "800" });
+    });
     it("correlates a stream delivery before preparation and after another order wins the price", async () => {
         const midnight =
             Math.floor(Date.now() / 1000 / storagePolicy.utcDaySeconds) *
