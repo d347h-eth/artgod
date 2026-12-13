@@ -982,6 +982,7 @@ export async function runDataPlane(
             checks[activeCheck] = false;
             const selections = await exerciseVenueSelection({
                 world: server.world,
+                pushStreamEvent: server.pushStreamEvent,
                 observe: snapshot,
                 eventually,
                 origin: "http://127.0.0.1:42722",

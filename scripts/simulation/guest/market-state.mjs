@@ -12,7 +12,7 @@ export function observeMarkets(database, chainId, collectionId) {
     return {
         markets: database
             .prepare(
-                `SELECT market_id,venue,contract,slug,position,cutoff,confirmed_at,polled_at,successful_at
+                `SELECT market_id,venue,contract,slug,position,cutoff,confirmed_at,polled_at,successful_at,next_fetch_at,refresh_ms
              FROM orderbook_markets WHERE chain_id=? AND collection_id=? ORDER BY market_id`,
             )
             .all(...scope),

@@ -13,7 +13,7 @@ import {
     ORDER_SOURCE_STATUS,
 } from "../../../indexer/src/domain/orders.ts";
 import { createSimulationWorld } from "./world.mjs";
-import { wireQuantity } from "./wire.mjs";
+import { revalidationStreamEvent, wireQuantity } from "./wire.mjs";
 import { RESPONSE_GATE_FUNCTION } from "./contract.mjs";
 
 // Compatibility only: actual production parsers/validator consume fixture wire.
@@ -192,4 +192,17 @@ test("actual full snapshot validates signed untouched orders, protocol terminals
     assert.ok(world.trace.some((entry) => entry.functionName === "ownerOf"));
     assert.ok(world.trace.some((entry) => entry.functionName === "balanceOf"));
     assert.ok(world.trace.some((entry) => entry.functionName === "allowance"));
+});
+
+test("the revalidation wake carries the unchanged bid and no replacement price", () => {
+    const { ledger } = createSimulationWorld({ epochSeconds: 1_800_000_000 });
+    const event = revalidationStreamEvent(
+        ledger,
+        ledger.orders.bid,
+        ledger.epochSeconds,
+    );
+    assert.equal(normalizeOpenSeaEvent(event.payload), null);
+    const hint = normalizeOpenSeaOrderUpdate(event.payload);
+    assert.equal(hint.orderId, ledger.orders.bid.orderHash);
+    assert.equal(hint.sourceStatus, ORDER_SOURCE_STATUS.Active);
 });
