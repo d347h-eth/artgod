@@ -10,7 +10,7 @@ import {
 } from "../src/infra/observability/orderbook-telemetry.js";
 import type { Browser } from "playwright-core";
 import { insertFillFixture } from "@artgod/shared/testing/fills";
-import { beforeEach, afterEach, it, expect } from "vitest";
+import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import { zeroAddress, zeroHash, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { db, setDbPath } from "@artgod/shared/database";
@@ -73,7 +73,10 @@ beforeEach(async () => {
         throw Error("unexpected RPC");
     });
 });
-afterEach(() => db.raw.close());
+afterEach(() => {
+    vi.useRealTimers();
+    db.raw.close();
+});
 async function signed(
     side: "buy" | "sell",
     exchange = SEAPORT_V16_ADDRESS,
@@ -212,46 +215,60 @@ async function settle(
     await preparePlacement(work, book, sets, weth);
     domain.settlePreparedPlacement(work, book);
 }
-it("uses the original marketplace identity even when the applied execution belongs to VVV", async () => {
-    await baselineOpenSea();
-    await settle(
-        ORDERBOOK_VENUE.OpenSea,
-        await signed("buy", SEAPORT_V16_ADDRESS, "2"),
-        "buy",
-    );
-    const order = await signed("sell");
-    await settle(ORDERBOOK_VENUE.Vvv, order, "sell");
-    expect(
-        db.raw.prepare("SELECT count(*) FROM activities").pluck().get(),
-    ).toBe(0);
-    await settle(ORDERBOOK_VENUE.OpenSea, order, "sell");
-    const applied = db.raw
-        .prepare(
-            "SELECT native_id,order_id,listing_posted_at FROM orderbook_placements WHERE listing_posted_at IS NOT NULL",
-        )
-        .get() as {
-        native_id: string;
-        order_id: string;
-        listing_posted_at: number;
-    };
-    expect(applied.native_id).toBe(order.hash);
-    expect(applied.order_id).not.toBe(order.hash);
-    expect(applied.listing_posted_at).toBeGreaterThan(0);
-    expect(
-        db.raw
+it.each(["same day", "historical"])(
+    "keeps the native hash and linked VVV price reference distinct (%s)",
+    async (timing) => {
+        // settle() posts five seconds before receipt. Straddle midnight in one run.
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(
+            Date.parse(
+                timing === "historical"
+                    ? "2026-12-13T00:00:02Z"
+                    : "2026-12-13T00:00:10Z",
+            ),
+        );
+        book = new SqliteOrderbook();
+        await baselineOpenSea();
+        await settle(
+            ORDERBOOK_VENUE.OpenSea,
+            await signed("buy", SEAPORT_V16_ADDRESS, "2"),
+            "buy",
+        );
+        const order = await signed("sell");
+        await settle(ORDERBOOK_VENUE.Vvv, order, "sell");
+        expect(
+            db.raw.prepare("SELECT count(*) FROM activities").pluck().get(),
+        ).toBe(0);
+        await settle(ORDERBOOK_VENUE.OpenSea, order, "sell");
+        const applied = db.raw
             .prepare(
-                "SELECT token_id,source_name,price,currency FROM activities",
+                "SELECT native_id,order_id,listing_posted_at FROM orderbook_placements WHERE listing_posted_at IS NOT NULL",
             )
-            .all(),
-    ).toEqual([
-        {
-            token_id: "42",
-            source_name: ORDERBOOK_VENUE.OpenSea,
-            price: "950000000000000000",
-            currency: weth,
-        },
-    ]);
-});
+            .get() as {
+            native_id: string;
+            order_id: string;
+            listing_posted_at: number;
+        };
+        expect(applied.native_id).toBe(order.hash);
+        expect(applied.order_id).not.toBe(order.hash);
+        expect(applied.listing_posted_at).toBeGreaterThan(0);
+        expect(
+            db.raw
+                .prepare(
+                    "SELECT order_id,token_id,source_name,price,currency FROM activities",
+                )
+                .all(),
+        ).toEqual([
+            {
+                token_id: "42",
+                order_id: applied.order_id,
+                source_name: ORDERBOOK_VENUE.OpenSea,
+                price: "950000000000000000",
+                currency: weth,
+            },
+        ]);
+    },
+);
 it("links verified copies, keeps exchanges separate and preserves a fill under weaker later evidence", async () => {
     const first = await signed("sell");
     await settle(ORDERBOOK_VENUE.OpenSea, first, "sell");

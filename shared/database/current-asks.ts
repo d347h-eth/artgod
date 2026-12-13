@@ -51,7 +51,7 @@ export class SqliteCurrentAsks {
         private readonly currencies: readonly string[],
     ) {
         this.placement = conn.prepare(
-            `SELECT ask.token_id AS tokenId,ask.maker,ask.price,ask.currency,ask.quantity FROM orderbook_routes ask WHERE ask.market_id=? AND ask.native_id=? AND ${eligibleAskSql("ask", currencies.length)}`,
+            `SELECT ask.id,ask.token_id AS tokenId,ask.maker,ask.price,ask.currency,ask.quantity FROM orderbook_routes ask WHERE ask.market_id=? AND ask.native_id=? AND ${eligibleAskSql("ask", currencies.length)}`,
         );
         this.select = conn.prepare(
             "SELECT id,price,currency,quantity FROM orderbook_routes WHERE route_id=(" +
@@ -74,9 +74,7 @@ export class SqliteCurrentAsks {
             ...this.currencies,
             now,
             now,
-        ) as
-            | (Omit<CurrentAsk, "id"> & { tokenId: string; maker: string })
-            | undefined;
+        ) as (CurrentAsk & { tokenId: string; maker: string }) | undefined;
     }
 
     forSeller(

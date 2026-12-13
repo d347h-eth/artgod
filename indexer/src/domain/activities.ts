@@ -40,7 +40,9 @@ export type AppliedListing = {
     contract: string;
     tokenId: string;
     maker: string;
+    /** The venue hash identifies the event. The accepted route owns the price reference. */
     nativeId: string;
+    orderId: string;
     venue: string;
     postedAt: number;
     price: string;

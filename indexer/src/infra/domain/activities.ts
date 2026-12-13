@@ -289,7 +289,7 @@ export class SqliteActivityDomain implements ActivityDomainPort {
                 sourceKind: ACTIVITY_SOURCE_KIND.Offchain,
                 sourceName: listing.venue,
                 sourceEventKey: listing.nativeId,
-                orderId: listing.nativeId,
+                orderId: listing.orderId,
                 side: ORDER_SIDE.Sell,
                 price: listing.price,
                 currency: listing.currency,
