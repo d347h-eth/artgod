@@ -294,6 +294,88 @@ describe("permanent daily listings and current asks", () => {
         expect(list().items).toEqual(items);
     });
 
+    it("starts each venue independently, ties provenance to the earliest event and keeps today's seller winner across venues", async () => {
+        const book = new SqliteOrderbook();
+        // An OpenSea seller has a cheaper WETH route when VVV first goes live.
+        order("cheap", "200", { currency: WETH });
+        await event("cheap", FIRST + 40);
+        const ask = vvvListing(1, FIRST + 20);
+        await vvv(book, [vvvListing(2, FIRST + 30)], FIRST + 35);
+        await drain(book);
+        expect(list().items).toMatchObject([
+            {
+                sourceName: OFFCHAIN_ORDER_SOURCE.OpenSea,
+                occurredAt: FIRST + 40,
+            },
+        ]);
+        const added = { ...ask, listedAt: FIRST + 37 };
+        const other = {
+            ...vvvListing(3, FIRST + 38),
+            tokenId: 1,
+            seller: OTHER,
+        };
+        await vvv(book, [added, other], FIRST + 60);
+        await drain(book);
+        expect(list().items).toMatchObject([
+            { maker: OTHER, price: other.buyerPaysWei },
+            {
+                maker: SELLER,
+                sourceName: OFFCHAIN_ORDER_SOURCE.Vvv,
+                occurredAt: added.listedAt,
+                price: "200",
+                currency: WETH,
+            },
+        ]);
+        await event("tie", added.listedAt);
+        expect(list().items[1]).toMatchObject({
+            sourceName: OFFCHAIN_ORDER_SOURCE.OpenSea,
+            occurredAt: added.listedAt,
+        });
+        const equalPriceRelist = { ...vvvListing(4, FIRST + 70), tokenId: 1 };
+        await vvv(book, [equalPriceRelist], FIRST + 80);
+        await drain(book);
+        expect(list().items).toHaveLength(2);
+        now += POLICY.utcDaySeconds;
+        vi.setSystemTime(now * 1000);
+        const tomorrow = { ...vvvListing(5, now - 1), tokenId: 1 };
+        await vvv(book, [tomorrow], now);
+        await drain(book);
+        expect(list().items).toMatchObject([
+            {
+                occurredAt: now - 1,
+                price: tomorrow.buyerPaysWei,
+                sourceName: OFFCHAIN_ORDER_SOURCE.Vvv,
+            },
+            { maker: OTHER, price: other.buyerPaysWei },
+            { maker: SELLER, price: "200", currency: WETH },
+        ]);
+    });
+    it("resets the source horizon with passive state and fences a prepared pre-reset introduction", async () => {
+        const book = new SqliteOrderbook();
+        await vvv(book, [], FIRST);
+        await vvv(book, [vvvListing(1, FIRST + 10)], FIRST + 20);
+        await prepareAvailable(book, new SqliteTokenSetRegistry(), WETH);
+        const late = book.due(MARKET_WORK_STAGE.Settle, 1)[0]!;
+        storage.resetPassive(Date.now());
+        orders.settlePreparedPlacement(late, book);
+        const restarted = new SqliteOrderbook();
+        await vvv(restarted, [vvvListing(1, FIRST + 10)], FIRST + 50);
+        await drain(restarted);
+        expect(list().items).toHaveLength(0);
+        await vvv(
+            restarted,
+            [
+                vvvListing(2, FIRST + 40),
+                { ...vvvListing(3, FIRST + 60), tokenId: 1 },
+            ],
+            FIRST + 90,
+        );
+        await drain(restarted);
+        expect(list().items).toMatchObject([
+            { tokenId: "1", occurredAt: FIRST + 60 },
+        ]);
+    });
+
     function order(
         id: string,
         price: string,

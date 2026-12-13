@@ -2,6 +2,7 @@ import { SqliteActivityDomain } from "../src/infra/domain/activities.js";
 import { SqliteQueueOutbox } from "../src/infra/queue/sqlite-queue-outbox.js";
 import { buildOffchainActivityJob } from "../src/application/offchain/dispatch.js";
 import { MARKET_DATA_STORAGE_POLICY as storagePolicy } from "@artgod/shared/market-data/storage-policy";
+import { COLLECTION_TOKEN_SCOPE_KIND } from "@artgod/shared/collections/token-scope";
 import { LISTING_MERGE } from "../src/domain/activities.js";
 import { LISTING_DATE_ISSUE } from "../src/domain/offchain-jobs.js";
 import { OpenSeaOrderbookSync } from "../src/application/offchain/opensea-orderbook-sync.js";
@@ -140,6 +141,7 @@ describe("durable source observations", () => {
     });
     afterEach(() => {
         vi.restoreAllMocks();
+        vi.useRealTimers();
         db.raw.close();
     });
     const postedListing = (n: number, postedAt: number, price?: string) => {
@@ -150,6 +152,7 @@ describe("durable source observations", () => {
         };
     };
     it("captures the read's baseline status and carries an unsettled introduction through a correction", async () => {
+        at = 1_800_057_610_000;
         const start = Math.floor(at / 1000);
         const aborted = book.beginRead(market);
         aborted.observe(postedListing(1, start));
@@ -167,16 +170,15 @@ describe("durable source observations", () => {
         next.observe(postedListing(3, start + 4, "700"));
         next.observe(postedListing(3, start + 4, "700"));
         next.close();
-        for (const item of book.due(MARKET_WORK_STAGE.Prepare, 1))
-            await preparePlacement(item, book, sets, zeroAddress);
-        expect(
-            db.raw
-                .prepare(
-                    "SELECT json_extract(terms_json,'$.snapshotListing') FROM orderbook_changes ORDER BY change_id",
-                )
-                .pluck()
-                .all(),
-        ).toEqual([null, null, null, start + 1, start + 1]);
+        const pending = book.due(MARKET_WORK_STAGE.Prepare, 1);
+        expect(pending).toHaveLength(5);
+        for (const item of pending.slice(0, 3)) await apply(item);
+        expect(history()).toEqual([]);
+        await apply(pending[4]!);
+        await apply(pending[3]!);
+        expect(history()).toMatchObject([
+            { occurred_at: start + 1, price: "700" },
+        ]);
     });
 
     async function complete(...rows: OffchainOrderRawPayload[]) {
@@ -196,7 +198,9 @@ describe("durable source observations", () => {
             .all();
 
     it("retains a settled positive from a failed offers crawl without advancing absence or publishing jobs", async () => {
-        at = Date.now() - 60000;
+        vi.useFakeTimers({ toFake: ["Date"] });
+        at = 1_800_057_610_000;
+        vi.setSystemTime(at + 30000);
         await complete(raw(1));
         await apply(capturedMarketWork()[0]!);
         const cutoff = () =>
@@ -438,6 +442,65 @@ describe("durable source observations", () => {
             { occurred_at: midnight - 4, price: "700" },
         ]);
     });
+    it("excludes unpriced, scheduled, unsupported, withdrawn and out-of-scope introductions", async () => {
+        await complete();
+        at += 3000;
+        const posted = Math.floor(at / 1000) - 1;
+        const unpriced = postedListing(1, posted);
+        const future = postedListing(2, posted);
+        const unsupported = postedListing(3, posted);
+        const params = (row: OffchainOrderRawPayload) =>
+            asRecord(asRecord(asRecord(row.payload).protocol_data).parameters);
+        params(future).startTime = String(posted + 3000);
+        params(unsupported).consideration = [
+            { itemType: 1, token: maker, startAmount: "800" },
+        ];
+        await complete(
+            { ...unpriced, payload: { order_created_at: posted } },
+            future,
+            unsupported,
+            postedListing(4, posted),
+        );
+        const pending = capturedMarketWork();
+        for (const work of pending.slice(0, 3)) await apply(work);
+        await complete();
+        for (const w of book.due(MARKET_WORK_STAGE.Settle, 1))
+            domain.settlePreparedPlacement(w, book);
+        await apply(pending[3]!);
+        expect(placed(4)).toMatchObject({ present: 0 });
+        db.raw
+            .prepare(
+                "UPDATE collections SET token_scope_kind=?,scope_start_token_id='100',scope_total_supply=10 WHERE collection_id=?",
+            )
+            .run(COLLECTION_TOKEN_SCOPE_KIND.TokenRange, market.collectionId);
+        await complete(postedListing(5, posted));
+        await apply(capturedMarketWork().at(-1)!);
+        expect(placed(5)).toMatchObject({ price: null });
+        expect(history()).toEqual([]);
+    });
+    it.each([true, false])(
+        "settles an equal-price replacement once (withdrawal first %s)",
+        async (withdrawalFirst) => {
+            const posted = Math.floor(at / 1000) + 1;
+            const { positive, withdrawal } = await captureReplacement(
+                postedListing(2, posted),
+            );
+            await preparePlacement(positive, book, sets, zeroAddress);
+            const best = vi.spyOn(
+                SqliteDailyListingPrices.prototype,
+                "bestAsk",
+            );
+            for (const work of withdrawalFirst
+                ? [withdrawal, positive]
+                : [positive, withdrawal])
+                domain.settlePreparedPlacement(work, book);
+            expect(best).toHaveBeenCalledTimes(withdrawalFirst ? 1 : 2);
+            expect(history()).toMatchObject([
+                { occurred_at: posted, price: "800" },
+            ]);
+            expect(placed(1)).toMatchObject({ present: 0 });
+        },
+    );
     async function apply(work: MarketWork) {
         await preparePlacement(work, book, sets, zeroAddress);
         domain.settlePreparedPlacement(work, book);
