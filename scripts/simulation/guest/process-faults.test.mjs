@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { PROCESS_FAULT_KIND } from "./scenario-contract.mjs";
 import {
     executeProcessFault,
-    PROCESS_FAULT_KIND,
     PROCESS_FAULT_PROPERTY,
     assertRestartedRuntime,
 } from "./process-faults.mjs";
-import { ORDER_SOURCE_STATUS } from "../../../shared/market-data/orders.ts";
+import { OFFCHAIN_OBSERVATION_CHANNEL } from "../../../indexer/src/domain/offchain-jobs.ts";
 
 import { processFixture } from "./fixtures/process-control-fixture.mjs";
 
@@ -64,7 +64,12 @@ test("broker restart keeps consumer paused until the exact stream sequence survi
 });
 
 test("pause acknowledgement and matching stored input are real preconditions, not global queue counts", async () => {
-    for (const options of [{ notPaused: true }, { noRetainedInput: true }]) {
+    for (const options of [
+        { notPaused: true },
+        { noRetainedInput: true },
+        { missingChange: true },
+        { missingWithdrawal: true },
+    ]) {
         const f = processFixture(options);
         await assert.rejects(
             executeProcessFault(PROCESS_FAULT_KIND.OffchainRestart, f.context),
@@ -119,6 +124,9 @@ test("empty broker does not replace the actual ingestion or durable-demand asser
     for (const [options, property] of [
         [{ missingObservation: true }, PROCESS_FAULT_PROPERTY.Recovered],
         [{ missingCanonicalChange: true }, PROCESS_FAULT_PROPERTY.Recovered],
+        [{ missingMetadata: true }, PROCESS_FAULT_PROPERTY.Recovered],
+        [{ replacedChange: true }, PROCESS_FAULT_PROPERTY.Recovered],
+        [{ pendingChange: true }, PROCESS_FAULT_PROPERTY.Converged],
         [{ pendingDemand: true }, PROCESS_FAULT_PROPERTY.Converged],
     ]) {
         const f = processFixture(options);
@@ -157,7 +165,9 @@ test("shared runtime identity guard requires actual registry membership and live
 test("a prior raw audit row cannot stand in for recovery of a fresh input", async () => {
     const f = processFixture();
     f.state.observations.push({
-        order_id: f.input.orderId,
+        nft_id: f.input.nftId,
+        event_type: f.input.eventType,
+        channel: OFFCHAIN_OBSERVATION_CHANNEL.Stream,
         source_event_at: f.input.sourceEventAt,
     });
     await assert.rejects(

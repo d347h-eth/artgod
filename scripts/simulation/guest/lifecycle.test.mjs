@@ -107,6 +107,10 @@ function fixture(options = {}) {
         );
         maintenanceCalls++;
         f.actions.push(["maintenance", spec.id]);
+        if (maintenanceCalls === 2 && options.dropChange)
+            f.state.pendingChanges = [];
+        if (maintenanceCalls === 2 && options.dropLink)
+            f.state.placements[1].order_id = null;
         if (maintenanceCalls === 2 && options.rewriteIntent)
             declarations.tradingJobs[0].floor_wei = "1";
         if (maintenanceCalls === 2 && options.dropCoverage)
@@ -399,4 +403,16 @@ test("missing actors, wrong runtime and reordered maintenance cannot qualify a c
         executeStartupMaintenance(reordered.context),
         /SQLite then NATS/,
     );
+});
+
+test("startup cannot substitute a new price read for retained work or lose an applied link", async () => {
+    for (const options of [{ dropChange: true }, { dropLink: true }]) {
+        const f = fixture(options);
+        await assert.rejects(executeStartupMaintenance(f.context), {
+            failureProperty: STARTUP_LIFECYCLE_PROPERTY.Retained,
+        });
+        assert.ok(
+            f.context.processes.every((actor) => actor.child.pid < 30000),
+        );
+    }
 });

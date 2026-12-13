@@ -210,3 +210,14 @@ test("the stale-result safety cut cannot hide its check or run source healing be
         /before-rollback|isolated fork variant/,
     );
 });
+
+test("a restart cannot silently lose its inline HTTP input", async () => {
+    const spec = JSON.parse(
+        await readFile(
+            new URL("../scenarios/broker-restart.json", import.meta.url),
+            "utf8",
+        ),
+    );
+    delete spec.world.metadataTransport;
+    assert.throws(() => validateScenario(spec), /external HTTP metadata/);
+});

@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { ORDER_SOURCE_STATUS } from "../../../shared/market-data/orders.ts";
+import { OFFCHAIN_OBSERVATION_CHANNEL } from "../../../indexer/src/domain/offchain-jobs.ts";
+import { OPENSEA_STREAM_EVENT_TYPE } from "../../../shared/opensea/payload.ts";
+import { publishedBusinessWorkDrained } from "./head-progress.mjs";
+import { placementFor } from "./market-state.mjs";
+import {
+    ORDERBOOK_VENUE,
+    ORDER_SOURCE_STATUS,
+} from "../../../shared/market-data/orders.ts";
 import { RUNTIME_PROCESS } from "./runtime-manifest.mjs";
 
-export const PROCESS_FAULT_KIND = Object.freeze({
-    OffchainRestart: "offchain-restart",
-    BrokerRestart: "broker-restart",
-});
+import { PROCESS_FAULT_KIND } from "./scenario-contract.mjs";
 
 export const PROCESS_FAULT_PROPERTY = Object.freeze({
     Paused: "consumer-actually-stopped",
@@ -53,8 +57,18 @@ function assertInput(input) {
     );
     assert.equal(
         input.expectedSourceStatus,
-        ORDER_SOURCE_STATUS.Cancelled,
-        "The authored recovery input must request a real source cancellation",
+        ORDER_SOURCE_STATUS.Inactive,
+        "Withdrawing the sole venue must make the bid inactive",
+    );
+    assert.equal(
+        input.eventType,
+        OPENSEA_STREAM_EVENT_TYPE.ItemMetadataUpdated,
+    );
+    assert.ok(
+        input.nftId &&
+            input.metadataName &&
+            input.listingId &&
+            input.listingId !== input.orderId,
     );
 }
 
@@ -96,19 +110,34 @@ export function assertRestartedRuntime(original, replacement, registry) {
     );
 }
 
-function noObligations(state) {
-    return [
-        "pendingDemand",
-        "pendingOutbox",
-        "unfinishedMaker",
-        "recovery",
-    ].every((key) => {
-        assert.ok(
-            Array.isArray(state[key]),
-            `Read-only observation must include ${key}`,
-        );
-        return state[key].length === 0;
-    });
+function metadataRecord(input, row) {
+    return (
+        row.channel === OFFCHAIN_OBSERVATION_CHANNEL.Stream &&
+        row.event_type === input.eventType &&
+        row.source_event_at === input.sourceEventAt &&
+        row.nft_id === input.nftId
+    );
+}
+
+function unpreparedListing(state, input) {
+    return state.pendingChanges.find(
+        (row) =>
+            row.venue === ORDERBOOK_VENUE.OpenSea &&
+            row.native_id === input.listingId &&
+            row.source_event_at === input.sourceEventAt &&
+            row.channel === OFFCHAIN_OBSERVATION_CHANNEL.Stream &&
+            row.prepared === 0 &&
+            row.present === 1 &&
+            row.quarantined_at === null,
+    );
+}
+
+export function assertRetainedListing(state, input, before) {
+    assert.deepEqual(
+        unpreparedListing(state, input),
+        before,
+        "Restart must preserve the exact unprepared SQLite price input",
+    );
 }
 
 /**
@@ -227,11 +256,13 @@ export async function withRetainedRawInput(
             "Recovery must start with a source-active order so cancellation is observable",
         );
         assert.ok(
-            !prior.observations.some(
-                (observation) =>
-                    observation.order_id === input.orderId &&
-                    observation.source_event_at === input.sourceEventAt,
-            ),
+            !prior.observations.some((row) => metadataRecord(input, row)) &&
+                !unpreparedListing(prior, input) &&
+                !prior.metadata.some(
+                    (row) =>
+                        row.token_id === input.tokenId &&
+                        row.name === input.metadataName,
+                ),
             "External input must be fresh: earlier ingestion cannot prove recovery",
         );
         evidence.input = structuredClone(input);
@@ -240,10 +271,37 @@ export async function withRetainedRawInput(
             async () => {
                 const observed = await context.queueState(input);
                 if (!retained(observed)) return false;
-                before = observed;
+                const state = await context.observe();
+                const change = unpreparedListing(state, input);
+                const bid = placementFor(state, input.orderId);
+                if (
+                    !change ||
+                    bid?.present !== 0 ||
+                    !state.orders.some(
+                        (order) =>
+                            order.id === input.orderId &&
+                            order.source_status === input.expectedSourceStatus,
+                    )
+                )
+                    return false;
+                assert.ok(
+                    change.change_id >
+                        placementFor(prior, input.listingId).change_id,
+                );
+                assert.equal(bid.order_id, input.orderId);
+                assert.ok(
+                    bid.change_id >
+                        placementFor(prior, input.orderId).change_id,
+                );
+                assert.ok(
+                    !state.observations.some((row) =>
+                        metadataRecord(input, row),
+                    ),
+                );
+                before = { ...observed, change, withdrawal: bid };
                 return true;
             },
-            "matching external input stored in the real pending raw queue",
+            "unprepared listing in SQLite, independent bid withdrawal and exact metadata input in JetStream",
             timeoutMs,
         );
         evidence.boundaryConfirmed = true;
@@ -261,16 +319,28 @@ export async function withRetainedRawInput(
                     Array.isArray(current.observations),
                     "Read-only observation must include raw ingestion evidence",
                 );
+                const listing = placementFor(current, input.listingId);
                 if (
+                    !current.observations.some((row) =>
+                        metadataRecord(input, row),
+                    ) ||
+                    !current.metadata.some(
+                        (row) =>
+                            row.token_id === input.tokenId &&
+                            row.name === input.metadataName,
+                    ) ||
                     !current.observations.some(
-                        (observation) =>
-                            observation.order_id === input.orderId &&
-                            observation.source_event_at === input.sourceEventAt,
-                    )
-                )
-                    return false;
-                if (
-                    !current.orders?.some(
+                        (row) =>
+                            row.order_id === input.listingId &&
+                            row.channel ===
+                                OFFCHAIN_OBSERVATION_CHANNEL.Stream &&
+                            row.source_event_at === input.sourceEventAt,
+                    ) ||
+                    listing?.change_id !== before.change.change_id ||
+                    listing.present !== 1 ||
+                    listing.order_id !== input.listingId ||
+                    !(listing.settled_at > 0) ||
+                    !current.orders.some(
                         (order) =>
                             order.id === input.orderId &&
                             order.source_status === input.expectedSourceStatus,
@@ -285,17 +355,21 @@ export async function withRetainedRawInput(
         );
         record(PROCESS_FAULT_PROPERTY.Recovered, {
             observations: recovered.observations.filter(
-                (observation) =>
-                    observation.order_id === input.orderId &&
-                    observation.source_event_at === input.sourceEventAt,
+                (row) =>
+                    metadataRecord(input, row) ||
+                    (row.order_id === input.listingId &&
+                        row.source_event_at === input.sourceEventAt),
             ),
+            listing: placementFor(recovered, input.listingId),
         });
         evidence.phase = PROCESS_FAULT_PROPERTY.Converged;
         await context.eventually(
             async () => {
                 const current = await context.observe();
                 const queue = await context.queueState(input);
-                if (!noObligations(current) || queue.streamMessages !== 0)
+                if (
+                    !publishedBusinessWorkDrained(current, queue.streamMessages)
+                )
                     return false;
                 evidence.finalState = current;
                 evidence.finalQueue = queue;
@@ -421,6 +495,11 @@ export async function executeProcessFault(plan, context) {
                     after.retainedSequence,
                     before.retainedSequence,
                     "Retained input must survive without republication",
+                );
+                assertRetainedListing(
+                    await context.observe(),
+                    input,
+                    before.change,
                 );
                 record(PROCESS_FAULT_PROPERTY.BrokerRetained, {
                     previousPid: beforeBroker.pid,

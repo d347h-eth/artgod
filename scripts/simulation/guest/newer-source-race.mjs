@@ -15,6 +15,9 @@ import {
     RPC_RESPONSE_EVENT,
 } from "../world/contract.mjs";
 
+import { restWithoutSignature } from "../world/wire.mjs";
+import { placementFor } from "./market-state.mjs";
+
 export const NEWER_SOURCE_RACE_PROPERTY = Object.freeze({
     Held: "same-chain-old-validation-held",
     Admission: "same-chain-newer-source-admitted",
@@ -81,6 +84,7 @@ export async function executeNewerSourceRace({
             ),
             recovery: state.recovery.length,
             order: state.orders.find((row) => row.id === orderId),
+            placement: placementFor(state, orderId),
             proof: state.validationProofs.find(
                 (row) => row.order_id === orderId,
             ),
@@ -198,7 +202,13 @@ export async function executeNewerSourceRace({
 
         arm(GATE.Old);
         const restoredAt = now();
-        world.setMarket({ listings: [listing.raw] });
+        // An identical poll advances only the book cutoff. Supply two
+        // provisional REST sightings of the same Seaport terms. The second
+        // adds a venue price summary without changing the canonical price.
+        const complete = restWithoutSignature(listing);
+        const { price, ...initial } = complete;
+        assert.ok(price);
+        world.setMarket({ listings: [initial] });
         let oldCapture;
         await eventually(
             () => {
@@ -262,17 +272,28 @@ export async function executeNewerSourceRace({
             );
             return current;
         };
+        assert.equal(original.order.execution_hash, null);
+        assert.equal(original.placement.order_id, orderId);
+        assert.equal(original.placement.present, 1);
         const newerObservation = (current) =>
             current.observations.findLast(
                 (row) =>
                     row.channel === OFFCHAIN_OBSERVATION_CHANNEL.Reconcile &&
                     Number.isSafeInteger(row.received_at) &&
-                    Math.floor(row.received_at / 1000) * 1000 ===
+                    row.run_id > firstRest.run_id &&
+                    row.received_at > heldAt &&
+                    current.placement?.order_id === orderId &&
+                    current.placement.present === 1 &&
+                    current.placement.change_id >
+                        original.placement.change_id &&
+                    current.placement.confirmed_at <= row.received_at &&
+                    Math.floor(current.placement.confirmed_at / 1000) * 1000 ===
                         current.proof.required_at &&
                     current.proof.required_at > heldAt,
             );
 
         property = NEWER_SOURCE_RACE_PROPERTY.Admission;
+        world.setMarket({ listings: [complete] });
         await eventually(
             () => {
                 const current = assertOriginalLive();

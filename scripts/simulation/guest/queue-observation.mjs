@@ -3,6 +3,10 @@ import {
     resolveNatsJobStreamName,
     resolveNatsJobSubject,
 } from "../../../shared/queue/nats-job-stream.ts";
+import {
+    OFFCHAIN_JOB_KIND,
+    OFFCHAIN_OBSERVATION_CHANNEL,
+} from "../../../indexer/src/domain/offchain-jobs.ts";
 import { QUEUE_NAMES } from "../../../indexer/src/domain/queues.ts";
 
 /** Bounded read-only proof of one externally emitted raw input in the real broker. */
@@ -41,8 +45,12 @@ export async function observeRetainedRawInput(connection, streamPrefix, input) {
         const job = message.json();
         if (
             job.queue === QUEUE_NAMES.OffchainOrdersRaw &&
-            job.payload?.orderId === input.orderId &&
-            job.payload?.sourceEventAt === input.sourceEventAt
+            job.kind === OFFCHAIN_JOB_KIND.OrderRaw &&
+            job.payload?.channel === OFFCHAIN_OBSERVATION_CHANNEL.Stream &&
+            job.payload.collectionId === input.collectionId &&
+            job.payload.eventType === input.eventType &&
+            job.payload.payload?.payload?.item?.nft_id === input.nftId &&
+            job.payload.sourceEventAt === input.sourceEventAt
         ) {
             retainedSequence = message.seq;
             break;

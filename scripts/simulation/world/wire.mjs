@@ -276,6 +276,13 @@ export function prepareMarketOrder({ addresses, nowSeconds, side, tokenId }) {
     };
 }
 
+/** REST may omit the signature. The independent stream still has the signed order. */
+export function restWithoutSignature(order) {
+    const raw = structuredClone(order.raw);
+    raw.protocol_data.signature = null;
+    return raw;
+}
+
 /** Sign only synthetic fixture actors; signature failure is never papered over. */
 export async function signMarketOrder(order, protocolAddress, chainId = 1) {
     const account = Object.values(WORLD_FIXTURE_ACCOUNTS).find(
@@ -335,6 +342,27 @@ export function marketStreamEvent(
                     chain: { name: "ethereum" },
                     permalink: `https://opensea.io/assets/ethereum/${addresses.nft}/${order.tokenId}`,
                 },
+            },
+        },
+    };
+}
+
+/** Inline notifications still travel through the raw broker consumer. */
+export function metadataStreamEvent(ledger, tokenId, observedAt, uri) {
+    if (!uri || !Number.isSafeInteger(observedAt))
+        throw new Error(
+            "A metadata notification requires its URI and source time",
+        );
+    const eventType = "item_metadata_updated";
+    const sentAt = new Date(observedAt * 1000).toISOString();
+    return {
+        eventType,
+        payload: {
+            event_type: eventType,
+            sent_at: sentAt,
+            payload: {
+                metadata_url: uri,
+                item: { nft_id: `ethereum/${ledger.addresses.nft}/${tokenId}` },
             },
         },
     };

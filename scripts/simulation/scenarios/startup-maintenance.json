@@ -15,6 +15,7 @@
         "maximumHead": 140
     },
     "world": {
+        "metadataTransport": "http",
         "maximumBlock": 140,
         "tailBlockIntervalSeconds": 12,
         "providers": {
