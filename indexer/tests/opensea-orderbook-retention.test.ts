@@ -32,7 +32,10 @@ import {
     OPENSEA_REST_EVENT_TYPE,
     type OffchainOrderRawPayload,
 } from "../src/domain/offchain-jobs.js";
-import { OPENSEA_STREAM_EVENT_TYPE as stream } from "@artgod/shared/opensea/payload";
+import {
+    getOpenSeaProtocolParameters,
+    OPENSEA_STREAM_EVENT_TYPE as stream,
+} from "@artgod/shared/opensea/payload";
 import { SqliteCurrentAsks } from "@artgod/shared/database/current-asks";
 import { capturedMarketWork } from "./helpers/orderbook-work.js";
 import { processingTelemetry } from "./helpers/processing-observability.js";
@@ -366,6 +369,59 @@ describe("durable source observations", () => {
         expect(await recording.metrics.metricsText()).not.toContain(maker);
     });
 
+    it("counts date issues only once per eligible introduction across pending revisions", async () => {
+        await complete();
+        at += 10000;
+        const t = Math.floor(at / 1000);
+        const scheduled = raw(3);
+        getOpenSeaProtocolParameters(scheduled.payload).startTime = String(
+            t + 10,
+        );
+        await complete(
+            raw(1),
+            raw(1, "700"),
+            postedListing(2, t + 1),
+            postedListing(2, t + 1, "700"),
+            scheduled,
+        );
+        const recording = await processingTelemetry();
+        const observer = new OrderbookTelemetry(
+            recording.apm,
+            recording.metrics,
+        );
+        for (const w of capturedMarketWork()) {
+            await preparePlacement(w, book, sets, zeroAddress);
+            domain.settlePreparedPlacement(w, book, observer);
+        }
+        for (const outcome of Object.values(LISTING_DATE_ISSUE))
+            expect(
+                await recording.value(BOOK_METRIC.Listings, {
+                    venue: market.venue,
+                    outcome,
+                }),
+            ).toBe(1);
+        expect(history()).toEqual([]);
+    });
+    it("never introduces a previously applied scheduled ask on a later pending revision", async () => {
+        await complete();
+        at += 10000;
+        const t = Math.floor(at / 1000);
+        const rows = ["800", "700"].map((price) => {
+            const row = postedListing(1, t, price);
+            getOpenSeaProtocolParameters(row.payload).startTime = String(
+                t + 10,
+            );
+            return row;
+        });
+        await complete(...rows);
+        const [first, second] = capturedMarketWork();
+        await apply(first!);
+        expect(history()).toEqual([]);
+        at += 20000;
+        await apply(second!);
+        expect(placed(1)).toMatchObject({ price: "700" });
+        expect(history()).toEqual([]);
+    });
     function captureStream(eventAt: number) {
         const raw = { ...streamListing(), sourceEventAt: eventAt };
         const activity = buildOffchainActivityJob(raw);
@@ -462,6 +518,78 @@ describe("durable source observations", () => {
         reconnect();
         await deliverStream();
         expect(history()).toEqual(first);
+    });
+
+    it("correlates a second websocket arrival after the first frame overtakes a snapshot", async () => {
+        const midnight =
+            Math.floor(Date.now() / 1000 / storagePolicy.utcDaySeconds) *
+            storagePolicy.utcDaySeconds;
+        at = (midnight - 30) * 1000;
+        await complete();
+        at = (midnight - 1) * 1000;
+        await complete(postedListing(1, midnight - 2));
+        at += 3000;
+        const frame = streamListing();
+        const job = buildOffchainActivityJob(frame)!;
+        book.observeStream(market, frame, job);
+        const [snapshot, streamPrice] = capturedMarketWork();
+        await apply(streamPrice!);
+        await apply(snapshot!);
+        await deliverStream();
+        const outbox = new SqliteQueueOutbox();
+        outbox.removeDisposablePublication(
+            outbox.listDue(Date.now() + 10000, 10)[0]!.outboxId,
+        );
+        reconnect();
+        // A fresh arrival after publication, not a replay of retained job bytes.
+        book.observeStream(
+            market,
+            { ...frame, receivedAt: at + 1000 },
+            buildOffchainActivityJob(frame)!,
+        );
+        await deliverStream();
+        expect(history()).toMatchObject([{ occurred_at: midnight - 2 }]);
+        expect(
+            db.raw
+                .prepare("SELECT listing_posted_at FROM orderbook_placements")
+                .pluck()
+                .get(),
+        ).toBe(midnight - 2);
+    });
+    it("projects an overtaken introduction even for a valid stream without an activity job", async () => {
+        await complete();
+        at += 5000;
+        const posted = Math.floor(at / 1000) - 1;
+        await complete(postedListing(1, posted));
+        at += 2000;
+        book.observeStream(market, streamListing());
+        const work = capturedMarketWork();
+        expect(work).toHaveLength(2);
+        await apply(work[1]!);
+        expect(history()).toMatchObject([{ occurred_at: posted }]);
+        await apply(work[0]!);
+        expect(history()).toHaveLength(1);
+    });
+    it("keeps a good pending ask when an inadmissible stream clock prevents activity and price normalization", async () => {
+        at = Date.now() - 10000;
+        await complete();
+        at = Date.now();
+        const posted = Math.floor(at / 1000) - 1;
+        await complete(postedListing(1, posted));
+        const bad = {
+            ...streamListing(),
+            sourceEventAt:
+                Math.floor(at / 1000) +
+                storagePolicy.futureEventToleranceSeconds +
+                60,
+        };
+        expect(buildOffchainActivityJob(bad)).toBeNull();
+        book.observeStream(market, bad);
+        for (const work of capturedMarketWork().reverse()) await apply(work);
+        expect(history()).toMatchObject([
+            { occurred_at: posted, price: "800" },
+        ]);
+        expect(placed(1)).toMatchObject({ price: "800" });
     });
 
     it("correlates a stream delivery before preparation and after another order wins the price", async () => {
