@@ -16,6 +16,24 @@ export {
     type ActivitySourceKind,
 };
 
+export const LISTING_MERGE = {
+    Created: "created",
+    Merged: "merged",
+} as const;
+export type AppliedListing = {
+    chainId: number;
+    collectionId: number;
+    contract: string;
+    tokenId: string;
+    maker: string;
+    nativeId: string;
+    venue: string;
+    postedAt: number;
+    price: string;
+    currency: string;
+    quantity: string | null;
+};
+
 export const ACTIVITY_PROJECTION_STATE = {
     Open: "open",
     Closed: "closed",

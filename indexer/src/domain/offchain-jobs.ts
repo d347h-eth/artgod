@@ -43,6 +43,22 @@ export type SnapshotListing =
     | number
     | (typeof LISTING_DATE_ISSUE)[keyof typeof LISTING_DATE_ISSUE];
 
+/** Snapshot dates must be actual posting seconds already reached at intake.
+ * The stream's wider clock tolerance and fallback chain do not apply. */
+export function listingPostingTime(
+    value: unknown,
+    now: number,
+): SnapshotListing {
+    if (value == null || value === LISTING_DATE_ISSUE.Missing)
+        return LISTING_DATE_ISSUE.Missing;
+    return typeof value === "number" &&
+        Number.isSafeInteger(value) &&
+        value > 0 &&
+        value <= now
+        ? value
+        : LISTING_DATE_ISSUE.Invalid;
+}
+
 export type OffchainOrderRawPayload = {
     /** Set only by local intake for a post-baseline introduction. */
     snapshotListing?: SnapshotListing;

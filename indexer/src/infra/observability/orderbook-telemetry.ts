@@ -15,6 +15,7 @@ import {
     BOOK_BACKLOG,
     BOOK_RESULT,
     BOOK_OPERATION,
+    type ListingOutcome,
     type BookHealth,
     type BookResult,
     type BookFeed,
@@ -31,6 +32,7 @@ export const BOOK_METRIC = {
     ClaimDelay: "orderbook_fetch_claim_delay_seconds",
     CapacityWait: "orderbook_capacity_wait_seconds_total",
     ChangeAge: "orderbook_change_age_at_claim_seconds",
+    Listings: "orderbook_snapshot_listings_total",
     Settlement: "orderbook_intake_to_settlement_seconds",
     Outstanding: "orderbook_outstanding_changes",
     Oldest: "orderbook_oldest_outstanding_seconds",
@@ -184,6 +186,15 @@ export class OrderbookTelemetry implements OrderbookObserver {
                 { venue: this.venue(venue), stage },
                 ages,
             ),
+        );
+    }
+
+    listing(venue: string, outcome: ListingOutcome) {
+        observeBestEffort(() =>
+            this.metrics.increment(BOOK_METRIC.Listings, 1, {
+                venue: this.venue(venue),
+                outcome,
+            }),
         );
     }
 
