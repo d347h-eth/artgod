@@ -34,6 +34,8 @@ export function processFixture(options = {}) {
             venue: ORDERBOOK_VENUE.OpenSea,
             native_id: id,
             order_id: id,
+            market_id: 1,
+            position: 1,
             change_id: 1,
             present: 1,
             settled_at: 100,
@@ -70,7 +72,11 @@ export function processFixture(options = {}) {
                 name: input.metadataName,
             });
         if (!options.missingCanonicalChange)
-            state.placements[1].change_id = options.replacedChange ? 66 : 2;
+            Object.assign(state.placements[1], {
+                change_id: options.replacedChange ? 66 : 2,
+                position: 2,
+                market_id: 1,
+            });
         if (!options.pendingChange) state.pendingChanges = [];
         if (options.pendingDemand)
             state.pendingDemand.push({ order_id: input.orderId });
@@ -137,6 +143,8 @@ export function processFixture(options = {}) {
                     venue: ORDERBOOK_VENUE.OpenSea,
                     native_id: input.listingId,
                     change_id: 2,
+                    market_id: 1,
+                    position: 2,
                     channel: OFFCHAIN_OBSERVATION_CHANNEL.Stream,
                     source_event_at: input.sourceEventAt,
                     present: 1,

@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import {
     assertRestartedRuntime,
     assertRetainedListing,
+    settledListing,
     withRetainedRawInput,
 } from "./process-faults.mjs";
 import {
     PRODUCTION_RUNTIME_PROCESSES,
+    RUNTIME_PROCESS,
     PRODUCTION_STARTUP_MAINTENANCE,
 } from "./runtime-manifest.mjs";
 
@@ -312,7 +314,26 @@ export async function executeStartupMaintenance(
                 record(STARTUP_LIFECYCLE_PROPERTY.Retained, { queue: pending });
                 phase = current.phase = STARTUP_LIFECYCLE_PROPERTY.Restarted;
                 current.restarted = [];
+                let listing;
                 for (const identity of originals) {
+                    if (
+                        identity.id ===
+                        RUNTIME_PROCESS.OpenSeaReconcileScheduler
+                    ) {
+                        await context.eventually(
+                            async () => {
+                                listing = settledListing(
+                                    await context.observe(),
+                                    input,
+                                    before.change,
+                                );
+                                return !!listing;
+                            },
+                            "the retained stream listing settles before the first new REST poll",
+                            timeoutMs,
+                        );
+                        current.reopenedListing = structuredClone(listing);
+                    }
                     const replacement = await context.restartProcess(
                         identity.id,
                     );
@@ -343,6 +364,7 @@ export async function executeStartupMaintenance(
                         );
                     pendingValidation.release();
                 }
+                return current.reopenedListing;
             },
             { kind: STARTUP_LIFECYCLE_KIND, timeoutMs },
         );
