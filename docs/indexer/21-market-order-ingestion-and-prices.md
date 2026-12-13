@@ -116,7 +116,11 @@ baseline settlement therefore cannot create history.
 After that baseline, intake checks the native ID against both applied and
 unsettled state. The first positive listing carries an optional
 `snapshotListing` value in its existing raw and prepared evidence. A pending
-correction inherits the original posting time. An applied order, confirmation,
+correction inherits the original posting time, including when a stream price
+wins the race to settlement. An inadmissible stream timestamp cannot displace
+that pending ask. Only the first applied placement can contribute snapshot
+history or a date-issue count, and only if the final route is eligible.
+An applied order, confirmation,
 withdrawal or approval change supplies no new introduction. A different ID at
 the same price can qualify. An accepted positive can settle even if a later
 page fails and the previous absence cutoff stays in force.

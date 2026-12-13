@@ -90,7 +90,9 @@ measurements use the existing optional indexer metrics and APM exporters.
   by `venue` and `outcome`. The values `created` and `merged` distinguish a new
   permanent row from evidence for an existing day. Rising `missing_date` or
   `invalid_date` counts warrant checking the venue's posting metadata and
-  local clock. Baselines and unchanged pages generate no listing work.
+  local clock. These counts cover only eligible asks, once per introduction
+  even if several revisions waited for settlement. Baselines and unchanged
+  pages generate no listing work.
   Compare `inspect:orders --counts` samples of `dailyListings` for actual
   retained rows on the selected chain. The count is opt-in and uses the daily
   index. Monitor filesystem headroom and WAL warnings as permanent history grows.

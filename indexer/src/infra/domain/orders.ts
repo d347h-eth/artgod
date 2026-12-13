@@ -1295,17 +1295,17 @@ export class SqliteOrdersDomain
             }
             apply(change);
             for (const { part, posted: hint } of listings) {
-                const posted = listingPostingTime(hint, now);
-                if (typeof posted !== "number") {
-                    outcomes.push(posted);
-                    continue;
-                }
                 const route = this.listingPrices.asks.forPlacement(
                     part.market_id,
                     part.native_id,
                     now,
                 );
                 if (!route) continue;
+                const posted = listingPostingTime(hint, now);
+                if (typeof posted !== "number") {
+                    outcomes.push(posted);
+                    continue;
+                }
                 const projected = this.activities.projectListing(
                     {
                         ...route,
@@ -1363,7 +1363,7 @@ export class SqliteOrdersDomain
         let listing: SnapshotListing | undefined;
         const existing = db.raw
             .prepare(
-                `SELECT p.position,p.change_id,p.order_id,p.price,p.restricted,p.seller_target,p.listing_posted_at,o.execution_hash,o.fillability_status FROM orderbook_placements p
+                `SELECT p.position,p.change_id,p.order_id,p.price,p.restricted,p.seller_target,o.execution_hash,o.fillability_status FROM orderbook_placements p
                     LEFT JOIN orders o ON o.id=p.order_id WHERE p.market_id=? AND p.native_id=?`,
             )
             .get(part.market_id, part.native_id) as
@@ -1374,7 +1374,6 @@ export class SqliteOrdersDomain
                   price: string | null;
                   restricted: number;
                   seller_target: string | null;
-                  listing_posted_at: number | null;
                   execution_hash: string | null;
                   fillability_status: OrderStatus | null;
               }
@@ -1543,8 +1542,10 @@ export class SqliteOrdersDomain
                     orderId,
                 );
             collectSeller(orderId);
+            // A prior applied placement consumed the introduction, including
+            // when its route was ineligible or its posting date was unusable.
             if (
-                existing?.listing_posted_at == null &&
+                !existing &&
                 part.present &&
                 price &&
                 order?.side === ORDER_SIDE.Sell &&
@@ -1557,7 +1558,7 @@ export class SqliteOrdersDomain
                 "UPDATE orderbook_changes SET settled_at=?,quarantined_at=NULL,parked=0,last_error=NULL,raw_json=NULL,terms_json=NULL WHERE change_id=?",
             )
             .run(this.nowSeconds() * 1000, part.change_id);
-        // The committed placement has overtaken these price-only observations.
+        // An overtaking positive already inherited pending listing evidence.
         // A group still owed a seller/day effect keeps its original evidence.
         db.raw
             .prepare(

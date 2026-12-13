@@ -2,6 +2,7 @@ import { MARKET_DATA_STORAGE_POLICY as storagePolicy } from "@artgod/shared/mark
 import { bindMarket } from "./sqlite-orderbook-markets.js";
 import { logger } from "@artgod/shared/utils";
 import { checkMarketAttemptDeadline } from "../../application/market-work-deadline.js";
+import { admitsOrderObservation } from "../../domain/order-retention.js";
 import { correlateStreamListing } from "../../domain/activities.js";
 import {
     ACTIVITY_JOB_KIND,
@@ -11,6 +12,7 @@ import type { JobEnvelope } from "../../domain/jobs.js";
 import { db } from "@artgod/shared/database";
 import {
     OFFCHAIN_OBSERVATION_CHANNEL,
+    offchainObservationSeconds,
     listingPostingTime,
     type OffchainOrderRawPayload,
 } from "../../domain/offchain-jobs.js";
@@ -642,12 +644,13 @@ export class SqliteOrderbook implements SourceIntake {
             }
             throw new MarketIntakePaused(market.marketId, !full);
         }
-        // Only a pending positive revision can transfer an introduction. A
-        // baseline, stream price, withdrawal or applied placement owns none.
+        // Only snapshots can start an introduction. Any winning positive
+        // revision can carry it, including a stream price without an event job.
         let introduction: OffchainOrderRawPayload["snapshotListing"];
-        if (raw && present && !stream && baseline !== undefined) {
-            if (!previous) introduction = snapshotListing(raw, baseline);
-            else if (previous.pending && previous.present) {
+        if (raw && present) {
+            if (!previous && !stream && baseline !== undefined)
+                introduction = snapshotListing(raw, baseline);
+            else if (previous?.pending && previous.present) {
                 const prior = this.change(
                     previous.change_id,
                     market.collectionId,
@@ -656,6 +659,18 @@ export class SqliteOrderbook implements SourceIntake {
                     introduction = (
                         JSON.parse(prior.raw_json) as OffchainOrderRawPayload
                     ).snapshotListing;
+                // Normalization would turn a rejected stream clock into an
+                // unpriced placement and discard the pending ask it overtook.
+                if (
+                    stream &&
+                    introduction !== undefined &&
+                    !admitsOrderObservation(
+                        null,
+                        offchainObservationSeconds(raw),
+                        Math.floor(time / 1000),
+                    )
+                )
+                    return previous.change_id;
             }
         }
         const result = this.insert.run({
