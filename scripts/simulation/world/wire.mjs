@@ -40,6 +40,7 @@ export const CONTRACT_ABI = parseAbi([
     "function getApproved(uint256 tokenId) view returns (address)",
     "function isApprovedForAll(address owner,address operator) view returns (bool)",
     "function tokenURI(uint256 tokenId) view returns (string)",
+    "function getTokenInfos(uint256[] tokenIds) view returns ((uint8 kind, uint256 displayId, address holder)[] infos)",
     "function totalSupply() view returns (uint256)",
     "function tokenByIndex(uint256 index) view returns (uint256)",
     "function supportsInterface(bytes4 interfaceId) view returns (bool)",
@@ -210,7 +211,13 @@ export function encodeDeploylessMulticallResult(results) {
 }
 
 /** Construct independently prepared marketplace inputs using EIP-712 wire types. */
-export function prepareMarketOrder({ addresses, nowSeconds, side, tokenId }) {
+export function prepareMarketOrder({
+    addresses,
+    nowSeconds,
+    side,
+    tokenId,
+    bidFeeWei = 0n,
+}) {
     const maker = side === "sell" ? addresses.seller : addresses.bidder;
     const item = (itemType, token, identifier, amount) => ({
         itemType,
@@ -227,6 +234,14 @@ export function prepareMarketOrder({ addresses, nowSeconds, side, tokenId }) {
         offer: [side === "sell" ? nft : money],
         consideration: [
             { ...(side === "sell" ? money : nft), recipient: maker },
+            ...(side === "buy" && bidFeeWei > 0n
+                ? [
+                      {
+                          ...item(1, addresses.weth, 0, bidFeeWei),
+                          recipient: addresses.buyer,
+                      },
+                  ]
+                : []),
         ],
         orderType: 0,
         startTime: BigInt(nowSeconds - 3_600),

@@ -31,6 +31,8 @@ export const BASELINE_ADDRESSES = Object.freeze({
 export function createBaselineLedger({
     epochSeconds = Math.floor(Date.now() / 1_000),
     maximumBlock = 140,
+    firstBlock = 0,
+    bidFeeWei = 0n,
     addresses = {},
     transferOnly = false,
     eventHeightApproval = false,
@@ -43,7 +45,15 @@ export function createBaselineLedger({
     if (typeof eventHeightApproval !== "boolean")
         throw new Error("The event-height approval fixture must be explicit");
     const tailInterval = validateTailBlockInterval(tailBlockIntervalSeconds);
-    const counterBlock = 105;
+    // Keep a bounded window even for contracts deployed high on mainnet.
+    // The authored offsets are the same in both windows.
+    if (
+        !Number.isSafeInteger(firstBlock) ||
+        firstBlock < 0 ||
+        !Number.isSafeInteger(firstBlock + maximumBlock)
+    )
+        throw new Error("Invalid ledger window");
+    const counterBlock = firstBlock + 105;
     const a = { ...BASELINE_ADDRESSES, ...addresses };
     const listing = prepareMarketOrder({
         addresses: a,
@@ -55,6 +65,7 @@ export function createBaselineLedger({
         addresses: a,
         nowSeconds: epochSeconds,
         side: "buy",
+        bidFeeWei,
         tokenId: "2",
     });
     const branches = new Map();
@@ -62,7 +73,7 @@ export function createBaselineLedger({
     const receipts = new Map();
     const blockHash = (branch, number) => {
         const identity =
-            number <= 103
+            number <= firstBlock + 103
                 ? "common"
                 : eventHeightApproval && branch === EVENT_HEIGHT_APPROVAL.branch
                   ? `${branch}:approval`
@@ -71,14 +82,15 @@ export function createBaselineLedger({
     };
     for (const branch of ["A", "B"]) {
         const blocks = new Map();
-        for (let number = 0; number <= maximumBlock; number++) {
+        for (let offset = 0; offset <= maximumBlock; offset++) {
+            const number = firstBlock + offset;
             // Both branches share the exact prefix through the verified ancestor.
-            const identity = number <= 103 ? "common" : branch;
+            const identity = number <= firstBlock + 103 ? "common" : branch;
             const hash = blockHash(branch, number);
             const events = [];
             const txs = [];
-            if (number === 101 || number === 102) {
-                const tokenId = String(number - 100);
+            if (offset === 101 || offset === 102) {
+                const tokenId = String(offset - 100);
                 events.push({ kind: "owner", tokenId, owner: a.seller });
                 txs.push({
                     key: `mint:${tokenId}`,
@@ -94,7 +106,7 @@ export function createBaselineLedger({
                     ],
                 });
             }
-            if (number === 102) {
+            if (offset === 102) {
                 events.push(
                     {
                         kind: "operator",
@@ -133,7 +145,7 @@ export function createBaselineLedger({
                     logs: [approvalForAllLog({ address: a.nft, ...approval })],
                 });
             }
-            if (branch === "A" && number === 104) {
+            if (branch === "A" && offset === 104) {
                 events.push({ kind: "owner", tokenId: "1", owner: a.buyer });
                 if (!transferOnly)
                     events.push({
@@ -177,9 +189,9 @@ export function createBaselineLedger({
                 // blocks have a declared immutable cadence for fair recovery.
                 timestamp:
                     epochSeconds +
-                    Math.min(number, SCRIPTED_CHAIN_END_BLOCK) -
+                    Math.min(offset, SCRIPTED_CHAIN_END_BLOCK) -
                     103 +
-                    Math.max(0, number - SCRIPTED_CHAIN_END_BLOCK) *
+                    Math.max(0, offset - SCRIPTED_CHAIN_END_BLOCK) *
                         tailInterval,
                 events,
                 transactions: [],
@@ -255,7 +267,7 @@ export function createBaselineLedger({
             statuses: new Map(),
             counters: new Map(),
         };
-        for (let n = 0; n <= number; n++) {
+        for (let n = firstBlock; n <= number; n++) {
             for (const event of blockAt(branch, n).events) {
                 switch (event.kind) {
                     case "owner":
@@ -311,13 +323,14 @@ export function createBaselineLedger({
             : {}),
         addresses: a,
         epochSeconds,
-        maximumBlock,
+        firstBlock,
+        maximumBlock: firstBlock + maximumBlock,
         tailBlockIntervalSeconds: tailInterval,
         chainId: 1,
         collectionSlug: "simulation-two-tokens",
-        anchorBlock: 100,
-        initialHead: 103,
-        forkBlock: 103,
+        anchorBlock: firstBlock + 100,
+        initialHead: firstBlock + 103,
+        forkBlock: firstBlock + 103,
         counterBlock,
         orders: { listing, bid },
         branches,

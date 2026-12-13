@@ -42,7 +42,7 @@ function expectedFillFacts(ledger, branch, head, collectionId) {
             Number.isSafeInteger(collectionId) && collectionId > 0,
             "Fill assertions require the real declared collection identity",
         );
-        for (let number = 0; number <= head; number++) {
+        for (let number = ledger.firstBlock; number <= head; number++) {
             const block = ledger.blockAt(branch, number);
             for (const log of block.logs) {
                 if (

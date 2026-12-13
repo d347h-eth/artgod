@@ -3,7 +3,12 @@ import { createServer as createHttpsServer } from "node:https";
 import { WebSocketServer } from "ws";
 import { createSimulationWorld } from "./world.mjs";
 import { jsonSafe } from "./wire.mjs";
-import { METADATA_TRANSPORT, RPC_RESPONSE_EVENT } from "./contract.mjs";
+import { VVV_LISTINGS_PATH, vvvSnapshot } from "./vvv.mjs";
+import {
+    MARKET_HOST,
+    METADATA_TRANSPORT,
+    RPC_RESPONSE_EVENT,
+} from "./contract.mjs";
 
 const MAX_REQUEST_BYTES = 1_048_576;
 
@@ -79,6 +84,23 @@ export async function startWorldServer({
                 path: url.pathname,
                 query: [...url.searchParams],
             });
+            if (request.headers.host === MARKET_HOST.Vvv) {
+                if (
+                    !scenario.vvv ||
+                    request.method !== "GET" ||
+                    url.pathname !== VVV_LISTINGS_PATH ||
+                    url.search
+                ) {
+                    send(response, 404, {
+                        error: "Unsupported simulated VVV request",
+                    });
+                    return;
+                }
+                const snapshot = vvvSnapshot(world.ledger);
+                world.recordExternal({ type: "vvv-listings", snapshot });
+                send(response, 200, snapshot);
+                return;
+            }
             const rpcMatch = /^\/rpc\/([a-z0-9_-]+)$/i.exec(url.pathname);
             const metadataMatch = /^\/metadata\/(1|2)$/.exec(url.pathname);
             if (request.method === "GET" && metadataMatch) {

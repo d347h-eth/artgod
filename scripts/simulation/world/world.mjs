@@ -74,7 +74,17 @@ export function createSimulationWorld(scenario = {}) {
             tokenId,
             JSON.stringify({
                 name: `Simulation token ${tokenId}`,
-                attributes: [],
+                ...(scenario.vvv
+                    ? {
+                          image: `https://fixture.invalid/${tokenId}.png`,
+                          attributes: [
+                              {
+                                  trait_type: "collection block",
+                                  value: "Simulation",
+                              },
+                          ],
+                      }
+                    : { attributes: [] }),
             }),
         ]),
     );
@@ -327,7 +337,11 @@ export function createSimulationWorld(scenario = {}) {
         if (selector && typeof selector === "object") {
             if (typeof selector.blockHash !== "string")
                 throw invalid("Expected EIP-1898 blockHash selector");
-            for (let number = 0; number <= view.head; number++) {
+            for (
+                let number = ledger.firstBlock;
+                number <= view.head;
+                number++
+            ) {
                 const block = ledger.blockAt(view.branch, number);
                 if (block.hash === lower(selector.blockHash)) return block;
             }
@@ -527,6 +541,19 @@ export function createSimulationWorld(scenario = {}) {
             case "getChannels":
                 requireContract(a.conduitController);
                 throw invalid("No deployed conduit in baseline world");
+            case "getTokenInfos":
+                if (!scenario.vvv)
+                    throw invalid(
+                        "Token inventory is available only for the 111K fixture",
+                    );
+                requireContract(a.nft);
+                result = args[0].map((id) => {
+                    const holder = state.owners.get(String(id));
+                    return holder
+                        ? { kind: 1, displayId: id, holder }
+                        : { kind: 0, displayId: 0n, holder: ZERO_ADDRESS };
+                });
+                break;
             case "totalSupply":
                 requireContract(a.nft);
                 result = BigInt(state.owners.size);
@@ -980,6 +1007,7 @@ export function createSimulationWorld(scenario = {}) {
                 version: 1,
                 phase,
                 epochSeconds: ledger.epochSeconds,
+                firstBlock: ledger.firstBlock,
                 maximumBlock: ledger.maximumBlock,
                 tailBlockIntervalSeconds: ledger.tailBlockIntervalSeconds,
                 addresses: ledger.addresses,
