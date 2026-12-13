@@ -194,11 +194,14 @@ describe("durable source observations", () => {
             postedListing(1, t),
             postedListing(2, t),
             postedListing(3, t + 5),
+            postedListing(4, 1),
         );
         await apply(prepared!);
         await apply(unprepared!);
         expect(history()).toEqual([]);
-        await apply(capturedMarketWork().at(-1)!);
+        for (const work of book.due(MARKET_WORK_STAGE.Prepare, 1))
+            await apply(work);
+        expect(placed(4)).toMatchObject({ price: "800" });
         expect(history()).toMatchObject([{ occurred_at: t + 5 }]);
     });
 

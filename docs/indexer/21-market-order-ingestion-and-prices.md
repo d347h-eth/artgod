@@ -123,7 +123,10 @@ page fails and the previous absence cutoff stays in force.
 
 OpenSea history uses numeric `order_created_at` seconds from the collection
 listings response. Seaport `startTime` continues to govern validity.
-VVV uses `listedAt` and `buyerPaysWei`. The first complete read records
+VVV uses `listedAt` and `buyerPaysWei`. Snapshot history rejects fractional
+seconds, values shorter than ten digits and times after receipt. These
+checks also apply to upgraded markets before a horizon exists.
+The first complete read records
 VVV's `updatedAt` or OpenSea's read start. Posting must be strictly later
 than that original second. This excludes old baseline orders after withdrawal
 cleanup while admitting a cached VVV listing first seen after a later local
