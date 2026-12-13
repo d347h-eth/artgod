@@ -362,6 +362,27 @@ export function marketStreamEvent(
     };
 }
 
+/** Revalidation is a wake for a new read, without price or withdrawal terms. */
+export function revalidationStreamEvent(ledger, order, observedAt) {
+    const eventType = "order_revalidate";
+    const timestamp = new Date(observedAt * 1000).toISOString();
+    return {
+        eventType,
+        payload: {
+            event_type: eventType,
+            sent_at: timestamp,
+            payload: {
+                chain: { name: "ethereum" },
+                collection: { slug: ledger.collectionSlug },
+                item: {},
+                order_hash: order.orderHash,
+                protocol_address: ledger.addresses.seaport,
+                event_timestamp: timestamp,
+            },
+        },
+    };
+}
+
 /** Inline notifications still travel through the raw broker consumer. */
 export function metadataStreamEvent(ledger, tokenId, observedAt, uri) {
     if (!uri || !Number.isSafeInteger(observedAt))

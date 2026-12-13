@@ -8,7 +8,7 @@ import {
     ORDER_SOURCE_STATUS,
     ORDER_STATUS,
 } from "../../../shared/market-data/orders.ts";
-import { ZERO_ADDRESS } from "../world/wire.mjs";
+import { ZERO_ADDRESS, revalidationStreamEvent } from "../world/wire.mjs";
 import { vvvSnapshot } from "../world/vvv.mjs";
 import { assertAsk, openSeaAsk } from "./http-projection.mjs";
 import {
@@ -53,6 +53,7 @@ export function assertVvvListing(state, ledger) {
  * other listing even though the canonical OpenSea order still exists. */
 export async function exerciseVenueSelection({
     world,
+    pushStreamEvent,
     observe,
     eventually,
     origin,
@@ -82,7 +83,7 @@ export async function exerciseVenueSelection({
     const evidence = [];
     let fixed;
     let priorPosition = 0;
-    const check = async (expected, present) => {
+    const check = async (expected, present, afterSequence) => {
         let current;
         await eventually(
             () => {
@@ -115,6 +116,36 @@ export async function exerciseVenueSelection({
                 : { [listing.orderHash]: ORDER_SOURCE_STATUS.Inactive },
         );
         const os = placementFor(current, listing.orderHash);
+        if (afterSequence !== undefined) {
+            const read = world.trace.filter(
+                (row) =>
+                    row.type === "market-page" && row.sequence > afterSequence,
+            );
+            const listings = read.find(
+                (row) =>
+                    row.lane === "listings" &&
+                    row.identities.includes(listing.orderHash) === present,
+            );
+            assert.ok(
+                listings &&
+                    read.some(
+                        (row) =>
+                            row.lane === "offers" &&
+                            row.sequence > listings.sequence &&
+                            row.identities.includes(
+                                ledger.orders.bid.orderHash,
+                            ),
+                    ),
+                "The actual reader must visit both feeds after the external transition",
+            );
+            const market = current.markets.find(
+                (m) => m.market_id === os.market_id,
+            );
+            assert.ok(
+                market.cutoff >= os.position,
+                "The completed OpenSea poll must cover the change",
+            );
+        }
         priorPosition = os.position;
         const order = current.orders.find(
             (row) => row.id === listing.orderHash,
@@ -148,9 +179,22 @@ export async function exerciseVenueSelection({
         world.trace.some((row) => row.type === "vvv-listings"),
         "The production reader must reach the VVV wire",
     );
-    world.setMarket({ listings: [] });
-    await check(fallback, false);
-    world.setMarket({ listings: [listing.raw] });
-    await check(primary, true);
+    // The initial snapshot schedules its next fetch using the original
+    // 15-minute interval. An ordinary revalidation notice for the unaffected
+    // bid requests a new read without directly changing the listing.
+    for (const present of [false, true]) {
+        world.setMarket({ listings: present ? [listing.raw] : [] });
+        const afterSequence = world.trace.at(-1).sequence;
+        assert.ok(
+            pushStreamEvent(
+                revalidationStreamEvent(
+                    ledger,
+                    ledger.orders.bid,
+                    Math.floor(Date.now() / 1000),
+                ),
+            ) > 0,
+        );
+        await check(present ? primary : fallback, present, afterSequence);
+    }
     return evidence;
 }
