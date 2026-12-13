@@ -5,13 +5,14 @@ Notable changes for ArtGod users, following
 Earlier releases are available in
 [GitHub Releases](https://github.com/d347h-eth/artgod/releases).
 
-## 0.1.3-alpha - 2026-12-09 (pre-release)
+## 0.1.3-alpha - 2026-12-12 (pre-release)
 
 Changes since
 [v0.1.1-alpha.3](https://github.com/d347h-eth/artgod/releases/tag/v0.1.1-alpha.3).
 
 ### Release summary
 
+- The bidding bot complies with the latest OpenSea bidding rules (as of Dec 12, 2026).
 - Native 111K support lets you browse by token type or artwork block, filter by
   each block's traits, and see listings and offers from VVV and OpenSea together.
 - ArtGod now compares multiple orderbooks for a collection and shows which
