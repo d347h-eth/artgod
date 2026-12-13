@@ -1,3 +1,5 @@
+import { LISTING_MERGE } from "../src/domain/activities.js";
+import { LISTING_DATE_ISSUE } from "../src/domain/offchain-jobs.js";
 import { OpenSeaOrderbookSync } from "../src/application/offchain/opensea-orderbook-sync.js";
 import { SqliteCollectionRegistry } from "../src/infra/collections/sqlite.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -171,6 +173,165 @@ describe("durable source observations", () => {
                 .pluck()
                 .all(),
         ).toEqual([null, null, null, start + 1, start + 1]);
+    });
+
+    async function complete(...rows: OffchainOrderRawPayload[]) {
+        const read = book.beginRead(market);
+        try {
+            for (const row of rows) read.observe(row);
+            await read.complete();
+        } finally {
+            read.close();
+        }
+    }
+    const history = () =>
+        db.raw
+            .prepare(
+                "SELECT token_id,maker,occurred_at,source_name,price,currency FROM activities ORDER BY occurred_at",
+            )
+            .all();
+
+    it("retains a settled positive from a failed offers crawl without advancing absence or publishing jobs", async () => {
+        at = Date.now() - 60000;
+        await complete(raw(1));
+        await apply(capturedMarketWork()[0]!);
+        const cutoff = () =>
+            db.raw
+                .prepare("SELECT cutoff FROM orderbook_markets")
+                .pluck()
+                .get();
+        const prior = cutoff();
+        at += 30000;
+        const posted = Math.floor(at / 1000) - 1;
+        const row = postedListing(2, posted, "900");
+        const sync = new OpenSeaOrderbookSync(
+            {
+                forEachListing: async (_slug, _contract, visit) => {
+                    await visit({
+                        ...row,
+                        orderId: row.orderId!,
+                        sourceEventAt: 1,
+                        payload: row.payload,
+                    });
+                    await apply(capturedMarketWork().at(-1)!);
+                },
+                forEachOffer: async () => {
+                    throw Error("offers cursor failed");
+                },
+            },
+            book,
+        );
+        await expect(
+            sync.syncCollection(
+                new SqliteCollectionRegistry().getCollection(1, 99)!,
+                channel.Reconcile,
+                2,
+            ),
+        ).rejects.toThrow("offers cursor failed");
+        expect(cutoff()).toBe(prior);
+        expect(placed(1)?.present).toBe(1);
+        expect(placed(2)?.present).toBe(1);
+        expect(history()).toEqual([
+            {
+                token_id: "42",
+                maker,
+                occurred_at: posted,
+                source_name: market.venue,
+                price: "800",
+                currency: zeroAddress,
+            },
+        ]);
+        expect(
+            db.raw.prepare("SELECT count(*) FROM queue_outbox").pluck().get(),
+        ).toBe(0);
+    });
+
+    it("rolls back a projected introduction and its metrics, then commits once after restart", async () => {
+        await complete();
+        at += 5000;
+        const posted = Math.floor(at / 1000) - 1;
+        await complete(postedListing(1, posted));
+        const recording = await processingTelemetry();
+        const observer = new OrderbookTelemetry(
+            recording.apm,
+            recording.metrics,
+        );
+        const stage = MARKET_WORK_STAGE.Settle;
+        await preparePlacement(
+            capturedMarketWork()[0]!,
+            book,
+            sets,
+            zeroAddress,
+        );
+        const first = book.claim(stage, book.due(stage, 1)[0]!)!;
+        db.raw.exec(
+            "CREATE TEMP TRIGGER interrupt AFTER INSERT ON activities BEGIN SELECT RAISE(ABORT,'after projection'); END",
+        );
+        expect(() =>
+            domain.settlePreparedPlacement(first, book, observer),
+        ).toThrow("after projection");
+        expect(placed(1)).toBeUndefined();
+        expect(history()).toEqual([]);
+        expect(
+            db.raw.prepare("SELECT count(*) FROM orders").pluck().get(),
+        ).toBe(0);
+        expect(book.pendingChange(first)?.terms_json).toBeTruthy();
+        expect(await recording.metrics.metricsText()).not.toContain(
+            BOOK_METRIC.Listings,
+        );
+        book.failAttempt(stage, first, new Error("interrupted"));
+        at += 2000;
+        reconnect();
+        const retry = book.claim(stage, book.due(stage, 1)[0]!)!;
+        domain.settlePreparedPlacement(first, book, observer);
+        expect(history()).toEqual([]);
+        domain.settlePreparedPlacement(retry, book, observer);
+        domain.settlePreparedPlacement(retry, book, observer);
+        expect(history()).toMatchObject([
+            { occurred_at: posted, price: "800" },
+        ]);
+        expect(placed(1)).toMatchObject({ present: 1 });
+        expect(book.pendingChange(retry)).toBeUndefined();
+        expect(
+            await recording.value(BOOK_METRIC.Listings, {
+                venue: market.venue,
+                outcome: LISTING_MERGE.Created,
+            }),
+        ).toBe(1);
+    });
+    it("counts missing and invalid dates without blocking prices and merges same-day evidence only once", async () => {
+        at = 1800057610000;
+        await complete();
+        at += 10000;
+        const t = Math.floor(at / 1000);
+        const recording = await processingTelemetry();
+        const observer = new OrderbookTelemetry(
+            recording.apm,
+            recording.metrics,
+        );
+        await complete(
+            raw(1, "100"),
+            postedListing(2, t + 1, "200"),
+            postedListing(3, t),
+            postedListing(4, t - 1),
+        );
+        for (const work of capturedMarketWork()) {
+            await preparePlacement(work, book, sets, zeroAddress);
+            domain.settlePreparedPlacement(work, book, observer);
+        }
+        expect(history()).toMatchObject([{ occurred_at: t - 1, price: "100" }]);
+        for (const outcome of [
+            ...Object.values(LISTING_DATE_ISSUE),
+            ...Object.values(LISTING_MERGE),
+        ])
+            expect(
+                await recording.value(BOOK_METRIC.Listings, {
+                    venue: market.venue,
+                    outcome,
+                }),
+            ).toBe(1);
+        expect(placed(2)).toMatchObject({ price: "200" });
+        expect(await recording.metrics.metricsText()).not.toContain(maker);
     });
 
     async function apply(work: MarketWork) {

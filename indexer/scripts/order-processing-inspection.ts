@@ -125,6 +125,13 @@ export function inspectOrderProcessing(
                 counts: config.counts
                     ? {
                           ...(hasMarkets && {
+                              // Count permanent rows only on explicit inspection, never during a poll.
+                              dailyListings: conn
+                                  .prepare(
+                                      "SELECT count(*) FROM activities WHERE chain_id=? AND listing_day IS NOT NULL",
+                                  )
+                                  .pluck()
+                                  .get(config.chainId) as number,
                               requiredStreamPublications: conn
                                   .prepare(
                                       `SELECT queue_name AS destinationQueue, COUNT(*) AS jobs,

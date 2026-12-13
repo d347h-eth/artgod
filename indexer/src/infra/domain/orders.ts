@@ -12,7 +12,15 @@ import {
     type PlacementTerms,
 } from "../../domain/orderbook.js";
 import type { OrderbookChangePort } from "../../ports/orderbook-changes.js";
-import type { OrderbookObserver } from "../../application/offchain/orderbook-observability.js";
+import { SqliteActivityDomain } from "./activities.js";
+import {
+    listingPostingTime,
+    type SnapshotListing,
+} from "../../domain/offchain-jobs.js";
+import type {
+    ListingOutcome,
+    OrderbookObserver,
+} from "../../application/offchain/orderbook-observability.js";
 import type { OrderMutationObserver } from "../../application/orders/observability.js";
 import { observeBestEffort } from "../../application/processing-observability.js";
 import { ORDER_DOMAIN_LOG_COMPONENT } from "./orders-reporting.js";
@@ -278,7 +286,7 @@ export class SqliteOrdersDomain
         OrderValidationProjectionPort
 {
     private readonly marketCollections = new SqliteCollectionRegistry();
-    private readonly listingPrices: SqliteDailyListingPrices;
+
     private readonly retirements: SqliteOrderRetirements;
     private readonly wethAddress: string;
     private readonly validateOrder: SeaportOrderValidator;
@@ -402,14 +410,18 @@ export class SqliteOrdersDomain
         private readonly nowSeconds = () => Math.floor(Date.now() / 1000),
         private readonly createValidationBatch?: MakerValidationBatchFactory,
         private readonly mutations?: OrderMutationObserver,
+        private readonly listingPrices = new SqliteDailyListingPrices(db, [
+            zeroAddress,
+            wethAddress.toLowerCase(),
+        ]),
+        private readonly activities: Pick<
+            SqliteActivityDomain,
+            "projectListing"
+        > = new SqliteActivityDomain(listingPrices, nowSeconds),
     ) {
         this.wethAddress = wethAddress.toLowerCase();
         this.validateOrder = validateOrder;
         this.retirements = new SqliteOrderRetirements(db.raw);
-        this.listingPrices = new SqliteDailyListingPrices(db, [
-            zeroAddress,
-            this.wethAddress,
-        ]);
     }
 
     async handleDomainSync(context: DomainSyncContext): Promise<void> {
@@ -1236,7 +1248,7 @@ export class SqliteOrdersDomain
     settlePreparedPlacement(
         work: MarketWork,
         changes: Pick<OrderbookChangePort, "pendingChange" | "change">,
-        observer?: Pick<OrderbookObserver, "settled">,
+        observer?: Pick<OrderbookObserver, "settled" | "listing">,
     ) {
         const committed = db.writeTransaction(() => {
             const upserts: boolean[] = [];
@@ -1244,12 +1256,31 @@ export class SqliteOrdersDomain
             const change = changes.pendingChange(work);
             if (!change) return;
             const sellers = new Map<string, PlacementSeller>();
+            const outcomes: ListingOutcome[] = [];
+            const listings: { part: MarketChange; posted: SnapshotListing }[] =
+                [];
+            // All parts share one market, hence one chain and local collection.
+            const sellerKey = (token: string, maker: string) =>
+                JSON.stringify([token, maker]);
+            const now = this.nowSeconds();
             const rememberSeller = (id: string | null) => {
                 if (!id) return;
                 const seller = this.placementSeller.get(id) as
                     | PlacementSeller
                     | undefined;
-                if (seller) sellers.set(JSON.stringify(seller), seller);
+                if (seller)
+                    sellers.set(
+                        sellerKey(seller.token_id, seller.maker),
+                        seller,
+                    );
+            };
+            const apply = (part: MarketChange) => {
+                const posted = this.applyPlacement(
+                    part,
+                    rememberSeller,
+                    upserts,
+                );
+                if (posted !== undefined) listings.push({ part, posted });
             };
             if (change.replacement_id) {
                 const replacement = changes.change(
@@ -1260,15 +1291,49 @@ export class SqliteOrdersDomain
                     throw new Error(
                         "Orderbook replacement belongs to a different market",
                     );
-                if (replacement)
-                    this.applyPlacement(replacement, rememberSeller, upserts);
+                if (replacement) apply(replacement);
             }
-            this.applyPlacement(change, rememberSeller, upserts);
+            apply(change);
+            for (const { part, posted: hint } of listings) {
+                const posted = listingPostingTime(hint, now);
+                if (typeof posted !== "number") {
+                    outcomes.push(posted);
+                    continue;
+                }
+                const route = this.listingPrices.asks.forPlacement(
+                    part.market_id,
+                    part.native_id,
+                    now,
+                );
+                if (!route) continue;
+                const projected = this.activities.projectListing(
+                    {
+                        ...route,
+                        chainId: part.chain_id,
+                        collectionId: part.collection_id,
+                        contract: part.contract,
+                        venue: part.venue,
+                        nativeId: part.native_id,
+                        postedAt: posted,
+                    },
+                    now,
+                );
+                if (!projected) continue;
+                db.raw
+                    .prepare(
+                        "UPDATE orderbook_placements SET listing_posted_at=? WHERE market_id=? AND native_id=?",
+                    )
+                    .run(posted, part.market_id, part.native_id);
+                outcomes.push(projected.outcome);
+                if (projected.refreshed)
+                    sellers.delete(sellerKey(route.tokenId, route.maker));
+            }
             for (const seller of sellers.values())
-                this.listingPrices.refreshSeller(seller, this.nowSeconds());
+                this.listingPrices.refreshSeller(seller, now);
             checkMarketAttemptDeadline();
             return {
                 upserts,
+                outcomes,
                 venue: change.venue,
                 deliveredAt: change.delivered_at,
             };
@@ -1277,6 +1342,10 @@ export class SqliteOrdersDomain
         observeBestEffort(() =>
             observer?.settled(committed.venue, committed.deliveredAt),
         );
+        for (const outcome of committed.outcomes)
+            observeBestEffort(() =>
+                observer?.listing(committed.venue, outcome),
+            );
         for (const changed of committed.upserts)
             observeBestEffort(() => this.mutations?.upserted(changed));
     }
@@ -1291,9 +1360,10 @@ export class SqliteOrdersDomain
         upserts: boolean[],
     ) {
         if (part.settled_at !== null) return;
+        let listing: SnapshotListing | undefined;
         const existing = db.raw
             .prepare(
-                `SELECT p.position,p.change_id,p.order_id,p.price,p.restricted,p.seller_target,o.execution_hash,o.fillability_status FROM orderbook_placements p
+                `SELECT p.position,p.change_id,p.order_id,p.price,p.restricted,p.seller_target,p.listing_posted_at,o.execution_hash,o.fillability_status FROM orderbook_placements p
                     LEFT JOIN orders o ON o.id=p.order_id WHERE p.market_id=? AND p.native_id=?`,
             )
             .get(part.market_id, part.native_id) as
@@ -1304,6 +1374,7 @@ export class SqliteOrdersDomain
                   price: string | null;
                   restricted: number;
                   seller_target: string | null;
+                  listing_posted_at: number | null;
                   execution_hash: string | null;
                   fillability_status: OrderStatus | null;
               }
@@ -1472,6 +1543,14 @@ export class SqliteOrdersDomain
                     orderId,
                 );
             collectSeller(orderId);
+            if (
+                existing?.listing_posted_at == null &&
+                part.present &&
+                price &&
+                order?.side === ORDER_SIDE.Sell &&
+                target
+            )
+                listing = terms.snapshotListing;
         }
         db.raw
             .prepare(
@@ -1494,6 +1573,7 @@ export class SqliteOrdersDomain
                 part.position,
                 part.change_id,
             );
+        return listing;
     }
 
     /** Hydration can link a provisional OpenSea row to an execution already

@@ -23,7 +23,7 @@ type PriceObservation = {
  * rows; historical observations carry their own price and observation time.
  * No current ask means keep the last known price, never create or delete a row. */
 export class SqliteDailyListingPrices {
-    private readonly asks: SqliteCurrentAsks;
+    readonly asks: SqliteCurrentAsks;
     private readonly row;
     private readonly update;
     private readonly selectOrder;

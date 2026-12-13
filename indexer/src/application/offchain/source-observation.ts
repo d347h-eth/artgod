@@ -7,7 +7,7 @@ import {
 } from "@artgod/shared/opensea/payload";
 import {
     OFFCHAIN_OBSERVATION_CHANNEL,
-    LISTING_DATE_ISSUE,
+    listingPostingTime,
     type SnapshotListing,
     OPENSEA_REST_EVENT_TYPE,
     type OffchainOrderRawPayload,
@@ -71,16 +71,9 @@ export function snapshotListing(
     )
         posted = body.listedAt;
     else return;
-    if (posted == null) return LISTING_DATE_ISSUE.Missing;
-    if (
-        typeof posted !== "number" ||
-        !Number.isSafeInteger(posted) ||
-        posted <= 0 ||
-        posted > Math.floor(raw.receivedAt / 1000)
-    )
-        return LISTING_DATE_ISSUE.Invalid;
+    const time = listingPostingTime(posted, Math.floor(raw.receivedAt / 1000));
     // Returning baseline identities can outlive both receipts and placements.
-    return posted > baseline ? posted : undefined;
+    return typeof time === "number" && time <= baseline ? undefined : time;
 }
 
 // Compare source terms before allocating a durable job. Transport times and debug fields

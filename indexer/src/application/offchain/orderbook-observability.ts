@@ -3,6 +3,13 @@ import {
     type MarketWorkStage,
 } from "../../domain/orderbook.js";
 
+import type { LISTING_MERGE } from "../../domain/activities.js";
+import type { LISTING_DATE_ISSUE } from "../../domain/offchain-jobs.js";
+
+export type ListingOutcome =
+    | (typeof LISTING_MERGE)[keyof typeof LISTING_MERGE]
+    | (typeof LISTING_DATE_ISSUE)[keyof typeof LISTING_DATE_ISSUE];
+
 export const BOOK_OPERATION = {
     Fetch: "orderbook.fetch.attempt",
     Snapshot: "orderbook.snapshot",
@@ -77,6 +84,7 @@ export interface OrderbookObserver {
     responseBytes(venue: string, bytes: number): void;
     claimDelay(venue: string, elapsedMs: number): void;
     changeAge(venue: string, stage: MarketWorkStage, elapsedMs: number): void;
+    listing(venue: string, outcome: ListingOutcome): void;
     settled(venue: string, deliveredAt: number): void;
     capacityWait(venue: string, elapsedMs: number): void;
     streamPrice(ctx: BookContext, commit: () => boolean): void;
@@ -87,6 +95,7 @@ export const NOOP_ORDERBOOK_OBSERVER: OrderbookObserver = {
     responseBytes() {},
     claimDelay() {},
     changeAge() {},
+    listing() {},
     settled() {},
     capacityWait() {},
     streamPrice: (_ctx, commit) => {

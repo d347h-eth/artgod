@@ -136,7 +136,7 @@ it(
                     "INSERT INTO tokens(chain_id,collection_id,contract_address,token_id) VALUES(1,?,?,'1')",
                 )
                 .run(id, contract);
-            const capture = (n: number) => {
+            const capture = (n: number, postedAt?: number) => {
                 const hash = "0x" + n.toString(16).padStart(64, "0");
                 const read = registry.beginRead(market);
                 read.observe({
@@ -150,6 +150,7 @@ it(
                     eventType: OPENSEA_REST_EVENT_TYPE.Listing,
                     payload: {
                         order_hash: hash,
+                        order_created_at: postedAt,
                         price: { current: { value: "800" } },
                         protocol_data: {
                             parameters: {
@@ -203,7 +204,8 @@ it(
                 )
                 .run(expiredAt);
             assert.equal(aged.changes, 40);
-            capture(129);
+            const posted = Math.floor(Date.now() / 1000);
+            capture(129, posted);
             const ingest = start("offchain-ingest-worker");
             await waitForFixture(
                 () =>
@@ -225,6 +227,20 @@ it(
                 "independent settlement after domain restart",
             );
             assert.equal(await price(), "800");
+            assert.deepEqual(
+                db.raw
+                    .prepare(
+                        "SELECT occurred_at,price,source_name FROM activities WHERE collection_id=? AND listing_day IS NOT NULL",
+                    )
+                    .all(id),
+                [
+                    {
+                        occurred_at: posted,
+                        price: "800",
+                        source_name: market.venue,
+                    },
+                ],
+            );
             await waitForFixture(
                 () =>
                     !db.raw
