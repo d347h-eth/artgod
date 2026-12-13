@@ -2,10 +2,16 @@ import { MARKET_DATA_STORAGE_POLICY as storagePolicy } from "@artgod/shared/mark
 import { bindMarket } from "./sqlite-orderbook-markets.js";
 import { logger } from "@artgod/shared/utils";
 import { checkMarketAttemptDeadline } from "../../application/market-work-deadline.js";
+import { correlateStreamListing } from "../../domain/activities.js";
+import {
+    ACTIVITY_JOB_KIND,
+    type ActivityUpsertPayload,
+} from "../../domain/activity-jobs.js";
 import type { JobEnvelope } from "../../domain/jobs.js";
 import { db } from "@artgod/shared/database";
 import {
     OFFCHAIN_OBSERVATION_CHANNEL,
+    listingPostingTime,
     type OffchainOrderRawPayload,
 } from "../../domain/offchain-jobs.js";
 import {
@@ -236,6 +242,40 @@ export class SqliteOrderbook implements SourceIntake {
         })();
     }
 
+    // Resolve against this exact binding before admitting the stream price.
+    // The daily row's order_id can already refer to a different seller price.
+    private readonly listingOrigin = this.conn
+        .prepare(
+            `
+        SELECT COALESCE(
+            (SELECT listing_posted_at FROM orderbook_placements WHERE market_id=@marketId AND native_id=@nativeId),
+            (SELECT json_extract(raw_json,'$.snapshotListing') FROM orderbook_changes
+             WHERE market_id=@marketId AND native_id=@nativeId AND settled_at IS NULL AND present=1
+             AND json_valid(raw_json) AND json_type(raw_json,'$.snapshotListing')='integer'
+             ORDER BY position DESC,change_id DESC LIMIT 1)
+        )`,
+        )
+        .pluck();
+
+    private correlateActivity(market: Market, job: JobEnvelope) {
+        if (
+            job.kind !== ACTIVITY_JOB_KIND.Upsert ||
+            market.venue !== ORDERBOOK_VENUE.OpenSea
+        )
+            return job;
+        const activity = job.payload as ActivityUpsertPayload;
+        if (!activity.orderId) return job;
+        const posted = listingPostingTime(
+            this.listingOrigin.get({
+                marketId: market.marketId,
+                nativeId: activity.orderId.toLowerCase(),
+            }),
+            Math.floor(this.now() / 1000),
+        );
+        if (typeof posted !== "number") return job;
+        return { ...job, payload: correlateStreamListing(activity, posted) };
+    }
+
     observeStream(
         binding: MarketBinding,
         raw: OffchainOrderRawPayload,
@@ -262,6 +302,8 @@ export class SqliteOrderbook implements SourceIntake {
         const commit = db.writeTransaction(() => {
             const market = this.bind(binding);
             if (!market) return false;
+            const publication =
+                eventJob && this.correlateActivity(market, eventJob);
             let deferred = false;
             try {
                 acceptPrice(market);
@@ -272,9 +314,9 @@ export class SqliteOrderbook implements SourceIntake {
             }
             // A snapshot can recover the price. It cannot reconstruct a stream-only
             // activity or seller recheck. Keep its outgoing job until JetStream accepts it.
-            if (eventJob)
+            if (publication)
                 this.outbox.enqueueDisposable(
-                    eventJob,
+                    publication,
                     QUEUE_OUTBOX_RETRY_POLICY.Required,
                 );
             return deferred;
