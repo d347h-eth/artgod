@@ -28,13 +28,16 @@ cancellation handling or bidding.
 
 ### Historical Feed
 
-- **One row:** per chain, collection, NFT, seller and UTC day. Only a listing
-  event creates it; midnight and REST snapshots do not invent history.
-- **Pinned position:** use the day's first event time. Later events and price
-  updates never move the row upward. A late earlier event can correct it downward.
-- **Today's price:** use the lowest valid, unexpired seller ask known at the last
-  update. Inbound order changes and REST reconciliation refresh an existing row
-  in the same transaction as the orderbook change.
+- Keep one permanent row per chain, local collection, NFT, seller and UTC day.
+  OpenSea stream events can create it at any time. For each market the first
+  complete read establishes the baseline. Later OpenSea and VVV snapshots
+  can add newly applied, eligible asks on their source posting day. Carrying
+  an ask overnight or removing it creates no row.
+- The day's earliest evidence determines the time and venue. A delayed earlier
+  observation can correct both. Changes in price do not move the row.
+- Today's price uses the lowest valid buyer cost across that seller's venues.
+  Orders and Activities commit a snapshot listing, price and settled change
+  together. The stream keeps its independent delivery path.
 - **Historical price:** preserve the last recorded price and currency after
   expiry, cancellation or sale. Later days do not overwrite it; late historical
   events use their own observed prices. The latest observation wins even if its

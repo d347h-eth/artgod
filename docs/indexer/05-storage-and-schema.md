@@ -895,6 +895,13 @@ not a legacy-scale delete/index transaction:
   absent orders, not retained canonical payloads.
 - `market_order_observations`: one conservative freshness observation per
   collection reconcile, avoiding a timestamp rewrite of every unchanged order.
+- `orderbook_markets.listing_baseline_at` stores the first successful source
+  horizon in seconds until market removal or passive reset. Migration 085
+  leaves older market values null.
+- `orderbook_placements.listing_posted_at` holds the projected introduction's
+  posting second for that market and native ID. It survives price and presence
+  changes until the placement is reclaimed. Pending introductions use the
+  existing change payloads, released at settlement.
 - `activities.listing_day`: UTC-day identity for permanent listing rows, unique
   with chain, collection, token and seller. Null identifies other activity or
   pre-upgrade listing history; recovery discards the latter.
