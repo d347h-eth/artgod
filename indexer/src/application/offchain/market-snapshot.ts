@@ -20,7 +20,7 @@ export async function collectMarketSnapshot(
     observer: OrderbookObserver,
     collect: (
         observe: ReturnType<typeof pacedMarketRead>["observe"],
-    ) => Promise<void>,
+    ) => Promise<void | number>,
 ) {
     const source = intake.beginRead(market, guard, finish);
     const read = pacedMarketRead(source, signal, (ms) =>
@@ -37,9 +37,9 @@ export async function collectMarketSnapshot(
             BOOK_OPERATION.Snapshot,
             context,
             async () => {
-                await collect(read.observe);
+                const sourceTime = await collect(read.observe);
                 return observer.measure(BOOK_OPERATION.Finalize, context, () =>
-                    read.complete(),
+                    read.complete(sourceTime ?? undefined),
                 );
             },
         );

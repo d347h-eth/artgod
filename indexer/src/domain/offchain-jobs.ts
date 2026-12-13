@@ -35,7 +35,17 @@ export const OPENSEA_REST_EVENT_TYPE = {
 export type OpenSeaRestEventType =
     (typeof OPENSEA_REST_EVENT_TYPE)[keyof typeof OPENSEA_REST_EVENT_TYPE];
 
+export const LISTING_DATE_ISSUE = {
+    Missing: "missing_date",
+    Invalid: "invalid_date",
+} as const;
+export type SnapshotListing =
+    | number
+    | (typeof LISTING_DATE_ISSUE)[keyof typeof LISTING_DATE_ISSUE];
+
 export type OffchainOrderRawPayload = {
+    /** Set only by local intake for a post-baseline introduction. */
+    snapshotListing?: SnapshotListing;
     source: string;
     chainId: number;
     collectionId: number;

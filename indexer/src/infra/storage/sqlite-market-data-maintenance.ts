@@ -100,7 +100,7 @@ export class SqliteMarketDataMaintenance
                 );
             this.conn
                 .prepare(
-                    "UPDATE orderbook_markets SET position=position+1,cutoff=0,polled_at=0,successful_at=0,confirmed_at=0,next_fetch_at=0,reset_at=?",
+                    "UPDATE orderbook_markets SET position=position+1,cutoff=0,listing_baseline_at=NULL,polled_at=0,successful_at=0,confirmed_at=0,next_fetch_at=0,reset_at=?",
                 )
                 .run(now);
         })();

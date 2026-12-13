@@ -136,6 +136,43 @@ describe("durable source observations", () => {
         vi.restoreAllMocks();
         db.raw.close();
     });
+    const postedListing = (n: number, postedAt: number, price?: string) => {
+        const row = raw(n, price);
+        return {
+            ...row,
+            payload: { ...asRecord(row.payload), order_created_at: postedAt },
+        };
+    };
+    it("captures the read's baseline status and carries an unsettled introduction through a correction", async () => {
+        const start = Math.floor(at / 1000);
+        const aborted = book.beginRead(market);
+        aborted.observe(postedListing(1, start));
+        aborted.close();
+        const first = book.beginRead(market);
+        first.observe(postedListing(1, start));
+        first.observe(postedListing(2, start));
+        await first.complete();
+        first.close();
+        reconnect();
+        at += 5000;
+        const next = book.beginRead(market);
+        next.observe(postedListing(2, start + 4, "700"));
+        next.observe(postedListing(3, start + 1));
+        next.observe(postedListing(3, start + 4, "700"));
+        next.observe(postedListing(3, start + 4, "700"));
+        next.close();
+        for (const item of book.due(MARKET_WORK_STAGE.Prepare, 1))
+            await preparePlacement(item, book, sets, zeroAddress);
+        expect(
+            db.raw
+                .prepare(
+                    "SELECT json_extract(terms_json,'$.snapshotListing') FROM orderbook_changes ORDER BY change_id",
+                )
+                .pluck()
+                .all(),
+        ).toEqual([null, null, null, start + 1, start + 1]);
+    });
+
     async function apply(work: MarketWork) {
         await preparePlacement(work, book, sets, zeroAddress);
         domain.settlePreparedPlacement(work, book);
