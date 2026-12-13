@@ -7,6 +7,7 @@ import {
     type WalletClient,
 } from "viem";
 import { mainnet } from "viem/chains";
+import { SEAPORT_ORDER_TYPES } from "@artgod/shared/evm/seaport-order-components";
 import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import {
     BiddingMandate,
@@ -51,37 +52,6 @@ const SEAPORT_ITEM_TYPE = {
 
 const SEAPORT_ORDER_TYPE = {
     PartialRestricted: 3n,
-} as const;
-
-const SEAPORT_ORDER_TYPES = {
-    OrderComponents: [
-        { name: "offerer", type: "address" },
-        { name: "zone", type: "address" },
-        { name: "offer", type: "OfferItem[]" },
-        { name: "consideration", type: "ConsiderationItem[]" },
-        { name: "orderType", type: "uint8" },
-        { name: "startTime", type: "uint256" },
-        { name: "endTime", type: "uint256" },
-        { name: "zoneHash", type: "bytes32" },
-        { name: "salt", type: "uint256" },
-        { name: "conduitKey", type: "bytes32" },
-        { name: "counter", type: "uint256" },
-    ],
-    OfferItem: [
-        { name: "itemType", type: "uint8" },
-        { name: "token", type: "address" },
-        { name: "identifierOrCriteria", type: "uint256" },
-        { name: "startAmount", type: "uint256" },
-        { name: "endAmount", type: "uint256" },
-    ],
-    ConsiderationItem: [
-        { name: "itemType", type: "uint8" },
-        { name: "token", type: "address" },
-        { name: "identifierOrCriteria", type: "uint256" },
-        { name: "startAmount", type: "uint256" },
-        { name: "endAmount", type: "uint256" },
-        { name: "recipient", type: "address" },
-    ],
 } as const;
 
 const SEAPORT_ORDER_HASH_TYPES = {
@@ -187,6 +157,8 @@ export class OpenSeaPolicyWallet {
         this.walletClient = Object.freeze({
             account: restrictedAccount,
             chain: mainnet,
+            // OpenSea SDK v16 verifies walletClient.getChainId() before signing typed data.
+            getChainId: async () => mainnet.id,
             signTypedData: async (input: unknown) =>
                 await this.signTypedData(input),
             sendTransaction: async () =>
@@ -323,8 +295,7 @@ export class OpenSeaPolicyWallet {
             );
         if (
             requiresSignedZoneTrust &&
-            !this.biddingMandate.startPolicy
-                .trustOpenSeaSignedZoneTraitOffers
+            !this.biddingMandate.startPolicy.trustOpenSeaSignedZoneTraitOffers
         ) {
             throw new OpenSeaPolicyViolationError(
                 "trait offer requires explicit OpenSea SignedZone trust",

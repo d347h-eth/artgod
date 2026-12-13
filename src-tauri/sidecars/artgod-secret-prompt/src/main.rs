@@ -281,6 +281,23 @@ fn build_bidding_mandate_review_pages(
                     BiddingReviewValue::plain(" per approval transaction"),
                 ],
             ),
+            if summary.onchain_cancel_max_gas_fee_eth == "0" {
+                BiddingReviewRow::plain(
+                    "Maximum network fee for one onchain cancel transaction",
+                    "disabled (waits 5 min for offchain cancel)",
+                )
+            } else {
+                BiddingReviewRow::with_values(
+                    "Maximum network fee for one onchain cancel transaction",
+                    vec![
+                        BiddingReviewValue::amount(format!(
+                            "{} ETH",
+                            render_prompt_value(summary.onchain_cancel_max_gas_fee_eth.as_str())
+                        )),
+                        BiddingReviewValue::plain(" per onchain cancel transaction"),
+                    ],
+                )
+            },
             BiddingReviewRow::plain(
                 "Pending transaction policy",
                 render_prompt_value(summary.pending_nonce_policy.as_str()),
@@ -658,6 +675,7 @@ mod tests {
             min_priority_fee_per_gas_gwei: "0.1".to_owned(),
             max_fee_per_gas_gwei: "10".to_owned(),
             max_total_gas_fee_eth: "0.01".to_owned(),
+            onchain_cancel_max_gas_fee_eth: "0.01".to_owned(),
             pending_nonce_policy: "fail if the wallet already has pending transactions".to_owned(),
             trait_offers_enabled: true,
             collections: vec![UnlockBiddingCollectionSummary {
@@ -719,6 +737,17 @@ mod tests {
             ]
         );
         assert_eq!(
+            review_row(
+                &pages[0],
+                "Maximum network fee for one onchain cancel transaction"
+            )
+            .values,
+            vec![
+                BiddingReviewValue::amount("0.01 ETH"),
+                BiddingReviewValue::plain(" per onchain cancel transaction"),
+            ]
+        );
+        assert_eq!(
             review_row(&pages[0], "Pending transaction policy").values,
             vec![BiddingReviewValue::plain(
                 "fail if the wallet already has pending transactions"
@@ -766,6 +795,7 @@ mod tests {
             min_priority_fee_per_gas_gwei: "0.1".to_owned(),
             max_fee_per_gas_gwei: "10".to_owned(),
             max_total_gas_fee_eth: "0.01".to_owned(),
+            onchain_cancel_max_gas_fee_eth: "0.01".to_owned(),
             pending_nonce_policy: "fail if the wallet already has pending transactions".to_owned(),
             trait_offers_enabled: true,
             collections: vec![
@@ -853,6 +883,7 @@ mod tests {
             min_priority_fee_per_gas_gwei: "0.1".to_owned(),
             max_fee_per_gas_gwei: "10".to_owned(),
             max_total_gas_fee_eth: "0.01".to_owned(),
+            onchain_cancel_max_gas_fee_eth: "0".to_owned(),
             pending_nonce_policy: "fail if the wallet already has pending transactions".to_owned(),
             trait_offers_enabled: false,
             collections: vec![UnlockBiddingCollectionSummary {
@@ -870,6 +901,16 @@ mod tests {
             }],
         });
 
+        assert_eq!(
+            review_row(
+                &pages[0],
+                "Maximum network fee for one onchain cancel transaction"
+            )
+            .values,
+            vec![BiddingReviewValue::plain(
+                "disabled (waits 5 min for offchain cancel)"
+            )]
+        );
         assert_eq!(
             review_row(&pages[1], "label: with punctuation"),
             &BiddingReviewRow::indented_plain(

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { RUNTIME_METRIC_DEFAULT_LABEL } from "../../shared/observability/metrics/runtime.js";
+import { OPEN_SEA_ERROR_CATEGORY } from "../../shared/trading/open-sea-error-codes.js";
 import {
     BIDDING_RUNTIME_HISTOGRAM_BUCKETS,
     BIDDING_RUNTIME_METRIC_NAME,
@@ -31,6 +32,7 @@ import {
     BIDDER_MARKET_ACTION,
     BIDDER_OBSERVED_POSITION,
     BIDDER_SCAN_RESULT,
+    BIDDER_STRATEGY_SAFEGUARD,
 } from "../../trading/src/application/use-cases/bidding/bidder.js";
 import { BIDDER_TARGET_TYPE } from "../../trading/src/domain/market/strategy/job.js";
 import { BIDDING_WORK_STAGE } from "../../trading/src/application/use-cases/bidding/bidding-work-observability.js";
@@ -41,10 +43,19 @@ import {
     BIDDING_COMMAND_RECONCILIATION_RESULT,
 } from "../../trading/src/application/use-cases/bidding/bidding-job-command-reconciler.js";
 import { COLLECTION_OFFER_FRESHNESS } from "../../trading/src/application/use-cases/bidding/collection-offer-snapshot-service.js";
+import {
+    OPEN_SEA_BIDDING_OPERATION,
+    OPEN_SEA_ONCHAIN_CANCEL_OUTCOME,
+} from "../../trading/src/adapters/opensea/open-sea-bidding-service.js";
+import {
+    OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME,
+    OPEN_SEA_OFFER_DURATION_ORDER_TYPE,
+} from "../../trading/src/adapters/opensea/open-sea-offer-duration-policy.js";
 import { OPEN_SEA_SNAPSHOT_OPERATION } from "../../trading/src/adapters/opensea/open-sea-collection-offer-source.js";
 import { TOKEN_BUCKET_RATE_LIMIT_PRIORITY_LABEL } from "../../trading/src/adapters/support/token-bucket-rate-limiter.js";
 import {
     TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT,
+    TRADING_BIDDING_POLICY_DEFERRAL_REASON,
     TRADING_JOB_COMMAND_KIND,
 } from "../../shared/types/index.js";
 
@@ -289,6 +300,60 @@ async function main(): Promise<void> {
                         }),
                     ),
                 ),
+            ),
+        ),
+        check(
+            expression(BIDDING_DASHBOARD_PANEL.PolicyDeferrals),
+            Object.values(TRADING_BIDDING_POLICY_DEFERRAL_REASON).map(
+                (outcome) =>
+                    sample(1, {
+                        [label.Outcome]: outcome,
+                        [label.TargetType]: BIDDER_TARGET_TYPE.Token,
+                    }),
+            ),
+        ),
+        check(
+            expression(BIDDING_DASHBOARD_PANEL.OnchainCancels),
+            Object.values(OPEN_SEA_ONCHAIN_CANCEL_OUTCOME).map((outcome) =>
+                sample(1, { [label.Outcome]: outcome }),
+            ),
+        ),
+        check(
+            expression(BIDDING_DASHBOARD_PANEL.StrategySafeguards),
+            Object.values(BIDDER_STRATEGY_SAFEGUARD).map((safeguard) =>
+                sample(1, {
+                    [label.Safeguard]: safeguard,
+                    [label.TargetType]: BIDDER_TARGET_TYPE.Token,
+                }),
+            ),
+        ),
+        check(
+            expression(BIDDING_DASHBOARD_PANEL.OpenSeaErrorsByCategory),
+            Object.values(OPEN_SEA_ERROR_CATEGORY).map((category) =>
+                sample(1, {
+                    [label.Lane]: BIDDING_OPEN_SEA_LANE.Bidding,
+                    [label.Operation]: OPEN_SEA_BIDDING_OPERATION.CreateOffer,
+                    [label.Category]: category,
+                }),
+            ),
+        ),
+        check(
+            expression(BIDDING_DASHBOARD_PANEL.OfferDurationEffective),
+            Object.values(OPEN_SEA_OFFER_DURATION_ORDER_TYPE).map((orderType) =>
+                sample(13_920, { [label.OrderType]: orderType }),
+            ),
+        ),
+        check(
+            expression(BIDDING_DASHBOARD_PANEL.OfferDurationEvents),
+            Object.values(OPEN_SEA_OFFER_DURATION_ORDER_TYPE).flatMap(
+                (orderType) =>
+                    Object.values(OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME).map(
+                        (outcome) =>
+                            sample(1, {
+                                [label.OrderType]: orderType,
+                                [label.Outcome]: outcome,
+                            }),
+                    ),
             ),
         ),
     ];

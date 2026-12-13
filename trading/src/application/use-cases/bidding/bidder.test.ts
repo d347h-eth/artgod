@@ -2,12 +2,17 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
 import { parseEther } from "viem";
 import {
+    computeOpenSeaMinItemOutbidWei,
     roundOpenSeaOfferPriceDown,
     roundOpenSeaOfferPriceUp,
 } from "@artgod/shared/trading/open-sea-offer-price";
+import { OPEN_SEA_ERROR_CODE } from "@artgod/shared/trading/open-sea-error-codes";
 import {
+    TRADING_BIDDING_CANCEL_ORIGIN,
+    TRADING_BIDDING_CANCELLATION_METHOD,
     TRADING_BIDDING_JOB_RUNTIME_BID_POSITION,
     TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT,
+    TRADING_BIDDING_POLICY_DEFERRAL_REASON,
     type TradingBiddingJobRuntimeBidPosition,
     type TradingBiddingJobRuntimeConstraint,
 } from "@artgod/shared/types";
@@ -33,6 +38,7 @@ import {
     BIDDER_REFRESH_TRIGGER,
     BIDDER_SCAN_RESULT,
     Bidder,
+    type BiddingJobOfferCancellationSnapshot,
     type BiddingJobRuntimeStateSnapshot,
     type BidderObservabilityPort,
     type BidderScanResult,
@@ -42,10 +48,15 @@ import {
     type BiddingWorkStage,
 } from "./bidding-work-observability.js";
 import {
+    BIDDING_ONCHAIN_CANCEL_ERROR_CODE,
     BIDDING_ORDER_RECOVERY_REASON,
     BIDDING_ORDER_RECOVERY_STATUS,
+    type BiddingCancelOfferResult,
     type BiddingOrderRecoveryResult,
+    type BiddingServiceCancelContext,
+    type Order,
 } from "./bidding-service.js";
+import { OfferPolicyGate } from "./offer-policy-gate.js";
 
 class FakeBiddingService {
     // This strategy test double accepts every integer unit price.
@@ -55,6 +66,10 @@ class FakeBiddingService {
 
     roundOfferPriceUp(amount: bigint): bigint {
         return amount;
+    }
+
+    computeMinItemOutbidPrice(bestItemOfferPrice: bigint): bigint {
+        return bestItemOfferPrice;
     }
 
     public activeTokenOfferByMaker: unknown = null;
@@ -132,7 +147,11 @@ class FakeBiddingService {
         };
     }
 
-    async cancelOffer(_job: BidderJob, order: { id: string }): Promise<void> {
+    async cancelOffer(
+        _job: BidderJob,
+        order: Order,
+        _context?: BiddingServiceCancelContext,
+    ): Promise<BiddingCancelOfferResult | void> {
         if (this.cancelError) {
             throw this.cancelError;
         }
@@ -143,6 +162,7 @@ class FakeBiddingService {
 class FakeOpenSeaBiddingService extends FakeBiddingService {
     override roundOfferPriceDown = roundOpenSeaOfferPriceDown;
     override roundOfferPriceUp = roundOpenSeaOfferPriceUp;
+    override computeMinItemOutbidPrice = computeOpenSeaMinItemOutbidWei;
 }
 
 class FakeMakerWethBalanceService {
@@ -2646,7 +2666,12 @@ describe("Bidder stream refresh", () => {
 
     it.each([
         {
-            name: "lowers a winning bid to the minimum winning price",
+            name: "lowers a winning collection bid to the minimum winning price",
+            target: {
+                type: BIDDER_TARGET_TYPE.Collection,
+                quantity: 1,
+            } as const,
+            offerScope: "collection" as const,
             ceiling: "1.4",
             ownPrice: "1.38",
             competitorPrice: "1.32",
@@ -2657,7 +2682,12 @@ describe("Bidder stream refresh", () => {
             constraints: [],
         },
         {
-            name: "lowers a winning bid to the configured floor",
+            name: "lowers a winning collection bid to the configured floor",
+            target: {
+                type: BIDDER_TARGET_TYPE.Collection,
+                quantity: 1,
+            } as const,
+            offerScope: "collection" as const,
             ceiling: "1.4",
             ownPrice: "1.38",
             competitorPrice: "1.1",
@@ -2669,6 +2699,8 @@ describe("Bidder stream refresh", () => {
         },
         {
             name: "lowers a winning bid to the affordable ceiling even when it loses",
+            target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" } as const,
+            offerScope: "item" as const,
             ceiling: "1.4",
             ownPrice: "1.4",
             competitorPrice: "1.38",
@@ -2680,6 +2712,8 @@ describe("Bidder stream refresh", () => {
         },
         {
             name: "lowers a winning bid to a reduced configured ceiling even when it loses",
+            target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" } as const,
+            offerScope: "item" as const,
             ceiling: "1.355555",
             ownPrice: "1.4",
             competitorPrice: "1.38",
@@ -2691,6 +2725,8 @@ describe("Bidder stream refresh", () => {
         },
         {
             name: "raises a losing bid to the affordable ceiling",
+            target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" } as const,
+            offerScope: "item" as const,
             ceiling: "1.4",
             ownPrice: "1.31",
             competitorPrice: "1.38",
@@ -2701,12 +2737,14 @@ describe("Bidder stream refresh", () => {
             constraints: [TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT.Ceiling],
         },
         {
-            name: "raises a losing bid to beat the competitor by the delta",
+            name: "raises a losing item bid to meet OpenSea >= +1% minimum outbid over a competitor item offer",
+            target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" } as const,
+            offerScope: "item" as const,
             ceiling: "1.4",
             ownPrice: "1.31",
             competitorPrice: "1.32",
             balance: "2",
-            expectedPrice: "1.33",
+            expectedPrice: "1.34",
             decision: BIDDER_DECISION.AdjustUp,
             position: TRADING_BIDDING_JOB_RUNTIME_BID_POSITION.Winning,
             constraints: [],
@@ -2721,7 +2759,7 @@ describe("Bidder stream refresh", () => {
                 price: parseEther(scenario.ownPrice),
                 maker: "0xmaker",
                 protocolAddress: "0xold-protocol",
-                offerScope: "item",
+                offerScope: scenario.offerScope,
                 // A live expiry ensures this exercises adjustment rather than renewal.
                 expirationTime,
             },
@@ -2729,7 +2767,7 @@ describe("Bidder stream refresh", () => {
                 id: "0xother",
                 price: parseEther(scenario.competitorPrice),
                 maker: "0xother",
-                offerScope: "item",
+                offerScope: scenario.offerScope,
             },
         ];
         const decisions: string[] = [];
@@ -2756,9 +2794,9 @@ describe("Bidder stream refresh", () => {
             }),
         );
         const job = makeJob(
-            "token-hit",
+            "job-adjust",
             "terraforms",
-            { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+            scenario.target,
             parseEther(scenario.ownPrice),
             {
                 floor: parseEther("1.3"),
@@ -2861,10 +2899,10 @@ describe("Bidder stream refresh", () => {
             await bidder.refreshJob(job.id);
 
             assert.deepEqual(decisions, [BIDDER_DECISION.Renew]);
-            assert.deepEqual(service.placedAmounts, [parseEther("1.33")]);
+            assert.deepEqual(service.placedAmounts, [parseEther("1.34")]);
             assert.deepEqual(service.canceledOrderIds, ["0xmine"]);
             assert.equal(job.state.activeOrderId, "0xhash");
-            assert.equal(job.state.currentPrice, parseEther("1.33"));
+            assert.equal(job.state.currentPrice, parseEther("1.34"));
             assert.equal(
                 job.state.activeExpirationTimeMs,
                 service.placedExpirationTime * 1000,
@@ -3139,7 +3177,7 @@ describe("Bidder stream refresh", () => {
         assert.equal(health.constraints[scenario.constraint], 1);
     });
 
-    it("reuses an existing lower maker bid at the target price and cancels the higher stale bid", async () => {
+    it("reuses an existing lower collection maker bid at the target price and cancels the higher stale bid", async () => {
         const biddingService = new FakeBiddingService();
         const futureExpirationTime = Math.floor(Date.now() / 1000) + 3600;
         biddingService.activeOffers = [
@@ -3148,7 +3186,7 @@ describe("Bidder stream refresh", () => {
                 price: 6n,
                 maker: "0xmaker",
                 protocolAddress: "0xprotocol-high",
-                offerScope: "item",
+                offerScope: "collection",
                 expirationTime: futureExpirationTime,
             },
             {
@@ -3156,18 +3194,23 @@ describe("Bidder stream refresh", () => {
                 price: 4n,
                 maker: "0xmaker",
                 protocolAddress: "0xprotocol-target",
-                offerScope: "item",
+                offerScope: "collection",
                 expirationTime: futureExpirationTime,
             },
-            { id: "0xother", price: 3n, maker: "0xother", offerScope: "item" },
+            {
+                id: "0xother",
+                price: 3n,
+                maker: "0xother",
+                offerScope: "collection",
+            },
         ];
         const bidder = new Bidder(biddingService as any, "0xmaker", 1000, {
             dryRun: false,
         });
         const job = makeJob(
-            "token-hit",
+            "collection-hit",
             "terraforms",
-            { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+            { type: BIDDER_TARGET_TYPE.Collection, quantity: 1 },
             6n,
         );
         job.state.activeOrderId = "0xmine-high";
@@ -3175,7 +3218,7 @@ describe("Bidder stream refresh", () => {
         job.state.activeExpirationTimeMs = futureExpirationTime * 1000;
         bidder.addJob(job);
 
-        await bidder.refreshJob("token-hit");
+        await bidder.refreshJob("collection-hit");
 
         assert.deepEqual(biddingService.placedAmounts, []);
         assert.deepEqual(biddingService.canceledOrderIds, ["0xmine-high"]);
@@ -3776,5 +3819,1281 @@ describe("Bidder stream refresh", () => {
         );
 
         assert.deepEqual(refreshedJobIds, ["token-hit"]);
+    });
+
+    describe("OpenSea Dec 2026 item outbid, dead-zone draw, anti-bait hold, and cooldown-safe renewal", () => {
+        it("respects configured delta over collection/trait offers when no competitor item offer exists", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            service.placedExpirationTime =
+                Math.floor(Date.now() / 1000) + 13920;
+            service.activeOffers = [
+                {
+                    id: "0xcollection-bid",
+                    price: parseEther("1.32"),
+                    maker: "0xother",
+                    offerScope: "collection",
+                },
+            ];
+            const bidder = new Bidder(service as any, "0xmaker", 60_000, {
+                dryRun: false,
+            });
+            const job = makeJob(
+                "token-over-collection",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                undefined,
+                {
+                    floor: parseEther("1.3"),
+                    ceiling: parseEther("1.4"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            bidder.addJob(job);
+
+            await bidder.refreshJob(job.id);
+
+            assert.deepEqual(service.placedAmounts, [parseEther("1.33")]);
+            assert.equal(
+                job.state.bidPosition,
+                TRADING_BIDDING_JOB_RUNTIME_BID_POSITION.Winning,
+            );
+            assert.deepEqual(job.state.bidConstraints, []);
+        });
+
+        it("clamps dead-zone ceiling cases to legal draw at bestCompetitorItemOffer even when floor is inside dead zone", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            const expirationTime = Math.floor(Date.now() / 1000) + 13920;
+            service.placedExpirationTime = expirationTime;
+            service.activeOffers = [
+                {
+                    id: "0xcomp-item",
+                    price: parseEther("1.32"),
+                    maker: "0xother",
+                    offerScope: "item",
+                },
+            ];
+            const bidder = new Bidder(service as any, "0xmaker", 60_000, {
+                dryRun: false,
+            });
+            const job = makeJob(
+                "token-dead-zone",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                undefined,
+                {
+                    floor: parseEther("1.33"),
+                    ceiling: parseEther("1.33"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            bidder.addJob(job);
+
+            await bidder.refreshJob(job.id);
+
+            assert.deepEqual(service.placedAmounts, [parseEther("1.32")]);
+            assert.equal(
+                job.state.bidPosition,
+                TRADING_BIDDING_JOB_RUNTIME_BID_POSITION.Draw,
+            );
+            assert.deepEqual(job.state.bidConstraints, [
+                TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT.Ceiling,
+            ]);
+
+            // Next scan sees our placed draw offer and maintains capped without churning.
+            service.activeOffers = [
+                {
+                    id: "0xhash",
+                    price: parseEther("1.32"),
+                    maker: "0xmaker",
+                    offerScope: "item",
+                    tokenStandard: "erc721",
+                    expirationTime,
+                },
+                {
+                    id: "0xcomp-item",
+                    price: parseEther("1.32"),
+                    maker: "0xother",
+                    offerScope: "item",
+                },
+            ];
+            await bidder.refreshJob(job.id);
+
+            assert.deepEqual(service.placedAmounts, [parseEther("1.32")]);
+            assert.deepEqual(service.canceledOrderIds, []);
+            assert.equal(
+                job.state.bidPosition,
+                TRADING_BIDDING_JOB_RUNTIME_BID_POSITION.Draw,
+            );
+            assert.deepEqual(job.state.bidConstraints, [
+                TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT.Ceiling,
+            ]);
+        });
+
+        it("preserves an existing own item offer already strictly leading bestCompetitorItemOffer without +1% churn", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            const expirationTime = Math.floor(Date.now() / 1000) + 13920;
+            service.activeOffers = [
+                {
+                    id: "0xmine",
+                    price: parseEther("1.33"),
+                    maker: "0xmaker",
+                    offerScope: "item",
+                    tokenStandard: "erc721",
+                    expirationTime,
+                },
+                {
+                    id: "0xcomp-item",
+                    price: parseEther("1.32"),
+                    maker: "0xother",
+                    offerScope: "item",
+                },
+            ];
+            const bidder = new Bidder(service as any, "0xmaker", 60_000, {
+                dryRun: false,
+            });
+            const job = makeJob(
+                "token-existing-lead",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                parseEther("1.33"),
+                {
+                    floor: parseEther("1.3"),
+                    ceiling: parseEther("1.4"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            job.state.activeOrderId = "0xmine";
+            bidder.addJob(job);
+
+            await bidder.refreshJob(job.id);
+
+            assert.deepEqual(service.placedAmounts, []);
+            assert.deepEqual(service.canceledOrderIds, []);
+            assert.equal(job.state.currentPrice, parseEther("1.33"));
+        });
+
+        it("holds an active token item bid within cap instead of stepping down to prevent 2h cooldown bait attacks", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            const expirationTime = Math.floor(Date.now() / 1000) + 13920;
+            service.activeOffers = [
+                {
+                    id: "0xmine",
+                    price: parseEther("1.38"),
+                    maker: "0xmaker",
+                    offerScope: "item",
+                    tokenStandard: "erc721",
+                    expirationTime,
+                },
+                {
+                    id: "0xbait",
+                    price: parseEther("1.32"),
+                    maker: "0xother",
+                    offerScope: "item",
+                },
+            ];
+            const decisions: string[] = [];
+            const bidder = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+                undefined,
+                undefined,
+                undefined,
+                makeScanObservability([], {
+                    onDecision: ({ decision }) => decisions.push(decision),
+                }),
+            );
+            const job = makeJob(
+                "token-anti-bait",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                parseEther("1.38"),
+                {
+                    floor: parseEther("1.3"),
+                    ceiling: parseEther("1.4"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            job.state.activeOrderId = "0xmine";
+            bidder.addJob(job);
+
+            await bidder.refreshJob(job.id);
+
+            assert.deepEqual(decisions, [BIDDER_DECISION.MaintainWinning]);
+            assert.deepEqual(service.placedAmounts, []);
+            assert.deepEqual(service.canceledOrderIds, []);
+            assert.equal(job.state.activeOrderId, "0xmine");
+            assert.equal(job.state.currentPrice, parseEther("1.38"));
+        });
+
+        it("renews expiring ERC-721 item offers without cancelling the expiring twin and preserves it on subsequent scans", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            const soonExpiry = Math.floor(Date.now() / 1000) + 45;
+            const freshExpiry = Math.floor(Date.now() / 1000) + 13920;
+            service.placedOrderHash = "0xrenewed";
+            service.placedExpirationTime = freshExpiry;
+            service.activeOffers = [
+                {
+                    id: "0xexpiring",
+                    price: parseEther("1.38"),
+                    maker: "0xmaker",
+                    offerScope: "item",
+                    tokenStandard: "erc721",
+                    expirationTime: soonExpiry,
+                },
+                {
+                    id: "0xcomp-item",
+                    price: parseEther("1.32"),
+                    maker: "0xother",
+                    offerScope: "item",
+                },
+            ];
+            const decisions: string[] = [];
+            const bidder = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+                undefined,
+                undefined,
+                undefined,
+                makeScanObservability([], {
+                    onDecision: ({ decision }) => decisions.push(decision),
+                }),
+            );
+            const job = makeJob(
+                "token-erc721-renew",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                parseEther("1.38"),
+                {
+                    floor: parseEther("1.3"),
+                    ceiling: parseEther("1.4"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            job.state.activeOrderId = "0xexpiring";
+            bidder.addJob(job);
+
+            // Scan 1: places renewed offer at 1.34 and lets 0xexpiring expire naturally (0 cancels).
+            await bidder.refreshJob(job.id);
+            assert.deepEqual(decisions, [BIDDER_DECISION.Renew]);
+            assert.deepEqual(service.placedAmounts, [parseEther("1.34")]);
+            assert.deepEqual(service.canceledOrderIds, []);
+            assert.equal(job.state.activeOrderId, "0xrenewed");
+
+            // Scan 2: while 0xexpiring is still alive (< 2m left), does NOT re-renew or cancel it.
+            service.activeOffers = [
+                {
+                    id: "0xexpiring",
+                    price: parseEther("1.38"),
+                    maker: "0xmaker",
+                    offerScope: "item",
+                    tokenStandard: "erc721",
+                    expirationTime: soonExpiry,
+                },
+                {
+                    id: "0xrenewed",
+                    price: parseEther("1.34"),
+                    maker: "0xmaker",
+                    offerScope: "item",
+                    tokenStandard: "erc721",
+                    expirationTime: freshExpiry,
+                },
+                {
+                    id: "0xcomp-item",
+                    price: parseEther("1.32"),
+                    maker: "0xother",
+                    offerScope: "item",
+                },
+            ];
+            await bidder.refreshJob(job.id);
+            assert.deepEqual(decisions, [
+                BIDDER_DECISION.Renew,
+                BIDDER_DECISION.MaintainWinning,
+            ]);
+            assert.deepEqual(service.placedAmounts, [parseEther("1.34")]);
+            assert.deepEqual(service.canceledOrderIds, []);
+            assert.equal(job.state.activeOrderId, "0xrenewed");
+
+            // Equal-price twin test: tie-breaks by longest expiration so fresh offer stays tracked.
+            service.activeOffers = [
+                {
+                    id: "0xexpiring-equal",
+                    price: parseEther("1.34"),
+                    maker: "0xmaker",
+                    offerScope: "item",
+                    tokenStandard: "erc721",
+                    expirationTime: soonExpiry,
+                },
+                {
+                    id: "0xrenewed",
+                    price: parseEther("1.34"),
+                    maker: "0xmaker",
+                    offerScope: "item",
+                    tokenStandard: "erc721",
+                    expirationTime: freshExpiry,
+                },
+                {
+                    id: "0xcomp-item",
+                    price: parseEther("1.32"),
+                    maker: "0xother",
+                    offerScope: "item",
+                },
+            ];
+            await bidder.refreshJob(job.id);
+            assert.deepEqual(service.placedAmounts, [parseEther("1.34")]);
+            assert.deepEqual(service.canceledOrderIds, []);
+            assert.equal(job.state.activeOrderId, "0xrenewed");
+        });
+
+        it("still cancels immediately on renewal for ERC-1155 and over-cap ERC-721 item offers", async () => {
+            const erc1155Service = new FakeOpenSeaBiddingService();
+            const soonExpiry = Math.floor(Date.now() / 1000) + 45;
+            erc1155Service.placedExpirationTime =
+                Math.floor(Date.now() / 1000) + 13920;
+            erc1155Service.activeOffers = [
+                {
+                    id: "0xerc1155-old",
+                    price: parseEther("1.34"),
+                    maker: "0xmaker",
+                    offerScope: "item",
+                    tokenStandard: "erc1155",
+                    expirationTime: soonExpiry,
+                },
+                {
+                    id: "0xcomp-item",
+                    price: parseEther("1.32"),
+                    maker: "0xother",
+                    offerScope: "item",
+                },
+            ];
+            const erc1155Bidder = new Bidder(
+                erc1155Service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+            );
+            const erc1155Job = makeJob(
+                "token-erc1155-renew",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                parseEther("1.34"),
+                {
+                    floor: parseEther("1.3"),
+                    ceiling: parseEther("1.4"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            erc1155Bidder.addJob(erc1155Job);
+            await erc1155Bidder.refreshJob(erc1155Job.id);
+            assert.deepEqual(erc1155Service.canceledOrderIds, [
+                "0xerc1155-old",
+            ]);
+
+            // Over-ceiling ERC-721 expiring offer must cancel immediately to protect cap.
+            const overCapService = new FakeOpenSeaBiddingService();
+            overCapService.placedExpirationTime =
+                Math.floor(Date.now() / 1000) + 13920;
+            overCapService.activeOffers = [
+                {
+                    id: "0xovercap-erc721",
+                    price: parseEther("1.5"),
+                    maker: "0xmaker",
+                    offerScope: "item",
+                    tokenStandard: "erc721",
+                    expirationTime: soonExpiry,
+                },
+                {
+                    id: "0xcomp-item",
+                    price: parseEther("1.32"),
+                    maker: "0xother",
+                    offerScope: "item",
+                },
+            ];
+            const overCapBidder = new Bidder(
+                overCapService as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+            );
+            const overCapJob = makeJob(
+                "token-overcap-renew",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                parseEther("1.5"),
+                {
+                    floor: parseEther("1.3"),
+                    ceiling: parseEther("1.4"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            overCapBidder.addJob(overCapJob);
+            await overCapBidder.refreshJob(overCapJob.id);
+            assert.deepEqual(overCapService.canceledOrderIds, [
+                "0xovercap-erc721",
+            ]);
+        });
+
+        it("recovers idempotently by adopting an existing active offer on ORDER_ALREADY_EXISTS", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            const freshExpiry = Math.floor(Date.now() / 1000) + 13920;
+            let reads = 0;
+            service.activeOffersImpl = async () => {
+                reads += 1;
+                if (reads === 1) {
+                    return [];
+                }
+                return [
+                    {
+                        id: "0xexisting-on-opensea",
+                        price: parseEther("1.3"),
+                        maker: "0xmaker",
+                        protocolAddress: "0xseaport",
+                        offerScope: "item",
+                        tokenStandard: "erc721",
+                        expirationTime: freshExpiry,
+                    },
+                ];
+            };
+            const duplicateErr = new Error(
+                "Server Error: Order already exists",
+            ) as Error & { statusCode?: number; codes?: string[] };
+            duplicateErr.statusCode = 400;
+            duplicateErr.codes = [OPEN_SEA_ERROR_CODE.OrderAlreadyExists];
+            service.placeError = duplicateErr;
+
+            const persisted: BiddingJobRuntimeStateSnapshot[] = [];
+            const bidder = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+                undefined,
+                undefined,
+                {
+                    persistJobRuntimeState: (snapshot) => {
+                        persisted.push(snapshot);
+                    },
+                    recordJobOfferCancellation: () => undefined,
+                },
+            );
+            const job = makeJob(
+                "token-duplicate",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                undefined,
+                {
+                    floor: parseEther("1.3"),
+                    ceiling: parseEther("1.4"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            bidder.addJob(job);
+
+            await bidder.refreshJobForCommand(job.id);
+
+            assert.equal(job.state.activeOrderId, "0xexisting-on-opensea");
+            assert.equal(job.state.currentPrice, parseEther("1.3"));
+            assert.equal(persisted.at(-1)?.lastError, null);
+            assert.equal(
+                persisted.at(-1)?.activeOrderId,
+                "0xexisting-on-opensea",
+            );
+        });
+
+        it("defers placement via OfferPolicyGate without failing commands or cancelling existing bids and resumes on band escape", async () => {
+            const nowMs = Date.now();
+            const gate = new OfferPolicyGate({ now: () => nowMs });
+            const service = new FakeOpenSeaBiddingService();
+            service.placedExpirationTime = Math.floor(nowMs / 1000) + 13920;
+            const job = makeJob(
+                "token-policy-gate",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                undefined,
+                {
+                    floor: parseEther("1.3"),
+                    ceiling: parseEther("1.5"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            gate.recordOrderCancelled({
+                job,
+                cancelledPriceWei: parseEther("1.3"),
+            });
+
+            const persisted: BiddingJobRuntimeStateSnapshot[] = [];
+            const bidder = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false, offerPolicyGate: gate },
+                undefined,
+                undefined,
+                {
+                    persistJobRuntimeState: (snapshot) => {
+                        persisted.push(snapshot);
+                    },
+                    recordJobOfferCancellation: () => undefined,
+                },
+            );
+            bidder.addJob(job);
+
+            // Command refresh hits repost cooldown near 1.3 ETH -> deferred cleanly without throwing.
+            await bidder.refreshJobForCommand(job.id);
+            assert.deepEqual(service.placedAmounts, []);
+            assert.equal(persisted.at(-1)?.lastError, null);
+            assert.equal(
+                persisted.at(-1)?.policyDeferral?.reason,
+                TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
+            );
+
+            // Competitor raises to 1.35 ETH -> desired 1.37 ETH escapes ±1.1% band -> places immediately!
+            service.activeOffers = [
+                {
+                    id: "0xcomp",
+                    price: parseEther("1.35"),
+                    maker: "0xother",
+                    offerScope: "item",
+                },
+            ];
+            await bidder.refreshJob(job.id);
+            assert.deepEqual(service.placedAmounts, [parseEther("1.37")]);
+            assert.equal(persisted.at(-1)?.policyDeferral, null);
+        });
+
+        it("re-evaluates once on BASIC_ITEM_OFFER_MIN_OUTBID_INCREMENT race and succeeds at updated price", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            service.placedExpirationTime =
+                Math.floor(Date.now() / 1000) + 13920;
+            let reads = 0;
+            service.activeOffersImpl = async () => {
+                reads += 1;
+                return [
+                    {
+                        id: reads === 1 ? "0xcomp-1" : "0xcomp-2",
+                        price:
+                            reads === 1
+                                ? parseEther("1.3")
+                                : parseEther("1.35"),
+                        maker: "0xother",
+                        offerScope: "item",
+                    },
+                ];
+            };
+            let placeCalls = 0;
+            const origPlace = service.placeOffer.bind(service);
+            service.placeOffer = async (j, amount) => {
+                placeCalls += 1;
+                if (placeCalls === 1) {
+                    const err = new Error(
+                        "Server Error: outbid increment too small",
+                    ) as Error & { statusCode?: number; codes?: string[] };
+                    err.statusCode = 400;
+                    err.codes = [
+                        OPEN_SEA_ERROR_CODE.BasicItemOfferMinOutbidIncrement,
+                    ];
+                    throw err;
+                }
+                return await origPlace(j, amount);
+            };
+
+            const bidder = new Bidder(service as any, "0xmaker", 60_000, {
+                dryRun: false,
+            });
+            const job = makeJob(
+                "token-race",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                undefined,
+                {
+                    floor: parseEther("1.3"),
+                    ceiling: parseEther("1.5"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            bidder.addJob(job);
+
+            await bidder.refreshJobForCommand(job.id);
+
+            assert.equal(reads, 2);
+            assert.equal(placeCalls, 2);
+            assert.deepEqual(service.placedAmounts, [parseEther("1.37")]);
+            assert.equal(job.state.currentPrice, parseEther("1.37"));
+        });
+
+        it("gates hot-refresh events inside repost cooldown band and allows immediate refresh on band escape", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            const bidder = new Bidder(service as any, "0xmaker", 60_000, {
+                dryRun: false,
+            });
+            const job = makeJob(
+                "token-hot-defer",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                parseEther("1.0"),
+                {
+                    floor: parseEther("1.0"),
+                    ceiling: parseEther("2.0"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            job.state.policyDeferral = {
+                reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,
+                until: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+                blockedPriceWei: parseEther("1.05").toString(),
+            };
+            bidder.addJob(job);
+
+            const refreshed: string[] = [];
+            bidder.refreshJob = async (jobId) => {
+                refreshed.push(jobId);
+            };
+
+            // Event at 1.04 -> desired 1.05 -> inside cooldown band around 1.05 -> suppressed.
+            await bidder.refreshMatchingJobs(
+                makeEvent(
+                    Type.ItemReceivedBid,
+                    Scope.Item,
+                    "terraforms",
+                    "123",
+                    parseEther("1.04"),
+                ),
+            );
+            assert.deepEqual(refreshed, []);
+
+            // Event at 1.10 -> desired 1.11 -> escapes ±1.1% band around 1.05 -> reacts immediately!
+            await bidder.refreshMatchingJobs(
+                makeEvent(
+                    Type.ItemReceivedBid,
+                    Scope.Item,
+                    "terraforms",
+                    "123",
+                    parseEther("1.1"),
+                ),
+            );
+            assert.deepEqual(refreshed, ["token-hot-defer"]);
+        });
+
+        it("defers < 5m strategy cancels for free offchain retry without failing the pass or repeating before eligibility", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            service.placedExpirationTime =
+                Math.floor(Date.now() / 1000) + 14_400;
+            const placedAt = new Date().toISOString();
+            const oldOrder: Order = {
+                id: "0xold-recent",
+                price: parseEther("1"),
+                maker: "0xmaker",
+                protocolAddress: "0xseaport",
+                placedAt,
+                expirationTime: Math.floor(Date.now() / 1000) + 14_400,
+                offerScope: "item",
+            };
+            const competitorOrder: Order = {
+                id: "0xcomp",
+                price: parseEther("1.02"),
+                maker: "0xcompetitor",
+                offerScope: "item",
+            };
+            service.activeOffers = [oldOrder, competitorOrder];
+            const cancelCalls: Array<{
+                orderId: string;
+                cancelOrigin?: string;
+            }> = [];
+            service.cancelOffer = async (
+                _job: BidderJob,
+                order: Order,
+                context?: BiddingServiceCancelContext,
+            ) => {
+                cancelCalls.push({
+                    orderId: order.id,
+                    cancelOrigin: context?.cancelOrigin,
+                });
+                const err = new Error(
+                    "Server Error: Orders created recently must be cancelled onchain",
+                ) as Error & { statusCode?: number; codes?: string[] };
+                err.statusCode = 400;
+                err.codes = [OPEN_SEA_ERROR_CODE.ValidationError];
+                throw err;
+            };
+
+            const cancellations: BiddingJobOfferCancellationSnapshot[] = [];
+            const bidder = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+                undefined,
+                undefined,
+                {
+                    persistJobRuntimeState: () => undefined,
+                    recordJobOfferCancellation: (snapshot) => {
+                        cancellations.push(snapshot);
+                    },
+                },
+            );
+            const job = makeJob(
+                "token-strategy-5m",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                undefined,
+                {
+                    floor: parseEther("0.9"),
+                    ceiling: parseEther("2"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            bidder.addJob(job);
+
+            await bidder.refreshJobForCommand(job.id);
+            assert.equal(cancelCalls.length, 1);
+            assert.equal(
+                cancelCalls[0]!.cancelOrigin,
+                TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+            );
+            assert.ok(job.state.activeOrderId);
+            const deferredRecord = cancellations.at(-1);
+            assert.equal(
+                deferredRecord?.cancelOrigin,
+                TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+            );
+            assert.equal(deferredRecord?.completedAt, null);
+            assert.ok(deferredRecord?.nextRetryAt);
+
+            // Second scan while still inside the 5-minute window skips hammering offchain cancel for the same order.
+            service.activeOffers = [
+                oldOrder,
+                competitorOrder,
+                {
+                    id: job.state.activeOrderId!,
+                    price: job.state.currentPrice!,
+                    maker: "0xmaker",
+                    protocolAddress: "0xseaport",
+                    expirationTime: Math.floor(Date.now() / 1000) + 14_400,
+                    offerScope: "item",
+                },
+            ];
+            await bidder.scanOnce();
+            assert.equal(cancelCalls.length, 1);
+        });
+
+        it("persists onchain tx hash on explicit command cancel and defers cleanly when onchain cancel is opted out", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            const recentOrder: Order = {
+                id: "0xrecent-explicit",
+                price: parseEther("1"),
+                maker: "0xmaker",
+                protocolAddress: "0xseaport",
+                placedAt: new Date().toISOString(),
+                expirationTime: Math.floor(Date.now() / 1000) + 14_400,
+                offerScope: "item",
+            };
+            service.activeOffers = [recentOrder];
+
+            const txHash =
+                "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+            const recordedOnchain: BiddingJobOfferCancellationSnapshot[] = [];
+            service.cancelOffer = async (
+                _job: BidderJob,
+                _order: Order,
+                context?: BiddingServiceCancelContext,
+            ): Promise<BiddingCancelOfferResult> => {
+                assert.equal(
+                    context?.cancelOrigin,
+                    TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+                );
+                context?.onOnchainTxSubmitted?.(txHash);
+                return {
+                    method: TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+                    onchainTxHash: txHash,
+                };
+            };
+
+            const bidderOnchain = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+                undefined,
+                undefined,
+                {
+                    persistJobRuntimeState: () => undefined,
+                    recordJobOfferCancellation: (snapshot) => {
+                        recordedOnchain.push(snapshot);
+                    },
+                },
+            );
+            const jobOnchain = makeJob("token-explicit-onchain", "terraforms", {
+                type: BIDDER_TARGET_TYPE.Token,
+                tokenId: "123",
+            });
+            jobOnchain.state.activeOrderId = recentOrder.id;
+            await bidderOnchain.cancelActiveOffersForCommand(jobOnchain);
+            assert.equal(recordedOnchain.length, 3);
+            assert.equal(recordedOnchain[1]!.onchainTxHash, txHash);
+            assert.equal(recordedOnchain[1]!.completedAt, null);
+            assert.equal(
+                recordedOnchain[2]!.cancellationMethod,
+                TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+            );
+            assert.equal(recordedOnchain[2]!.onchainTxHash, txHash);
+            assert.ok(recordedOnchain[2]!.completedAt);
+
+            // Opt-out (maxGas=0) records deferred cancellation with nextRetryAt without throwing.
+            const recordedDisabled: BiddingJobOfferCancellationSnapshot[] = [];
+            service.cancelOffer = async () => {
+                const err = new Error("Onchain cancel is disabled") as Error & {
+                    code?: string;
+                };
+                err.code = BIDDING_ONCHAIN_CANCEL_ERROR_CODE.Disabled;
+                throw err;
+            };
+            const bidderDisabled = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+                undefined,
+                undefined,
+                {
+                    persistJobRuntimeState: () => undefined,
+                    recordJobOfferCancellation: (snapshot) => {
+                        recordedDisabled.push(snapshot);
+                    },
+                },
+            );
+            const jobDisabled = makeJob(
+                "token-explicit-disabled",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+            );
+            jobDisabled.state.activeOrderId = recentOrder.id;
+            await bidderDisabled.cancelActiveOffersForCommand(jobDisabled);
+            const finalRow = recordedDisabled.at(-1);
+            assert.equal(
+                finalRow?.cancelOrigin,
+                TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+            );
+            assert.equal(finalRow?.completedAt, null);
+            assert.ok(finalRow?.nextRetryAt);
+        });
+
+        it("preserves tracked activeOrderPlacedAt on deferred strategy cancellations after AdjustUp replaces an order", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            const oldPlacedAtMs = Date.now() - 2 * 60 * 1000;
+            const oldPlacedAt = new Date(oldPlacedAtMs).toISOString();
+            service.placedExpirationTime =
+                Math.floor(Date.now() / 1000) + 14_400;
+            // Market response omits placedAt (matching OpenSea offers without created_date).
+            service.activeOffers = [
+                {
+                    id: "0xold-order-no-placed-at",
+                    price: parseEther("0.0007"),
+                    maker: "0xmaker",
+                    protocolAddress: "0xseaport",
+                    expirationTime: Math.floor(Date.now() / 1000) + 14_400,
+                    offerScope: "item",
+                },
+            ];
+            service.cancelOffer = async () => {
+                throw new Error(
+                    "Server Error: Orders created recently must be cancelled onchain",
+                );
+            };
+            const recorded: BiddingJobOfferCancellationSnapshot[] = [];
+            const bidder = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+                undefined,
+                undefined,
+                {
+                    persistJobRuntimeState: () => undefined,
+                    recordJobOfferCancellation: (snapshot) => {
+                        recorded.push(snapshot);
+                    },
+                },
+            );
+            const job = makeJob(
+                "token-adjust-up-preserve-placed-at",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "28689" },
+            );
+            job.config.floor = parseEther("0.0009");
+            job.config.ceiling = parseEther("0.001");
+            job.state.activeOrderId = "0xold-order-no-placed-at";
+            job.state.activeOrderPlacedAt = oldPlacedAt;
+            job.state.currentPrice = parseEther("0.0007");
+            bidder.addJob(job);
+
+            await bidder.scanOnce();
+
+            const deferred = recorded.at(-1);
+            assert.equal(deferred?.orderId, "0xold-order-no-placed-at");
+            assert.equal(deferred?.placedAt, oldPlacedAt);
+            assert.ok(deferred?.nextRetryAt);
+            const expectedRetryMs = oldPlacedAtMs + 5 * 60 * 1000 + 15_000;
+            assert.equal(Date.parse(deferred!.nextRetryAt!), expectedRetryMs);
+        });
+
+        it("does not record a local 2h repost cooldown when AdjustUp cancels an old lower offer under a higher live bid", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            service.placedExpirationTime =
+                Math.floor(Date.now() / 1000) + 14_400;
+            service.activeOffers = [
+                {
+                    id: "0xold-lower",
+                    price: parseEther("1.0"),
+                    maker: "0xmaker",
+                    protocolAddress: "0xseaport",
+                    expirationTime: Math.floor(Date.now() / 1000) + 14_400,
+                    offerScope: "item",
+                },
+                {
+                    id: "0xcomp",
+                    price: parseEther("1.05"),
+                    maker: "0xcompetitor",
+                    offerScope: "item",
+                },
+            ];
+            const gate = new OfferPolicyGate();
+            const bidder = new Bidder(service as any, "0xmaker", 60_000, {
+                dryRun: false,
+                offerPolicyGate: gate,
+            });
+            const job = makeJob(
+                "token-adjust-up-no-cooldown",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                parseEther("1.0"),
+                {
+                    floor: parseEther("0.9"),
+                    ceiling: parseEther("2.0"),
+                    delta: parseEther("0.01"),
+                },
+            );
+            bidder.addJob(job);
+
+            await bidder.refreshJobForCommand(job.id);
+
+            // Placed higher offer first (>= 1.05 + 1% = 1.07 ETH) and cancelled 0xold-lower at 1.0 ETH.
+            assert.equal(service.placedAmounts.length, 1);
+            assert.deepEqual(service.canceledOrderIds, ["0xold-lower"]);
+
+            // Local gate must NOT block 1.0 ETH because the cancel happened under a strictly higher live bid.
+            assert.equal(
+                gate.checkPlacement({
+                    job,
+                    desiredPriceWei: parseEther("1.0"),
+                }).allowed,
+                true,
+            );
+        });
+
+        it("holds an already-winning own item offer instead of self-outbidding when a competitor bids below it", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            service.activeOffers = [
+                {
+                    id: "0xmy-winning",
+                    price: parseEther("0.503"),
+                    maker: "0xmaker",
+                    protocolAddress: "0xseaport",
+                    expirationTime: Math.floor(Date.now() / 1000) + 14_400,
+                    offerScope: "item",
+                },
+                {
+                    id: "0xcomp-lower",
+                    price: parseEther("0.5"),
+                    maker: "0xcompetitor",
+                    offerScope: "item",
+                },
+            ];
+            const bidder = new Bidder(service as any, "0xmaker", 60_000, {
+                dryRun: false,
+            });
+            const job = makeJob(
+                "token-no-self-outbid",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+                parseEther("0.503"),
+                {
+                    floor: parseEther("0.4"),
+                    ceiling: parseEther("0.55"),
+                    delta: parseEther("0.001"),
+                },
+            );
+            bidder.addJob(job);
+
+            await bidder.refreshJobForCommand(job.id);
+
+            assert.deepEqual(service.placedAmounts, []);
+            assert.deepEqual(service.canceledOrderIds, []);
+            assert.equal(job.state.activeOrderId, "0xmy-winning");
+            assert.equal(job.state.currentPrice, parseEther("0.503"));
+        });
+
+        it("does not treat a token bid beating only a trait offer as a Dec 11 collection-offer first-bid exemption", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            service.activeOffers = [
+                {
+                    id: "0xtrait-comp",
+                    price: parseEther("0.0006"),
+                    maker: "0xcompetitor",
+                    offerScope: "trait",
+                },
+            ];
+            // Standard itemHourlyLimit=1 proves whether the placement consumed the standard bucket.
+            const gate = new OfferPolicyGate({
+                itemHourlyLimit: 1,
+                itemDailyLimit: 5,
+            });
+            const bidder = new Bidder(service as any, "0xmaker", 60_000, {
+                dryRun: false,
+                offerPolicyGate: gate,
+            });
+            const job = makeJob(
+                "token-trait-not-exempt",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "42934" },
+                undefined,
+                {
+                    floor: parseEther("0.0007"),
+                    ceiling: parseEther("0.0008"),
+                    delta: parseEther("0.0001"),
+                },
+            );
+            bidder.addJob(job);
+
+            await bidder.refreshJobForCommand(job.id);
+
+            assert.deepEqual(service.placedAmounts, [parseEther("0.0007")]);
+            // Because trait-only competition is NOT Dec 11 exempt, the single standard hourly slot is now used.
+            const nextStandardCheck = gate.checkPlacement({
+                job: makeJob(
+                    "token-other",
+                    "terraforms",
+                    { type: BIDDER_TARGET_TYPE.Token, tokenId: "99999" },
+                    undefined,
+                ),
+                desiredPriceWei: parseEther("0.001"),
+            });
+            assert.equal(nextStandardCheck.allowed, false);
+        });
+
+        it("never re-adopts a retiring deferred-cancel order on Up->Down or Down->Up spec reversals inside 5m", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            const nowMs = Date.now();
+            const placedAt = new Date(nowMs - 30_000).toISOString();
+            const expTime = Math.floor(nowMs / 1000) + 14_400;
+            service.placedExpirationTime = expTime;
+
+            const order0007: Order = {
+                id: "0x0007-original",
+                price: parseEther("0.0007"),
+                maker: "0xmaker",
+                protocolAddress: "0xseaport",
+                placedAt,
+                expirationTime: expTime,
+                offerScope: "item",
+            };
+            service.activeOffers = [order0007];
+            let placedSeq = 0;
+            service.placeOffer = async (_job, amount) => {
+                placedSeq += 1;
+                service.placedAmounts.push(amount);
+                return {
+                    orderHash: `0xplaced-${placedSeq}`,
+                    protocolAddress: "0xseaport",
+                    placedAt: new Date().toISOString(),
+                    expirationTime: expTime,
+                };
+            };
+            const retiredIds = new Set<string>();
+            service.cancelOffer = async () => {
+                const err = new Error(
+                    "Server Error: Orders created recently must be cancelled onchain",
+                ) as Error & { statusCode?: number; codes?: string[] };
+                err.statusCode = 400;
+                err.codes = [OPEN_SEA_ERROR_CODE.ValidationError];
+                throw err;
+            };
+
+            const bidder = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+                undefined,
+                undefined,
+                {
+                    persistJobRuntimeState: () => undefined,
+                    recordJobOfferCancellation: (snapshot) => {
+                        retiredIds.add(snapshot.orderId);
+                    },
+                    listRetiredOfferOrderIds: (orderIds) =>
+                        new Set(orderIds.filter((id) => retiredIds.has(id))),
+                },
+            );
+            const job = makeJob(
+                "token-reverse-up-down",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "28689" },
+                undefined,
+                {
+                    floor: parseEther("0.0009"),
+                    ceiling: parseEther("0.001"),
+                    delta: parseEther("0.0001"),
+                },
+            );
+            job.state.activeOrderId = order0007.id;
+            job.state.activeOrderPlacedAt = placedAt;
+            job.state.currentPrice = order0007.price;
+            bidder.addJob(job);
+
+            // Step 1: Up to 0.0009 -> places 0.0009 and retires 0x0007-original into deferred cancel.
+            await bidder.refreshJobForCommand(job.id);
+            const order0009Id = job.state.activeOrderId!;
+            assert.notEqual(order0009Id, order0007.id);
+            assert.ok(retiredIds.has(order0007.id));
+
+            // Both 0.0007 (retiring) and 0.0009 (active) remain visible on OpenSea during the 5m window.
+            const order0009: Order = {
+                id: order0009Id,
+                price: parseEther("0.0009"),
+                maker: "0xmaker",
+                protocolAddress: "0xseaport",
+                placedAt: job.state.activeOrderPlacedAt,
+                expirationTime: expTime,
+                offerScope: "item",
+            };
+            service.activeOffers = [order0009, order0007];
+
+            // Step 2: Reverse back down to 0.0007 ceiling/floor -> must NOT re-adopt retiring 0x0007-original.
+            job.config.floor = parseEther("0.0007");
+            job.config.ceiling = parseEther("0.0007");
+            await bidder.refreshJobForCommand(job.id);
+            const freshOrder0007Id = job.state.activeOrderId!;
+            assert.notEqual(freshOrder0007Id, order0007.id);
+            assert.notEqual(freshOrder0007Id, order0009Id);
+            assert.ok(retiredIds.has(order0009Id));
+            assert.equal(job.state.currentPrice, parseEther("0.0007"));
+
+            // Step 3: Reverse back UP to floor 0.0008 / ceiling 0.0012 -> must NOT re-adopt retiring 0x0009 via AntiBaitHold.
+            const freshOrder0007: Order = {
+                id: freshOrder0007Id,
+                price: parseEther("0.0007"),
+                maker: "0xmaker",
+                protocolAddress: "0xseaport",
+                placedAt: job.state.activeOrderPlacedAt,
+                expirationTime: expTime,
+                offerScope: "item",
+            };
+            service.activeOffers = [order0009, order0007, freshOrder0007];
+            job.config.floor = parseEther("0.0008");
+            job.config.ceiling = parseEther("0.0012");
+            await bidder.refreshJobForCommand(job.id);
+            assert.notEqual(job.state.activeOrderId, order0009Id);
+            assert.equal(job.state.currentPrice, parseEther("0.0008"));
+
+            // Explicit Pause/Archive command STILL cancels every live maker offer (including retiring ones).
+            const latestOrder: Order = {
+                id: job.state.activeOrderId!,
+                price: parseEther("0.0008"),
+                maker: "0xmaker",
+                protocolAddress: "0xseaport",
+                placedAt: job.state.activeOrderPlacedAt,
+                expirationTime: expTime,
+                offerScope: "item",
+            };
+            service.activeOffers = [
+                order0009,
+                latestOrder,
+                order0007,
+                freshOrder0007,
+            ];
+            const explicitCancelledIds: string[] = [];
+            service.cancelOffer = async (_job, order, ctx) => {
+                assert.equal(
+                    ctx?.cancelOrigin,
+                    TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+                );
+                explicitCancelledIds.push(order.id);
+            };
+            await bidder.cancelActiveOffersForCommand(job);
+            assert.deepEqual(
+                explicitCancelledIds.sort(),
+                [
+                    order0007.id,
+                    order0009.id,
+                    freshOrder0007.id,
+                    latestOrder.id,
+                ].sort(),
+            );
+        });
+
+        it("honors durable retired order IDs across restarts and blocks ORDER_ALREADY_EXISTS resurrection", async () => {
+            const service = new FakeOpenSeaBiddingService();
+            const expTime = Math.floor(Date.now() / 1000) + 14_400;
+            const retiredOrder: Order = {
+                id: "0xretired-before-restart",
+                price: parseEther("0.001"),
+                maker: "0xmaker",
+                protocolAddress: "0xseaport",
+                expirationTime: expTime,
+                offerScope: "item",
+            };
+            service.activeOffers = [retiredOrder];
+            let placeAttempts = 0;
+            service.placeOffer = async () => {
+                placeAttempts += 1;
+                const err = new Error("Order already exists") as Error & {
+                    statusCode?: number;
+                    codes?: string[];
+                };
+                err.statusCode = 400;
+                err.codes = [OPEN_SEA_ERROR_CODE.OrderAlreadyExists];
+                throw err;
+            };
+
+            // Fresh Bidder with empty in-memory state; retirement comes solely from runtimeStatePort.
+            const bidder = new Bidder(
+                service as any,
+                "0xmaker",
+                60_000,
+                { dryRun: false },
+                undefined,
+                undefined,
+                {
+                    persistJobRuntimeState: () => undefined,
+                    recordJobOfferCancellation: () => undefined,
+                    listRetiredOfferOrderIds: (orderIds) =>
+                        new Set(
+                            orderIds.filter((id) => id === retiredOrder.id),
+                        ),
+                },
+            );
+            const job = makeJob(
+                "token-restart-retired",
+                "terraforms",
+                { type: BIDDER_TARGET_TYPE.Token, tokenId: "42934" },
+                undefined,
+                {
+                    floor: parseEther("0.001"),
+                    ceiling: parseEther("0.001"),
+                    delta: parseEther("0.0001"),
+                },
+            );
+            job.state.activeOrderId = retiredOrder.id;
+            job.state.currentPrice = retiredOrder.price;
+            bidder.addJob(job);
+
+            await assert.rejects(() => bidder.refreshJobForCommand(job.id));
+            assert.equal(placeAttempts, 1);
+            // Must NOT have resurrected the retired order into activeOrderId.
+            assert.equal(job.state.activeOrderId, undefined);
+        });
     });
 });

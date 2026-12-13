@@ -1126,7 +1126,7 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 					inputKind: 'text',
 					secret: false,
 					options: [],
-					help: 'Minimum EIP-1559 priority fee in Gwei per gas for the WETH approval transaction.',
+					help: 'Minimum EIP-1559 priority fee in Gwei per gas for WETH approval and explicit onchain cancel transactions.',
 					requiredForLaunch: false,
 					validation: null
 				},
@@ -1167,7 +1167,7 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 					inputKind: 'text',
 					secret: false,
 					options: [],
-					help: 'Maximum fee in Gwei per gas for the WETH approval transaction.',
+					help: 'Maximum fee in Gwei per gas for WETH approval and explicit onchain cancel transactions.',
 					requiredForLaunch: false,
 					validation: null,
 					view: 'basic'
@@ -1184,12 +1184,23 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 					view: 'basic'
 				},
 				{
+					key: 'BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH',
+					label: 'maximum network fee for one onchain cancel transaction',
+					inputKind: 'text',
+					secret: false,
+					options: [],
+					help: "Maximum worst-case network gas fee in ETH for one explicit onchain Seaport cancel transaction within OpenSea's 5-minute window; set 0 to disable onchain cancels and wait for free offchain cancel after 5 minutes.",
+					requiredForLaunch: false,
+					validation: null,
+					view: 'basic'
+				},
+				{
 					key: 'BIDDING_TX_PENDING_NONCE_POLICY',
 					label: 'pending transaction policy',
 					inputKind: 'select',
 					secret: false,
 					options: ['fail'],
-					help: 'Fail the start before approval when the wallet already has pending transactions.',
+					help: 'Fail before sending a WETH approval or explicit onchain cancel transaction when the wallet already has pending transactions.',
 					requiredForLaunch: false,
 					validation: null
 				},
@@ -1225,14 +1236,25 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 					validation: null
 				},
 				{
-					key: 'BIDDING_OFFER_EXPIRATION_SECONDS',
-					label: 'bidding offer expiration seconds',
+					key: 'BIDDING_ITEM_OFFER_EXPIRATION_SECONDS',
+					label: 'item offer expiration seconds',
 					inputKind: 'text',
 					secret: false,
 					options: [],
-					help: 'Lifetime in seconds for each newly created OpenSea offer.',
+					help: 'Lifetime in seconds for each newly created token-scoped OpenSea offer (minimum 3900, maximum 15552000; synced with OpenSea duration limits).',
 					requiredForLaunch: false,
-					validation: null,
+					validation: 'positive_integer',
+					view: 'basic'
+				},
+				{
+					key: 'BIDDING_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS',
+					label: 'collection and trait offer expiration seconds',
+					inputKind: 'text',
+					secret: false,
+					options: [],
+					help: 'Lifetime in seconds for each newly created collection or trait OpenSea offer (minimum 900, maximum 15552000; synced with OpenSea duration limits).',
+					requiredForLaunch: false,
+					validation: 'positive_integer',
 					view: 'basic'
 				},
 				{
@@ -1588,11 +1610,13 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 		BIDDING_TX_BASE_FEE_MULTIPLIER: '1.25',
 		BIDDING_TX_MAX_FEE_GWEI: '10',
 		BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH: '0.01',
+		BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH: '0.01',
 		BIDDING_TX_PENDING_NONCE_POLICY: 'fail',
 		BIDDING_SCAN_SLEEP_MS: '60000',
 		BIDDING_MAX_CONCURRENT_JOBS: '1',
 		BIDDING_BOOTSTRAP_CONCURRENCY: '3',
-		BIDDING_OFFER_EXPIRATION_SECONDS: '13920',
+		BIDDING_ITEM_OFFER_EXPIRATION_SECONDS: '13920',
+		BIDDING_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS: '13920',
 		BIDDING_COLLECTION_OFFERS_POLL_MS: '60000',
 		BIDDING_COLLECTION_OFFERS_TTL_MS: '15000',
 		BIDDING_COLLECTION_OFFERS_MAX_TTL_MS: '300000',

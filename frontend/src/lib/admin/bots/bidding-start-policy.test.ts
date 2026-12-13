@@ -19,16 +19,21 @@ describe('buildBiddingSettingsSummary', () => {
 			entry(BIDDING_CONFIG_ENV_KEY.WethAllowanceCapEth, '1.5 WETH for the OpenSea conduit'),
 			entry(BIDDING_CONFIG_ENV_KEY.TxMinPriorityFeeGwei, '0.25 Gwei per gas'),
 			entry(BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei, '10 Gwei per gas'),
+			entry(BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth, '0.005 ETH per approval transaction'),
 			entry(
-				BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth,
-				'0.005 ETH per approval transaction'
+				BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth,
+				'0.01 ETH per onchain cancel transaction'
 			),
 			entry(
 				BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy,
 				'fail if the wallet already has pending transactions'
 			),
 			entry(
-				BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds,
+				BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds,
+				'13920 seconds (3 hours, 52 minutes)'
+			),
+			entry(
+				BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds,
 				'13920 seconds (3 hours, 52 minutes)'
 			)
 		]);
@@ -49,10 +54,19 @@ describe('buildBiddingSettingsSummary', () => {
 			value: '0.25 Gwei per gas'
 		});
 		expect(
-			summary.find((entry) => entry.key === BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds)
+			summary.find((entry) => entry.key === BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds)
 		).toEqual({
-			key: BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds,
-			...CANONICAL_CONFIG_COPY[BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds],
+			key: BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds,
+			...CANONICAL_CONFIG_COPY[BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds],
+			value: '13920 seconds (3 hours, 52 minutes)'
+		});
+		expect(
+			summary.find(
+				(entry) => entry.key === BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds
+			)
+		).toEqual({
+			key: BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds,
+			...CANONICAL_CONFIG_COPY[BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds],
 			value: '13920 seconds (3 hours, 52 minutes)'
 		});
 	});
@@ -67,19 +81,36 @@ describe('buildBiddingSettingsSummary', () => {
 		['176520', '176520 seconds (2 days, 1 hour, 2 minutes)']
 	])('shows exact offer seconds with the readable duration for %s', (value, expected) => {
 		const summary = buildBiddingSettingsSummary(
-			makeConfig({ [BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds]: value })
+			makeConfig({
+				[BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds]: value,
+				[BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds]: value
+			})
 		);
 
 		expect(
-			summary.find((entry) => entry.key === BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds)?.value
+			summary.find((entry) => entry.key === BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds)
+				?.value
+		).toBe(expected);
+		expect(
+			summary.find(
+				(entry) => entry.key === BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds
+			)?.value
 		).toBe(expected);
 	});
 
 	it.each(['0', '1.5', 'invalid'])('fails closed for invalid offer lifetime %s', (value) => {
-		const config = makeConfig({ [BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds]: value });
+		const itemConfig = makeConfig({
+			[BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds]: value
+		});
+		expect(() => buildBiddingSettingsSummary(itemConfig)).toThrow(
+			BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds
+		);
 
-		expect(() => buildBiddingSettingsSummary(config)).toThrow(
-			BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds
+		const collectionConfig = makeConfig({
+			[BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds]: value
+		});
+		expect(() => buildBiddingSettingsSummary(collectionConfig)).toThrow(
+			BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds
 		);
 	});
 
@@ -142,7 +173,8 @@ describe('buildBiddingSettingsSummary', () => {
 				maxFeePerGasWei: '10000000000',
 				maxTotalGasFeeWei: '5000000000000000',
 				pendingNoncePolicy: 'fail'
-			}
+			},
+			onchainCancelMaxGasFeeWei: '10000000000000000'
 		});
 
 		expect(summary.map((entry) => entry.value)).toEqual([
@@ -151,11 +183,41 @@ describe('buildBiddingSettingsSummary', () => {
 			'0.25 Gwei per gas',
 			'10 Gwei per gas',
 			'0.005 ETH per approval transaction',
+			'0.01 ETH per onchain cancel transaction',
 			'fail if the wallet already has pending transactions'
 		]);
-		expect(summary.some((entry) => entry.key === BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds)).toBe(
-			false
+		expect(
+			summary.some((entry) => entry.key === BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds)
+		).toBe(false);
+		expect(
+			summary.some(
+				(entry) => entry.key === BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds
+			)
+		).toBe(false);
+	});
+
+	it('formats zero onchain cancel max gas fee as disabled across current and active summaries', () => {
+		const current = buildBiddingSettingsSummary(
+			makeConfig({ [BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth]: '0' })
 		);
+		expect(
+			current.find((entry) => entry.key === BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth)?.value
+		).toBe('disabled (waits 5 min for offchain cancel)');
+
+		const active = buildActiveBiddingPolicySummary(makeConfig(), {
+			wethAllowanceCapWei: '1500000000000000000',
+			trustOpenSeaSignedZoneTraitOffers: true,
+			wethApproval: {
+				minPriorityFeePerGasWei: '250000000',
+				maxFeePerGasWei: '10000000000',
+				maxTotalGasFeeWei: '5000000000000000',
+				pendingNoncePolicy: 'fail'
+			},
+			onchainCancelMaxGasFeeWei: '0'
+		});
+		expect(
+			active.find((entry) => entry.key === BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth)?.value
+		).toBe('disabled (waits 5 min for offchain cancel)');
 	});
 });
 
@@ -168,8 +230,10 @@ const CONFIG_FIELD_KEYS = [
 	BIDDING_CONFIG_ENV_KEY.TxBaseFeeMultiplier,
 	BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei,
 	BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth,
+	BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth,
 	BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy,
-	BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds
+	BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds,
+	BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds
 ];
 
 const EXPECTED_SUMMARY_KEYS = [
@@ -178,8 +242,10 @@ const EXPECTED_SUMMARY_KEYS = [
 	BIDDING_CONFIG_ENV_KEY.TxMinPriorityFeeGwei,
 	BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei,
 	BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth,
+	BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth,
 	BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy,
-	BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds
+	BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds,
+	BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds
 ];
 
 const CANONICAL_CONFIG_COPY: Partial<Record<string, { label: string; help: string }>> = {
@@ -187,9 +253,13 @@ const CANONICAL_CONFIG_COPY: Partial<Record<string, { label: string; help: strin
 		label: 'minimum priority fee per gas',
 		help: 'Minimum EIP-1559 priority fee in Gwei per gas for the WETH approval transaction.'
 	},
-	[BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds]: {
-		label: 'bidding offer expiration seconds',
-		help: 'Lifetime in seconds for each newly created OpenSea offer.'
+	[BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds]: {
+		label: 'item offer expiration seconds',
+		help: 'Lifetime in seconds for each newly created OpenSea token-scoped item offer.'
+	},
+	[BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds]: {
+		label: 'collection and trait offer expiration seconds',
+		help: 'Lifetime in seconds for each newly created OpenSea collection or trait offer.'
 	}
 };
 
@@ -207,8 +277,10 @@ function makeConfig(
 			[BIDDING_CONFIG_ENV_KEY.TxBaseFeeMultiplier]: '1.25',
 			[BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei]: '10',
 			[BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth]: '0.005',
+			[BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth]: '0.01',
 			[BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy]: 'fail',
-			[BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds]: '13920',
+			[BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds]: '13920',
+			[BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds]: '13920',
 			...overrides
 		}
 	};

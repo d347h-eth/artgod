@@ -8,7 +8,7 @@
     },
     "dependencies": {
         "@artgod/shared": "workspace:*",
-        "@opensea/sdk": "11.1.1",
+        "@opensea/sdk": "16.4.0",
         "@opensea/stream-js": "0.4.0",
         "async-mutex": "0.5.0",
         "better-sqlite3": "12.11.1",

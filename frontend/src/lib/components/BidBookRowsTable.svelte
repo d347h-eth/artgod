@@ -23,6 +23,7 @@
 		columnCount,
 		hiddenBidCount,
 		expanded,
+		nowMs,
 		onTogglePlacedAtMode,
 		onToggleValidUntilMode,
 		onToggleExpanded,
@@ -37,6 +38,7 @@
 		columnCount: number;
 		hiddenBidCount: number;
 		expanded: boolean;
+		nowMs?: number;
 		onTogglePlacedAtMode: () => void;
 		onToggleValidUntilMode: () => void;
 		onToggleExpanded: () => void;
@@ -189,6 +191,7 @@
 							bid={row.bid}
 							href={row.makerHref}
 							highlighted={row.makerHighlighted}
+							{nowMs}
 							onSetHighlighted={() => setHighlighted(row)}
 							onClearHighlighted={onClearHighlighted}
 						/>

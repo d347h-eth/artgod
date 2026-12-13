@@ -76,7 +76,8 @@ const ACTIVE_MANDATE: AdminBiddingMandate = {
 			maxFeePerGasWei: '10000000000',
 			maxTotalGasFeeWei: '10000000000000000',
 			pendingNoncePolicy: EVM_PENDING_NONCE_POLICY.Fail
-		}
+		},
+		onchainCancelMaxGasFeeWei: '10000000000000000'
 	},
 	collections: [
 		{
@@ -108,7 +109,10 @@ export function createAdminBotsAuthorizationFixture(scenario: AdminBotsAuthoriza
 	botPort: AdminBotPort;
 	walletPort: AdminWalletPort;
 } {
-	let record = botRecord(resolveState(scenario), hasActiveMandate(scenario) ? ACTIVE_MANDATE : null);
+	let record = botRecord(
+		resolveState(scenario),
+		hasActiveMandate(scenario) ? ACTIVE_MANDATE : null
+	);
 	const botPort: AdminBotPort = {
 		async listBots() {
 			return [record];
@@ -184,7 +188,10 @@ function hasActiveMandate(scenario: AdminBotsAuthorizationScenario): boolean {
 	);
 }
 
-function botRecord(state: AdminBotState, biddingMandate: AdminBiddingMandate | null): AdminBotRecord {
+function botRecord(
+	state: AdminBotState,
+	biddingMandate: AdminBiddingMandate | null
+): AdminBotRecord {
 	return {
 		botKind: TRADING_BOT_KIND.Bidding,
 		processName: 'trading-bidding-bot',
@@ -213,8 +220,10 @@ function configState(scenario: AdminBotsAuthorizationScenario): AdminConfigState
 		[BIDDING_CONFIG_ENV_KEY.TxMinPriorityFeeGwei]: '0.1',
 		[BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei]: '10',
 		[BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth]: '0.01',
+		[BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth]: '0.01',
 		[BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy]: EVM_PENDING_NONCE_POLICY.Fail,
-		[BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds]: '13920'
+		[BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds]: '13920',
+		[BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds]: '13920'
 	};
 	if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.ConfigDrift) {
 		Object.assign(values, {
@@ -222,11 +231,12 @@ function configState(scenario: AdminBotsAuthorizationScenario): AdminConfigState
 			[BIDDING_CONFIG_ENV_KEY.WethAllowanceCapEth]: '9',
 			[BIDDING_CONFIG_ENV_KEY.TxMinPriorityFeeGwei]: '1',
 			[BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei]: '20',
-			[BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth]: '0.2'
+			[BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth]: '0.2',
+			[BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth]: '0'
 		});
 	}
 	if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.ValidationError) {
-		delete values[BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds];
+		delete values[BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds];
 	}
 	const fields = biddingSettingFields();
 	return {
@@ -270,14 +280,24 @@ function biddingSettingFields(): AdminConfigField[] {
 			'Maximum worst-case network fee in ETH for one WETH approval transaction.'
 		),
 		field(
+			BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth,
+			'maximum network fee for one onchain cancel transaction',
+			'Maximum worst-case network fee in ETH for one explicit onchain Seaport cancel transaction.'
+		),
+		field(
 			BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy,
 			'pending transaction policy',
 			'Fail the start before approval when the wallet already has pending transactions.'
 		),
 		field(
-			BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds,
-			'bidding offer expiration seconds',
-			'Lifetime in seconds for each newly created OpenSea offer.'
+			BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds,
+			'item offer expiration seconds',
+			'Lifetime in seconds for each newly created OpenSea token-scoped item offer.'
+		),
+		field(
+			BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds,
+			'collection and trait offer expiration seconds',
+			'Lifetime in seconds for each newly created OpenSea collection or trait offer.'
 		)
 	];
 }

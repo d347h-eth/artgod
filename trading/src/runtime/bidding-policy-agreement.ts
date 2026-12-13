@@ -35,6 +35,11 @@ export function assertBiddingPolicyMatchesConfig(
         policy.wethApproval.maxTotalGasFeeWei,
     );
     assertEqual(
+        BIDDING_RUNTIME_ENV_KEY.OnchainCancelMaxGasFeeEth,
+        config.onchainCancelMaxGasFeeWei,
+        policy.onchainCancelMaxGasFeeWei,
+    );
+    assertEqual(
         BIDDING_RUNTIME_ENV_KEY.TxPendingNoncePolicy,
         config.transactionPolicy.nonce.pendingNoncePolicy,
         policy.wethApproval.pendingNoncePolicy,
@@ -50,11 +55,9 @@ export function buildMandateApprovalTransactionPolicy(
         fees: {
             minPriorityFeePerGasWei:
                 mandate.startPolicy.wethApproval.minPriorityFeePerGasWei,
-            maxFeePerGasWei:
-                mandate.startPolicy.wethApproval.maxFeePerGasWei,
+            maxFeePerGasWei: mandate.startPolicy.wethApproval.maxFeePerGasWei,
             priorityFeeHistoryBlockCount:
-                config.transactionPolicy.fees
-                    .priorityFeeHistoryBlockCount,
+                config.transactionPolicy.fees.priorityFeeHistoryBlockCount,
             priorityFeeHistoryRewardPercentile:
                 config.transactionPolicy.fees
                     .priorityFeeHistoryRewardPercentile,

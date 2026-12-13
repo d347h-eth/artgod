@@ -16,6 +16,7 @@ import {
     biddingTraitScopeMatchesFilters,
 } from "@artgod/shared/trading/offer-trait-criteria";
 import { openSeaEncodedTokenIdsContain } from "@artgod/shared/trading/open-sea-bidding-offers";
+import { OPEN_SEA_ONCHAIN_CANCEL_WINDOW_MS } from "@artgod/shared/trading/open-sea-offer-price";
 import { db } from "@artgod/shared/database";
 import type { BetterSqlite3NamedStatement } from "@artgod/shared/database";
 import {
@@ -46,6 +47,8 @@ import {
     TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE,
     TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND,
     TRADING_BIDDING_BID_SCOPE_KIND,
+    TRADING_BIDDING_CANCEL_ORIGIN,
+    TRADING_BIDDING_CANCELLATION_METHOD,
     TRADING_BOT_LIFECYCLE_STATUS,
     TRADING_BOT_KIND,
     TRADING_JOB_STATUS,
@@ -59,6 +62,7 @@ import {
     type CollectionBiddingBidBookOwnershipFilter,
     type CollectionBiddingTraitFilterJoinMode,
     type TradingBiddingAuthorization,
+    type TradingBiddingBidBookOwnCancellation,
     type TradingBiddingBidBookSource,
     type TradingBiddingBidScopeKind,
     type TradingBiddingJobRuntimeBidPosition,
@@ -153,6 +157,9 @@ type OwnCancellationSignalRow = BiddingJobSignalRow & {
     cancellation_placed_at: string | null;
     cancellation_expiration_time_ms: number | null;
     cancellation_error: string | null;
+    cancellation_cancel_origin: string | null;
+    cancellation_method: string | null;
+    cancellation_next_retry_at: string | null;
     cancellation_completed_at: string | null;
     cancellation_updated_at: string;
 };
@@ -199,6 +206,7 @@ type BiddingJobSignal = {
     runtimeHeartbeatLive: boolean;
     authorizationPhase?: (typeof TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE)[keyof typeof TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE];
     phaseOverride?: (typeof TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE)[keyof typeof TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE];
+    cancellationDetail?: TradingBiddingBidBookOwnCancellation;
 };
 
 type BiddingJobRuntimeSignal = {
@@ -298,7 +306,8 @@ const OWN_CANCELLATION_SIGNAL_SELECT_SQL =
     "r.bid_position, r.bid_constraints_json, r.competitor_price_wei, r.updated_at AS runtime_updated_at, " +
     "c.order_id AS cancellation_order_id, c.job_revision AS cancellation_job_revision, c.price_wei AS cancellation_price_wei, " +
     "c.protocol_address AS cancellation_protocol_address, c.placed_at AS cancellation_placed_at, c.expiration_time_ms AS cancellation_expiration_time_ms, " +
-    "c.cancellation_error, c.completed_at AS cancellation_completed_at, c.updated_at AS cancellation_updated_at ";
+    "c.cancellation_error, c.cancel_origin AS cancellation_cancel_origin, c.cancellation_method AS cancellation_method, " +
+    "c.next_retry_at AS cancellation_next_retry_at, c.completed_at AS cancellation_completed_at, c.updated_at AS cancellation_updated_at ";
 
 // Joins cancellation rows back to the declared job/spec and optional runtime evidence.
 const OWN_CANCELLATION_SIGNAL_FROM_SQL =
@@ -1565,25 +1574,92 @@ function mapCancellationSignalRow(
         competitorPriceWei: null,
         updatedAt: row.cancellation_updated_at,
     };
+    const phaseOverride = resolveCancellationPhase(row);
+    const cancellationDetail = resolveCancellationDetail(row, phaseOverride);
     return {
         ...signal,
         revision: row.cancellation_job_revision ?? signal.revision,
         activeOrder,
         runtime: activeOrder,
-        phaseOverride: resolveCancellationPhase(row),
+        phaseOverride,
+        ...(cancellationDetail ? { cancellationDetail } : {}),
     };
 }
 
 function resolveCancellationPhase(
     row: OwnCancellationSignalRow,
 ): BiddingJobSignal["phaseOverride"] {
-    if (row.cancellation_error) {
-        return TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.CancelFailed;
-    }
     if (row.cancellation_completed_at) {
         return TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Cancelled;
     }
+    // Deferred 5-minute offchain cancellations store a retry timestamp while awaiting free settlement.
+    if (row.cancellation_error && !row.cancellation_next_retry_at) {
+        return TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.CancelFailed;
+    }
     return TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling;
+}
+
+function resolveCancellationDetail(
+    row: OwnCancellationSignalRow,
+    phase: BiddingJobSignal["phaseOverride"],
+    nowMs: number = Date.now(),
+): TradingBiddingBidBookOwnCancellation | undefined {
+    if (phase !== TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling) {
+        return undefined;
+    }
+    if (row.cancellation_next_retry_at) {
+        return {
+            method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
+            nextRetryAt: row.cancellation_next_retry_at,
+        };
+    }
+    if (
+        row.cancellation_method === TRADING_BIDDING_CANCELLATION_METHOD.Onchain
+    ) {
+        return {
+            method: TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+            nextRetryAt: null,
+        };
+    }
+    if (
+        row.cancellation_method === TRADING_BIDDING_CANCELLATION_METHOD.Offchain
+    ) {
+        return {
+            method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
+            nextRetryAt: null,
+        };
+    }
+    if (
+        row.cancellation_cancel_origin ===
+        TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand
+    ) {
+        const placedAtMs = row.cancellation_placed_at
+            ? Date.parse(row.cancellation_placed_at)
+            : Number.NaN;
+        if (
+            Number.isFinite(placedAtMs) &&
+            placedAtMs + OPEN_SEA_ONCHAIN_CANCEL_WINDOW_MS > nowMs
+        ) {
+            return {
+                method: TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+                nextRetryAt: null,
+            };
+        }
+        return {
+            method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
+            nextRetryAt: null,
+        };
+    }
+    if (
+        row.cancellation_cancel_origin ===
+        TRADING_BIDDING_CANCEL_ORIGIN.Strategy
+    ) {
+        return {
+            method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
+            nextRetryAt: null,
+        };
+    }
+    return undefined;
 }
 
 function mergeOwnBiddingJobSignals(
@@ -2005,6 +2081,7 @@ function mapActiveOrderLifecycleOverlayRow(
     }
 
     const scope = resolveJobBidScope(job);
+    const phase = resolveActiveOrderLifecyclePhase(job, activeOrder);
     return {
         orderId: activeOrder.activeOrderId,
         source,
@@ -2012,7 +2089,11 @@ function mapActiveOrderLifecycleOverlayRow(
             kind: TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent,
             jobId: job.jobId,
             status: job.status,
-            phase: resolveActiveOrderLifecyclePhase(job, activeOrder),
+            phase,
+            ...(phase === TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling &&
+            job.cancellationDetail
+                ? { cancellation: job.cancellationDetail }
+                : {}),
         },
         scopeKind: scope.kind,
         scopeLabel: scope.label,
@@ -2695,8 +2776,9 @@ function sellerQuoteWei(row: PersistedBiddingBidBookRow): string {
 
 function sortBidsDesc(
     bids: PersistedBiddingBidBookRow[],
-    priceOf: (bid: PersistedBiddingBidBookRow) => string =
-        persistedBidBookRowEffectiveWei,
+    priceOf: (
+        bid: PersistedBiddingBidBookRow,
+    ) => string = persistedBidBookRowEffectiveWei,
 ): PersistedBiddingBidBookRow[] {
     return [...bids].sort((left, right) => {
         const leftPrice = BigInt(priceOf(left));

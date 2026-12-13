@@ -15,8 +15,10 @@ const BIDDING_SETTINGS_SUMMARY_KEYS = new Set<string>([
 	BIDDING_CONFIG_ENV_KEY.TxMinPriorityFeeGwei,
 	BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei,
 	BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth,
+	BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth,
 	BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy,
-	BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds
+	BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds,
+	BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds
 ]);
 
 const ACTIVE_BIDDING_POLICY_KEYS = new Set<string>([
@@ -25,6 +27,7 @@ const ACTIVE_BIDDING_POLICY_KEYS = new Set<string>([
 	BIDDING_CONFIG_ENV_KEY.TxMinPriorityFeeGwei,
 	BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei,
 	BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth,
+	BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth,
 	BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy
 ]);
 
@@ -90,7 +93,10 @@ function formatCurrentSettingValue(key: string, value: string): string {
 		const enabled = parseBoolean(value, key, false);
 		return enabled ? "enabled · OpenSea's pinned SignedZone is trusted" : 'disabled';
 	}
-	if (key === BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds) {
+	if (
+		key === BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds ||
+		key === BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds
+	) {
 		return formatOfferExpiration(value, key);
 	}
 	if (key === BIDDING_CONFIG_ENV_KEY.WethAllowanceCapEth) {
@@ -104,6 +110,9 @@ function formatCurrentSettingValue(key: string, value: string): string {
 	}
 	if (key === BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth) {
 		return `${value} ETH per approval transaction`;
+	}
+	if (key === BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth) {
+		return formatOnchainCancelMaxGasFee(value);
 	}
 	if (key === BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy) {
 		if (value !== EVM_PENDING_NONCE_POLICY.Fail) {
@@ -132,6 +141,9 @@ function formatActivePolicyValue(key: string, policy: AdminBiddingStartPolicy): 
 	if (key === BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth) {
 		return `${formatBaseUnits(policy.wethApproval.maxTotalGasFeeWei, 18, key)} ETH per approval transaction`;
 	}
+	if (key === BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth) {
+		return formatOnchainCancelMaxGasFee(formatBaseUnits(policy.onchainCancelMaxGasFeeWei, 18, key));
+	}
 	if (key === BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy) {
 		if (policy.wethApproval.pendingNoncePolicy !== EVM_PENDING_NONCE_POLICY.Fail) {
 			throw new Error(`Unsupported active bidding policy setting ${key}`);
@@ -139,6 +151,13 @@ function formatActivePolicyValue(key: string, policy: AdminBiddingStartPolicy): 
 		return 'fail if the wallet already has pending transactions';
 	}
 	throw new Error(`Unsupported active bidding policy field ${key}`);
+}
+
+function formatOnchainCancelMaxGasFee(ethValue: string): string {
+	if (/^0(?:\.0+)?$/.test(ethValue.trim())) {
+		return 'disabled (waits 5 min for offchain cancel)';
+	}
+	return `${ethValue} ETH per onchain cancel transaction`;
 }
 
 function formatBaseUnits(value: string, decimals: number, key: string): string {

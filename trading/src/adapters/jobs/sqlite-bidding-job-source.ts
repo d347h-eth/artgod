@@ -9,6 +9,7 @@ import {
     TRADING_BOT_KIND,
     TRADING_JOB_STATUS,
     TRADING_JOB_TARGET_KIND,
+    isTradingBiddingPolicyDeferralReason,
     type TradingJobStatus,
 } from "@artgod/shared/types";
 import type {
@@ -48,6 +49,9 @@ type BiddingJobRow = BiddingCompetitionPresetRow & {
     active_order_placed_at: string | null;
     active_order_verified_at: string | null;
     active_expiration_time_ms: number | null;
+    policy_deferral_reason: string | null;
+    policy_deferral_until: string | null;
+    policy_deferral_blocked_price_wei: string | null;
     runtime_updated_at: string | null;
 };
 
@@ -70,7 +74,7 @@ export class SqliteBiddingJobSource implements BiddingJobSource {
             "SELECT j.job_id, j.status, j.revision, c.collection_id, c.slug AS collection_slug, c.opensea_slug AS collection_opensea_slug, c.address AS collection_address, " +
             "j.target_kind, j.token_id, s.floor_wei, s.ceiling_wei, s.delta_wei, s.quantity, s.target_traits_json, s.competitor_traits_json, " +
             BIDDING_COMPETITION_PRESET_SQL.fields +
-            "r.current_price_wei, r.job_revision AS runtime_job_revision, r.active_order_id, r.active_protocol_address, r.active_order_placed_at, r.active_order_verified_at, r.active_expiration_time_ms, r.updated_at AS runtime_updated_at " +
+            "r.current_price_wei, r.job_revision AS runtime_job_revision, r.active_order_id, r.active_protocol_address, r.active_order_placed_at, r.active_order_verified_at, r.active_expiration_time_ms, r.policy_deferral_reason, r.policy_deferral_until, r.policy_deferral_blocked_price_wei, r.updated_at AS runtime_updated_at " +
             "FROM trading_jobs j " +
             "JOIN trading_bidding_job_specs s ON s.job_id = j.job_id " +
             BIDDING_COMPETITION_PRESET_SQL.joins +
@@ -266,6 +270,17 @@ export class SqliteBiddingJobSource implements BiddingJobSource {
             return {};
         }
 
+        const policyDeferral =
+            isTradingBiddingPolicyDeferralReason(row.policy_deferral_reason) &&
+            row.policy_deferral_until &&
+            row.policy_deferral_until.trim() !== ""
+                ? {
+                      reason: row.policy_deferral_reason,
+                      until: row.policy_deferral_until,
+                      blockedPriceWei: row.policy_deferral_blocked_price_wei,
+                  }
+                : undefined;
+
         return {
             activeOrderId:
                 row.active_order_id && row.active_order_id.trim() !== ""
@@ -295,6 +310,7 @@ export class SqliteBiddingJobSource implements BiddingJobSource {
                 typeof row.active_expiration_time_ms === "number"
                     ? row.active_expiration_time_ms
                     : undefined,
+            ...(policyDeferral ? { policyDeferral } : {}),
         };
     }
 

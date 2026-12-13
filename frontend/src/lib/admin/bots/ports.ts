@@ -110,6 +110,7 @@ export type AdminBiddingStartPolicy = {
 	wethAllowanceCapWei: string;
 	trustOpenSeaSignedZoneTraitOffers: boolean;
 	wethApproval: AdminBiddingWethApprovalPolicy;
+	onchainCancelMaxGasFeeWei: string;
 };
 
 export type AdminBiddingMandate = {

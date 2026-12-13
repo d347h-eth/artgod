@@ -39,6 +39,9 @@ export const BIDDING_PROGRESS_WARNING = {
 export const BIDDING_ALERT_NAME = {
     ScanNoProgress: "ArtGodBiddingScanNoProgress",
     WorkNoProgress: "ArtGodBiddingWorkNoProgress",
+    OnchainCancelFailures: "ArtGodBiddingOnchainCancelFailures",
+    PolicyDeferralsElevated: "ArtGodBiddingPolicyDeferralsElevated",
+    OpenSeaRuleErrors: "ArtGodBiddingOpenSeaRuleErrors",
 } as const;
 export const BIDDING_DASHBOARD_PANEL = {
     ScanProgress: "Current Scan Progress",
@@ -61,6 +64,12 @@ export const BIDDING_DASHBOARD_PANEL = {
     FreshnessTtl: "Configured Market Data Freshness Bounds",
     FreshnessMultiplier: "Configured Fetch Duration Multiplier",
     Decisions: "Bidding Decision Intents",
+    StrategySafeguards: "Bidding Strategy Safeguards",
+    PolicyDeferrals: "OpenSea Policy Deferrals",
+    OnchainCancels: "Explicit Onchain Cancel Outcomes",
+    OpenSeaErrorsByCategory: "OpenSea Errors by Category",
+    OfferDurationEffective: "Effective Offer Duration",
+    OfferDurationEvents: "Offer Duration Sync and Adjustments",
     Positions: "Last-Known Job Positions",
     Constraints: "Last-Known Job Constraints",
     Effects: "Marketplace Action Outcomes",
@@ -287,6 +296,53 @@ export function buildBiddingAlertRules() {
                                 "Active bidding stage has no start or completion progress",
                             description:
                                 "Inspect the stage and its child operations. A long traversal can still be progressing internally; this is an inspection warning, not proof of a deadlock.",
+                        },
+                    },
+                ],
+            },
+            {
+                name: "artgod-bidding-opensea-rules",
+                rules: [
+                    {
+                        alert: BIDDING_ALERT_NAME.OnchainCancelFailures,
+                        expr: expression(
+                            `sum by (${groupBy([...runtimeLabels, label.Outcome])}) (increase(${metricName(BIDDING_RUNTIME_METRIC_NAME.OnchainCancels)}${scoped([matcher(label.Outcome, "=~", "failed|gas_cap_exceeded")])}[15m])) > 0`,
+                        ),
+                        for: "0m",
+                        labels: { severity: "warning" },
+                        annotations: {
+                            summary:
+                                "Explicit Seaport onchain cancel failed or hit gas cap",
+                            description:
+                                "An explicit user cancel inside OpenSea's 5-minute window failed or exceeded BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH. Inspect bot logs and FailedOfferCancellationReconciler status.",
+                        },
+                    },
+                    {
+                        alert: BIDDING_ALERT_NAME.PolicyDeferralsElevated,
+                        expr: expression(
+                            `sum by (${groupBy([...runtimeLabels, label.Outcome])}) (increase(${metricName(BIDDING_RUNTIME_METRIC_NAME.PolicyDeferrals)}${scoped([matcher(label.Outcome, "=~", "credits_exhausted|rate_limited|active_offer_cap")])}[15m])) >= 5`,
+                        ),
+                        for: "5m",
+                        labels: { severity: "warning" },
+                        annotations: {
+                            summary:
+                                "Sustained OpenSea offer policy deferrals detected",
+                            description:
+                                "OpenSea offer credits, wallet rate limits, or active-offer cap deferrals are recurring. Inspect bidding_policy_deferrals_total and reduce churn or active job count.",
+                        },
+                    },
+                    {
+                        alert: BIDDING_ALERT_NAME.OpenSeaRuleErrors,
+                        expr: expression(
+                            `sum by (${groupBy([...runtimeLabels, label.Category])}) (increase(${metricName(BIDDING_RUNTIME_METRIC_NAME.OpenSeaErrors)}${scoped([matcher(label.Category, "=~", "unknown|expiration_too_soon|expiration_too_distant|min_outbid_not_met")])}[15m])) >= 3`,
+                        ),
+                        for: "2m",
+                        labels: { severity: "warning" },
+                        annotations: {
+                            summary:
+                                "Repeated OpenSea orderbook rule or unmapped API errors",
+                            description:
+                                "Inspect openSeaErrorCategory and openSeaErrorCodes in bidding bot logs; OpenSea may have tuned duration bounds, minimum outbid rules, or introduced a new error code.",
                         },
                     },
                 ],
@@ -840,6 +896,95 @@ export function buildDashboard(): Record<string, unknown> {
             ),
         ],
         "Process-lifetime place/cancel action outcomes. Success with dry_run=false means the action path completed; dry_run=true is simulated, not a marketplace write. Failure can include local tracking failure after an external effect, so it does not prove no offer was placed or cancelled.",
+    );
+    layout.timeseries(
+        BIDDING_DASHBOARD_PANEL.PolicyDeferrals,
+        "short",
+        [
+            target(
+                sumOf(BIDDING_RUNTIME_METRIC_NAME.PolicyDeferrals, [
+                    ...runtimeLabels,
+                    label.Outcome,
+                    label.TargetType,
+                ]),
+                legend(label.Outcome, label.TargetType),
+            ),
+        ],
+        "Process-lifetime OpenSea policy deferrals (repost cooldown, rate limits, offer credits, or active offer cap) handled cleanly without failing the durable command queue.",
+    );
+    layout.timeseries(
+        BIDDING_DASHBOARD_PANEL.OnchainCancels,
+        "short",
+        [
+            target(
+                sumOf(BIDDING_RUNTIME_METRIC_NAME.OnchainCancels, [
+                    ...runtimeLabels,
+                    label.Outcome,
+                ]),
+                legend(label.Outcome),
+            ),
+        ],
+        "Process-lifetime explicit onchain Seaport 1.6 cancel outcomes triggered only for user pause/archive commands inside OpenSea's 5-minute onchain-cancel window.",
+    );
+    layout.timeseries(
+        BIDDING_DASHBOARD_PANEL.StrategySafeguards,
+        "short",
+        [
+            target(
+                sumOf(BIDDING_RUNTIME_METRIC_NAME.StrategySafeguards, [
+                    ...runtimeLabels,
+                    label.Safeguard,
+                    label.TargetType,
+                ]),
+                legend(label.Safeguard, label.TargetType),
+            ),
+        ],
+        "Process-lifetime OpenSea compliance safeguards triggered by the bidder (anti-bait downward hold, dead-zone draw clamp, ERC-721 natural-expiry renewal, ORDER_ALREADY_EXISTS adoption, and deferred <5m offchain cancels).",
+    );
+    layout.timeseries(
+        BIDDING_DASHBOARD_PANEL.OpenSeaErrorsByCategory,
+        "short",
+        [
+            target(
+                sumOf(BIDDING_RUNTIME_METRIC_NAME.OpenSeaErrors, [
+                    ...runtimeLabels,
+                    label.Lane,
+                    label.Operation,
+                    label.Category,
+                ]),
+                legend(label.Lane, label.Operation, label.Category),
+            ),
+        ],
+        "Process-lifetime OpenSea SDK errors classified by bounded error category (including unmapped unknown errors for spotting live OpenSea rule changes).",
+    );
+    layout.timeseries(
+        BIDDING_DASHBOARD_PANEL.OfferDurationEffective,
+        "s",
+        [
+            target(
+                maxOf(
+                    BIDDING_RUNTIME_METRIC_NAME.OfferDurationEffectiveSeconds,
+                    [...runtimeLabels, label.OrderType],
+                ),
+                legend(label.OrderType),
+            ),
+        ],
+        "Current effective offer expiration lifetime in seconds per scope after combining static config, startup/hourly OpenSea duration_limits sync, and reactive adjustments.",
+    );
+    layout.timeseries(
+        BIDDING_DASHBOARD_PANEL.OfferDurationEvents,
+        "short",
+        [
+            target(
+                sumOf(BIDDING_RUNTIME_METRIC_NAME.OfferDurationEvents, [
+                    ...runtimeLabels,
+                    label.OrderType,
+                    label.Outcome,
+                ]),
+                legend(label.OrderType, label.Outcome),
+            ),
+        ],
+        "Process-lifetime OpenSea duration_limits sync outcomes and reactive TOO_SOON/TOO_DISTANT self-healing adjustments.",
     );
     layout.timeseries(
         BIDDING_DASHBOARD_PANEL.WorkProgress,

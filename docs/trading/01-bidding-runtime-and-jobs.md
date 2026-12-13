@@ -71,17 +71,17 @@ Admin start eligibility depends on OpenSea capability. If `OPENSEA_INTEGRATION_M
 
 ## OpenSea SDK / API Surface
 
-The bidding runtime uses `@opensea/sdk` `11.1.1` through the SDK's viem entrypoint.
+The bidding runtime uses `@opensea/sdk` `16.4.0` through the SDK's viem entrypoint.
 SDK concrete types remain isolated in runtime composition and the OpenSea adapters; the bidding core consumes local ports.
 
 For public-alpha compatibility, OpenSea still owns its existing offer build and
 post flow. It does not receive ArtGod's transaction-capable wallet client. The
-SDK receives a restricted wallet facade that rejects transaction, contract
-write, message-signing, and transaction-signing requests. Each placement or
-offchain cancellation authorizes exactly one typed-data signature, and ArtGod
-validates that payload before forwarding it to the in-memory signer. The SDK's
-ethers RPC bridge is independently read-only and rejects transaction-submission
-and wallet-signing JSON-RPC methods before an endpoint is selected.
+SDK receives ArtGod's read-only viem `PublicClient` plus a restricted wallet
+facade that rejects transaction, contract write, message-signing, and
+transaction-signing requests. Each placement or offchain cancellation authorizes
+exactly one typed-data signature, and ArtGod validates that payload before
+forwarding it to the in-memory signer. The read-only viem RPC transport rejects
+state-changing JSON-RPC methods before an endpoint is selected.
 
 Offer signature policy pins mainnet Seaport 1.6, the OpenSea conduit key, and
 OpenSea SignedZone. It also validates the maker, canonical WETH token, exact
@@ -113,13 +113,14 @@ is restarted.
 
 Current REST/SDK calls:
 
-- exact-token offer discovery: `api.getOffersByNFT(collectionSlug, tokenId, limit, next)`
-- collection snapshot and recovery: `api.getAllOffers(collectionSlug, limit, next)`
-- collection/trait discovery: `api.getCollectionOffers(...)`, `api.getTraitOffers(...)`, `api.getTraits(...)`
-- fallback best-offer lookup: `api.getBestOffer(collectionSlug, tokenId)`
-- direct order recovery: `api.getOrderByHash(orderHash, protocolAddress)`
+- exact-token offer discovery: `api.offers.getOffersByNFT(collectionSlug, tokenId, limit, next)`
+- collection snapshot and recovery: `api.offers.getAllOffers(collectionSlug, limit, next)`
+- collection/trait discovery: `api.offers.getCollectionOffers(...)`, `api.offers.getTraitOffers(...)`, `api.collections.getTraits(...)`
+- fallback best-offer lookup: `api.offers.getBestOffer(collectionSlug, tokenId)`
+- direct order recovery: `api.orders.getOrderByHash(orderHash, protocolAddress)`
+- duration-limit sync: `api.orders.getDurationLimits(orderType)` at startup and hourly (`OpenSeaOfferDurationPolicy`)
 - placement: `sdk.createOffer(...)`, `sdk.createCollectionOffer(...)`
-- cancellation: `sdk.offchainCancelOrder(...)`
+- cancellation: `sdk.offchainCancelOrder(...)` by default; direct pinned Seaport 1.6 `cancel(OrderComponents[])` through `ViemSeaportOrderCancelService` only when an explicit inbound `cancel_active_offer` command hits OpenSea's 5-minute recent-order window and `BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH > 0`
 
 The old `getOrders` API shape is not part of the bidding runtime contract anymore.
 Maker-specific token offer recovery filters the paginated NFT-offer response in the adapter.
@@ -160,7 +161,7 @@ only as the desktop parent's liveness lease.
 
 Startup order:
 
-1. derive the secret-envelope v3 frame length from its bounded header, read that
+1. derive the secret-envelope v4 frame length from its bounded header, read that
    exact mutable frame without waiting for EOF, validate its metadata and native
    bidding mandate including the required start policy, construct exactly one
    viem account, verify its address, and erase the full frame before any later
@@ -376,9 +377,32 @@ Reconciliation also updates watched collections:
 
 OpenSea HTTP retry behavior is shared with the main app config through
 `OPENSEA_HTTP_RETRY_*` and `OPENSEA_RATE_LIMIT_*`. The bidding OpenSea adapter
-also classifies stable OpenSea target validation errors, such as unsupported or
-missing token/trait targets, as non-retryable so one bad target does not stall
-the ordered command queue behind repeated SDK retries.
+classifies structured OpenSea `codes` (with message/status fallbacks) so stable
+target validation errors and OpenSea orderbook policy rejections do not stall
+the ordered command queue behind repeated SDK retries:
+
+- item offers enforce OpenSea's `+1%` minimum outbid increment (rounded up to
+  offer precision) against another maker's best item offer while keeping
+  user-configured `delta` over collection/trait offers; when the minimum legal
+  outbid exceeds `effectiveCeiling`, the bidder clamps to an exact legal draw at
+  the competitor's item bid and records the `Ceiling` constraint
+- active item offers are held rather than cancelled to step down while
+  `myPrice <= effectiveCeiling` (preventing two-wallet cooldown baiting), while
+  offers above `effectiveCeiling` still cancel immediately; ERC-721 item
+  renewals near expiry place a fresh offer and let the expiring one lapse
+  naturally
+- offer expirations combine static per-scope config bounds with startup/hourly
+  `duration_limits` sync and reactive adjustment on expiration errors
+- durable `OfferPolicyGate` deferrals (`repost_cooldown`, `rate_limited`,
+  `credits_exhausted`, `active_offer_cap`, `duration_too_soon`,
+  `onchain_cancel_required`) persist in `trading_bidding_job_runtime_state` so
+  affected jobs wait safely without blocking unrelated jobs or commands
+- explicit inbound `cancel_active_offer` commands fall back to pinned Seaport
+  1.6 onchain `cancel(OrderComponents[])` inside OpenSea's 5-minute window when
+  `BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH > 0`; strategy-driven cancellations
+  and explicit cancels with cap `0` never send onchain transactions and instead
+  schedule free offchain retry (`next_retry_at`) after the 5-minute window via
+  `FailedOfferCancellationReconciler`
 
 ## Bid Book Projection
 
@@ -599,8 +623,12 @@ Trading-specific rules:
   approvals are reduced, and `0` revokes instead of skipping the chain read
 - after a submitted approval confirms, startup re-reads the onchain allowance
   and fails closed unless it equals the mandate cap
-- OpenSea cannot create approval transactions; only ArtGod's allowance adapter
-  receives the transaction-capable wallet client
+- OpenSea cannot create approval or cancellation transactions; only ArtGod's
+  WETH allowance adapter and explicit-only Seaport 1.6 onchain-cancel adapter
+  (`ViemSeaportOrderCancelService`) receive the transaction-capable wallet client
+  (and onchain cancel requires `onchainCancelMaxGasFeeWei > 0`, cryptographic
+  `OrderComponents` EIP-712 hash verification against the tracked order hash,
+  and `offerer === makerAddress`)
 - OpenSea receives only the account address and a typed-data signing closure
   behind the policy wallet. It receives no transaction sending, contract
   writing, arbitrary message signing, transaction signing, or unrestricted
@@ -649,34 +677,39 @@ Trading-specific rules:
   that closure; this boundary removes avoidable frame, string, and account
   copies but does not claim complete Node heap zeroization.
 - `BIDDING_TX_MIN_PRIORITY_FEE_GWEI`, `BIDDING_TX_MAX_FEE_GWEI`,
-  `BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH`, and
+  `BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH`,
+  `BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH`, and
   `BIDDING_TX_PENDING_NONCE_POLICY` are converted by Rust to canonical base-unit
   policy values and frozen into the mandate
-- `BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH` separately caps its worst-case network
-  gas fee as explicit gas limit times selected max fee per gas; it does not cap
-  OpenSea or order fees. The explicit limit is the node estimate plus 20%
-  headroom, and gas estimation fails closed
+- `BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH` and
+  `BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH` separately cap worst-case network gas
+  fees as explicit gas limit times selected max fee per gas; they do not cap
+  OpenSea or order fees. Setting `BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH` to `0`
+  disables onchain cancel fallback entirely (deferring even explicit `< 5m`
+  cancels to free offchain retry after 5 minutes). The explicit limit is the
+  node estimate plus 20% headroom, and gas estimation fails closed
 - onchain transactions use the shared EVM transaction policy from `@artgod/shared/evm/transactions`
 - fee-history block count, reward percentile, and base-fee multiplier remain
-  runtime estimator tuning because the selected approval must still satisfy the
-  mandate's per-gas and total network-fee caps
-- immediately before `writeContract`, the allowance adapter reasserts the
-  pinned WETH and OpenSea conduit, exact allowance calldata, maximum fee per
-  gas, priority-fee relationship, and worst-case total network fee
+  runtime estimator tuning because the selected transaction must still satisfy
+  the mandate's per-gas and total network-fee caps
+- immediately before `writeContract`, the allowance and Seaport cancel adapters
+  reassert the pinned target contract, exact calldata, maximum fee per gas,
+  priority-fee relationship, and worst-case total network fee
 - while stopped or awaiting unlock, Admin `Bots` repeats the exact Config order,
   labels, help, and effective values
   for trait SignedZone trust, the WETH allowance cap, minimum priority fee,
-  maximum fee per gas, maximum total WETH-approval network fee, pending-nonce
-  policy, and offer expiration beside the start action. Offer expiration is the
-  lifetime in seconds for each newly created offer. Admin shows the exact seconds
-  followed by the equivalent days, hours, and minutes, omitting day or hour
-  chunks below those thresholds. This display does not change already signed
-  offers or imply a separate product hard maximum. Values are read-only text;
-  the dry-run setting is not displayed. While bootstrapping or active, the
-  `active bidding authorization` policy comes only from that generation's
-  supervisor mandate DTO; current Config is separately labelled as next-start
-  settings. Offer expiration stays Config-only and is never part of the native
-  authorization.
+  maximum fee per gas, maximum total WETH-approval network fee, maximum total
+  onchain-cancel network fee, pending-nonce policy, item offer expiration, and
+  collection/trait offer expiration beside the start action. Offer expirations
+  are the lifetimes in seconds for newly created item vs. collection/trait
+  offers. Admin shows the exact seconds followed by the equivalent days, hours,
+  and minutes, omitting day or hour chunks below those thresholds. This display
+  does not change already signed offers or imply a separate product hard
+  maximum. Values are read-only text; the dry-run setting is not displayed.
+  While bootstrapping or active, the `active bidding authorization` policy comes
+  only from that generation's supervisor mandate DTO; current Config is
+  separately labelled as next-start settings. Offer expirations stay Config-only
+  and are never part of the native authorization.
 
 ## Config Surface
 
@@ -701,7 +734,9 @@ Bidding runtime groups:
   `BIDDING_TRUST_OPENSEA_SIGNED_ZONE_FOR_TRAIT_OFFERS`
 - EIP-1559 fee/nonce policy: `BIDDING_TX_*`
 - WETH approval gas-fee cap: `BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH`
-- newly created offer lifetime in seconds: `BIDDING_OFFER_EXPIRATION_SECONDS`
+- explicit onchain-cancel gas-fee cap (`0` disables): `BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH`
+- newly created item offer lifetime in seconds: `BIDDING_ITEM_OFFER_EXPIRATION_SECONDS`
+- newly created collection/trait offer lifetime in seconds: `BIDDING_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS`
 
 Trading observability:
 

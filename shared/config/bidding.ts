@@ -5,6 +5,21 @@ import {
 } from "./generated-settings-defaults.js";
 import { parseBoolean, parsePositiveInteger } from "../utils/env.js";
 
+// OpenSea Seaport EVM offer duration bounds (seconds) and signing headroom.
+export const OPEN_SEA_OFFER_DURATION_BOUNDS = {
+    ItemMinSeconds: 3600,
+    ItemSigningBufferSeconds: 300,
+    ItemConfiguredMinSeconds: 3900,
+    CollectionTraitMinSeconds: 900,
+    CollectionTraitSigningBufferSeconds: 60,
+    MaxSeconds: 15_552_000,
+    MaxSafetyMarginSeconds: 60,
+} as const;
+
+// Legacy single-expiration key preserved for automatic config migration.
+export const LEGACY_BIDDING_OFFER_EXPIRATION_ENV_KEY =
+    "BIDDING_OFFER_EXPIRATION_SECONDS";
+
 // Manifest-backed env keys shared across bidding runtime and UI policy surfaces.
 export const BIDDING_CONFIG_ENV_KEY = {
     Enabled: "BIDDING_ENABLED",
@@ -16,12 +31,14 @@ export const BIDDING_CONFIG_ENV_KEY = {
     TxBaseFeeMultiplier: "BIDDING_TX_BASE_FEE_MULTIPLIER",
     TxMaxFeeGwei: "BIDDING_TX_MAX_FEE_GWEI",
     WethApprovalMaxGasFeeEth: "BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH",
+    OnchainCancelMaxGasFeeEth: "BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH",
     TxPendingNoncePolicy: "BIDDING_TX_PENDING_NONCE_POLICY",
-    OfferExpirationSeconds: "BIDDING_OFFER_EXPIRATION_SECONDS",
+    ItemOfferExpirationSeconds: "BIDDING_ITEM_OFFER_EXPIRATION_SECONDS",
+    CollectionTraitOfferExpirationSeconds:
+        "BIDDING_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS",
     BidBookSnapshotStaleMs: "BIDDING_BID_BOOK_SNAPSHOT_STALE_MS",
     BidBookNormalLivePollMs: "BIDDING_BID_BOOK_NORMAL_LIVE_POLL_MS",
-    BidBookCompetitiveLivePollMs:
-        "BIDDING_BID_BOOK_COMPETITIVE_LIVE_POLL_MS",
+    BidBookCompetitiveLivePollMs: "BIDDING_BID_BOOK_COMPETITIVE_LIVE_POLL_MS",
     RuntimeHeartbeatIntervalMs: "BIDDING_RUNTIME_HEARTBEAT_INTERVAL_MS",
     RuntimeHeartbeatStaleMs: "BIDDING_RUNTIME_HEARTBEAT_STALE_MS",
 } as const satisfies Record<string, SettingsDefaultKey>;

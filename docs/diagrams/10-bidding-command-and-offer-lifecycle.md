@@ -50,20 +50,28 @@ sequenceDiagram
             OS-->>SDK: Active order identity
             SDK-->>Bot: Return active order identity
             Bot->>DB: Persist active-order and decision state
+        else Policy deferral
+            Bot->>DB: Persist durable deferral reason and resume time without blocking unrelated commands
         else No marketplace change
             Bot->>DB: Persist verified command completion
         end
     else Pause or archive command
         Bot->>Bot: Remove job from live scheduling
     else Separate cancel-active-offer command
-        Bot->>SDK: Discover and cancel tracked active order
+        Bot->>SDK: Discover and request offchain cancellation for tracked order
         SDK->>Signer: Request exact cancellation signature
         Signer->>Signer: Enforce tracked protocol and order identity
         Signer-->>SDK: Return signature
         SDK->>OS: Submit offchain cancellation
-        OS-->>SDK: Cancellation result
-        SDK-->>Bot: Return cancellation result
-        Bot->>DB: Persist completed, retryable, or terminal cancellation state
+        alt Accepted offchain or already absent
+            OS-->>SDK: Cancellation result
+            SDK-->>Bot: Return cancellation result
+        else Rejected by 5m recent-order window and explicit cancel cap > 0
+            Bot->>Bot: Verify OrderComponents hash and submit direct Seaport 1.6 cancel tx
+        else Rejected by 5m window with cap = 0
+            Bot->>DB: Schedule deferred free offchain retry after 5m window
+        end
+        Bot->>DB: Persist completed, deferred, retryable, or terminal cancellation state
     end
 
     Bot->>DB: Complete or reschedule command row
@@ -85,11 +93,18 @@ sequenceDiagram
 ```
 
 Offchain cancellation intentionally remains available when placement authority
-is absent so paused or archived jobs can recover tracked offers. Stopping the
-bot does not itself cancel existing OpenSea orders or revoke WETH allowance.
-Pause/archive and cancellation are separate durable commands; cancellation
-can retry after the job has already left live scheduling. A cancellation
-command with no tracked active order completes without a marketplace call.
+is absent so paused or archived jobs can recover tracked offers. Inside
+OpenSea's 5-minute recent-order window, only explicit inbound
+`cancel_active_offer` commands fall back to direct Seaport 1.6 onchain
+`cancel(OrderComponents[])` (bounded by `BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH`);
+automatic strategy cancels and `cap = 0` explicit cancels defer free offchain
+retry until after the 5-minute window via `FailedOfferCancellationReconciler`.
+Stopping the bot does not itself cancel existing OpenSea orders or revoke WETH
+allowance. Pause/archive and cancellation are separate durable commands;
+cancellation can retry after the job has already left live scheduling. A
+cancellation command with no tracked active order completes without a
+marketplace call. OpenSea policy deferrals (`OfferPolicyGate`) record per-job
+retry timing and complete the command without blocking unrelated jobs.
 Create/update commands outside the boot mandate complete without bidding work
 or retries. Saved order identity and price remain visible in Userland without
 token-price warmup; later spec edits do not discard that cancellation evidence.

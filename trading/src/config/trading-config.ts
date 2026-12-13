@@ -5,6 +5,8 @@ import {
     getSettingDefaultNumber,
 } from "@artgod/shared/config/generated-settings-defaults";
 import {
+    LEGACY_BIDDING_OFFER_EXPIRATION_ENV_KEY,
+    OPEN_SEA_OFFER_DURATION_BOUNDS,
     parseBiddingConfig,
     type BiddingConfig,
 } from "@artgod/shared/config/bidding";
@@ -60,7 +62,8 @@ import {
     BIDDING_DEFAULT_HOT_REFRESH_ITEM_COOLDOWN_MS,
     BIDDING_DEFAULT_HOT_REFRESH_ITEM_MAX_PENDING_SIGNATURES,
     BIDDING_DEFAULT_MAX_CONCURRENT_JOBS,
-    BIDDING_DEFAULT_OFFER_EXPIRATION_SECONDS,
+    BIDDING_DEFAULT_ITEM_OFFER_EXPIRATION_SECONDS,
+    BIDDING_DEFAULT_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS,
     BIDDING_DEFAULT_OPEN_SEA_OFFERS_PAGE_SIZE,
     BIDDING_DEFAULT_ORDER_LOOKUP_MAX_PAGES,
     BIDDING_DEFAULT_SCAN_SLEEP_MS,
@@ -70,6 +73,7 @@ import {
     BIDDING_DEFAULT_TX_FEE_HISTORY_REWARD_PERCENTILE,
     BIDDING_DEFAULT_TX_MAX_FEE_GWEI,
     BIDDING_DEFAULT_WETH_APPROVAL_MAX_GAS_FEE_ETH,
+    BIDDING_DEFAULT_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH,
     BIDDING_DEFAULT_TX_MIN_PRIORITY_FEE_GWEI,
     BIDDING_DEFAULT_TX_PENDING_NONCE_POLICY,
     BIDDING_DEFAULT_WETH_ALLOWANCE_CAP_ETH,
@@ -98,7 +102,8 @@ export type EnabledBiddingConfig = {
     scanSleepMs: number;
     maxConcurrentJobs: number;
     bootstrapConcurrency: number;
-    offerExpirationSeconds: number;
+    itemOfferExpirationSeconds: number;
+    collectionTraitOfferExpirationSeconds: number;
     collectionOffersPollMs: number;
     collectionOffersTtlMs: number;
     collectionOffersMaxTtlMs: number;
@@ -121,6 +126,7 @@ export type EnabledBiddingConfig = {
     tokenCriteriaTraitsByCollection: Record<string, string[]>;
     wethAllowanceCapWei: bigint;
     wethApprovalMaxGasFeeWei: bigint;
+    onchainCancelMaxGasFeeWei: bigint;
     transactionPolicy: EvmTransactionPolicyConfig;
     openSea: {
         streamSecretKey: string;
@@ -138,7 +144,8 @@ export type DisabledBiddingConfig = {
     scanSleepMs: number;
     maxConcurrentJobs: number;
     bootstrapConcurrency: number;
-    offerExpirationSeconds: number;
+    itemOfferExpirationSeconds: number;
+    collectionTraitOfferExpirationSeconds: number;
     collectionOffersPollMs: number;
     collectionOffersTtlMs: number;
     collectionOffersMaxTtlMs: number;
@@ -161,6 +168,7 @@ export type DisabledBiddingConfig = {
     tokenCriteriaTraitsByCollection: Record<string, string[]>;
     wethAllowanceCapWei: bigint;
     wethApprovalMaxGasFeeWei: bigint;
+    onchainCancelMaxGasFeeWei: bigint;
     transactionPolicy: EvmTransactionPolicyConfig;
 };
 
@@ -239,11 +247,22 @@ export function loadTradingConfig(
             BIDDING_RUNTIME_ENV_KEY.BootstrapConcurrency,
             BIDDING_DEFAULT_BOOTSTRAP_CONCURRENCY,
         ),
-        offerExpirationSeconds: parsePositiveInteger(
-            env[BIDDING_RUNTIME_ENV_KEY.OfferExpirationSeconds],
-            BIDDING_RUNTIME_ENV_KEY.OfferExpirationSeconds,
-            BIDDING_DEFAULT_OFFER_EXPIRATION_SECONDS,
-        ),
+        itemOfferExpirationSeconds: parseOfferExpirationSeconds({
+            env,
+            key: BIDDING_RUNTIME_ENV_KEY.ItemOfferExpirationSeconds,
+            defaultValue: BIDDING_DEFAULT_ITEM_OFFER_EXPIRATION_SECONDS,
+            minSeconds: OPEN_SEA_OFFER_DURATION_BOUNDS.ItemConfiguredMinSeconds,
+            maxSeconds: OPEN_SEA_OFFER_DURATION_BOUNDS.MaxSeconds,
+        }),
+        collectionTraitOfferExpirationSeconds: parseOfferExpirationSeconds({
+            env,
+            key: BIDDING_RUNTIME_ENV_KEY.CollectionTraitOfferExpirationSeconds,
+            defaultValue:
+                BIDDING_DEFAULT_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS,
+            minSeconds:
+                OPEN_SEA_OFFER_DURATION_BOUNDS.CollectionTraitMinSeconds,
+            maxSeconds: OPEN_SEA_OFFER_DURATION_BOUNDS.MaxSeconds,
+        }),
         collectionOffersPollMs: parsePositiveInteger(
             env[BIDDING_RUNTIME_ENV_KEY.CollectionOffersPollMs],
             BIDDING_RUNTIME_ENV_KEY.CollectionOffersPollMs,
@@ -349,6 +368,11 @@ export function loadTradingConfig(
             env[BIDDING_RUNTIME_ENV_KEY.WethApprovalMaxGasFeeEth],
             BIDDING_RUNTIME_ENV_KEY.WethApprovalMaxGasFeeEth,
             BIDDING_DEFAULT_WETH_APPROVAL_MAX_GAS_FEE_ETH,
+        ),
+        onchainCancelMaxGasFeeWei: parseNonNegativeEtherToWei(
+            env[BIDDING_RUNTIME_ENV_KEY.OnchainCancelMaxGasFeeEth],
+            BIDDING_RUNTIME_ENV_KEY.OnchainCancelMaxGasFeeEth,
+            BIDDING_DEFAULT_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH,
         ),
         transactionPolicy: parseBiddingTransactionPolicy(env),
     };
@@ -476,6 +500,44 @@ function parseBiddingTransactionPolicy(
             ),
         },
     };
+}
+
+function parseOfferExpirationSeconds(params: {
+    env: Record<string, string | undefined>;
+    key: string;
+    defaultValue: number;
+    minSeconds: number;
+    maxSeconds: number;
+}): number {
+    const directRaw = params.env[params.key];
+    if (directRaw !== undefined && directRaw.trim() !== "") {
+        const parsed = parsePositiveInteger(
+            directRaw,
+            params.key,
+            params.defaultValue,
+        );
+        if (parsed < params.minSeconds || parsed > params.maxSeconds) {
+            throw new Error(
+                `Invalid ${params.key}: ${directRaw} (expected ${params.minSeconds}..${params.maxSeconds} seconds)`,
+            );
+        }
+        return parsed;
+    }
+
+    const legacyRaw = params.env[LEGACY_BIDDING_OFFER_EXPIRATION_ENV_KEY];
+    if (legacyRaw !== undefined && legacyRaw.trim() !== "") {
+        const parsedLegacy = parsePositiveInteger(
+            legacyRaw,
+            LEGACY_BIDDING_OFFER_EXPIRATION_ENV_KEY,
+            params.defaultValue,
+        );
+        return Math.min(
+            params.maxSeconds,
+            Math.max(params.minSeconds, parsedLegacy),
+        );
+    }
+
+    return params.defaultValue;
 }
 
 function parseAddress(value: string | undefined, name: string): string {

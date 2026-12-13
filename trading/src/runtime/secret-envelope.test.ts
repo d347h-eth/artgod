@@ -11,7 +11,7 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const fixturePath = path.join(__dirname, "fixtures", "secret-envelope-v3.json");
+const fixturePath = path.join(__dirname, "fixtures", "secret-envelope-v4.json");
 
 type TradingSecretEnvelopeFixture = {
     walletId: string;
@@ -22,6 +22,7 @@ type TradingSecretEnvelopeFixture = {
         chainId: number;
         startPolicy: {
             wethAllowanceCapWei: string;
+            onchainCancelMaxGasFeeWei: string;
         };
         collections: Array<{ collectionId: number }>;
     };
@@ -51,6 +52,14 @@ describe("parseSecretEnvelope", () => {
         expect(
             envelope.metadata.biddingMandate?.startPolicy.wethAllowanceCapWei,
         ).toBe(BigInt(fixture.biddingMandate.startPolicy.wethAllowanceCapWei));
+        expect(
+            envelope.metadata.biddingMandate?.startPolicy
+                .onchainCancelMaxGasFeeWei,
+        ).toBe(
+            BigInt(
+                fixture.biddingMandate.startPolicy.onchainCancelMaxGasFeeWei,
+            ),
+        );
         expect(envelope.privateKeyBytes).toHaveLength(32);
         expect(envelope.privateKeyBytes.toString("hex")).toBe(
             fixture.privateKeyHex,
@@ -74,13 +83,13 @@ describe("parseSecretEnvelope", () => {
         expect(() => parseSecretEnvelope(buffer)).toThrow("magic");
     });
 
-    it("rejects a v2 frame without compatibility fallback", () => {
+    it("rejects a v3 frame without compatibility fallback", () => {
         const fixture = loadFixture();
         const buffer = Buffer.from(fixture.payloadHex, "hex");
         buffer[SECRET_ENVELOPE_MAGIC.length] = SECRET_ENVELOPE_VERSION - 1;
 
         expect(() => parseSecretEnvelope(buffer)).toThrow(
-            "version is unsupported: 2",
+            "version is unsupported: 3",
         );
     });
 

@@ -1,4 +1,5 @@
 import type {
+    TradingBiddingJobPolicyDeferral,
     TradingBiddingJobRuntimeBidPosition,
     TradingBiddingJobRuntimeConstraint,
     TradingTraitCompetitionSelector,
@@ -22,6 +23,7 @@ export interface BidderState {
     bidPosition?: TradingBiddingJobRuntimeBidPosition;
     bidConstraints?: TradingBiddingJobRuntimeConstraint[];
     competitorPrice?: bigint;
+    policyDeferral?: TradingBiddingJobPolicyDeferral | null;
 }
 
 export interface TraitSelector {

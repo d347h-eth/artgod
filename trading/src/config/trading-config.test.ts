@@ -10,11 +10,17 @@ import {
     getDefaultOpenSeaHttpConfig,
     OPENSEA_HTTP_ENV_KEY,
 } from "@artgod/shared/config/opensea-http";
-import { BIDDING_CONFIG_ENV_KEY } from "@artgod/shared/config/bidding";
+import {
+    BIDDING_CONFIG_ENV_KEY,
+    LEGACY_BIDDING_OFFER_EXPIRATION_ENV_KEY,
+    OPEN_SEA_OFFER_DURATION_BOUNDS,
+} from "@artgod/shared/config/bidding";
 import { RPC_ENDPOINT_LIST_ENV_KEY } from "@artgod/shared/config/rpc-endpoints";
 import {
-    BIDDING_DEFAULT_OFFER_EXPIRATION_SECONDS,
+    BIDDING_DEFAULT_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS,
+    BIDDING_DEFAULT_ITEM_OFFER_EXPIRATION_SECONDS,
     BIDDING_DEFAULT_OPEN_SEA_OFFERS_PAGE_SIZE,
+    BIDDING_DEFAULT_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH,
     BIDDING_DEFAULT_WETH_APPROVAL_MAX_GAS_FEE_ETH,
     BIDDING_RUNTIME_ENV_KEY,
 } from "./bidding-defaults.js";
@@ -43,10 +49,14 @@ const TEST_WEIGHTED_RPC_ENDPOINTS_JSON = JSON.stringify([
 ]);
 
 describe("bidding runtime env key ownership", () => {
-    it("uses the shared offer expiration key", () => {
+    it("uses the shared per-scope offer expiration keys", () => {
         assert.equal(
-            BIDDING_RUNTIME_ENV_KEY.OfferExpirationSeconds,
-            BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds,
+            BIDDING_RUNTIME_ENV_KEY.ItemOfferExpirationSeconds,
+            BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds,
+        );
+        assert.equal(
+            BIDDING_RUNTIME_ENV_KEY.CollectionTraitOfferExpirationSeconds,
+            BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds,
         );
     });
 });
@@ -106,14 +116,22 @@ describe("loadTradingConfig", () => {
         assert.equal(config.bidding.failedCancellationReconcileMs, 60_000);
         assert.equal(config.bidding.cancellationRemediationRetryMs, 300_000);
         assert.equal(
-            config.bidding.offerExpirationSeconds,
-            BIDDING_DEFAULT_OFFER_EXPIRATION_SECONDS,
+            config.bidding.itemOfferExpirationSeconds,
+            BIDDING_DEFAULT_ITEM_OFFER_EXPIRATION_SECONDS,
+        );
+        assert.equal(
+            config.bidding.collectionTraitOfferExpirationSeconds,
+            BIDDING_DEFAULT_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS,
         );
         assert.equal(config.bidding.trustOpenSeaSignedZoneTraitOffers, false);
         assert.equal(config.bidding.wethAllowanceCapWei, 0n);
         assert.equal(
             config.bidding.wethApprovalMaxGasFeeWei,
             parseEther(BIDDING_DEFAULT_WETH_APPROVAL_MAX_GAS_FEE_ETH),
+        );
+        assert.equal(
+            config.bidding.onchainCancelMaxGasFeeWei,
+            parseEther(BIDDING_DEFAULT_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH),
         );
         assert.deepEqual(config.bidding.transactionPolicy, {
             fees: {
@@ -304,7 +322,10 @@ describe("loadTradingConfig", () => {
                 BIDDING_TX_BASE_FEE_MULTIPLIER: "1.5",
                 [BIDDING_CONFIG_ENV_KEY.TxMaxFeeGwei]: "120",
                 [BIDDING_CONFIG_ENV_KEY.WethApprovalMaxGasFeeEth]: "0.02",
-                [BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds]: "7200",
+                [BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth]: "0",
+                [BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds]: "7200",
+                [BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds]:
+                    "1800",
                 BIDDING_HOT_REFRESH_BROAD_COOLDOWN_MS: "25000",
                 BIDDING_HOT_REFRESH_ITEM_COOLDOWN_MS: "3000",
                 BIDDING_BID_BOOK_PROJECTION_THROTTLE_MS: "30000",
@@ -335,11 +356,16 @@ describe("loadTradingConfig", () => {
         });
         assert.equal(config.bidding.trustOpenSeaSignedZoneTraitOffers, true);
         assert.equal(config.bidding.wethAllowanceCapWei, parseEther("2.5"));
-        assert.equal(config.bidding.offerExpirationSeconds, 7200);
+        assert.equal(config.bidding.itemOfferExpirationSeconds, 7200);
+        assert.equal(
+            config.bidding.collectionTraitOfferExpirationSeconds,
+            1800,
+        );
         assert.equal(
             config.bidding.wethApprovalMaxGasFeeWei,
             parseEther("0.02"),
         );
+        assert.equal(config.bidding.onchainCancelMaxGasFeeWei, 0n);
         assert.equal(config.bidding.hotRefreshBroadCooldownMs, 25_000);
         assert.equal(config.bidding.hotRefreshItemCooldownMs, 3_000);
         assert.equal(config.bidding.bidBookProjectionThrottleMs, 30_000);
@@ -415,7 +441,7 @@ describe("loadTradingConfig", () => {
         );
     });
 
-    it("rejects an invalid offer expiration through the shared key", () => {
+    it("rejects out-of-range offer expirations through the shared keys", () => {
         assert.throws(
             () =>
                 loadTradingConfig(
@@ -425,15 +451,110 @@ describe("loadTradingConfig", () => {
                         OPENSEA_STREAM_SECRET_KEY: "stream-key",
                         OPENSEA_BIDDING_SECRET_KEY: "bidding-key",
                         OPENSEA_SNAPSHOT_SECRET_KEY: "snapshot-key",
-                        [BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds]: "0",
+                        [BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds]:
+                            "3600",
                     },
                     {
                         envFilePath: "/tmp/artgod/runtime.env",
                     },
                 ),
             new RegExp(
-                `Invalid ${BIDDING_CONFIG_ENV_KEY.OfferExpirationSeconds}`,
+                `Invalid ${BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds}`,
             ),
+        );
+
+        assert.throws(
+            () =>
+                loadTradingConfig(
+                    {
+                        ...requiredBaseEnv,
+                        BIDDING_ENABLED: "true",
+                        OPENSEA_STREAM_SECRET_KEY: "stream-key",
+                        OPENSEA_BIDDING_SECRET_KEY: "bidding-key",
+                        OPENSEA_SNAPSHOT_SECRET_KEY: "snapshot-key",
+                        [BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds]:
+                            "300",
+                    },
+                    {
+                        envFilePath: "/tmp/artgod/runtime.env",
+                    },
+                ),
+            new RegExp(
+                `Invalid ${BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds}`,
+            ),
+        );
+
+        assert.throws(
+            () =>
+                loadTradingConfig(
+                    {
+                        ...requiredBaseEnv,
+                        BIDDING_ENABLED: "true",
+                        OPENSEA_STREAM_SECRET_KEY: "stream-key",
+                        OPENSEA_BIDDING_SECRET_KEY: "bidding-key",
+                        OPENSEA_SNAPSHOT_SECRET_KEY: "snapshot-key",
+                        [BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds]:
+                            String(
+                                OPEN_SEA_OFFER_DURATION_BOUNDS.MaxSeconds + 1,
+                            ),
+                    },
+                    {
+                        envFilePath: "/tmp/artgod/runtime.env",
+                    },
+                ),
+            new RegExp(
+                `Invalid ${BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds}`,
+            ),
+        );
+    });
+
+    it("migrates legacy BIDDING_OFFER_EXPIRATION_SECONDS with scope clamps and respects explicit keys", () => {
+        const clamped = loadTradingConfig(
+            {
+                ...requiredBaseEnv,
+                BIDDING_ENABLED: "true",
+                OPENSEA_STREAM_SECRET_KEY: "stream-key",
+                OPENSEA_BIDDING_SECRET_KEY: "bidding-key",
+                OPENSEA_SNAPSHOT_SECRET_KEY: "snapshot-key",
+                [LEGACY_BIDDING_OFFER_EXPIRATION_ENV_KEY]: "1800",
+            },
+            {
+                envFilePath: "/tmp/artgod/runtime.env",
+            },
+        );
+        if (!clamped.bidding.enabled) {
+            throw new Error("Expected bidding to be enabled");
+        }
+        assert.equal(
+            clamped.bidding.itemOfferExpirationSeconds,
+            OPEN_SEA_OFFER_DURATION_BOUNDS.ItemConfiguredMinSeconds,
+        );
+        assert.equal(
+            clamped.bidding.collectionTraitOfferExpirationSeconds,
+            1800,
+        );
+
+        const overridden = loadTradingConfig(
+            {
+                ...requiredBaseEnv,
+                BIDDING_ENABLED: "true",
+                OPENSEA_STREAM_SECRET_KEY: "stream-key",
+                OPENSEA_BIDDING_SECRET_KEY: "bidding-key",
+                OPENSEA_SNAPSHOT_SECRET_KEY: "snapshot-key",
+                [LEGACY_BIDDING_OFFER_EXPIRATION_ENV_KEY]: "7200",
+                [BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds]: "10800",
+            },
+            {
+                envFilePath: "/tmp/artgod/runtime.env",
+            },
+        );
+        if (!overridden.bidding.enabled) {
+            throw new Error("Expected bidding to be enabled");
+        }
+        assert.equal(overridden.bidding.itemOfferExpirationSeconds, 10800);
+        assert.equal(
+            overridden.bidding.collectionTraitOfferExpirationSeconds,
+            7200,
         );
     });
 

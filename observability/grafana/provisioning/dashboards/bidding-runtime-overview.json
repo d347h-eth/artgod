@@ -864,6 +864,210 @@
         },
         {
             "datasource": { "type": "prometheus", "uid": "prometheus" },
+            "description": "Process-lifetime OpenSea policy deferrals (repost cooldown, rate limits, offer credits, or active offer cap) handled cleanly without failing the durable command queue.",
+            "fieldConfig": {
+                "defaults": {
+                    "color": { "mode": "palette-classic" },
+                    "mappings": [],
+                    "unit": "short"
+                },
+                "overrides": []
+            },
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 59 },
+            "id": 23,
+            "options": {
+                "legend": {
+                    "calcs": [],
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": { "mode": "multi", "sort": "desc" }
+            },
+            "targets": [
+                {
+                    "editorMode": "code",
+                    "expr": "sum by (worker, chain_id, outcome, target_type) (artgod_trading_bidding_policy_deferrals_total{worker=~\"$worker\",chain_id=~\"$chain_id\"})",
+                    "legendFormat": "{{worker}} / {{chain_id}} / {{outcome}} / {{target_type}}",
+                    "range": true,
+                    "refId": "A"
+                }
+            ],
+            "title": "OpenSea Policy Deferrals",
+            "type": "timeseries"
+        },
+        {
+            "datasource": { "type": "prometheus", "uid": "prometheus" },
+            "description": "Process-lifetime explicit onchain Seaport 1.6 cancel outcomes triggered only for user pause/archive commands inside OpenSea's 5-minute onchain-cancel window.",
+            "fieldConfig": {
+                "defaults": {
+                    "color": { "mode": "palette-classic" },
+                    "mappings": [],
+                    "unit": "short"
+                },
+                "overrides": []
+            },
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 59 },
+            "id": 24,
+            "options": {
+                "legend": {
+                    "calcs": [],
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": { "mode": "multi", "sort": "desc" }
+            },
+            "targets": [
+                {
+                    "editorMode": "code",
+                    "expr": "sum by (worker, chain_id, outcome) (artgod_trading_bidding_onchain_cancels_total{worker=~\"$worker\",chain_id=~\"$chain_id\"})",
+                    "legendFormat": "{{worker}} / {{chain_id}} / {{outcome}}",
+                    "range": true,
+                    "refId": "A"
+                }
+            ],
+            "title": "Explicit Onchain Cancel Outcomes",
+            "type": "timeseries"
+        },
+        {
+            "datasource": { "type": "prometheus", "uid": "prometheus" },
+            "description": "Process-lifetime OpenSea compliance safeguards triggered by the bidder (anti-bait downward hold, dead-zone draw clamp, ERC-721 natural-expiry renewal, ORDER_ALREADY_EXISTS adoption, and deferred <5m offchain cancels).",
+            "fieldConfig": {
+                "defaults": {
+                    "color": { "mode": "palette-classic" },
+                    "mappings": [],
+                    "unit": "short"
+                },
+                "overrides": []
+            },
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 67 },
+            "id": 25,
+            "options": {
+                "legend": {
+                    "calcs": [],
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": { "mode": "multi", "sort": "desc" }
+            },
+            "targets": [
+                {
+                    "editorMode": "code",
+                    "expr": "sum by (worker, chain_id, safeguard, target_type) (artgod_trading_bidding_strategy_safeguards_total{worker=~\"$worker\",chain_id=~\"$chain_id\"})",
+                    "legendFormat": "{{worker}} / {{chain_id}} / {{safeguard}} / {{target_type}}",
+                    "range": true,
+                    "refId": "A"
+                }
+            ],
+            "title": "Bidding Strategy Safeguards",
+            "type": "timeseries"
+        },
+        {
+            "datasource": { "type": "prometheus", "uid": "prometheus" },
+            "description": "Process-lifetime OpenSea SDK errors classified by bounded error category (including unmapped unknown errors for spotting live OpenSea rule changes).",
+            "fieldConfig": {
+                "defaults": {
+                    "color": { "mode": "palette-classic" },
+                    "mappings": [],
+                    "unit": "short"
+                },
+                "overrides": []
+            },
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 67 },
+            "id": 26,
+            "options": {
+                "legend": {
+                    "calcs": [],
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": { "mode": "multi", "sort": "desc" }
+            },
+            "targets": [
+                {
+                    "editorMode": "code",
+                    "expr": "sum by (worker, chain_id, lane, operation, category) (artgod_trading_bidding_opensea_errors_total{worker=~\"$worker\",chain_id=~\"$chain_id\"})",
+                    "legendFormat": "{{worker}} / {{chain_id}} / {{lane}} / {{operation}} / {{category}}",
+                    "range": true,
+                    "refId": "A"
+                }
+            ],
+            "title": "OpenSea Errors by Category",
+            "type": "timeseries"
+        },
+        {
+            "datasource": { "type": "prometheus", "uid": "prometheus" },
+            "description": "Current effective offer expiration lifetime in seconds per scope after combining static config, startup/hourly OpenSea duration_limits sync, and reactive adjustments.",
+            "fieldConfig": {
+                "defaults": {
+                    "color": { "mode": "palette-classic" },
+                    "mappings": [],
+                    "unit": "s"
+                },
+                "overrides": []
+            },
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 67 },
+            "id": 27,
+            "options": {
+                "legend": {
+                    "calcs": [],
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": { "mode": "multi", "sort": "desc" }
+            },
+            "targets": [
+                {
+                    "editorMode": "code",
+                    "expr": "max by (worker, chain_id, order_type) (artgod_trading_bidding_offer_duration_effective_seconds{worker=~\"$worker\",chain_id=~\"$chain_id\"})",
+                    "legendFormat": "{{worker}} / {{chain_id}} / {{order_type}}",
+                    "range": true,
+                    "refId": "A"
+                }
+            ],
+            "title": "Effective Offer Duration",
+            "type": "timeseries"
+        },
+        {
+            "datasource": { "type": "prometheus", "uid": "prometheus" },
+            "description": "Process-lifetime OpenSea duration_limits sync outcomes and reactive TOO_SOON/TOO_DISTANT self-healing adjustments.",
+            "fieldConfig": {
+                "defaults": {
+                    "color": { "mode": "palette-classic" },
+                    "mappings": [],
+                    "unit": "short"
+                },
+                "overrides": []
+            },
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 75 },
+            "id": 28,
+            "options": {
+                "legend": {
+                    "calcs": [],
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": { "mode": "multi", "sort": "desc" }
+            },
+            "targets": [
+                {
+                    "editorMode": "code",
+                    "expr": "sum by (worker, chain_id, order_type, outcome) (artgod_trading_bidding_offer_duration_events_total{worker=~\"$worker\",chain_id=~\"$chain_id\"})",
+                    "legendFormat": "{{worker}} / {{chain_id}} / {{order_type}} / {{outcome}}",
+                    "range": true,
+                    "refId": "A"
+                }
+            ],
+            "title": "Offer Duration Sync and Adjustments",
+            "type": "timeseries"
+        },
+        {
+            "datasource": { "type": "prometheus", "uid": "prometheus" },
             "description": "Last stage-boundary progress and last successful completion. Values persist when the stage is idle; compare with active work before diagnosing a stall. Failure updates progress but not success.",
             "fieldConfig": {
                 "defaults": {
@@ -873,8 +1077,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 59 },
-            "id": 23,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 75 },
+            "id": 29,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -905,7 +1109,7 @@
         },
         {
             "collapsed": false,
-            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 67 },
+            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 83 },
             "id": 1004,
             "panels": [],
             "title": "Bidding Runtime Health",
@@ -922,8 +1126,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 68 },
-            "id": 24,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 84 },
+            "id": 30,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -956,8 +1160,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 68 },
-            "id": 25,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 84 },
+            "id": 31,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -990,8 +1194,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 68 },
-            "id": 26,
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 84 },
+            "id": 32,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1024,8 +1228,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 76 },
-            "id": 27,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 92 },
+            "id": 33,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1086,8 +1290,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 76 },
-            "id": 28,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 92 },
+            "id": 34,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1295,8 +1499,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 76 },
-            "id": 29,
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 92 },
+            "id": 35,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1364,8 +1568,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 84 },
-            "id": 30,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 100 },
+            "id": 36,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1468,8 +1672,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 84 },
-            "id": 31,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 100 },
+            "id": 37,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1500,7 +1704,7 @@
         },
         {
             "collapsed": false,
-            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 92 },
+            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 108 },
             "id": 1005,
             "panels": [],
             "title": "Capacity and Job Scans",
@@ -1517,8 +1721,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 93 },
-            "id": 32,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 109 },
+            "id": 38,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1551,8 +1755,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 93 },
-            "id": 33,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 109 },
+            "id": 39,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1585,8 +1789,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 93 },
-            "id": 34,
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 109 },
+            "id": 40,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1619,8 +1823,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 101 },
-            "id": 35,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 117 },
+            "id": 41,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1653,8 +1857,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 101 },
-            "id": 36,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 117 },
+            "id": 42,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1678,7 +1882,7 @@
         },
         {
             "collapsed": false,
-            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 109 },
+            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 125 },
             "id": 1006,
             "panels": [],
             "title": "Job Refresh and Market Actions",
@@ -1695,8 +1899,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 110 },
-            "id": 37,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 126 },
+            "id": 43,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1729,8 +1933,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 110 },
-            "id": 38,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 126 },
+            "id": 44,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1763,8 +1967,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 110 },
-            "id": 39,
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 126 },
+            "id": 45,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1797,8 +2001,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 118 },
-            "id": 40,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 134 },
+            "id": 46,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1845,8 +2049,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 118 },
-            "id": 41,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 134 },
+            "id": 47,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1879,8 +2083,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 118 },
-            "id": 42,
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 134 },
+            "id": 48,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1904,7 +2108,7 @@
         },
         {
             "collapsed": false,
-            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 126 },
+            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 142 },
             "id": 1007,
             "panels": [],
             "title": "Commands to Strategy",
@@ -1921,8 +2125,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 127 },
-            "id": 43,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 143 },
+            "id": 49,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1955,8 +2159,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 127 },
-            "id": 44,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 143 },
+            "id": 50,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1989,8 +2193,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 127 },
-            "id": 45,
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 143 },
+            "id": 51,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2023,8 +2227,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 135 },
-            "id": 46,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 151 },
+            "id": 52,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2057,8 +2261,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 135 },
-            "id": 47,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 151 },
+            "id": 53,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2091,8 +2295,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 135 },
-            "id": 48,
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 151 },
+            "id": 54,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2125,8 +2329,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 143 },
-            "id": 49,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 159 },
+            "id": 55,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2159,8 +2363,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 143 },
-            "id": 50,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 159 },
+            "id": 56,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2184,7 +2388,7 @@
         },
         {
             "collapsed": false,
-            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 151 },
+            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 167 },
             "id": 1008,
             "panels": [],
             "title": "Inbound Marketplace Events",
@@ -2201,8 +2405,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 152 },
-            "id": 51,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 168 },
+            "id": 57,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2235,8 +2439,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 152 },
-            "id": 52,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 168 },
+            "id": 58,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2269,8 +2473,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 152 },
-            "id": 53,
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 168 },
+            "id": 59,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2303,8 +2507,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 160 },
-            "id": 54,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 176 },
+            "id": 60,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2337,8 +2541,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 160 },
-            "id": 55,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 176 },
+            "id": 61,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2371,8 +2575,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 160 },
-            "id": 56,
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 176 },
+            "id": 62,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2412,8 +2616,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 168 },
-            "id": 57,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 184 },
+            "id": 63,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2453,8 +2657,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 168 },
-            "id": 58,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 184 },
+            "id": 64,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2487,8 +2691,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 168 },
-            "id": 59,
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 184 },
+            "id": 65,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2521,8 +2725,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 176 },
-            "id": 60,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 192 },
+            "id": 66,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2553,7 +2757,7 @@
         },
         {
             "collapsed": false,
-            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 184 },
+            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 200 },
             "id": 1009,
             "panels": [],
             "title": "OpenSea API and Rate Limits",
@@ -2570,8 +2774,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 185 },
-            "id": 61,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 201 },
+            "id": 67,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2604,8 +2808,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 185 },
-            "id": 62,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 201 },
+            "id": 68,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2638,8 +2842,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 185 },
-            "id": 63,
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 201 },
+            "id": 69,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2672,8 +2876,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 193 },
-            "id": 64,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 209 },
+            "id": 70,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2706,8 +2910,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 193 },
-            "id": 65,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 209 },
+            "id": 71,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2731,7 +2935,7 @@
         },
         {
             "collapsed": false,
-            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 201 },
+            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 217 },
             "id": 1010,
             "panels": [],
             "title": "Marketplace Offer Sync and Bid-Book Update",
@@ -2748,8 +2952,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 202 },
-            "id": 66,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 218 },
+            "id": 72,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2782,8 +2986,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 202 },
-            "id": 67,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 218 },
+            "id": 73,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2816,8 +3020,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 202 },
-            "id": 68,
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 218 },
+            "id": 74,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2850,8 +3054,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 210 },
-            "id": 69,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 226 },
+            "id": 75,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2891,8 +3095,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 210 },
-            "id": 70,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 226 },
+            "id": 76,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2939,8 +3143,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 210 },
-            "id": 71,
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 226 },
+            "id": 77,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -2973,8 +3177,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 218 },
-            "id": 72,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 234 },
+            "id": 78,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -3007,8 +3211,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 218 },
-            "id": 73,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 234 },
+            "id": 79,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -3041,8 +3245,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 218 },
-            "id": 74,
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 234 },
+            "id": 80,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -3075,8 +3279,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 226 },
-            "id": 75,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 242 },
+            "id": 81,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -3107,7 +3311,7 @@
         },
         {
             "collapsed": false,
-            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 234 },
+            "gridPos": { "h": 1, "w": 24, "x": 0, "y": 250 },
             "id": 1011,
             "panels": [],
             "title": "Process Resources",
@@ -3124,8 +3328,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 235 },
-            "id": 76,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 251 },
+            "id": 82,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -3158,8 +3362,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 235 },
-            "id": 77,
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 251 },
+            "id": 83,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -3192,8 +3396,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 235 },
-            "id": 78,
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 251 },
+            "id": 84,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -3226,8 +3430,8 @@
                 },
                 "overrides": []
             },
-            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 243 },
-            "id": 79,
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 259 },
+            "id": 85,
             "options": {
                 "legend": {
                     "calcs": [],

@@ -13,6 +13,13 @@ use super::log_files::ensure_runtime_log_files;
 use crate::private_file::write_private_file_atomic;
 
 const SETTINGS_VERSION: u8 = 1;
+const LEGACY_BIDDING_OFFER_EXPIRATION_KEY: &str = "BIDDING_OFFER_EXPIRATION_SECONDS";
+const BIDDING_ITEM_OFFER_EXPIRATION_KEY: &str = "BIDDING_ITEM_OFFER_EXPIRATION_SECONDS";
+const BIDDING_COLLECTION_TRAIT_OFFER_EXPIRATION_KEY: &str =
+    "BIDDING_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS";
+const BIDDING_ITEM_OFFER_MIN_EXPIRATION_SECONDS: u64 = 3_900;
+const BIDDING_COLLECTION_TRAIT_OFFER_MIN_EXPIRATION_SECONDS: u64 = 900;
+const BIDDING_OFFER_MAX_EXPIRATION_SECONDS: u64 = 15_552_000;
 
 /// App-data paths used by desktop configuration, rendered env, and logs.
 pub struct DesktopConfigPaths {
@@ -149,7 +156,8 @@ pub fn load_effective_app_config_values(
     let settings = read_settings_document_if_exists(&paths)?;
     let mut values = model.defaults.clone();
     if let Some(document) = settings {
-        merge_known_values(&mut values, &document.overrides, &model.ordered_keys);
+        let effective_overrides = migrate_legacy_overrides(&document.overrides);
+        merge_known_values(&mut values, &effective_overrides, &model.ordered_keys);
     }
     Ok(values)
 }
@@ -164,7 +172,8 @@ fn build_app_config_state(
     let configured = settings.is_some();
     let mut values = defaults.clone();
     if let Some(document) = settings {
-        merge_known_values(&mut values, &document.overrides, &model.ordered_keys);
+        let effective_overrides = migrate_legacy_overrides(&document.overrides);
+        merge_known_values(&mut values, &effective_overrides, &model.ordered_keys);
     }
 
     let auto_launch_on_startup = settings
@@ -306,6 +315,41 @@ fn unquote_env_value(raw: &str) -> String {
     raw.to_owned()
 }
 
+fn migrate_legacy_overrides(overrides: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut migrated = overrides.clone();
+    let Some(raw_legacy) = overrides.get(LEGACY_BIDDING_OFFER_EXPIRATION_KEY) else {
+        return migrated;
+    };
+    let Ok(parsed) = raw_legacy.trim().parse::<u64>() else {
+        return migrated;
+    };
+    if parsed == 0 {
+        return migrated;
+    }
+
+    if !migrated.contains_key(BIDDING_ITEM_OFFER_EXPIRATION_KEY) {
+        let clamped_item = parsed.clamp(
+            BIDDING_ITEM_OFFER_MIN_EXPIRATION_SECONDS,
+            BIDDING_OFFER_MAX_EXPIRATION_SECONDS,
+        );
+        migrated.insert(
+            BIDDING_ITEM_OFFER_EXPIRATION_KEY.to_owned(),
+            clamped_item.to_string(),
+        );
+    }
+    if !migrated.contains_key(BIDDING_COLLECTION_TRAIT_OFFER_EXPIRATION_KEY) {
+        let clamped_collection_trait = parsed.clamp(
+            BIDDING_COLLECTION_TRAIT_OFFER_MIN_EXPIRATION_SECONDS,
+            BIDDING_OFFER_MAX_EXPIRATION_SECONDS,
+        );
+        migrated.insert(
+            BIDDING_COLLECTION_TRAIT_OFFER_EXPIRATION_KEY.to_owned(),
+            clamped_collection_trait.to_string(),
+        );
+    }
+    migrated
+}
+
 fn merge_known_values(
     target: &mut HashMap<String, String>,
     input: &HashMap<String, String>,
@@ -390,6 +434,8 @@ fn render_env_file(
         },
     );
 
+    let effective_overrides = migrate_legacy_overrides(&document.overrides);
+
     for group in &model.groups {
         let fields = model
             .settings
@@ -404,8 +450,7 @@ fn render_env_file(
         output.push_str(&group.label);
         output.push('\n');
         for setting in fields {
-            let value = document
-                .overrides
+            let value = effective_overrides
                 .get(&setting.key)
                 .or_else(|| model.defaults.get(&setting.key))
                 .map(String::as_str)
@@ -725,5 +770,73 @@ mod tests {
 
         assert!(serialized.contains("\"overrides\""));
         assert!(!serialized.contains("\"values\""));
+    }
+
+    #[test]
+    fn legacy_offer_expiration_override_migrates_with_scope_clamps_and_respects_explicit_keys() {
+        let model = load_app_config_manifest().expect("load settings manifest");
+        let temp = tempfile::tempdir().expect("tempdir");
+        let paths = DesktopConfigPaths {
+            app_data_dir: temp.path().to_path_buf(),
+            logs_dir: temp.path().join("logs"),
+            env_file_path: temp.path().join(".env"),
+            settings_file_path: temp.path().join("settings.json"),
+        };
+
+        // Legacy 30-minute setting clamps item offers to 3900s while preserving collection/trait at 1800s.
+        let legacy_doc = AppSettingsDocument {
+            version: SETTINGS_VERSION,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            desktop: DesktopSettings {
+                auto_launch_on_startup: false,
+            },
+            overrides: HashMap::from([(
+                LEGACY_BIDDING_OFFER_EXPIRATION_KEY.to_owned(),
+                "1800".to_owned(),
+            )]),
+        };
+        let state = build_app_config_state(&paths, Some(&legacy_doc), &model);
+        assert_eq!(
+            state.values.get(BIDDING_ITEM_OFFER_EXPIRATION_KEY).map(String::as_str),
+            Some("3900")
+        );
+        assert_eq!(
+            state
+                .values
+                .get(BIDDING_COLLECTION_TRAIT_OFFER_EXPIRATION_KEY)
+                .map(String::as_str),
+            Some("1800")
+        );
+
+        render_env_file(&paths, &legacy_doc, &model).expect("render migrated env");
+        let rendered = fs::read_to_string(&paths.env_file_path).expect("read migrated env");
+        assert!(rendered.contains("BIDDING_ITEM_OFFER_EXPIRATION_SECONDS=3900\n"));
+        assert!(rendered.contains("BIDDING_COLLECTION_TRAIT_OFFER_EXPIRATION_SECONDS=1800\n"));
+        assert!(!rendered.contains("BIDDING_OFFER_EXPIRATION_SECONDS="));
+
+        // Explicit new keys always win over legacy fallback.
+        let explicit_doc = AppSettingsDocument {
+            overrides: HashMap::from([
+                (LEGACY_BIDDING_OFFER_EXPIRATION_KEY.to_owned(), "7200".to_owned()),
+                (BIDDING_ITEM_OFFER_EXPIRATION_KEY.to_owned(), "10800".to_owned()),
+            ]),
+            ..legacy_doc
+        };
+        let explicit_state = build_app_config_state(&paths, Some(&explicit_doc), &model);
+        assert_eq!(
+            explicit_state
+                .values
+                .get(BIDDING_ITEM_OFFER_EXPIRATION_KEY)
+                .map(String::as_str),
+            Some("10800")
+        );
+        assert_eq!(
+            explicit_state
+                .values
+                .get(BIDDING_COLLECTION_TRAIT_OFFER_EXPIRATION_KEY)
+                .map(String::as_str),
+            Some("7200")
+        );
     }
 }

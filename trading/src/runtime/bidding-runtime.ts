@@ -1,5 +1,6 @@
 import { setDbPath } from "@artgod/shared/database";
 import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
+import { OPEN_SEA_REPOST_COOLDOWN_MS } from "@artgod/shared/trading/open-sea-offer-price";
 import {
     createResilientWeightedRpcTransport,
     createWeightedRpcTransport,
@@ -52,6 +53,7 @@ import {
 import { TokenBucketRateLimiter } from "../adapters/support/token-bucket-rate-limiter.js";
 import { SqliteBiddingBotRuntimeState } from "../adapters/runtime/sqlite-bidding-bot-runtime-state.js";
 import { ViemWethAllowanceApprovalService } from "../adapters/wallet/viem-weth-allowance-approval-service.js";
+import { ViemSeaportOrderCancelService } from "../adapters/wallet/viem-seaport-order-cancel-service.js";
 import { ViemMakerWethBalanceService } from "../adapters/wallet/viem-maker-weth-balance-service.js";
 import { Bidder } from "../application/use-cases/bidding/bidder.js";
 import {
@@ -72,6 +74,7 @@ import {
     FailedOfferCancellationReconciler,
     type FailedOfferCancellationReconcilerConfig,
 } from "../application/use-cases/bidding/failed-offer-cancellation-reconciler.js";
+import { OfferPolicyGate } from "../application/use-cases/bidding/offer-policy-gate.js";
 import { AttrFilter } from "../application/use-cases/market/pipeline/lib/attr-filter.js";
 import { BidderRefresh } from "../application/use-cases/market/pipeline/lib/bidder-refresh.js";
 import { CollectionOfferSnapshotRefresh } from "../application/use-cases/market/pipeline/lib/collection-offer-snapshot-refresh.js";
@@ -103,7 +106,6 @@ import { startBiddingCommandReconciliationLoop } from "./bidding-command-reconci
 import { SampleBiddingRuntimeHealth } from "../application/use-cases/bidding/sample-bidding-runtime-health.js";
 import { startBiddingHealthSamplingLoop } from "./bidding-health-sampling-loop.js";
 import { startBiddingFailedCancellationReconciliationLoop } from "./bidding-failed-cancellation-reconciliation-loop.js";
-import { createOpenSeaSdkRpcConnection } from "./opensea-sdk-rpc-connection.js";
 import { buildMandateApprovalTransactionPolicy } from "./bidding-policy-agreement.js";
 import {
     TRADING_RPC_ENDPOINT_ID_PREFIX,
@@ -586,21 +588,9 @@ export async function startBiddingRuntime(
     );
 
     // Give OpenSea only the policy wallet; the SDK receives no transaction-capable wallet authority.
-    const sdkRpcConnection = createOpenSeaSdkRpcConnection(
-        params.config.rpc.endpoints,
-        {
-            endpointIdPrefix: TRADING_RPC_ENDPOINT_ID_PREFIX.OpenSeaSdk,
-            rpcObservability: createTradingRpcObservability(
-                params.metrics,
-                TRADING_RPC_OBSERVABILITY_COMPONENT.OpenSeaSdk,
-            ),
-            requestTimeoutMs: params.config.rpc.resilience.requestTimeoutMs,
-        },
-    );
     const biddingSdk = createBiddingSdkClient(
         readOnlyPublicClient as unknown as PublicClient,
         openSeaPolicyWallet,
-        sdkRpcConnection,
         params.biddingConfig.openSea.biddingSecretKey,
     );
     const bidBookProjection = new BiddingBidBookProjectionScheduler(
@@ -665,10 +655,23 @@ export async function startBiddingRuntime(
         },
     );
 
+    const seaportOrderCancelService = new ViemSeaportOrderCancelService(
+        readOnlyPublicClient,
+        allowanceWalletClient,
+        OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+        {
+            transactionPolicy: approvalTransactionPolicy,
+            maxTotalGasFeeWei:
+                params.biddingMandate.startPolicy.onchainCancelMaxGasFeeWei,
+        },
+    );
     const biddingService = new OpenSeaBiddingService(biddingSdk, makerAddress, {
         collectionOfferSnapshotProvider: collectionOfferSnapshotService,
         tokenMetadataRepository,
-        offerExpirationSeconds: params.biddingConfig.offerExpirationSeconds,
+        itemOfferExpirationSeconds:
+            params.biddingConfig.itemOfferExpirationSeconds,
+        collectionTraitOfferExpirationSeconds:
+            params.biddingConfig.collectionTraitOfferExpirationSeconds,
         orderLookupMaxPages: params.biddingConfig.orderLookupMaxPages,
         offersPageSize: params.biddingConfig.openSea.snapshotPageSize,
         retryPolicy: params.biddingConfig.openSea.http.retryPolicy,
@@ -686,7 +689,19 @@ export async function startBiddingRuntime(
             params.biddingConfig.competitiveTraitMaxLookupSelectors,
         trustOpenSeaSignedZoneTraitOffers:
             params.biddingMandate.startPolicy.trustOpenSeaSignedZoneTraitOffers,
+        seaportOrderCancelService,
+        dryRun: params.biddingConfig.dryRun,
     });
+    const offerPolicyGate = new OfferPolicyGate();
+    offerPolicyGate.seedFromPersistedState(
+        biddingJobRuntimeState.loadPolicyGateSeedData({
+            chainId: params.config.chainId,
+            makerAddress,
+            sinceIso: new Date(
+                Date.now() - OPEN_SEA_REPOST_COOLDOWN_MS,
+            ).toISOString(),
+        }),
+    );
     const bidder = new Bidder(
         biddingService,
         makerAddress,
@@ -695,6 +710,7 @@ export async function startBiddingRuntime(
             dryRun: params.biddingConfig.dryRun,
             maxConcurrentJobs: params.biddingConfig.maxConcurrentJobs,
             bootstrapConcurrency: params.biddingConfig.bootstrapConcurrency,
+            offerPolicyGate,
         },
         tokenMetadataRepository,
         makerWethBalanceService,
@@ -720,7 +736,11 @@ export async function startBiddingRuntime(
           )
         : undefined;
     let ready = false;
+    let stopDurationLimitsSync: (() => void) | undefined;
     try {
+        // Seed live OpenSea duration bounds before startup command replay or scans place offers.
+        await biddingService.syncOfferDurationLimits();
+        stopDurationLimitsSync = biddingService.startOfferDurationLimitsSync();
         if (snapshotBackedCollectionSlugs.length > 0) {
             // Tell the supervisor the runtime is live and entering the authoritative snapshot bootstrap phase.
             params.lifecycle.bootstrapping({
@@ -1097,6 +1117,11 @@ export async function startBiddingRuntime(
                     params.biddingConfig.cancellationRemediationRetryMs,
                     params.biddingConfig.dryRun,
                 ),
+                {
+                    recordSettledOfferCancellation: (event) => {
+                        offerPolicyGate.recordTargetOrderCancelled(event);
+                    },
+                },
             );
         const failedCancellationLoop =
             startBiddingFailedCancellationReconciliationLoop(
@@ -1145,6 +1170,7 @@ export async function startBiddingRuntime(
                         collectionOfferSnapshotService.stop(),
                     bidBookProjectionDrain: () => bidBookProjection.stop(),
                     independentDrains: [
+                        () => stopDurationLimitsSync?.(),
                         () => failedCancellationLoop.shutdown(),
                         () => healthLoop?.shutdown(),
                     ],
@@ -1165,8 +1191,11 @@ export async function startBiddingRuntime(
             },
         };
     } finally {
-        // A failed bootstrap must not leave the newly introduced monitoring loop alive.
-        if (!ready) await healthLoop?.shutdown();
+        // A failed bootstrap must not leave periodic sync or monitoring loops alive.
+        if (!ready) {
+            stopDurationLimitsSync?.();
+            await healthLoop?.shutdown();
+        }
     }
 }
 
@@ -1468,15 +1497,12 @@ async function startBiddingJobCommandSignalListener(
 function createBiddingSdkClient(
     publicClient: PublicClient,
     policyWallet: OpenSeaPolicyWallet,
-    rpcUrl: unknown,
     apiKey: string,
 ): OpenSeaBiddingSdkClient {
     const sdk = new OpenSeaSDK(
         {
             publicClient,
             walletClient: policyWallet.walletClient,
-            // OpenSea types this as a string, but passes the runtime value into its provider bridge unchanged.
-            rpcUrl: rpcUrl as string,
         },
         {
             chain: Chain.Mainnet,
@@ -1518,6 +1544,7 @@ function createBiddingSdkClient(
             chain,
             offererSignature,
             useSignerToDeriveOffererSignature,
+            accountAddress,
         ) => {
             const cancel = () =>
                 sdk.offchainCancelOrder(
@@ -1526,6 +1553,7 @@ function createBiddingSdkClient(
                     chain as Chain,
                     offererSignature,
                     useSignerToDeriveOffererSignature,
+                    accountAddress,
                 );
             return useSignerToDeriveOffererSignature
                 ? policyWallet.authorizeOffchainCancellation(
@@ -1570,24 +1598,27 @@ function createSnapshotApiClient(apiKey: string): OpenSeaApiClient {
 function createApiClientAdapter(api: OpenSeaAPI): OpenSeaApiClient {
     return {
         getOffersByNFT: (collectionSlug, tokenId, limit, next) =>
-            api.getOffersByNFT(collectionSlug, tokenId, limit, next),
+            api.offers.getOffersByNFT(collectionSlug, tokenId, limit, next),
         getAllOffers: (collectionSlug, limit, next) =>
-            api.getAllOffers(collectionSlug, limit, next),
+            api.offers.getAllOffers(collectionSlug, limit, next),
         getOrderByHash: (orderHash, protocolAddress) =>
-            api.getOrderByHash(orderHash, protocolAddress),
+            api.orders.getOrderByHash(orderHash, protocolAddress),
         getCollectionOffers: (collectionSlug, limit, next) =>
-            api.getCollectionOffers(collectionSlug, limit, next),
+            api.offers.getCollectionOffers(collectionSlug, limit, next),
         getTraitOffers: (collectionSlug, traitType, traitValue, limit, next) =>
-            api.getTraitOffers(
+            api.offers.getTraitOffers(
                 collectionSlug,
                 traitType,
                 traitValue,
                 limit,
                 next,
             ),
-        getTraits: (collectionSlug) => api.getTraits(collectionSlug),
+        getTraits: (collectionSlug) =>
+            api.collections.getTraits(collectionSlug),
         getBestOffer: (collectionSlug, tokenId) =>
-            api.getBestOffer(collectionSlug, tokenId),
+            api.offers.getBestOffer(collectionSlug, tokenId),
+        getDurationLimits: (orderType) =>
+            api.orders.getDurationLimits(orderType),
     };
 }
 

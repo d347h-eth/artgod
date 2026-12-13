@@ -7,8 +7,15 @@ import { formatTradingTraitCriterionLabel } from "@artgod/shared/types";
 import { Mutex, Semaphore } from "async-mutex";
 import { formatUnits } from "viem";
 import {
+    TRADING_BIDDING_CANCEL_ORIGIN,
+    TRADING_BIDDING_CANCELLATION_METHOD,
     TRADING_BIDDING_JOB_RUNTIME_BID_POSITION,
     TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT,
+    TRADING_BIDDING_POLICY_DEFERRAL_REASON,
+    type TradingBiddingCancelOrigin,
+    type TradingBiddingCancellationMethod,
+    type TradingBiddingJobPolicyDeferral,
+    type TradingBiddingPolicyDeferralReason,
     type TradingBiddingJobRuntimeBidPosition,
     type TradingBiddingJobRuntimeConstraint,
 } from "@artgod/shared/types";
@@ -16,6 +23,14 @@ import {
     getOpenSeaOfferCriteria,
     normalizeOpenSeaOfferTraitCriteria,
 } from "@artgod/shared/trading/open-sea-bidding-offers";
+import {
+    classifyOpenSeaError,
+    OPEN_SEA_ERROR_CATEGORY,
+} from "@artgod/shared/trading/open-sea-error-codes";
+import {
+    computeOpenSeaMinItemOutbidWei,
+    isWithinOpenSeaRepostCooldownBand,
+} from "@artgod/shared/trading/open-sea-offer-price";
 import {
     MarketEvent,
     Scope,
@@ -44,18 +59,24 @@ import {
     BIDDER_DEFAULT_MAX_CONCURRENT_JOBS,
 } from "./defaults.js";
 import {
+    BIDDING_ONCHAIN_CANCEL_ERROR_CODE,
     BIDDING_ORDER_RECOVERY_STATUS,
     BIDDING_SERVICE_REQUEST_PRIORITY,
     BiddingService,
+    type BiddingServiceCancelContext,
     type BiddingServiceRequestContext,
+    computeOffchainCancelEligibleAtIso,
+    getBiddingOnchainCancelErrorCode,
     Order,
 } from "./bidding-service.js";
 import { MakerWethBalanceService } from "./maker-weth-balance-service.js";
+import type { OfferPolicyGate } from "./offer-policy-gate.js";
 
 export interface BidderOptions {
     dryRun?: boolean;
     maxConcurrentJobs?: number;
     bootstrapConcurrency?: number;
+    offerPolicyGate?: OfferPolicyGate;
 }
 
 // Stable refresh origins keep bidding pressure metrics low-cardinality.
@@ -125,6 +146,18 @@ export type BidderScanResult =
     (typeof BIDDER_SCAN_RESULT)[keyof typeof BIDDER_SCAN_RESULT];
 
 // BidderObservabilityPort reports aggregate timing and pressure without exposing job identity.
+export const BIDDER_STRATEGY_SAFEGUARD = {
+    AntiBaitHold: "anti_bait_hold",
+    DeadZoneDraw: "dead_zone_draw",
+    Erc721NaturalRenewal: "erc721_natural_renewal",
+    AdoptExistingOrder: "adopt_existing_order",
+    StrategyCancelDeferredOffchain: "strategy_cancel_deferred_offchain",
+    ExplicitCancelOptedOutDeferred: "explicit_cancel_opted_out_deferred",
+} as const;
+
+export type BidderStrategySafeguard =
+    (typeof BIDDER_STRATEGY_SAFEGUARD)[keyof typeof BIDDER_STRATEGY_SAFEGUARD];
+
 export interface BidderObservabilityPort extends BiddingWorkObservabilityPort {
     onDecision?(input: {
         decision: BidderDecision;
@@ -175,6 +208,14 @@ export interface BidderObservabilityPort extends BiddingWorkObservabilityPort {
         durationMs: number;
         succeeded: boolean;
     }): void;
+    onPolicyDeferral?(input: {
+        outcome: TradingBiddingPolicyDeferralReason;
+        targetType: BidderJob["target"]["type"];
+    }): void;
+    onStrategySafeguard?(input: {
+        safeguard: BidderStrategySafeguard;
+        targetType: BidderJob["target"]["type"];
+    }): void;
 }
 
 export type BiddingJobRuntimeStateSnapshot = {
@@ -191,6 +232,7 @@ export type BiddingJobRuntimeStateSnapshot = {
     competitorPriceWei: string | null;
     lastRunAt: string | null;
     lastError: string | null;
+    policyDeferral?: TradingBiddingJobPolicyDeferral | null;
 };
 
 export type BiddingJobOfferCancellationSnapshot = {
@@ -205,6 +247,10 @@ export type BiddingJobOfferCancellationSnapshot = {
     requestedAt: string;
     completedAt: string | null;
     cancellationError: string | null;
+    cancelOrigin?: TradingBiddingCancelOrigin;
+    cancellationMethod?: TradingBiddingCancellationMethod | null;
+    onchainTxHash?: string | null;
+    nextRetryAt?: string | null;
 };
 
 export interface BiddingJobRuntimeStatePort {
@@ -214,6 +260,9 @@ export interface BiddingJobRuntimeStatePort {
     recordJobOfferCancellation(
         snapshot: BiddingJobOfferCancellationSnapshot,
     ): Promise<void> | void;
+    listRetiredOfferOrderIds?(
+        orderIds: readonly string[],
+    ): Promise<ReadonlySet<string>> | ReadonlySet<string>;
 }
 
 export interface BidderRefreshPort {
@@ -321,6 +370,9 @@ type RuntimeBidDecisionContext = {
     competitorPrice: bigint;
     floor: bigint;
     ceiling: bigint;
+    deadZoneCeilingClamped?: boolean;
+    isFirstItemBidOverCollection?: boolean;
+    isRateLimitExempt?: boolean;
 };
 
 const log = createBiddingComponentLogger(BIDDING_LOG_COMPONENT.Bidder);
@@ -357,10 +409,16 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         string,
         HotRefreshNoEffectLogSummary
     >();
+    private readonly deferredStrategyCancelUntilByOrderId = new Map<
+        string,
+        number
+    >();
+    private readonly retiredOrderIds = new Set<string>();
     private cachedMakerWethBalance?: bigint;
     private readonly jobExecutionSemaphore: Semaphore;
     private readonly maxConcurrentJobs: number;
     private readonly bootstrapConcurrency: number;
+    private readonly offerPolicyGate?: OfferPolicyGate;
     private readonly jobTargetCounts: Record<
         BidderJob["target"]["type"],
         number
@@ -395,6 +453,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         this.bootstrapConcurrency = this.resolveBootstrapConcurrency(
             options.bootstrapConcurrency,
         );
+        this.offerPolicyGate = options.offerPolicyGate;
         this.jobExecutionSemaphore = new Semaphore(this.maxConcurrentJobs);
         this.reportJobInventory();
         this.reportRefreshPressure();
@@ -404,10 +463,18 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         const existingJob = this.jobs.get(job.id);
         if (existingJob) {
             if (this.hasSameTargetIdentity(existingJob, job)) {
-                job.state = {
+                const sameDeclaration = this.hasSameSatisfiedDeclaration(
+                    existingJob,
+                    job,
+                );
+                const mergedState: BidderJob["state"] = {
                     ...existingJob.state,
                     ...job.state,
                 };
+                if (!sameDeclaration && !job.state.activeOrderVerifiedAt) {
+                    mergedState.activeOrderVerifiedAt = undefined;
+                }
+                job.state = mergedState;
             }
             this.removeJobFromIndexes(existingJob);
             this.adjustJobTargetCount(existingJob.target.type, -1);
@@ -459,7 +526,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
 
     public async cancelActiveOffersForJob(
         job: BidderJob,
-        requestContext: BiddingServiceRequestContext = {},
+        requestContext: BiddingServiceCancelContext = {},
     ): Promise<number> {
         const jobMutex = this.getJobMutex(job.id);
         return await jobMutex.runExclusive(async () => {
@@ -544,22 +611,20 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                     offerCount: makerOffers.length,
                 },
             );
-            await this.cancelMakerOffers(
-                job,
-                makerOffers,
-                undefined,
-                requestContext,
-            );
+            await this.cancelMakerOffers(job, makerOffers, undefined, {
+                ...requestContext,
+                cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+            });
             this.clearTrackedOrder(job);
             return makerOffers.length;
         });
     }
 
     public async cancelActiveOffersForCommand(job: BidderJob): Promise<number> {
-        return await this.cancelActiveOffersForJob(
-            job,
-            BIDDING_COMMAND_REQUEST_CONTEXT,
-        );
+        return await this.cancelActiveOffersForJob(job, {
+            ...BIDDING_COMMAND_REQUEST_CONTEXT,
+            cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+        });
     }
 
     public async activateJob(
@@ -1325,320 +1390,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 return;
             }
             targetType = job.target.type;
-            const runtimeOverride = this.getRuntimeOverride(job.id);
-
-            const counter = context
-                ? { sequence: context.sequence, total: context.total }
-                : {};
-            const jobRef = formatBidderJobReference(job);
-            log.debug("jobRefreshStarted", "Executing bidding job strategy", {
-                jobId: job.id,
-                jobRef,
-                collectionSlug: job.collectionSlug,
-                targetType: job.target.type,
-                ...counter,
-            });
-
-            const requestContext = options.requestContext ?? {};
-            const offers = await this.readActiveOffers(job, requestContext);
-            const trackedOrder = await this.resolveTrackedActiveOrder(
-                job,
-                offers,
-                jobRef,
-                true,
-                requestContext,
-            );
-            if (
-                trackedOrder &&
-                !offers.some((offer) => offer.id === trackedOrder.id)
-            ) {
-                offers.push(trackedOrder);
-            }
-
-            const sortedOffers = [...offers].sort((left, right) => {
-                if (left.price > right.price) {
-                    return -1;
-                }
-                if (left.price < right.price) {
-                    return 1;
-                }
-                return 0;
-            });
-
-            const myAddress = this.makerAddress.toLowerCase();
-            const isMakerOffer = (offer: Order): boolean =>
-                offer.maker.toLowerCase() === myAddress;
-            const visibleMyOffers = sortedOffers.filter(isMakerOffer);
-            const myOffers = visibleMyOffers.filter((offer) =>
-                this.isOfferManagedByJob(job, offer),
-            );
-            const competitorOffers = sortedOffers.filter(
-                (offer) => !isMakerOffer(offer),
-            );
-            const myHighest = myOffers[0];
-            const competitorHighest = competitorOffers[0];
-
-            const configuredFloor = runtimeOverride?.floor ?? job.config.floor;
-            const configuredCeiling =
-                runtimeOverride?.ceiling ?? job.config.ceiling;
-            const ceiling = this.getEffectiveCeiling(
-                configuredCeiling,
-                configuredFloor,
-            );
-            const floor = this.getEffectiveFloor(configuredFloor, ceiling);
-            const delta = job.config.delta;
-
-            const competitorPrice = competitorHighest
-                ? competitorHighest.price
-                : 0n;
-
-            const formatOptionalUnit = (value: bigint | undefined): string =>
-                value === undefined ? "None" : formatUnits(value, 18);
-
-            const formatOffer = (offer: Order | undefined): string =>
-                offer
-                    ? `${formatUnits(offer.price, 18)} (source=${offer.offerScope ?? "unknown"}, priceSource=${offer.priceSource ?? offer.source ?? "unknown"}, qty=${offer.quantity ?? 1n})`
-                    : "None";
-
-            log.debug("jobStateEvaluated", "Bidding job state evaluated", {
-                jobId: job.id,
-                jobRef,
-                collectionSlug: job.collectionSlug,
-                targetType: job.target.type,
-                myHighest: formatOffer(myHighest),
-                competitorHighest: formatOffer(competitorHighest),
-                configuredFloor: formatOptionalUnit(configuredFloor),
-                effectiveFloor: formatOptionalUnit(floor),
-                configuredCeiling: formatOptionalUnit(configuredCeiling),
-                effectiveCeiling: formatOptionalUnit(ceiling),
-                cachedMakerWethBalance: formatOptionalUnit(
-                    this.cachedMakerWethBalance,
-                ),
-            });
-            if (runtimeOverride) {
-                log.debug(
-                    "runtimeOverrideActive",
-                    "Runtime override is active",
-                    {
-                        jobId: job.id,
-                        jobRef,
-                        baseFloor: formatOptionalUnit(job.config.floor),
-                        baseCeiling: formatOptionalUnit(job.config.ceiling),
-                        overrideExpiresAt: new Date(
-                            runtimeOverride.expiresAt,
-                        ).toISOString(),
-                        reason: runtimeOverride.reason ?? "unspecified",
-                    },
-                );
-            }
-
-            const desiredPrice = this.getDesiredBid(
-                floor,
-                ceiling,
-                competitorPrice,
-                delta,
-            );
-            const renewalReason = myHighest
-                ? this.getBidRenewalReason(job, myHighest)
-                : undefined;
-
-            if (desiredPrice <= 0n) {
-                this.reportDecision(job, BIDDER_DECISION.ZeroCeiling);
-                if (myOffers.length > 0) {
-                    log.info(
-                        "zeroCeilingCancelOffers",
-                        "Effective ceiling is zero; cancelling maker offers",
-                        {
-                            jobId: job.id,
-                            jobRef,
-                            offerCount: myOffers.length,
-                        },
-                    );
-                    await this.cancelMakerOffers(
-                        job,
-                        myOffers,
-                        undefined,
-                        requestContext,
-                    );
-                    this.clearTrackedOrder(job);
-                    return;
-                }
-
-                log.debug(
-                    "zeroCeilingSkip",
-                    "Skipping job because effective ceiling is zero",
-                    {
-                        jobId: job.id,
-                        jobRef,
-                    },
-                );
-                this.clearRuntimeBidDecision(job);
-                this.persistJobRuntimeState(job);
-                return;
-            }
-
-            if (!myHighest) {
-                this.reportDecision(job, BIDDER_DECISION.Place);
-                log.debug(
-                    "noActiveBidPlaceTarget",
-                    "No active bid; placing target",
-                    {
-                        jobId: job.id,
-                        jobRef,
-                        desiredPriceWei: desiredPrice.toString(),
-                        desiredPriceEth: formatUnits(desiredPrice, 18),
-                    },
-                );
-                this.clearRuntimeBidDecision(job);
-                await this.placeAndTrack(
-                    job,
-                    desiredPrice,
-                    {
-                        competitorPrice,
-                        floor,
-                        ceiling,
-                    },
-                    requestContext,
-                );
-                return;
-            }
-
-            const myPrice = myHighest.price;
-            const matchingMakerOffer = myOffers.find(
-                (offer) => offer.price === desiredPrice,
-            );
-
-            if (renewalReason) {
-                this.reportDecision(job, BIDDER_DECISION.Renew);
-                log.info("bidRenewal", "Renewing bid", {
-                    jobId: job.id,
-                    jobRef,
-                    currentPriceWei: myPrice.toString(),
-                    currentPriceEth: formatUnits(myPrice, 18),
-                    desiredPriceWei: desiredPrice.toString(),
-                    desiredPriceEth: formatUnits(desiredPrice, 18),
-                    reason: renewalReason,
-                });
-                this.clearRuntimeBidDecision(job);
-                await this.placeAndTrack(
-                    job,
-                    desiredPrice,
-                    {
-                        competitorPrice,
-                        floor,
-                        ceiling,
-                    },
-                    requestContext,
-                );
-                await this.cancelMakerOffers(
-                    job,
-                    myOffers,
-                    undefined,
-                    requestContext,
-                );
-                return;
-            }
-
-            if (matchingMakerOffer) {
-                this.reportDecision(
-                    job,
-                    matchingMakerOffer.id !== myHighest.id
-                        ? BIDDER_DECISION.RevertToTarget
-                        : desiredPrice > competitorPrice
-                          ? BIDDER_DECISION.MaintainWinning
-                          : BIDDER_DECISION.MaintainCapped,
-                );
-                this.trackRuntimeBidDecision(
-                    job,
-                    matchingMakerOffer.price,
-                    competitorPrice,
-                    floor,
-                    ceiling,
-                );
-                this.trackCurrentOrder(job, matchingMakerOffer);
-                await this.cancelMakerOffers(
-                    job,
-                    myOffers,
-                    matchingMakerOffer.id,
-                    requestContext,
-                );
-
-                if (matchingMakerOffer.id !== myHighest.id) {
-                    log.info("revertToTargetBid", "Reverting to target bid", {
-                        jobId: job.id,
-                        jobRef,
-                        desiredPriceWei: desiredPrice.toString(),
-                        desiredPriceEth: formatUnits(desiredPrice, 18),
-                        competitorPriceWei: competitorPrice.toString(),
-                        competitorPriceEth: formatUnits(competitorPrice, 18),
-                    });
-                } else if (desiredPrice > competitorPrice) {
-                    log.debug(
-                        "maintainWinningPosition",
-                        "Maintaining winning position",
-                        {
-                            jobId: job.id,
-                            jobRef,
-                            currentPriceWei: desiredPrice.toString(),
-                            currentPriceEth: formatUnits(desiredPrice, 18),
-                        },
-                    );
-                } else {
-                    log.debug(
-                        "maintainCappedPosition",
-                        "Maintaining capped position",
-                        {
-                            jobId: job.id,
-                            jobRef,
-                            currentPriceWei: desiredPrice.toString(),
-                            currentPriceEth: formatUnits(desiredPrice, 18),
-                            competitorPriceWei: competitorPrice.toString(),
-                            competitorPriceEth: formatUnits(
-                                competitorPrice,
-                                18,
-                            ),
-                        },
-                    );
-                }
-
-                return;
-            }
-
-            const direction = desiredPrice > myPrice ? "upward" : "downward";
-            this.reportDecision(
-                job,
-                desiredPrice > myPrice
-                    ? BIDDER_DECISION.AdjustUp
-                    : BIDDER_DECISION.AdjustDown,
-            );
-            log.info("bidAdjusted", "Adjusting bid", {
-                jobId: job.id,
-                jobRef,
-                direction,
-                currentPriceWei: myPrice.toString(),
-                currentPriceEth: formatUnits(myPrice, 18),
-                desiredPriceWei: desiredPrice.toString(),
-                desiredPriceEth: formatUnits(desiredPrice, 18),
-                competitorPriceWei: competitorPrice.toString(),
-                competitorPriceEth: formatUnits(competitorPrice, 18),
-            });
-            this.clearRuntimeBidDecision(job);
-            await this.placeAndTrack(
-                job,
-                desiredPrice,
-                {
-                    competitorPrice,
-                    floor,
-                    ceiling,
-                },
-                requestContext,
-            );
-            await this.cancelMakerOffers(
-                job,
-                myOffers,
-                undefined,
-                requestContext,
-            );
+            await this.executeJobStrategyPass(job, context, options, true);
         } catch (error: unknown) {
             failed = true;
             const { errorMessage, ...errorFields } = toErrorLogFields(error);
@@ -1667,6 +1419,540 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 });
             }
             options.onCompleted?.(!failed);
+        }
+    }
+
+    private async executeJobStrategyPass(
+        job: BidderJob,
+        context: ProgressContext | undefined,
+        options: JobExecutionOptions,
+        allowMinOutbidRaceRetry: boolean,
+    ): Promise<void> {
+        const runtimeOverride = this.getRuntimeOverride(job.id);
+        const counter = context
+            ? { sequence: context.sequence, total: context.total }
+            : {};
+        const jobRef = formatBidderJobReference(job);
+        log.debug("jobRefreshStarted", "Executing bidding job strategy", {
+            jobId: job.id,
+            jobRef,
+            collectionSlug: job.collectionSlug,
+            targetType: job.target.type,
+            ...counter,
+        });
+
+        const requestContext = options.requestContext ?? {};
+        if (
+            job.state.activeOrderId &&
+            (await this.loadRetiredOrderIds([job.state.activeOrderId])).has(
+                job.state.activeOrderId,
+            )
+        ) {
+            this.clearTrackedOrder(job);
+        }
+        const offers = await this.readActiveOffers(job, requestContext);
+        const trackedOrder = await this.resolveTrackedActiveOrder(
+            job,
+            offers,
+            jobRef,
+            true,
+            requestContext,
+        );
+        if (
+            trackedOrder &&
+            !offers.some((offer) => offer.id === trackedOrder.id)
+        ) {
+            offers.push(trackedOrder);
+        }
+
+        const trackedOrderId = job.state.activeOrderId;
+        const sortedOffers = [...offers].sort((left, right) => {
+            if (left.price > right.price) {
+                return -1;
+            }
+            if (left.price < right.price) {
+                return 1;
+            }
+            const leftExp = this.resolveKnownExpirationTimeMs(job, left) ?? -1;
+            const rightExp =
+                this.resolveKnownExpirationTimeMs(job, right) ?? -1;
+            if (leftExp !== rightExp) {
+                return rightExp - leftExp;
+            }
+            if (trackedOrderId) {
+                if (left.id === trackedOrderId && right.id !== trackedOrderId) {
+                    return -1;
+                }
+                if (right.id === trackedOrderId && left.id !== trackedOrderId) {
+                    return 1;
+                }
+            }
+            return 0;
+        });
+
+        const myAddress = this.makerAddress.toLowerCase();
+        const isMakerOffer = (offer: Order): boolean =>
+            offer.maker.toLowerCase() === myAddress;
+        const visibleMyOffers = sortedOffers.filter(isMakerOffer);
+        const managedMyOffers = visibleMyOffers.filter((offer) =>
+            this.isOfferManagedByJob(job, offer),
+        );
+        const retiredOrderIds = await this.loadRetiredOrderIds(
+            managedMyOffers.map((offer) => offer.id),
+        );
+        // Never adopt or evaluate orders already entered into the durable cancellation ledger.
+        // Preserve tracked placement timestamps on active own orders before replacement overwrites job.state.
+        const myOffers = managedMyOffers
+            .filter((offer) => !retiredOrderIds.has(offer.id))
+            .map((offer) =>
+                !offer.placedAt &&
+                job.state.activeOrderId === offer.id &&
+                job.state.activeOrderPlacedAt
+                    ? { ...offer, placedAt: job.state.activeOrderPlacedAt }
+                    : offer,
+            );
+        const competitorOffers = sortedOffers.filter(
+            (offer) => !isMakerOffer(offer),
+        );
+        const myHighest = myOffers[0];
+        const competitorHighest = competitorOffers[0];
+        const bestCompetitorItemOffer =
+            job.target.type === BIDDER_TARGET_TYPE.Token
+                ? competitorOffers.find((offer) => offer.offerScope === "item")
+                : undefined;
+        const bestCompetitorItemPrice = bestCompetitorItemOffer?.price ?? 0n;
+        const bestCompetitorCollectionOffer =
+            job.target.type === BIDDER_TARGET_TYPE.Token
+                ? competitorOffers.find(
+                      (offer) => offer.offerScope === "collection",
+                  )
+                : undefined;
+        const bestCompetitorCollectionPrice =
+            bestCompetitorCollectionOffer?.price ?? 0n;
+
+        const configuredFloor = runtimeOverride?.floor ?? job.config.floor;
+        const configuredCeiling =
+            runtimeOverride?.ceiling ?? job.config.ceiling;
+        const ceiling = this.getEffectiveCeiling(
+            configuredCeiling,
+            configuredFloor,
+        );
+        const floor = this.getEffectiveFloor(configuredFloor, ceiling);
+        const delta = job.config.delta;
+
+        const competitorPrice = competitorHighest
+            ? competitorHighest.price
+            : 0n;
+
+        const formatOptionalUnit = (value: bigint | undefined): string =>
+            value === undefined ? "None" : formatUnits(value, 18);
+
+        const formatOffer = (offer: Order | undefined): string =>
+            offer
+                ? `${formatUnits(offer.price, 18)} (source=${offer.offerScope ?? "unknown"}, priceSource=${offer.priceSource ?? offer.source ?? "unknown"}, qty=${offer.quantity ?? 1n})`
+                : "None";
+
+        log.debug("jobStateEvaluated", "Bidding job state evaluated", {
+            jobId: job.id,
+            jobRef,
+            collectionSlug: job.collectionSlug,
+            targetType: job.target.type,
+            myHighest: formatOffer(myHighest),
+            competitorHighest: formatOffer(competitorHighest),
+            configuredFloor: formatOptionalUnit(configuredFloor),
+            effectiveFloor: formatOptionalUnit(floor),
+            configuredCeiling: formatOptionalUnit(configuredCeiling),
+            effectiveCeiling: formatOptionalUnit(ceiling),
+            cachedMakerWethBalance: formatOptionalUnit(
+                this.cachedMakerWethBalance,
+            ),
+        });
+        if (runtimeOverride) {
+            log.debug("runtimeOverrideActive", "Runtime override is active", {
+                jobId: job.id,
+                jobRef,
+                baseFloor: formatOptionalUnit(job.config.floor),
+                baseCeiling: formatOptionalUnit(job.config.ceiling),
+                overrideExpiresAt: new Date(
+                    runtimeOverride.expiresAt,
+                ).toISOString(),
+                reason: runtimeOverride.reason ?? "unspecified",
+            });
+        }
+
+        const renewalReason = myHighest
+            ? this.getBidRenewalReason(job, myHighest)
+            : undefined;
+        const baseDesiredPrice = this.getDesiredBid(
+            floor,
+            ceiling,
+            competitorPrice,
+            delta,
+        );
+        const { desiredPrice, deadZoneCeilingClamped } =
+            this.resolveLegalDesiredBid({
+                job,
+                baseDesiredPrice,
+                ceiling,
+                bestCompetitorItemPrice,
+                myHighest,
+                renewalReason,
+            });
+        // OpenSea Dec 11 exemption compares first item bids only against collection offers (>= +1%), never trait offers.
+        const isFirstItemBidOverCollection =
+            job.target.type === BIDDER_TARGET_TYPE.Token &&
+            bestCompetitorItemPrice === 0n &&
+            bestCompetitorCollectionPrice > 0n &&
+            desiredPrice >=
+                computeOpenSeaMinItemOutbidWei(bestCompetitorCollectionPrice);
+        const isTraitScope =
+            job.target.type === BIDDER_TARGET_TYPE.CompetitiveTrait ||
+            (job.target.type === BIDDER_TARGET_TYPE.Collection &&
+                (job.target.traits?.length ?? 0) > 0);
+        const isSingleTraitScope =
+            job.target.type === BIDDER_TARGET_TYPE.CompetitiveTrait ||
+            (job.target.type === BIDDER_TARGET_TYPE.Collection &&
+                (job.target.traits?.length ?? 0) === 1);
+        const isRateLimitExempt =
+            job.target.type === BIDDER_TARGET_TYPE.Token
+                ? isFirstItemBidOverCollection ||
+                  (bestCompetitorItemPrice > 0n &&
+                      desiredPrice >=
+                          computeOpenSeaMinItemOutbidWei(
+                              bestCompetitorItemPrice,
+                          ) &&
+                      desiredPrice >= bestCompetitorCollectionPrice)
+                : isTraitScope
+                  ? isSingleTraitScope &&
+                    competitorPrice > 0n &&
+                    desiredPrice >=
+                        computeOpenSeaMinItemOutbidWei(competitorPrice)
+                  : true;
+        const decisionContext: RuntimeBidDecisionContext = {
+            competitorPrice,
+            floor,
+            ceiling,
+            deadZoneCeilingClamped,
+            isFirstItemBidOverCollection,
+            isRateLimitExempt,
+        };
+
+        if (deadZoneCeilingClamped) {
+            this.reportStrategySafeguard(
+                job,
+                BIDDER_STRATEGY_SAFEGUARD.DeadZoneDraw,
+            );
+        }
+
+        const placeWithRaceRetry = async (): Promise<boolean | "retried"> => {
+            try {
+                return await this.placeAndTrack(
+                    job,
+                    desiredPrice,
+                    decisionContext,
+                    requestContext,
+                );
+            } catch (error) {
+                if (
+                    allowMinOutbidRaceRetry &&
+                    classifyOpenSeaError(error).category ===
+                        OPEN_SEA_ERROR_CATEGORY.MinOutbidIncrement
+                ) {
+                    log.info(
+                        "offerPlaceMinOutbidRaceRetry",
+                        "Re-evaluating bidding job after BASIC_ITEM_OFFER_MIN_OUTBID_INCREMENT race",
+                        {
+                            jobId: job.id,
+                            jobRef,
+                            attemptedPriceWei: desiredPrice.toString(),
+                        },
+                    );
+                    await this.executeJobStrategyPass(
+                        job,
+                        context,
+                        options,
+                        false,
+                    );
+                    return "retried";
+                }
+                throw error;
+            }
+        };
+
+        if (desiredPrice <= 0n) {
+            this.reportDecision(job, BIDDER_DECISION.ZeroCeiling);
+            job.state.policyDeferral = null;
+            if (myOffers.length > 0) {
+                log.info(
+                    "zeroCeilingCancelOffers",
+                    "Effective ceiling is zero; cancelling maker offers",
+                    {
+                        jobId: job.id,
+                        jobRef,
+                        offerCount: myOffers.length,
+                    },
+                );
+                await this.cancelMakerOffers(job, myOffers, undefined, {
+                    ...requestContext,
+                    cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+                });
+                this.clearTrackedOrder(job);
+                return;
+            }
+
+            log.debug(
+                "zeroCeilingSkip",
+                "Skipping job because effective ceiling is zero",
+                {
+                    jobId: job.id,
+                    jobRef,
+                },
+            );
+            this.clearRuntimeBidDecision(job);
+            this.persistJobRuntimeState(job);
+            return;
+        }
+
+        if (!myHighest) {
+            this.reportDecision(job, BIDDER_DECISION.Place);
+            log.debug(
+                "noActiveBidPlaceTarget",
+                "No active bid; placing target",
+                {
+                    jobId: job.id,
+                    jobRef,
+                    desiredPriceWei: desiredPrice.toString(),
+                    desiredPriceEth: formatUnits(desiredPrice, 18),
+                },
+            );
+            this.clearRuntimeBidDecision(job);
+            await placeWithRaceRetry();
+            return;
+        }
+
+        const myPrice = myHighest.price;
+        const matchingMakerOffer = myOffers.find(
+            (offer) => offer.price === desiredPrice,
+        );
+        const filterNonPreservedMakerOffers = (
+            offersToEvaluate: Order[],
+            keepOrderId?: string,
+        ): Order[] =>
+            offersToEvaluate.filter(
+                (offer) =>
+                    offer.id !== keepOrderId &&
+                    !this.shouldPreserveExpiringErc721ItemOffer(
+                        job,
+                        offer,
+                        ceiling,
+                    ),
+            );
+        const alreadyRenewedUnderExpiringTwin = Boolean(
+            renewalReason &&
+            matchingMakerOffer &&
+            !this.getBidRenewalReason(job, matchingMakerOffer) &&
+            myOffers
+                .filter(
+                    (offer) =>
+                        offer.id !== matchingMakerOffer.id &&
+                        offer.price > matchingMakerOffer.price,
+                )
+                .every((offer) =>
+                    this.shouldPreserveExpiringErc721ItemOffer(
+                        job,
+                        offer,
+                        ceiling,
+                    ),
+                ),
+        );
+
+        if (renewalReason && !alreadyRenewedUnderExpiringTwin) {
+            this.reportDecision(job, BIDDER_DECISION.Renew);
+            log.info("bidRenewal", "Renewing bid", {
+                jobId: job.id,
+                jobRef,
+                currentPriceWei: myPrice.toString(),
+                currentPriceEth: formatUnits(myPrice, 18),
+                desiredPriceWei: desiredPrice.toString(),
+                desiredPriceEth: formatUnits(desiredPrice, 18),
+                reason: renewalReason,
+            });
+            this.clearRuntimeBidDecision(job);
+            const outcome = await placeWithRaceRetry();
+            if (outcome !== true) {
+                return;
+            }
+            // Let expiring ERC-721 item offers within cap expire naturally so renewal never triggers a 2h repost cooldown.
+            const offersToCancel = filterNonPreservedMakerOffers(myOffers);
+            if (offersToCancel.length < myOffers.length) {
+                this.reportStrategySafeguard(
+                    job,
+                    BIDDER_STRATEGY_SAFEGUARD.Erc721NaturalRenewal,
+                );
+            }
+            if (offersToCancel.length > 0) {
+                await this.cancelMakerOffers(job, offersToCancel, undefined, {
+                    ...requestContext,
+                    cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+                });
+            }
+            return;
+        }
+
+        if (
+            !alreadyRenewedUnderExpiringTwin &&
+            job.target.type === BIDDER_TARGET_TYPE.Token &&
+            desiredPrice < myPrice &&
+            myPrice <= ceiling
+        ) {
+            // Hold existing item offers within cap rather than cancelling downward and risking a 2h repost cooldown bait attack.
+            job.state.policyDeferral = null;
+            this.reportStrategySafeguard(
+                job,
+                BIDDER_STRATEGY_SAFEGUARD.AntiBaitHold,
+            );
+            this.reportDecision(
+                job,
+                myPrice > competitorPrice
+                    ? BIDDER_DECISION.MaintainWinning
+                    : BIDDER_DECISION.MaintainCapped,
+            );
+            this.trackRuntimeBidDecision(
+                job,
+                myHighest.price,
+                competitorPrice,
+                floor,
+                ceiling,
+                deadZoneCeilingClamped,
+            );
+            this.trackCurrentOrder(job, myHighest);
+            const redundantOffers = filterNonPreservedMakerOffers(
+                myOffers,
+                myHighest.id,
+            );
+            if (redundantOffers.length > 0) {
+                await this.cancelMakerOffers(job, redundantOffers, undefined, {
+                    ...requestContext,
+                    cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+                });
+            }
+            log.info(
+                "itemBidHoldAvoidCooldown",
+                "Holding item offer instead of stepping down to avoid repost cooldown",
+                {
+                    jobId: job.id,
+                    jobRef,
+                    currentPriceWei: myPrice.toString(),
+                    currentPriceEth: formatUnits(myPrice, 18),
+                    desiredPriceWei: desiredPrice.toString(),
+                    desiredPriceEth: formatUnits(desiredPrice, 18),
+                    competitorPriceWei: competitorPrice.toString(),
+                    competitorPriceEth: formatUnits(competitorPrice, 18),
+                },
+            );
+            return;
+        }
+
+        if (matchingMakerOffer) {
+            job.state.policyDeferral = null;
+            const isRevertingFromHigherNonPreserved =
+                matchingMakerOffer.id !== myHighest.id &&
+                !alreadyRenewedUnderExpiringTwin;
+            this.reportDecision(
+                job,
+                isRevertingFromHigherNonPreserved
+                    ? BIDDER_DECISION.RevertToTarget
+                    : desiredPrice > competitorPrice
+                      ? BIDDER_DECISION.MaintainWinning
+                      : BIDDER_DECISION.MaintainCapped,
+            );
+            this.trackRuntimeBidDecision(
+                job,
+                matchingMakerOffer.price,
+                competitorPrice,
+                floor,
+                ceiling,
+                deadZoneCeilingClamped,
+            );
+            this.trackCurrentOrder(job, matchingMakerOffer);
+            const redundantOffers = filterNonPreservedMakerOffers(
+                myOffers,
+                matchingMakerOffer.id,
+            );
+            if (redundantOffers.length > 0) {
+                await this.cancelMakerOffers(job, redundantOffers, undefined, {
+                    ...requestContext,
+                    cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+                });
+            }
+
+            if (isRevertingFromHigherNonPreserved) {
+                log.info("revertToTargetBid", "Reverting to target bid", {
+                    jobId: job.id,
+                    jobRef,
+                    desiredPriceWei: desiredPrice.toString(),
+                    desiredPriceEth: formatUnits(desiredPrice, 18),
+                    competitorPriceWei: competitorPrice.toString(),
+                    competitorPriceEth: formatUnits(competitorPrice, 18),
+                });
+            } else if (desiredPrice > competitorPrice) {
+                log.debug(
+                    "maintainWinningPosition",
+                    "Maintaining winning position",
+                    {
+                        jobId: job.id,
+                        jobRef,
+                        currentPriceWei: desiredPrice.toString(),
+                        currentPriceEth: formatUnits(desiredPrice, 18),
+                    },
+                );
+            } else {
+                log.debug(
+                    "maintainCappedPosition",
+                    "Maintaining capped position",
+                    {
+                        jobId: job.id,
+                        jobRef,
+                        currentPriceWei: desiredPrice.toString(),
+                        currentPriceEth: formatUnits(desiredPrice, 18),
+                        competitorPriceWei: competitorPrice.toString(),
+                        competitorPriceEth: formatUnits(competitorPrice, 18),
+                    },
+                );
+            }
+
+            return;
+        }
+
+        const direction = desiredPrice > myPrice ? "upward" : "downward";
+        this.reportDecision(
+            job,
+            desiredPrice > myPrice
+                ? BIDDER_DECISION.AdjustUp
+                : BIDDER_DECISION.AdjustDown,
+        );
+        log.info("bidAdjusted", "Adjusting bid", {
+            jobId: job.id,
+            jobRef,
+            direction,
+            currentPriceWei: myPrice.toString(),
+            currentPriceEth: formatUnits(myPrice, 18),
+            desiredPriceWei: desiredPrice.toString(),
+            desiredPriceEth: formatUnits(desiredPrice, 18),
+            competitorPriceWei: competitorPrice.toString(),
+            competitorPriceEth: formatUnits(competitorPrice, 18),
+        });
+        this.clearRuntimeBidDecision(job);
+        const outcome = await placeWithRaceRetry();
+        if (outcome !== true) {
+            return;
+        }
+        const offersToCancel = filterNonPreservedMakerOffers(myOffers);
+        if (offersToCancel.length > 0) {
+            await this.cancelMakerOffers(job, offersToCancel, undefined, {
+                ...requestContext,
+                cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy,
+            });
         }
     }
 
@@ -1946,6 +2232,55 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             };
         }
 
+        const deferral = job.state.policyDeferral;
+        if (deferral) {
+            const deferralUntilMs = Date.parse(deferral.until);
+            if (
+                Number.isFinite(deferralUntilMs) &&
+                deferralUntilMs > Date.now()
+            ) {
+                if (
+                    deferral.reason ===
+                        TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown &&
+                    deferral.blockedPriceWei
+                ) {
+                    const blockedPrice = BigInt(deferral.blockedPriceWei);
+                    const candidatePrice = this.getDesiredBid(
+                        this.getEffectiveFloor(
+                            runtimeOverride?.floor ?? job.config.floor,
+                            effectiveCeiling,
+                        ),
+                        effectiveCeiling,
+                        marketEvent.getUnitPrice(),
+                        job.config.delta,
+                    );
+                    if (
+                        isWithinOpenSeaRepostCooldownBand(
+                            candidatePrice,
+                            blockedPrice,
+                        )
+                    ) {
+                        return {
+                            shouldReact: false,
+                            reason: "policy deferral active (repost cooldown)",
+                            currentPrice: job.state.currentPrice,
+                            priceDiff:
+                                marketEvent.getUnitPrice() -
+                                job.state.currentPrice,
+                        };
+                    }
+                } else {
+                    return {
+                        shouldReact: false,
+                        reason: `policy deferral active (${deferral.reason})`,
+                        currentPrice: job.state.currentPrice,
+                        priceDiff:
+                            marketEvent.getUnitPrice() - job.state.currentPrice,
+                    };
+                }
+            }
+        }
+
         return {
             shouldReact: true,
             reason: "event price met or exceeded current price gate",
@@ -1973,6 +2308,13 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                     ),
             );
             if (!activeOffer) {
+                return false;
+            }
+            if (
+                (await this.loadRetiredOrderIds([activeOffer.id])).has(
+                    activeOffer.id,
+                )
+            ) {
                 return false;
             }
 
@@ -2280,6 +2622,104 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         return desiredPrice;
     }
 
+    private resolveLegalDesiredBid(params: {
+        job: BidderJob;
+        baseDesiredPrice: bigint;
+        ceiling: bigint;
+        bestCompetitorItemPrice: bigint;
+        myHighest?: Order;
+        renewalReason?: string;
+    }): {
+        desiredPrice: bigint;
+        deadZoneCeilingClamped: boolean;
+    } {
+        const {
+            job,
+            baseDesiredPrice,
+            ceiling,
+            bestCompetitorItemPrice,
+            myHighest,
+            renewalReason,
+        } = params;
+        if (baseDesiredPrice <= 0n) {
+            return { desiredPrice: 0n, deadZoneCeilingClamped: false };
+        }
+        if (
+            job.target.type !== BIDDER_TARGET_TYPE.Token ||
+            bestCompetitorItemPrice <= 0n
+        ) {
+            return {
+                desiredPrice: baseDesiredPrice,
+                deadZoneCeilingClamped: false,
+            };
+        }
+
+        // Preserve an existing non-expiring own item offer already leading the best competitor item offer and target.
+        if (
+            myHighest &&
+            !renewalReason &&
+            myHighest.price >= baseDesiredPrice &&
+            myHighest.price <= ceiling &&
+            myHighest.price > bestCompetitorItemPrice
+        ) {
+            return {
+                desiredPrice: baseDesiredPrice,
+                deadZoneCeilingClamped: false,
+            };
+        }
+
+        const minLegalItemOutbid =
+            this.biddingService.computeMinItemOutbidPrice(
+                bestCompetitorItemPrice,
+            );
+        if (
+            minLegalItemOutbid > bestCompetitorItemPrice &&
+            baseDesiredPrice > bestCompetitorItemPrice &&
+            baseDesiredPrice < minLegalItemOutbid
+        ) {
+            if (minLegalItemOutbid <= ceiling) {
+                return {
+                    desiredPrice: minLegalItemOutbid,
+                    deadZoneCeilingClamped: false,
+                };
+            }
+            const legalDrawPrice = this.biddingService.roundOfferPriceDown(
+                bestCompetitorItemPrice,
+            );
+            return {
+                desiredPrice: legalDrawPrice,
+                deadZoneCeilingClamped: true,
+            };
+        }
+
+        return {
+            desiredPrice: baseDesiredPrice,
+            deadZoneCeilingClamped: false,
+        };
+    }
+
+    private shouldPreserveExpiringErc721ItemOffer(
+        job: BidderJob,
+        order: Order,
+        ceiling: bigint,
+    ): boolean {
+        if (job.target.type !== BIDDER_TARGET_TYPE.Token) {
+            return false;
+        }
+        if (order.tokenStandard !== "erc721") {
+            return false;
+        }
+        if (order.price > ceiling) {
+            return false;
+        }
+        const expirationTimeMs = this.resolveKnownExpirationTimeMs(job, order);
+        if (expirationTimeMs === undefined) {
+            return false;
+        }
+        const remainingMs = expirationTimeMs - Date.now();
+        return remainingMs < this.scanSleepMs * 2;
+    }
+
     private formatScanBalanceForLog(): string {
         if (this.cachedMakerWethBalance === undefined) {
             return "unavailable";
@@ -2479,11 +2919,12 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         amount: bigint,
         decisionContext?: RuntimeBidDecisionContext,
         requestContext: BiddingServiceRequestContext = {},
-    ): Promise<void> {
+    ): Promise<boolean> {
         const startedAt = Date.now();
         let failed = false;
+        let deferred = false;
         try {
-            await observeBiddingWork(
+            const placed = await observeBiddingWork(
                 this.observability,
                 BIDDING_WORK_STAGE.PlaceOffer,
                 () =>
@@ -2494,19 +2935,23 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                         requestContext,
                     ),
             );
+            deferred = !placed;
+            return placed;
         } catch (error: unknown) {
             failed = true;
             throw error;
         } finally {
-            observeBestEffort(() => {
-                this.observability?.onMarketActionFinished({
-                    action: BIDDER_MARKET_ACTION.PlaceOffer,
-                    targetType: job.target.type,
-                    dryRun: this.isDryRun(),
-                    durationMs: Date.now() - startedAt,
-                    succeeded: !failed,
+            if (!deferred) {
+                observeBestEffort(() => {
+                    this.observability?.onMarketActionFinished({
+                        action: BIDDER_MARKET_ACTION.PlaceOffer,
+                        targetType: job.target.type,
+                        dryRun: this.isDryRun(),
+                        durationMs: Date.now() - startedAt,
+                        succeeded: !failed,
+                    });
                 });
-            });
+            }
         }
     }
 
@@ -2515,7 +2960,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         amount: bigint,
         decisionContext?: RuntimeBidDecisionContext,
         requestContext: BiddingServiceRequestContext = {},
-    ): Promise<void> {
+    ): Promise<boolean> {
         job.state.lastRun = Date.now();
         const jobRef = formatBidderJobReference(job);
 
@@ -2547,11 +2992,138 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                     priceEth: formatUnits(amount, 18),
                 });
             }
-            return;
+            return true;
         }
 
+        if (this.offerPolicyGate) {
+            const policyCheck = this.offerPolicyGate.checkPlacement({
+                job,
+                desiredPriceWei: amount,
+                isFirstItemBidOverCollection:
+                    decisionContext?.isFirstItemBidOverCollection,
+                isRateLimitExempt: decisionContext?.isRateLimitExempt,
+            });
+            if (!policyCheck.allowed) {
+                job.state.policyDeferral = policyCheck.deferral;
+                this.persistJobRuntimeState(job, null);
+                observeBestEffort(() =>
+                    this.observability?.onPolicyDeferral?.({
+                        outcome: policyCheck.deferral.reason,
+                        targetType: job.target.type,
+                    }),
+                );
+                log.info(
+                    "offerPlacePolicyDeferred",
+                    "Deferred offer placement due to active OpenSea policy window",
+                    {
+                        jobId: job.id,
+                        jobRef,
+                        desiredPriceWei: amount.toString(),
+                        desiredPriceEth: formatUnits(amount, 18),
+                        deferralReason: policyCheck.deferral.reason,
+                        deferralUntil: policyCheck.deferral.until,
+                        blockedPriceWei: policyCheck.deferral.blockedPriceWei,
+                    },
+                );
+                return false;
+            }
+        }
+
+        let placedOrder: {
+            orderHash: string;
+            protocolAddress: string;
+            placedAt: string;
+            expirationTime?: number;
+        };
+        try {
+            placedOrder = await this.biddingService.placeOffer(
+                job,
+                amount,
+                requestContext,
+            );
+        } catch (error) {
+            if (
+                classifyOpenSeaError(error).category ===
+                OPEN_SEA_ERROR_CATEGORY.OrderAlreadyExists
+            ) {
+                const recovered = await this.tryRecoverExistingPlacedOffer(
+                    job,
+                    amount,
+                    requestContext,
+                );
+                if (recovered) {
+                    this.reportStrategySafeguard(
+                        job,
+                        BIDDER_STRATEGY_SAFEGUARD.AdoptExistingOrder,
+                    );
+                    log.info(
+                        "offerPlaceAdoptedExisting",
+                        "Adopted existing active OpenSea offer after ORDER_ALREADY_EXISTS",
+                        {
+                            jobId: job.id,
+                            jobRef,
+                            orderHash: recovered.id,
+                            priceWei: recovered.price.toString(),
+                            priceEth: formatUnits(recovered.price, 18),
+                        },
+                    );
+                    job.state.policyDeferral = null;
+                    if (decisionContext) {
+                        this.trackRuntimeBidDecision(
+                            job,
+                            recovered.price,
+                            decisionContext.competitorPrice,
+                            decisionContext.floor,
+                            decisionContext.ceiling,
+                            decisionContext.deadZoneCeilingClamped,
+                        );
+                    }
+                    this.trackCurrentOrder(job, recovered);
+                    return true;
+                }
+            }
+            const policyDeferral =
+                this.offerPolicyGate?.recordPlacementRejection({
+                    job,
+                    amountWei: amount,
+                    error,
+                }) ?? null;
+            if (policyDeferral) {
+                job.state.policyDeferral = policyDeferral;
+                this.persistJobRuntimeState(job, null);
+                observeBestEffort(() =>
+                    this.observability?.onPolicyDeferral?.({
+                        outcome: policyDeferral.reason,
+                        targetType: job.target.type,
+                    }),
+                );
+                log.warn(
+                    "offerPlacePolicyRejectedDeferred",
+                    "OpenSea rejected offer due to policy limit; deferring placement without failing command queue",
+                    {
+                        jobId: job.id,
+                        jobRef,
+                        desiredPriceWei: amount.toString(),
+                        desiredPriceEth: formatUnits(amount, 18),
+                        deferralReason: policyDeferral.reason,
+                        deferralUntil: policyDeferral.until,
+                        blockedPriceWei: policyDeferral.blockedPriceWei,
+                        ...toErrorLogFields(error),
+                    },
+                );
+                return false;
+            }
+            throw error;
+        }
         const { orderHash, protocolAddress, placedAt, expirationTime } =
-            await this.biddingService.placeOffer(job, amount, requestContext);
+            placedOrder;
+        this.offerPolicyGate?.recordPlacementSuccess({
+            job,
+            isFirstItemBidOverCollection:
+                decisionContext?.isFirstItemBidOverCollection,
+            isRateLimitExempt: decisionContext?.isRateLimitExempt,
+        });
+        job.state.policyDeferral = null;
         job.state.activeOrderId = orderHash;
         job.state.activeProtocolAddress = protocolAddress;
         job.state.activeOrderPlacedAt = placedAt;
@@ -2566,6 +3138,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 decisionContext.competitorPrice,
                 decisionContext.floor,
                 decisionContext.ceiling,
+                decisionContext.deadZoneCeilingClamped,
             );
         }
         this.persistJobRuntimeState(job, null, { required: true });
@@ -2602,12 +3175,45 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 ),
             });
         }
+        return true;
+    }
+
+    private async tryRecoverExistingPlacedOffer(
+        job: BidderJob,
+        amount: bigint,
+        requestContext: BiddingServiceRequestContext,
+    ): Promise<Order | null> {
+        try {
+            const offers = await this.readActiveOffers(job, requestContext);
+            const myAddress = this.makerAddress.toLowerCase();
+            const candidates = offers.filter(
+                (offer) =>
+                    offer.maker.toLowerCase() === myAddress &&
+                    offer.price === amount &&
+                    this.isOfferManagedByJob(job, offer),
+            );
+            const retiredOrderIds = await this.loadRetiredOrderIds(
+                candidates.map((offer) => offer.id),
+            );
+            const matching = candidates
+                .filter((offer) => !retiredOrderIds.has(offer.id))
+                .sort((left, right) => {
+                    const leftExp =
+                        this.resolveKnownExpirationTimeMs(job, left) ?? -1;
+                    const rightExp =
+                        this.resolveKnownExpirationTimeMs(job, right) ?? -1;
+                    return rightExp - leftExp;
+                });
+            return matching[0] ?? null;
+        } catch {
+            return null;
+        }
     }
 
     private async cancelAndTrack(
         job: BidderJob,
         order: Order,
-        requestContext: BiddingServiceRequestContext = {},
+        requestContext: BiddingServiceCancelContext = {},
     ): Promise<void> {
         const startedAt = Date.now();
         let failed = false;
@@ -2636,22 +3242,51 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
     private async performCancelAndTrack(
         job: BidderJob,
         order: Order,
-        requestContext: BiddingServiceRequestContext = {},
+        requestContext: BiddingServiceCancelContext = {},
     ): Promise<void> {
         const jobRef = formatBidderJobReference(job);
+        const cancelOrigin =
+            requestContext.cancelOrigin ??
+            TRADING_BIDDING_CANCEL_ORIGIN.Strategy;
         if (this.isDryRun()) {
             log.info("dryRunOfferCancel", "Dry run would cancel offer", {
                 jobId: job.id,
                 jobRef,
                 orderId: order.id,
+                cancelOrigin,
             });
             return;
+        }
+
+        const nowMs = Date.now();
+        if (cancelOrigin === TRADING_BIDDING_CANCEL_ORIGIN.Strategy) {
+            const deferredUntilMs =
+                this.deferredStrategyCancelUntilByOrderId.get(order.id);
+            if (deferredUntilMs !== undefined) {
+                if (deferredUntilMs > nowMs) {
+                    log.debug(
+                        "strategyOfferCancelStillDeferred",
+                        "Skipping strategy cancel until OpenSea 5-minute window expires",
+                        {
+                            jobId: job.id,
+                            jobRef,
+                            orderId: order.id,
+                            nextRetryAt: new Date(
+                                deferredUntilMs,
+                            ).toISOString(),
+                        },
+                    );
+                    return;
+                }
+                this.deferredStrategyCancelUntilByOrderId.delete(order.id);
+            }
         }
 
         log.info("offerCancelStarted", "Cancelling offer", {
             jobId: job.id,
             jobRef,
             orderId: order.id,
+            cancelOrigin,
             offerScope: order.offerScope ?? null,
             priceWei: order.price.toString(),
             priceEth: formatUnits(order.price, 18),
@@ -2659,32 +3294,236 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             quantity: order.quantity?.toString() ?? "1",
         });
         const requestedAt = new Date().toISOString();
+        let submittedOnchainTxHash: string | null = null;
         this.recordJobOfferCancellation(job, order, {
             requestedAt,
             completedAt: null,
             cancellationError: null,
+            cancelOrigin,
+            cancellationMethod: null,
+            onchainTxHash: null,
+            nextRetryAt: null,
         });
+        let cancelResult: {
+            method: TradingBiddingCancellationMethod;
+            onchainTxHash?: string | null;
+        } | void;
         try {
-            await this.biddingService.cancelOffer(job, order, requestContext);
+            cancelResult = await this.biddingService.cancelOffer(job, order, {
+                ...requestContext,
+                cancelOrigin,
+                onOnchainTxSubmitted: (txHash) => {
+                    submittedOnchainTxHash = txHash;
+                    this.recordJobOfferCancellation(job, order, {
+                        requestedAt,
+                        completedAt: null,
+                        cancellationError: null,
+                        cancelOrigin,
+                        cancellationMethod:
+                            TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+                        onchainTxHash: txHash,
+                        nextRetryAt: null,
+                    });
+                },
+            });
         } catch (error: unknown) {
+            const message =
+                error instanceof Error ? error.message : String(error);
+            const classified = classifyOpenSeaError(error);
+            const onchainErrorCode = getBiddingOnchainCancelErrorCode(error);
+            const placedAt =
+                order.placedAt ??
+                (job.state.activeOrderId === order.id
+                    ? job.state.activeOrderPlacedAt
+                    : null);
+            const isFiveMinuteWindowDeferral =
+                classified.category ===
+                    OPEN_SEA_ERROR_CATEGORY.OnchainCancelRequired ||
+                onchainErrorCode !== null;
+            const nextRetryAt = isFiveMinuteWindowDeferral
+                ? computeOffchainCancelEligibleAtIso(placedAt, Date.now())
+                : null;
+
             this.recordJobOfferCancellation(job, order, {
                 requestedAt,
                 completedAt: null,
-                cancellationError:
-                    error instanceof Error ? error.message : String(error),
+                cancellationError: message,
+                cancelOrigin,
+                cancellationMethod: submittedOnchainTxHash
+                    ? TRADING_BIDDING_CANCELLATION_METHOD.Onchain
+                    : null,
+                onchainTxHash: submittedOnchainTxHash,
+                nextRetryAt,
             });
+
+            if (
+                cancelOrigin === TRADING_BIDDING_CANCEL_ORIGIN.Strategy &&
+                classified.category ===
+                    OPEN_SEA_ERROR_CATEGORY.OnchainCancelRequired &&
+                nextRetryAt
+            ) {
+                this.rememberDeferredStrategyCancel(
+                    order.id,
+                    Date.parse(nextRetryAt),
+                );
+                this.reportStrategySafeguard(
+                    job,
+                    BIDDER_STRATEGY_SAFEGUARD.StrategyCancelDeferredOffchain,
+                );
+                log.info(
+                    "strategyOfferCancelDeferredOffchain",
+                    "Deferred strategy cancel for free offchain settlement after OpenSea 5-minute window",
+                    {
+                        jobId: job.id,
+                        jobRef,
+                        orderId: order.id,
+                        nextRetryAt,
+                    },
+                );
+                return;
+            }
+
+            if (
+                cancelOrigin ===
+                    TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand &&
+                onchainErrorCode ===
+                    BIDDING_ONCHAIN_CANCEL_ERROR_CODE.Disabled &&
+                nextRetryAt
+            ) {
+                this.reportStrategySafeguard(
+                    job,
+                    BIDDER_STRATEGY_SAFEGUARD.ExplicitCancelOptedOutDeferred,
+                );
+                log.info(
+                    "explicitOfferCancelDeferredOffchain",
+                    "Onchain cancel disabled; deferred explicit cancel for free offchain settlement after 5 minutes",
+                    {
+                        jobId: job.id,
+                        jobRef,
+                        orderId: order.id,
+                        nextRetryAt,
+                    },
+                );
+                return;
+            }
+
             throw error;
         }
+
+        this.deferredStrategyCancelUntilByOrderId.delete(order.id);
+        const cancellationMethod =
+            cancelResult?.method ??
+            (submittedOnchainTxHash
+                ? TRADING_BIDDING_CANCELLATION_METHOD.Onchain
+                : TRADING_BIDDING_CANCELLATION_METHOD.Offchain);
+        const onchainTxHash =
+            cancelResult?.onchainTxHash ?? submittedOnchainTxHash;
         this.recordJobOfferCancellation(job, order, {
             requestedAt,
             completedAt: new Date().toISOString(),
             cancellationError: null,
+            cancelOrigin,
+            cancellationMethod,
+            onchainTxHash,
+            nextRetryAt: null,
+        });
+        const hasStrictlyHigherLiveOwnOffer =
+            job.state.activeOrderId !== null &&
+            job.state.activeOrderId !== order.id &&
+            job.state.currentPrice !== null &&
+            job.state.currentPrice !== undefined &&
+            job.state.currentPrice > order.price;
+        this.offerPolicyGate?.recordOrderCancelled({
+            job,
+            cancelledPriceWei: order.price,
+            hasStrictlyHigherLiveOwnOffer,
         });
         log.info("offerCancelCompleted", "Cancelled offer", {
             jobId: job.id,
             jobRef,
             orderId: order.id,
+            cancelOrigin,
+            cancellationMethod,
+            onchainTxHash,
         });
+    }
+
+    private reportStrategySafeguard(
+        job: BidderJob,
+        safeguard: BidderStrategySafeguard,
+    ): void {
+        observeBestEffort(() =>
+            this.observability?.onStrategySafeguard?.({
+                safeguard,
+                targetType: job.target.type,
+            }),
+        );
+    }
+
+    private rememberDeferredStrategyCancel(
+        orderId: string,
+        untilMs: number,
+    ): void {
+        const nowMs = Date.now();
+        if (this.deferredStrategyCancelUntilByOrderId.size >= 512) {
+            for (const [id, expiresAt] of this
+                .deferredStrategyCancelUntilByOrderId) {
+                if (expiresAt <= nowMs) {
+                    this.deferredStrategyCancelUntilByOrderId.delete(id);
+                }
+            }
+        }
+        this.deferredStrategyCancelUntilByOrderId.set(orderId, untilMs);
+    }
+
+    private rememberRetiredOrderId(orderId: string): void {
+        if (!orderId) {
+            return;
+        }
+        if (this.retiredOrderIds.has(orderId)) {
+            return;
+        }
+        if (this.retiredOrderIds.size >= 2_048) {
+            const oldest = this.retiredOrderIds.values().next().value;
+            if (oldest !== undefined) {
+                this.retiredOrderIds.delete(oldest);
+            }
+        }
+        this.retiredOrderIds.add(orderId);
+    }
+
+    private async loadRetiredOrderIds(
+        orderIds: readonly string[],
+    ): Promise<Set<string>> {
+        const retired = new Set<string>();
+        if (orderIds.length === 0) {
+            return retired;
+        }
+        const unresolved: string[] = [];
+        for (const orderId of orderIds) {
+            if (!orderId) {
+                continue;
+            }
+            if (this.retiredOrderIds.has(orderId)) {
+                retired.add(orderId);
+            } else {
+                unresolved.push(orderId);
+            }
+        }
+        if (
+            unresolved.length > 0 &&
+            this.runtimeStatePort?.listRetiredOfferOrderIds
+        ) {
+            const persisted =
+                await this.runtimeStatePort.listRetiredOfferOrderIds(
+                    unresolved,
+                );
+            for (const orderId of persisted) {
+                this.rememberRetiredOrderId(orderId);
+                retired.add(orderId);
+            }
+        }
+        return retired;
     }
 
     private trackCurrentOrder(job: BidderJob, order: Order): void {
@@ -2739,7 +3578,9 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             ) {
                 job.state.activeProtocolAddress = foundInMarket.protocolAddress;
             }
-            return foundInMarket;
+            return !foundInMarket.placedAt && job.state.activeOrderPlacedAt
+                ? { ...foundInMarket, placedAt: job.state.activeOrderPlacedAt }
+                : foundInMarket;
         }
 
         log.debug(
@@ -2787,7 +3628,12 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 job.state.activeProtocolAddress =
                     recovered.order.protocolAddress;
             }
-            return recovered.order;
+            return !recovered.order.placedAt && job.state.activeOrderPlacedAt
+                ? {
+                      ...recovered.order,
+                      placedAt: job.state.activeOrderPlacedAt,
+                  }
+                : recovered.order;
         }
 
         if (recovered.status === BIDDING_ORDER_RECOVERY_STATUS.Inconclusive) {
@@ -2857,6 +3703,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 ? new Date(job.state.lastRun).toISOString()
                 : null,
             lastError,
+            policyDeferral: job.state.policyDeferral ?? null,
         };
 
         try {
@@ -2889,8 +3736,14 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             requestedAt: string;
             completedAt: string | null;
             cancellationError: string | null;
+            cancelOrigin?: TradingBiddingCancelOrigin;
+            cancellationMethod?: TradingBiddingCancellationMethod | null;
+            onchainTxHash?: string | null;
+            nextRetryAt?: string | null;
         },
     ): void {
+        // Monotonic retirement: once an order enters cancellation, strategy never re-adopts it.
+        this.rememberRetiredOrderId(order.id);
         if (!this.runtimeStatePort) {
             return;
         }
@@ -2903,13 +3756,30 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 orderId: order.id,
                 priceWei: order.price.toString(),
                 protocolAddress: order.protocolAddress ?? null,
-                placedAt: order.placedAt ?? null,
+                placedAt:
+                    order.placedAt ??
+                    (job.state.activeOrderId === order.id
+                        ? job.state.activeOrderPlacedAt
+                        : null) ??
+                    null,
                 expirationTimeMs:
                     this.toExpirationTimeMs(order.expirationTime) ?? null,
                 makerAddress: this.makerAddress.toLowerCase(),
                 requestedAt: state.requestedAt,
                 completedAt: state.completedAt,
                 cancellationError: state.cancellationError,
+                ...(state.cancelOrigin !== undefined
+                    ? { cancelOrigin: state.cancelOrigin }
+                    : {}),
+                ...(state.cancellationMethod !== undefined
+                    ? { cancellationMethod: state.cancellationMethod }
+                    : {}),
+                ...(state.onchainTxHash !== undefined
+                    ? { onchainTxHash: state.onchainTxHash }
+                    : {}),
+                ...(state.nextRetryAt !== undefined
+                    ? { nextRetryAt: state.nextRetryAt }
+                    : {}),
             });
         } catch (error: unknown) {
             log.error(
@@ -2933,6 +3803,9 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             cancellationError: string | null;
         },
     ): void {
+        if (job.state.activeOrderId) {
+            this.rememberRetiredOrderId(job.state.activeOrderId);
+        }
         if (!this.runtimeStatePort || !job.state.activeOrderId) {
             return;
         }
@@ -2972,6 +3845,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         competitorPrice: bigint,
         floor: bigint,
         ceiling: bigint,
+        deadZoneCeilingClamped: boolean = false,
     ): void {
         const position = this.resolveRuntimeBidPosition(
             ownPrice,
@@ -2983,6 +3857,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             ownPrice,
             floor,
             ceiling,
+            deadZoneCeilingClamped,
         );
         job.state.competitorPrice = competitorPrice;
     }
@@ -3011,8 +3886,10 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         ownPrice: bigint,
         floor: bigint,
         ceiling: bigint,
+        deadZoneCeilingClamped: boolean = false,
     ): TradingBiddingJobRuntimeConstraint[] {
-        const isAtCeiling = ceiling > 0n && ownPrice >= ceiling;
+        const isAtCeiling =
+            deadZoneCeilingClamped || (ceiling > 0n && ownPrice >= ceiling);
         const isAtFloor = floor > 0n && ownPrice <= floor;
 
         if (
@@ -3035,7 +3912,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         job: BidderJob,
         myOffers: Order[],
         keepOrderId?: string,
-        requestContext: BiddingServiceRequestContext = {},
+        requestContext: BiddingServiceCancelContext = {},
     ): Promise<void> {
         for (const offer of myOffers) {
             if (keepOrderId && offer.id === keepOrderId) {

@@ -1,5 +1,21 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
+import { Chain, OpenSeaAPI } from "@opensea/sdk";
+import {
+    TRADING_BIDDING_CANCEL_ORIGIN,
+    TRADING_BIDDING_CANCELLATION_METHOD,
+} from "@artgod/shared/types";
+import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
+import {
+    SEAPORT_ONCHAIN_CANCEL_STATUS,
+    type SeaportOrderCancelPort,
+    type SeaportOrderCancelRequest,
+} from "../wallet/viem-seaport-order-cancel-service.js";
+import {
+    OPEN_SEA_ERROR_CATEGORY,
+    OPEN_SEA_ERROR_CODE,
+    classifyOpenSeaError,
+} from "@artgod/shared/trading/open-sea-error-codes";
 import { parseEther } from "viem";
 import {
     TokenMetadataRepository,
@@ -986,7 +1002,14 @@ describe("OpenSeaBiddingService", () => {
         });
 
         assert.deepEqual(calls, [
-            [protocolAddress, orderHash, "ethereum", undefined, true],
+            [
+                protocolAddress,
+                orderHash,
+                "ethereum",
+                undefined,
+                true,
+                makerAddress,
+            ],
         ]);
     });
 
@@ -2068,5 +2091,441 @@ describe("OpenSeaBiddingService", () => {
 
         assert.ok(ids.includes("0xconfigured-zone"));
         assert.ok(!ids.includes("0xrestricted-biome"));
+    });
+
+    it("retries placeOffer on TEMPORARILY_UNAVAILABLE and fails fast on 400 policy codes", async () => {
+        const sdk = new MockOpenSeaSdk();
+        const service = new OpenSeaBiddingService(sdk as any, makerAddress, {
+            retryPolicy: TEST_MULTI_ATTEMPT_RETRY_POLICY,
+        });
+        const tokenJob: BidderJob = {
+            id: "token-job-retry",
+            revision: 1,
+            network: "eth",
+            collectionId: 1,
+            collectionSlug,
+            collectionAddress,
+            target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+            config: { floor: 1n, ceiling: 2n, delta: 1n },
+            state: {},
+        };
+
+        let attempts = 0;
+        sdk.createOffer = async () => {
+            attempts += 1;
+            if (attempts === 1) {
+                const err = new Error(
+                    "Server Error: dependency unavailable",
+                ) as Error & { statusCode?: number; codes?: string[] };
+                err.statusCode = 400;
+                err.codes = [OPEN_SEA_ERROR_CODE.TemporarilyUnavailable];
+                throw err;
+            }
+            return {
+                orderHash,
+                protocolAddress,
+            };
+        };
+
+        const placed = await service.placeOffer(tokenJob, parseEther("1"));
+        assert.equal(placed.orderHash, orderHash);
+        assert.equal(attempts, 2);
+
+        let cooldownAttempts = 0;
+        sdk.createOffer = async () => {
+            cooldownAttempts += 1;
+            const err = new Error("Server Error: cooldown active") as Error & {
+                statusCode?: number;
+                codes?: string[];
+            };
+            err.statusCode = 400;
+            err.codes = [OPEN_SEA_ERROR_CODE.BasicItemOfferRepostCooldown];
+            throw err;
+        };
+
+        await assert.rejects(
+            () => service.placeOffer(tokenJob, parseEther("1")),
+            /cooldown active/,
+        );
+        assert.equal(cooldownAttempts, 1);
+    });
+
+    it("fails fast on 400 recent-order onchain cancel refusal without retrying", async () => {
+        const sdk = new MockOpenSeaSdk();
+        const service = new OpenSeaBiddingService(sdk as any, makerAddress, {
+            retryPolicy: TEST_MULTI_ATTEMPT_RETRY_POLICY,
+        });
+        let attempts = 0;
+        sdk.offchainCancelOrder = async () => {
+            attempts += 1;
+            const err = new Error(
+                "Server Error: Orders created recently must be cancelled onchain",
+            ) as Error & { statusCode?: number; codes?: string[] };
+            err.statusCode = 400;
+            err.codes = [OPEN_SEA_ERROR_CODE.ValidationError];
+            throw err;
+        };
+
+        await assert.rejects(
+            () =>
+                service.cancelOffer({} as any, {
+                    id: orderHash,
+                    maker: makerAddress,
+                    price: 1n,
+                    protocolAddress,
+                }),
+            /must be cancelled onchain/,
+        );
+        assert.equal(attempts, 1);
+    });
+
+    it("preserves V1ErrorWrapper codes and statusCode from OpenSea SDK v16 OpenSeaAPI", async () => {
+        const api = new OpenSeaAPI({
+            chain: Chain.Mainnet,
+            apiKey: "test-key",
+            fetch: async () =>
+                new Response(
+                    JSON.stringify({
+                        errors: ["Outbid increment too small"],
+                        codes: [
+                            OPEN_SEA_ERROR_CODE.BasicItemOfferMinOutbidIncrement,
+                        ],
+                    }),
+                    {
+                        status: 400,
+                        headers: { "content-type": "application/json" },
+                    },
+                ),
+        });
+
+        let caught: unknown;
+        try {
+            await api.orders.getDurationLimits("item_offer");
+        } catch (error) {
+            caught = error;
+        }
+        const classified = classifyOpenSeaError(caught);
+        assert.equal(classified.statusCode, 400);
+        assert.deepEqual(classified.codes, [
+            OPEN_SEA_ERROR_CODE.BasicItemOfferMinOutbidIncrement,
+        ]);
+        assert.equal(
+            classified.category,
+            OPEN_SEA_ERROR_CATEGORY.MinOutbidIncrement,
+        );
+    });
+
+    it("applies separate expiration durations for item vs collection/trait offers and syncs live duration_limits", async () => {
+        const sdk = new MockOpenSeaSdk();
+        const fetchedTypes: string[] = [];
+        sdk.api.getDurationLimits = async (orderType) => {
+            fetchedTypes.push(orderType);
+            if (orderType === "item_offer") {
+                return {
+                    minDurationSeconds: 7200,
+                    maxDurationSeconds: 2592000,
+                    presetDurationsSeconds: [],
+                };
+            }
+            return {
+                minDurationSeconds: 900,
+                maxDurationSeconds: 2592000,
+                presetDurationsSeconds: [],
+            };
+        };
+
+        const observedOps: string[] = [];
+        const service = new OpenSeaBiddingService(sdk as any, makerAddress, {
+            itemOfferExpirationSeconds: 5000,
+            collectionTraitOfferExpirationSeconds: 1800,
+            trustOpenSeaSignedZoneTraitOffers: true,
+            observability: {
+                onOpenSeaOperationFinished: ({ operation }) => {
+                    observedOps.push(operation);
+                },
+                onOpenSeaRetry: () => undefined,
+            },
+        });
+
+        const capturedItemExpirations: number[] = [];
+        sdk.createOffer = async (input) => {
+            capturedItemExpirations.push(input.expirationTime);
+            return {
+                orderHash,
+                protocolAddress,
+                expirationTime: input.expirationTime,
+            };
+        };
+        const capturedCollectionExpirations: number[] = [];
+        sdk.createCollectionOffer = async (input) => {
+            capturedCollectionExpirations.push(input.expirationTime);
+            return {
+                orderHash,
+                protocolAddress,
+                expirationTime: input.expirationTime,
+            };
+        };
+
+        const tokenJob: BidderJob = {
+            id: "token-exp",
+            revision: 1,
+            network: "eth",
+            collectionId: 1,
+            collectionSlug,
+            collectionAddress,
+            target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+            config: { floor: 1n, ceiling: 2n, delta: 1n },
+            state: {},
+        };
+        const collectionJob: BidderJob = {
+            id: "collection-exp",
+            revision: 1,
+            network: "eth",
+            collectionId: 1,
+            collectionSlug,
+            collectionAddress,
+            target: { type: BIDDER_TARGET_TYPE.Collection, quantity: 1 },
+            config: { floor: 1n, ceiling: 2n, delta: 1n },
+            state: {},
+        };
+
+        const beforeInitial = Math.floor(Date.now() / 1000);
+        await service.placeOffer(tokenJob, parseEther("1"));
+        await service.placeOffer(collectionJob, parseEther("1"));
+        assert.ok(
+            Math.abs(capturedItemExpirations[0]! - (beforeInitial + 5000)) <= 5,
+        );
+        assert.ok(
+            Math.abs(
+                capturedCollectionExpirations[0]! - (beforeInitial + 1800),
+            ) <= 5,
+        );
+
+        await service.syncOfferDurationLimits();
+        assert.deepEqual(fetchedTypes, [
+            "item_offer",
+            "collection_offer",
+            "trait_offer",
+        ]);
+        assert.ok(
+            observedOps.includes(OPEN_SEA_BIDDING_OPERATION.GetDurationLimits),
+        );
+
+        const beforeSynced = Math.floor(Date.now() / 1000);
+        await service.placeOffer(tokenJob, parseEther("1"));
+        // Live item minimum 7200 + 300s signing buffer = 7500s overrides configured 5000s.
+        assert.ok(
+            Math.abs(capturedItemExpirations[1]! - (beforeSynced + 7500)) <= 5,
+        );
+    });
+
+    it("reactively adjusts duration and performs one retry on TOO_SOON and TOO_DISTANT rejections", async () => {
+        const sdk = new MockOpenSeaSdk();
+        sdk.api.getDurationLimits = async () => ({
+            minDurationSeconds: 7200,
+            maxDurationSeconds: 86400,
+            presetDurationsSeconds: [],
+        });
+        const service = new OpenSeaBiddingService(sdk as any, makerAddress, {
+            itemOfferExpirationSeconds: 5000,
+            collectionTraitOfferExpirationSeconds: 1800,
+        });
+        const tokenJob: BidderJob = {
+            id: "token-reactive-exp",
+            revision: 1,
+            network: "eth",
+            collectionId: 1,
+            collectionSlug,
+            collectionAddress,
+            target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
+            config: { floor: 1n, ceiling: 2n, delta: 1n },
+            state: {},
+        };
+
+        const seenExpirations: number[] = [];
+        let attempts = 0;
+        sdk.createOffer = async (input) => {
+            attempts += 1;
+            seenExpirations.push(input.expirationTime);
+            if (attempts === 1) {
+                const err = new Error(
+                    "Server Error: expiration too soon",
+                ) as Error & { statusCode?: number; codes?: string[] };
+                err.statusCode = 400;
+                err.codes = [
+                    OPEN_SEA_ERROR_CODE.BasicItemOfferExpirationTooSoon,
+                ];
+                throw err;
+            }
+            return {
+                orderHash,
+                protocolAddress,
+                expirationTime: input.expirationTime,
+            };
+        };
+
+        const placed = await service.placeOffer(tokenJob, parseEther("1"));
+        assert.equal(placed.orderHash, orderHash);
+        assert.equal(attempts, 2);
+        assert.ok(seenExpirations[1]! - seenExpirations[0]! >= 2400);
+
+        // Now simulate TOO_DISTANT lowering the cap on a collection offer.
+        const distantService = new OpenSeaBiddingService(
+            sdk as any,
+            makerAddress,
+            {
+                itemOfferExpirationSeconds: 13920,
+                collectionTraitOfferExpirationSeconds: 172800,
+            },
+        );
+        const collectionJob: BidderJob = {
+            id: "collection-reactive-distant",
+            revision: 1,
+            network: "eth",
+            collectionId: 1,
+            collectionSlug,
+            collectionAddress,
+            target: { type: BIDDER_TARGET_TYPE.Collection, quantity: 1 },
+            config: { floor: 1n, ceiling: 2n, delta: 1n },
+            state: {},
+        };
+        const distantExpirations: number[] = [];
+        let distantAttempts = 0;
+        sdk.createCollectionOffer = async (input) => {
+            distantAttempts += 1;
+            distantExpirations.push(input.expirationTime);
+            if (distantAttempts === 1) {
+                const err = new Error(
+                    "Server Error: expiration too distant",
+                ) as Error & { statusCode?: number; codes?: string[] };
+                err.statusCode = 400;
+                err.codes = [OPEN_SEA_ERROR_CODE.ExpirationTooDistant];
+                throw err;
+            }
+            return {
+                orderHash,
+                protocolAddress,
+                expirationTime: input.expirationTime,
+            };
+        };
+
+        const placedCollection = await distantService.placeOffer(
+            collectionJob,
+            parseEther("1"),
+        );
+        assert.equal(placedCollection.orderHash, orderHash);
+        assert.equal(distantAttempts, 2);
+        assert.ok(distantExpirations[1]! < distantExpirations[0]!);
+    });
+
+    it("executes onchain Seaport cancel ONLY for explicit commands when offchain cancel fails with 5m window", async () => {
+        const sdk = new MockOpenSeaSdk();
+        const validMaker = "0x1111111111111111111111111111111111111111";
+        const validCollection = "0x2222222222222222222222222222222222222222";
+        const validOrderHash =
+            "0x1111111111111111111111111111111111111111111111111111111111111111";
+        const txHash =
+            "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" as const;
+        const rawOrder = {
+            order_hash: validOrderHash,
+            protocol_data: {
+                parameters: {
+                    offerer: validMaker,
+                    zone: OPENSEA_MAINNET_SECURITY_POLICY.signedZoneAddress,
+                    offer: [
+                        {
+                            itemType: 1,
+                            token: OPENSEA_MAINNET_SECURITY_POLICY.wethAddress,
+                            identifierOrCriteria: "0",
+                            startAmount: "1000",
+                            endAmount: "1000",
+                        },
+                    ],
+                    consideration: [
+                        {
+                            itemType: 2,
+                            token: validCollection,
+                            identifierOrCriteria: "123",
+                            startAmount: "1",
+                            endAmount: "1",
+                            recipient: validMaker,
+                        },
+                    ],
+                    orderType: 3,
+                    startTime: "1700000000",
+                    endTime: "1700010000",
+                    zoneHash: OPENSEA_MAINNET_SECURITY_POLICY.zeroBytes32,
+                    salt: "77",
+                    conduitKey: OPENSEA_MAINNET_SECURITY_POLICY.conduitKey,
+                    counter: "0",
+                },
+            },
+        };
+        sdk.offchainCancelOrder = async () => {
+            const err = new Error(
+                "Server Error: Orders created recently must be cancelled onchain",
+            ) as Error & { statusCode?: number; codes?: string[] };
+            err.statusCode = 400;
+            err.codes = [OPEN_SEA_ERROR_CODE.ValidationError];
+            throw err;
+        };
+        sdk.api.getOrderByHash = async () => rawOrder;
+
+        const onchainRequests: SeaportOrderCancelRequest[] = [];
+        const seaportOrderCancelService: SeaportOrderCancelPort = {
+            cancelOrder: async (request) => {
+                onchainRequests.push(request);
+                request.onTransactionSubmitted?.(txHash);
+                return {
+                    status: SEAPORT_ONCHAIN_CANCEL_STATUS.Cancelled,
+                    orderHash: request.orderHash as `0x${string}`,
+                    transactionHash: txHash,
+                };
+            },
+        };
+        const service = new OpenSeaBiddingService(sdk as any, validMaker, {
+            seaportOrderCancelService,
+        });
+
+        // Strategy cancel MUST NEVER execute an onchain transaction.
+        await assert.rejects(
+            () =>
+                service.cancelOffer(
+                    {} as any,
+                    {
+                        id: validOrderHash,
+                        maker: validMaker,
+                        price: 1000n,
+                        protocolAddress:
+                            OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+                        rawOrder,
+                    },
+                    { cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.Strategy },
+                ),
+            /must be cancelled onchain/,
+        );
+        assert.equal(onchainRequests.length, 0);
+
+        // Explicit command cancel falls back to direct Seaport 1.6 cancel (fetching components when missing).
+        const submittedHashes: string[] = [];
+        const result = await service.cancelOffer(
+            {} as any,
+            {
+                id: validOrderHash,
+                maker: validMaker,
+                price: 1000n,
+                protocolAddress: OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+            },
+            {
+                cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+                onOnchainTxSubmitted: (hash) => submittedHashes.push(hash),
+            },
+        );
+        assert.equal(onchainRequests.length, 1);
+        assert.deepEqual(submittedHashes, [txHash]);
+        assert.deepEqual(result, {
+            method: TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+            onchainTxHash: txHash,
+        });
     });
 });

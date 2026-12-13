@@ -8,6 +8,7 @@ import {
 	TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND,
 	TRADING_BIDDING_BID_BOOK_SOURCE,
 	TRADING_BIDDING_BID_SCOPE_KIND,
+	TRADING_BIDDING_CANCELLATION_METHOD,
 	TRADING_BIDDING_JOB_RUNTIME_BID_POSITION,
 	TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT,
 	TRADING_BOT_LIFECYCLE_STATUS,
@@ -82,7 +83,11 @@ function singleOfferBook(bid: ApiBiddingBidBookRow): ApiBiddingBidBook {
 
 describe('BidBookPanel', () => {
 	it.each([
-		{ view: 'trait-demand', bid: TEST_IDS.BidBookTraitBucketBid, filter: TEST_IDS.BidBookTraitBucketFilter },
+		{
+			view: 'trait-demand',
+			bid: TEST_IDS.BidBookTraitBucketBid,
+			filter: TEST_IDS.BidBookTraitBucketFilter
+		},
 		{ view: 'rows', bid: TEST_IDS.BidBookRowBid, filter: TEST_IDS.BidBookRowFilter }
 	] as const)(
 		'shows the complete native offer and links only its mapped value on a derived view ($view)',
@@ -1008,6 +1013,71 @@ describe('BidBookPanel', () => {
 		expect(body).toContain('>replacing</span>');
 		expect(body).toContain('bid-book-own-status-cancelled');
 		expect(body).toContain('>cancelled</span>');
+	});
+
+	it('renders deferred offchain countdown and onchain method on canceling rows', () => {
+		const retryAt = new Date(Date.now() + 4 * 60_000 - 1_000).toISOString();
+		const deferredOffchain: ApiBiddingBidBookRow = {
+			...BASE_BID,
+			orderId: '0xdeferred-offchain',
+			materialization: {
+				kind: TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent,
+				jobId: 'job-token-1',
+				status: TRADING_JOB_STATUS.Enabled,
+				phase: TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling,
+				cancellation: {
+					method: TRADING_BIDDING_CANCELLATION_METHOD.Offchain,
+					nextRetryAt: retryAt
+				}
+			},
+			maker: {
+				address: null,
+				label: 'You',
+				isOwn: true
+			}
+		};
+		const activeOnchain: ApiBiddingBidBookRow = {
+			...deferredOffchain,
+			orderId: '0xactive-onchain',
+			materialization: {
+				kind: TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent,
+				jobId: 'job-token-2',
+				status: TRADING_JOB_STATUS.Archived,
+				phase: TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling,
+				cancellation: {
+					method: TRADING_BIDDING_CANCELLATION_METHOD.Onchain,
+					nextRetryAt: null
+				}
+			}
+		};
+		const bidBook: ApiBiddingBidBook = {
+			state: {
+				source: TRADING_BIDDING_BID_BOOK_SOURCE.Orders,
+				updatedAt: null,
+				snapshotRefreshedAtMs: null,
+				projectedAt: null,
+				rowCount: 2,
+				durationMs: null,
+				lastError: null
+			},
+			biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Active,
+			biddingAuthorization: null,
+			ownMakerAddress: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+			bids: [deferredOffchain, activeOnchain]
+		};
+
+		const { body } = render(BidBookPanel, {
+			props: {
+				bidBook,
+				job: null,
+				showScope: true,
+				basePath: '/ethereum/terraforms',
+				mediaMode: COLLECTION_MEDIA_MODES.Snapshot
+			}
+		});
+
+		expect(body).toContain('>canceling offchain (in 4m)</span>');
+		expect(body).toContain('>canceling now (onchain)</span>');
 	});
 
 	it('renders clickable demand trait values and opens the preferred trait tab', () => {

@@ -9,6 +9,8 @@
 	} from '@artgod/shared/trading/trait-competition';
 	import { DEFAULT_BIDDING_TRUST_OPENSEA_SIGNED_ZONE_TRAIT_OFFERS } from '@artgod/shared/config/bidding';
 	import {
+		TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE,
+		TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND,
 		TRADING_BIDDING_TIER_SELECTION_MODE,
 		TRADING_JOB_STATUS,
 		TRADING_JOB_TARGET_KIND
@@ -47,9 +49,11 @@
 		resolveInitialBiddingAutomationPricingMode,
 		resolveInitialBiddingAutomationStatus,
 		resolveBiddingAutomationPanelDraftIdentityKey,
+		resolveBiddingAutomationPanelRuntimeKey,
 		resolveBiddingAutomationPanelTargetLookupRequestKey,
 		resolveLoadedBiddingAutomationPanelKey,
-		shouldPreserveBiddingAutomationPanelDraftOnLoadChange
+		shouldPreserveBiddingAutomationPanelDraftOnLoadChange,
+		shouldSyncBiddingAutomationPanelRuntime
 	} from '$lib/bidding-automation-panel-state';
 	import { defaultBiddingCollectionSettings } from '$lib/bidding-collection-settings';
 	import {
@@ -59,6 +63,10 @@
 	} from '$lib/bidding-delta-input';
 	import { biddingAuthorizationRecoveryMessage } from '$lib/bidding-authorization';
 	import { ownBiddingJobStateBadges } from '$lib/bidding-bid-book-own-status';
+	import {
+		buildBiddingPanelNotices,
+		resolveOnchainCancelWindowNotice
+	} from '$lib/bidding-panel-notices';
 	import {
 		BIDDING_AUTOMATION_DRAFT_TARGET_TYPE,
 		BIDDING_AUTOMATION_PRICING_MODE,
@@ -141,6 +149,7 @@
 	let loadedJobKey = $state(
 		resolveLoadedBiddingAutomationPanelKey({ job, draft, lookedUpJob: null })
 	);
+	let loadedJobRuntimeKey = $state(resolveBiddingAutomationPanelRuntimeKey(initialPanelJob));
 	let loadedDraftKey = $state(resolveBiddingAutomationPanelDraftIdentityKey(draft));
 	let pricingMode = $state<BiddingAutomationPricingMode>(
 		resolveInitialBiddingAutomationPricingMode({ job: initialPanelJob, draft })
@@ -178,6 +187,7 @@
 	let selectionJobActionBusy = $state<BiddingSelectionJobAction | null>(null);
 	let draftInputTouched = $state(false);
 	let competitionInputTouched = $state(false);
+	let noticeNowMs = $state(Date.now());
 
 	const hasExistingJob = $derived(currentJob !== null);
 	const targetTokenId = $derived(biddingAutomationDraftTokenId(draft) ?? token?.tokenId ?? null);
@@ -189,7 +199,7 @@
 	const traitOfferTrustRequired = $derived(
 		!trustOpenSeaSignedZoneTraitOffers && isBiddingAutomationTraitTarget({ draft, job: currentJob })
 	);
-	const bidStateBadges = $derived(ownBiddingJobStateBadges(currentJob, bidBook));
+	const bidStateBadges = $derived(ownBiddingJobStateBadges(currentJob, bidBook, noticeNowMs));
 	const authorizationRecoveryMessage = $derived(
 		currentJob?.status === TRADING_JOB_STATUS.Enabled && collection
 			? biddingAuthorizationRecoveryMessage(bidBook?.biddingAuthorization ?? null, collection.slug)
@@ -321,6 +331,93 @@
 	const showSelectionJobActions = $derived(
 		showActivateSelectionJobs || showPauseSelectionJobs || showArchiveSelectionJobs
 	);
+	const currentJobCancelingOffers = $derived.by(() => {
+		if (!currentJob || !bidBook) {
+			return [];
+		}
+		const activeJobId = currentJob.jobId;
+		return bidBook.bids.flatMap((bid) =>
+			bid.materialization.kind ===
+				TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent &&
+			bid.materialization.jobId === activeJobId &&
+			bid.materialization.phase === TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling
+				? [
+						{
+							orderId: bid.orderId,
+							placedAt: bid.placedAt,
+							nextRetryAt: bid.materialization.cancellation?.nextRetryAt ?? null
+						}
+					]
+				: []
+		);
+	});
+	const onchainCancelWindowNotice = $derived(
+		resolveOnchainCancelWindowNotice({
+			isBatchTokenDraft,
+			currentJob,
+			canCancelCurrentJob: canPauseJob || canArchiveJob,
+			relatedCancelingOffers: currentJobCancelingOffers,
+			selectionJobs: selectionLookupResult?.jobs ?? [],
+			canCancelSelectionJobs: showPauseSelectionJobs || showArchiveSelectionJobs,
+			nowMs: noticeNowMs
+		})
+	);
+	const panelNotices = $derived(
+		buildBiddingPanelNotices({
+			authorizationRecoveryMessage,
+			runtimeLastError: currentJob?.runtime?.lastError ?? null,
+			policyDeferral: currentJob?.runtime?.policyDeferral ?? null,
+			traitOfferTrustRequired,
+			traitOfferTrustRequiredMessage: BIDDING_TRAIT_OFFER_TRUST_REQUIRED_MESSAGE,
+			selectedDraftUnsupported,
+			selectedDraftUnsupportedMessage,
+			onchainCancelNoticeMessage: onchainCancelWindowNotice.message,
+			nowMs: noticeNowMs
+		})
+	);
+
+	const cancelingRetryAtMs = $derived.by(() => {
+		let earliest: number | null = null;
+		for (const offer of currentJobCancelingOffers) {
+			if (!offer.nextRetryAt) {
+				continue;
+			}
+			const retryMs = Date.parse(offer.nextRetryAt);
+			if (Number.isFinite(retryMs) && (earliest === null || retryMs < earliest)) {
+				earliest = retryMs;
+			}
+		}
+		return earliest;
+	});
+
+	$effect(() => {
+		const deferralUntilMs = currentJob?.runtime?.policyDeferral?.until
+			? Date.parse(currentJob.runtime.policyDeferral.until)
+			: Number.NaN;
+		const candidates = [
+			onchainCancelWindowNotice.expiresAtMs,
+			deferralUntilMs,
+			cancelingRetryAtMs
+		].filter(
+			(ts): ts is number => typeof ts === 'number' && Number.isFinite(ts) && ts > noticeNowMs
+		);
+		if (candidates.length === 0) {
+			return;
+		}
+		const nextExpiryMs = Math.min(...candidates);
+		const remainingMs = nextExpiryMs - Date.now();
+		// Tick at 1s while the 5-minute onchain-cancel countdown or sub-minute cancel retry is active.
+		const tickCapMs =
+			onchainCancelWindowNotice.expiresAtMs !== null ||
+			(cancelingRetryAtMs !== null && cancelingRetryAtMs - Date.now() <= 60_000)
+				? 1_000
+				: 30_000;
+		const delayMs = Math.max(250, Math.min(remainingMs + 50, tickCapMs));
+		const timer = setTimeout(() => {
+			noticeNowMs = Date.now();
+		}, delayMs);
+		return () => clearTimeout(timer);
+	});
 
 	$effect(() => {
 		const nextLoadedJobKey = resolveLoadedBiddingAutomationPanelKey({
@@ -328,18 +425,30 @@
 			draft,
 			lookedUpJob: targetLookupJob
 		});
-		if (nextLoadedJobKey === loadedJobKey) {
-			return;
-		}
-
-		const nextLoadedDraftKey = resolveBiddingAutomationPanelDraftIdentityKey(draft);
-		const sameDraftTarget = nextLoadedDraftKey === loadedDraftKey;
 		const nextJob = resolveBiddingAutomationPanelJob({
 			job,
 			draft,
 			lookedUpJob: targetLookupJob
 		});
+		const nextRuntimeKey = resolveBiddingAutomationPanelRuntimeKey(nextJob);
+		if (nextLoadedJobKey === loadedJobKey) {
+			// Background live-refresh updates job.runtime without changing declaration revision;
+			// sync currentJob so notices and runtime badges stay live while preserving form inputs.
+			if (
+				nextRuntimeKey !== loadedJobRuntimeKey &&
+				shouldSyncBiddingAutomationPanelRuntime({ currentJob, nextJob })
+			) {
+				loadedJobRuntimeKey = nextRuntimeKey;
+				currentJob = nextJob;
+				noticeNowMs = Date.now();
+			}
+			return;
+		}
+
+		const nextLoadedDraftKey = resolveBiddingAutomationPanelDraftIdentityKey(draft);
+		const sameDraftTarget = nextLoadedDraftKey === loadedDraftKey;
 		loadedJobKey = nextLoadedJobKey;
+		loadedJobRuntimeKey = nextRuntimeKey;
 		loadedDraftKey = nextLoadedDraftKey;
 		if (
 			sameDraftTarget &&
@@ -350,6 +459,7 @@
 			})
 		) {
 			currentJob = nextJob;
+			noticeNowMs = Date.now();
 			// A pricing edit does not prevent the lookup from hydrating untouched extras.
 			if (!competitionInputTouched) {
 				selectedCompetitionVersionId = nextJob?.config.competitionPreset?.versionId ?? null;
@@ -358,6 +468,7 @@
 		}
 
 		applyLoadedPanel(nextJob, draft);
+		noticeNowMs = Date.now();
 		saving = false;
 		archiving = false;
 		saveMessage = null;
@@ -784,7 +895,14 @@
 					competitionChanged && !allowedReadOnlyPause ? selectedCompetitionVersionId : undefined,
 				pricing: pricingRequestBody()
 			});
-			currentJob = changedJobs.length === 1 ? changedJobs[0] : currentJob;
+			if (changedJobs.length === 1) {
+				currentJob = changedJobs[0];
+				if (targetLookupJob && targetLookupJob.jobId === changedJobs[0].jobId) {
+					targetLookupJob = changedJobs[0];
+				}
+				loadedJobRuntimeKey = resolveBiddingAutomationPanelRuntimeKey(changedJobs[0]);
+				noticeNowMs = Date.now();
+			}
 			notifyJobsChanged(changedJobs);
 			resetDraft();
 			saveMessage =
@@ -940,6 +1058,26 @@
 	onfocusin={onWindowFocusIn}
 />
 
+{#snippet panelNoticesBlock()}
+	{#if panelNotices.length > 0}
+		<div class="token-bidding-notices">
+			{#each panelNotices as notice (notice.id)}
+				<div
+					class={`token-bidding-notice token-bidding-notice-${notice.severity}`}
+					data-notice-id={notice.id}
+					role={notice.severity === 'info' ? 'status' : 'alert'}
+				>
+					<span class="token-bidding-notice-label">{notice.label}</span>
+					<p class="token-bidding-notice-message">{notice.message}</p>
+					{#if notice.detail}
+						<p class="token-bidding-notice-detail mono">{notice.detail}</p>
+					{/if}
+				</div>
+			{/each}
+		</div>
+	{/if}
+{/snippet}
+
 {#if open && panelCollapsed && showCollapsedLauncher}
 	<button
 		type="button"
@@ -992,24 +1130,8 @@
 				</div>
 			{/if}
 		</div>
-		{#if authorizationRecoveryMessage}
-			<p class="runtime-warn token-bidding-feedback" role="alert">
-				{authorizationRecoveryMessage}
-			</p>
-		{:else if currentJob?.runtime?.lastError}
-			<p class="runtime-error token-bidding-feedback" role="alert">{currentJob.runtime.lastError}</p>
-		{/if}
-		{#if traitOfferTrustRequired}
-			<p class="runtime-warn token-bidding-feedback" role="alert">
-				{BIDDING_TRAIT_OFFER_TRUST_REQUIRED_MESSAGE}
-			</p>
-		{/if}
 
-		{#if selectedDraftUnsupported}
-			<p class="runtime-error token-bidding-feedback" role="alert">
-				{selectedDraftUnsupportedMessage}
-			</p>
-		{:else if !traitOfferTrustRequired || hasExistingJob}
+		{#if !selectedDraftUnsupported && (!traitOfferTrustRequired || hasExistingJob)}
 			<form
 				class="bootstrap-form token-bidding-form"
 				onsubmit={(event) => {
@@ -1204,6 +1326,7 @@
 					</div>
 				{/if}
 			{/if}
+			{@render panelNoticesBlock()}
 			<div class="panel-footer token-bidding-form-footer">
 				<div class="token-bidding-form-actions-left">
 					{#if !traitOfferTrustRequired}
@@ -1362,6 +1485,8 @@
 				</div>
 			</div>
 			</form>
+		{:else}
+			{@render panelNoticesBlock()}
 		{/if}
 	</div>
 {/if}

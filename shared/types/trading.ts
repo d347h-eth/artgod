@@ -519,6 +519,57 @@ export const TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT = {
 export type TradingBiddingJobRuntimeConstraint =
     (typeof TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT)[keyof typeof TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT];
 
+// Names OpenSea marketplace policy deferrals persisted on job runtime state.
+export const TRADING_BIDDING_POLICY_DEFERRAL_REASON = {
+    RepostCooldown: "repost_cooldown",
+    RateLimited: "rate_limited",
+    CreditsExhausted: "credits_exhausted",
+    MaxActiveOrders: "max_active_orders",
+} as const;
+
+export type TradingBiddingPolicyDeferralReason =
+    (typeof TRADING_BIDDING_POLICY_DEFERRAL_REASON)[keyof typeof TRADING_BIDDING_POLICY_DEFERRAL_REASON];
+
+export function isTradingBiddingPolicyDeferralReason(
+    value: unknown,
+): value is TradingBiddingPolicyDeferralReason {
+    return (
+        value === TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown ||
+        value === TRADING_BIDDING_POLICY_DEFERRAL_REASON.RateLimited ||
+        value === TRADING_BIDDING_POLICY_DEFERRAL_REASON.CreditsExhausted ||
+        value === TRADING_BIDDING_POLICY_DEFERRAL_REASON.MaxActiveOrders
+    );
+}
+
+export type TradingBiddingJobPolicyDeferral = {
+    reason: TradingBiddingPolicyDeferralReason;
+    until: string;
+    blockedPriceWei: string | null;
+};
+
+// Distinguishes explicit user/command cancels from strategy-driven replacements.
+export const TRADING_BIDDING_CANCEL_ORIGIN = {
+    ExplicitCommand: "explicit_command",
+    Strategy: "strategy",
+} as const;
+
+export type TradingBiddingCancelOrigin =
+    (typeof TRADING_BIDDING_CANCEL_ORIGIN)[keyof typeof TRADING_BIDDING_CANCEL_ORIGIN];
+
+export const TRADING_BIDDING_CANCELLATION_METHOD = {
+    Offchain: "offchain",
+    Onchain: "onchain",
+} as const;
+
+export type TradingBiddingCancellationMethod =
+    (typeof TRADING_BIDDING_CANCELLATION_METHOD)[keyof typeof TRADING_BIDDING_CANCELLATION_METHOD];
+
+// Describes an active own-order cancellation's settlement path and scheduled offchain retry time.
+export type TradingBiddingBidBookOwnCancellation = {
+    method: TradingBiddingCancellationMethod;
+    nextRetryAt: string | null;
+};
+
 // Own market rows can lack current lifecycle or bot-decision evidence.
 export const TRADING_BIDDING_BID_BOOK_OWN_STATE = {
     Unknown: "unknown",
@@ -693,6 +744,7 @@ export type PersistedBiddingJobRuntimeState = {
     competitorPriceWei: string | null;
     lastRunAt: string | null;
     lastError: string | null;
+    policyDeferral?: TradingBiddingJobPolicyDeferral | null;
     cancellationRequestedAt: string | null;
     cancellationCompletedAt: string | null;
     cancellationError: string | null;

@@ -11,7 +11,7 @@ const HARNESS_PATH = '/e2e-harness/admin/bots';
 test('renders stopped settings and draft authorization', async ({ page }, testInfo) => {
 	await openScenario(page, ADMIN_BOTS_AUTHORIZATION_SCENARIO.Stopped);
 	await expect(page.getByRole('heading', { name: 'bidding settings' })).toBeVisible();
-	await expect(page.getByText('13920 seconds (3 hours, 52 minutes)')).toBeVisible();
+	await expect(page.getByText('13920 seconds (3 hours, 52 minutes)')).toHaveCount(2);
 	await expect(page.getByRole('heading', { name: /bidding authorization request/ })).toBeVisible();
 	await assertNoHorizontalOverflow(page);
 	await attachSurface(page, testInfo, ADMIN_BOTS_AUTHORIZATION_SCENARIO.Stopped);
@@ -56,6 +56,7 @@ test('renders active policy and collection caps from one frozen mandate', async 
 	await expect(page.getByText('running', { exact: true })).toBeVisible();
 	await expect(page.getByText('0.1 Gwei per gas')).toHaveCount(2);
 	await expect(page.getByText('0.01 ETH per approval transaction')).toHaveCount(2);
+	await expect(page.getByText('0.01 ETH per onchain cancel transaction')).toHaveCount(2);
 	const activeAuthorization = page.getByRole('region', { name: 'Active bidding authorization' });
 	await expect(activeAuthorization.getByText('1.25 WETH', { exact: true })).toBeVisible();
 	await expect(activeAuthorization.getByText('1', { exact: true })).toBeVisible();
@@ -69,7 +70,9 @@ test('keeps active authority frozen when Config changes', async ({ page }, testI
 	const nextStartSettings = page.getByRole('region', { name: 'Bidding settings' });
 	await expect(activeAuthorization.getByText('0.5 WETH for the OpenSea conduit')).toBeVisible();
 	await expect(nextStartSettings.getByText('9 WETH for the OpenSea conduit')).toBeVisible();
-	await expect(activeAuthorization.getByText("enabled · OpenSea's pinned SignedZone is trusted")).toBeVisible();
+	await expect(
+		activeAuthorization.getByText("enabled · OpenSea's pinned SignedZone is trusted")
+	).toBeVisible();
 	await expect(nextStartSettings.getByText('disabled', { exact: true })).toBeVisible();
 	await expect(activeAuthorization.getByText('0.1 Gwei per gas')).toBeVisible();
 	await expect(nextStartSettings.getByText('1 Gwei per gas')).toBeVisible();
@@ -77,6 +80,12 @@ test('keeps active authority frozen when Config changes', async ({ page }, testI
 	await expect(nextStartSettings.getByText('20 Gwei per gas')).toBeVisible();
 	await expect(activeAuthorization.getByText('0.01 ETH per approval transaction')).toBeVisible();
 	await expect(nextStartSettings.getByText('0.2 ETH per approval transaction')).toBeVisible();
+	await expect(
+		activeAuthorization.getByText('0.01 ETH per onchain cancel transaction')
+	).toBeVisible();
+	await expect(
+		nextStartSettings.getByText('disabled (waits 5 min for offchain cancel)')
+	).toBeVisible();
 	await expect(
 		activeAuthorization.getByText('fail if the wallet already has pending transactions')
 	).toBeVisible();
@@ -129,10 +138,9 @@ test('keeps wallet unassignment available while infrastructure is offline', asyn
 });
 
 async function openScenario(page: Page, scenario: AdminBotsAuthorizationScenario): Promise<void> {
-	await page.goto(
-		`${HARNESS_PATH}?${ADMIN_BOTS_AUTHORIZATION_SCENARIO_QUERY_PARAM}=${scenario}`,
-		{ waitUntil: 'networkidle' }
-	);
+	await page.goto(`${HARNESS_PATH}?${ADMIN_BOTS_AUTHORIZATION_SCENARIO_QUERY_PARAM}=${scenario}`, {
+		waitUntil: 'networkidle'
+	});
 	await expect(page.getByLabel('Configured bot runtimes')).toBeVisible();
 }
 
@@ -146,8 +154,12 @@ async function assertNoHorizontalOverflow(page: Page): Promise<void> {
 
 async function assertActiveAuthorizationComesFirst(page: Page): Promise<void> {
 	const headings = await page.getByRole('heading').allTextContents();
-	const activeIndex = headings.findIndex((heading) => heading.includes('active bidding authorization'));
-	const nextStartIndex = headings.findIndex((heading) => heading.includes('next-start bidding settings'));
+	const activeIndex = headings.findIndex((heading) =>
+		heading.includes('active bidding authorization')
+	);
+	const nextStartIndex = headings.findIndex((heading) =>
+		heading.includes('next-start bidding settings')
+	);
 	expect(activeIndex).toBeGreaterThanOrEqual(0);
 	expect(nextStartIndex).toBeGreaterThan(activeIndex);
 }

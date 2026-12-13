@@ -195,6 +195,35 @@ and cancellation attempts and dry-run mode. A successful dry-run is simulated.
 A failed action can include local tracking failure after an external effect;
 do not infer that the provider definitely did nothing, or automatically retry.
 
+`OpenSea Policy Deferrals` (`bidding_policy_deferrals_total`, labelled by
+bounded `outcome` and `target_type`) records strategy and command deferrals
+caused by OpenSea orderbook rules (`repost_cooldown`, `rate_limited`,
+`credits_exhausted`, `active_offer_cap`, `duration_too_soon`,
+`onchain_cancel_required`). `Explicit Onchain Cancel Outcomes`
+(`bidding_onchain_cancels_total`, labelled by bounded `outcome`: `cancelled`,
+`already_inactive`, `dry_run`, `disabled`, `gas_cap_exceeded`, `failed`) tracks
+direct Seaport 1.6 onchain cancel fallbacks triggered by explicit user
+pause/archive commands inside OpenSea's 5-minute recent-order window.
+
+`Bidding Strategy Safeguards` (`bidding_strategy_safeguards_total`, labelled by
+`safeguard` and `target_type`) records OpenSea compliance behaviors that do not
+produce a new failure: anti-bait downward holds (`anti_bait_hold`), dead-zone
+ceiling draws (`dead_zone_draw`), natural-expiry ERC-721 renewals
+(`erc721_natural_renewal`), `ORDER_ALREADY_EXISTS` adoptions
+(`adopt_existing_order`), and deferred `< 5m` offchain cancels
+(`strategy_cancel_deferred_offchain`, `explicit_cancel_opted_out_deferred`).
+`OpenSea Errors by Category` (`bidding_opensea_errors_total`, labelled by
+`lane`, `operation`, and bounded `category`) isolates orderbook-rule rejections
+and unmapped `unknown` errors (paired with bounded `openSeaErrorCodes` arrays in
+structured logs). `Effective Offer Duration`
+(`bidding_offer_duration_effective_seconds`, labelled by `order_type`) and
+`Offer Duration Sync and Adjustments` (`bidding_offer_duration_events_total`,
+labelled by `order_type` and `outcome`) track startup/hourly `duration_limits`
+sync health and reactive `TOO_SOON`/`TOO_DISTANT` self-healing. Prometheus alert
+rules in `observability/prometheus/bidding-runtime-alerts.json` additionally
+warn on failed/gas-capped explicit onchain cancels, sustained wallet policy
+deferrals, and repeated unmapped or duration/outbid rule rejections.
+
 Job positions and constraints describe last-known bot-owned observations for
 currently scheduled jobs, including unobserved positions. They may have been
 restored from persistence or become stale, so they do not independently prove
