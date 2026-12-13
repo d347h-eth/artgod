@@ -18,7 +18,7 @@ histories as continuously executed regressions.
 
 The system under test includes actual production runtime entrypoints,
 configuration, weighted RPC selection and retries, scheduler/budget ownership,
-sync/reorg/validation loops, OpenSea ingestion/reconciliation, backend HTTP,
+sync/reorg/validation loops, OpenSea and VVV ingestion, backend HTTP,
 real NATS JetStream, real SQLite and their production native dependencies.
 Replace external systems only: blockchain RPC/WS providers, marketplace HTTP/WS,
 and metadata/media inputs needed by the selected journey.
@@ -194,7 +194,13 @@ indexed orders are passive display fallback. See the owning
 [orders](../indexer/07-domain-orders.md) and
 [market authority](../trading/03-market-data-and-scaling.md#authority-model) contracts.
 
-Executable orders' settled coverage must cover their current revision and retained source-time
+Follow [passive market prices](../indexer/21-market-order-ingestion-and-prices.md)
+from the venue fetch through SQLite preparation and settlement. Source positions
+and confirmations belong to placements. Shared protocol facts belong to verified
+executions. A withdrawn venue can leave another route visible. VVV supplies
+fillable listings without signed terms, so it provides no local Seaport proof.
+
+For orders subject to validation, settled coverage must cover the current revision and retained source-time
 and event-height requirements. A completed cached proof may predate a later
 chain rollback revision; storing it does not claim it is reusable. Require a
 current-chain proof where a scenario independently witnesses a new post-rollback
@@ -209,7 +215,7 @@ weaker claim explicit and earn no retention or stale-fence coverage from it.
 The dedicated stale-result cut retains its stricter observed rejection and new
 proof requirements.
 
-Convergence examines pending demand, unfinished maker work, required outbox
+Convergence examines unfinished fetches and changes, pending demand, unfinished maker work, required outbox
 publication, retained canonical checks/recovery/resync, coverage and selected
 projections. Mature recent checks explicitly or list them as an expected
 endpoint. Queue emptiness, inactivity or a guest exit code alone cannot pass.
@@ -226,7 +232,7 @@ completed milestone.
 | M1: production system foundation    | Start production headless runtime entrypoints with fake external HTTP/WS. Two tokens, small collection, marketplace input, validation, actual acquisition/fork recovery/resync and backend reads. Include independently coherent provider views and a refused-proof case. | Expected effects produced through production paths; actual endpoint/request trace; safety and post-heal convergence; replay artifacts. Report which stale-result guards and causal cuts were actually reached.                                               |
 | M2: deliberate distributed failures | Divergent/lagging providers, per-request failover, A/B/A mixed reads, partial outages, WS/HTTP skew, process death, uncertain publication, restart and competing database writers.                                                                                        | Named fault histories, genuine required refusal/retry behavior, no lost/duplicate business effects, and convergence after healing. Record product failures without silently fixing or accepting them.                                                        |
 | M3: authored exploration and CI     | Enumerate bounded legal schedules over domain fault families; maintain an independent coverage ledger and minimized reproductions. Add required short campaigns plus broader scheduled/manual runs.                                                                       | Every declared schedule accounted for; no undiscovered/skipped tests; measured runtime/resource budgets; replay and artifact retention; actual hosted execution before a CI qualification claim.                                                             |
-| M4: broaden current system coverage | Cover remaining current actors, maintenance, bootstrap, trading read-authority and extension-trigger interactions using the same workbench.                                                                                                                               | New independent assertions, fixtures and reached-state evidence. Future P2P/multisource/non-EVM behavior needs its own domain contract and is not implemented by this milestone.                                                                             |
+| M4: broaden current system coverage | Cover remaining current actors, maintenance, bootstrap, trading read-authority and extension-trigger interactions using the same workbench.                                                                                                                               | New independent assertions, fixtures and reached-state evidence. Future P2P and non-EVM behavior needs its own domain contract and is not implemented by this milestone.                                                                                     |
 
 The authored startup-maintenance journey checks the backend's passive indexed
 bid-book fallback before and after a real source cancellation, and preservation

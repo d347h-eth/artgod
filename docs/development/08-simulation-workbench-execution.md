@@ -3,17 +3,21 @@
 Historical full-cohort evidence below is dated 2026-11-09. The
 [PR 15 review follow-up](09-simulation-qualification-closure.md#pr-15-review-follow-up)
 records subsequent production/assertion corrections and dated hosted evidence.
-The workbench and five qualification follow-ups have a fresh
-full-build local execution at source `0fc446b4`. All 26 cases pass strict machine
-replay; ten retain failed properties. This guide describes the tooling contract;
+In the 9 November full-build execution at `0fc446b4`, all 26 cases passed
+strict machine replay and ten retained failed properties. This guide describes the tooling contract;
 source commands and retained reports own execution evidence. Read the
 [strategy](06-deterministic-system-testing-strategy.md) and
 [scenario catalog](07-deterministic-system-testing-scenarios.md) before adding
 workloads.
 
-## Current Local Evidence
+The [current scenarios](07-deterministic-system-testing-scenarios.md#passive-orderbook-scenarios)
+and [December results](10-simulation-baseline-follow-up.md#december-rebase) describe the move to
+multi-venue settlement. Historical results below apply only to their recorded
+sources and guest images.
 
-The final sealed cohort is `tmp/simulation-qualification-closure/cohorts/cohort-shGmQp/`.
+## November 9 Local Evidence
+
+The sealed 9 November cohort is `tmp/simulation-qualification-closure/cohorts/cohort-shGmQp/`.
 Its `plan.json`, four lane results, `closed.json`,
 `assessment-e0OpwA/assessment.json` and `root-reconciliation.json` account for
 all 26 declared cases. The executable source and controller stayed frozen at
@@ -130,18 +134,14 @@ coverage includes SC-04 WS/HTTP and reverse-head variants, SC-06 archive/hash/re
 variants, SC-09 production commit-before-ACK, SC-10 publication ambiguity, SC-11
 cursor/lease cuts, SC-13 REST traversals, SC-15 positive block-floor E2E work,
 SC-17 boundary matrices, SC-21 ERC1155/burn/sentinels, SC-22 retention, SC-24 bot
-authority and SC-25 extension triggers. Future P2P/multisource/multichain behavior,
+authority and SC-25 extension triggers. Future P2P and multichain behavior,
 rendered desktop/release qualification and arbitrary-host portability are not
 implemented or qualified here.
 
-The five follow-ups' [final disposition](09-simulation-qualification-closure.md#final-disposition)
-keeps native-origin/profile qualification and hosted CI partial. The current
-corpus and default CI property gate remain red, with no expected-failure waiver.
-GitHub read-only checks confirm repository access, but SSH authentication fails
-and the OAuth scopes omit `workflow`; no successful publication, PR, hosted run
-or merge is claimed. This is a reviewable problem-finding baseline, not green
-release qualification or replacement for all manual QA. Subsequent documentation
-commits do not claim a rerun of executable source `0fc446b4`.
+At the 9 November snapshot, the five follow-ups' [final disposition](09-simulation-qualification-closure.md#final-disposition)
+left native failure attribution and hosted CI open. The property gate at
+`0fc446b4` failed. [Later hosted evidence](10-simulation-baseline-follow-up.md)
+qualifies a different source and set of cases.
 
 ## Historical Baselines
 
@@ -261,6 +261,14 @@ firmware, and replay-aware block devices.
 The image builder may use project-scoped bind mounts inside authorized build
 containers to compile native SQLite. That build operation is distinct from the
 isolated guest execution. Neither phase attaches to application-data stores.
+
+The [two-venue case](../../scripts/simulation/scenarios/multi-venue.json)
+uses the actual 111K bootstrap and collection-extension workers. Its small
+ledger window starts 100 blocks before the embedded deployment. The JSON
+heights are offsets within that window. The guest maps the OpenSea REST,
+OpenSea stream and VVV listings hosts to loopback and generates a matching
+private certificate. Use a fresh guest for this case. Older guest images
+lack the VVV host, extension fixture and current assertions.
 
 ## Prerequisites and Guest Build
 
@@ -1056,9 +1064,9 @@ The [CI workflow](../../.github/workflows/system-simulation.yml) uses the
 [lane owner](../../scripts/simulation/ci.mjs) to discover and declare its full
 job matrix before dependency installation. Every pull request and push to
 `main` runs two disjoint shards of the entire named regression corpus, currently
-14 cases split 7/7. Scheduled runs and manual dispatches with `campaign: true`
+18 cases split 9/9. Scheduled runs and manual dispatches with `campaign: true`
 add one independent lane for every authored fault model, each containing all
-six causal orders. The current expanded matrix has four lanes and 26 declared
+six causal orders. The current expanded matrix has four lanes and 30 declared
 scenario cases. Case and model ownership remains in the corpus and campaign
 modules; the workflow contains no second case list.
 

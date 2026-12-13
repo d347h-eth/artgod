@@ -7,6 +7,10 @@ The [proposed strategy](06-deterministic-system-testing-strategy.md) and
 [scenario catalog](07-deterministic-system-testing-scenarios.md) define proposed
 work separately. Existing domain references remain the contract owners.
 
+Links to removed tests now point to their current owners. The flow below
+records the original design. For the post-rebase SQLite price path and the
+remaining broker jobs, see [passive market prices](../indexer/21-market-order-ingestion-and-prices.md).
+
 ## Architecture and Verification Boundary
 
 ArtGod runs independent local processes over SQLite and NATS JetStream.
@@ -57,7 +61,7 @@ coverage and required inputs in more detail.
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Chain acquisition and gaps | [Gap batching](../../indexer/tests/sync-gap-batching.test.ts), [gap scheduler](../../indexer/tests/sync-gap-scheduler.test.ts), [ownership](../../indexer/tests/ownership-balances.test.ts)                              | Real pipeline and migrated SQLite with controlled external ports; not a unified order-source journey.                                             |
 | Reorg and recovery         | [Rollback](../../indexer/tests/reorg-rollback.test.ts), [recovery](../../indexer/tests/reorg-recovery.test.ts), [broker recovery](../../indexer/integration/reorg-recovery.test.ts)                                      | Proof, stale writes, rollback, resync and delivery failures; order ingestion/validation is not one shared scenario oracle.                        |
-| Bootstrap continuity       | [Coverage recovery](../../indexer/integration/bootstrap-coverage-recovery.test.ts), [metadata range refresh](../../indexer/integration/metadata-range-refresh.test.ts)                                                   | Recovery uses production admission, storage and broker adapters; external state remains fixtures.                                                 |
+| Bootstrap continuity       | [Anchored ownership recovery](../../indexer/tests/bootstrap-ownership-pages.test.ts), [metadata range refresh](../../indexer/integration/metadata-range-refresh.test.ts)                                                 | Current ownership pages use migrated SQLite. The former cross-version fixture was retired.                                                        |
 | Order-source ingestion     | [Raw-source persistence](../../indexer/tests/orders-raw-source.test.ts), [offchain dispatch](../../indexer/tests/offchain-dispatch.test.ts), [reconcile](../../indexer/tests/opensea-reconcile.test.ts)                  | Source precedence, normalization and reconcile-run identity; separate from full canonical fork convergence.                                       |
 | Validation and lifecycle   | [Demand](../../indexer/tests/order-validation-demand.test.ts), [batch demand](../../indexer/tests/order-validation-demand-batch.test.ts), [maker checkpoints](../../indexer/tests/maker-revalidation-checkpoint.test.ts) | Durable requirements, result/revision fencing, lease recovery and isolated failures; no generated shared-world exploration.                       |
 | Queue interactions         | [Order queue healing](../../indexer/integration/order-queue-healing.test.ts), [legacy backlog](../../indexer/integration/order-backlog.test.ts)                                                                          | Held validations, lifecycle work, fairness, death/restart and unresolved demand after queue drain.                                                |
@@ -107,11 +111,11 @@ or explicit indexer integration runners. The
 `tests/**/*.test.ts`; the broker suites live under `integration/` and have
 separate configurations and commands:
 
-| Existing command                                             | Configuration                                                           |
-| ------------------------------------------------------------ | ----------------------------------------------------------------------- |
-| `yarn workspace @artgod/indexer test:reorg:recovery`         | [Reorg runner](../../indexer/vitest.reorg-recovery.config.ts)           |
-| `yarn workspace @artgod/indexer test:orders:queues`          | [Order runner](../../indexer/vitest.order-queue.config.ts)              |
-| `yarn workspace @artgod/indexer test:opensea:reconciliation` | [OpenSea runner](../../indexer/vitest.opensea-reconciliation.config.ts) |
+| Existing command                                             | Configuration                                                                   |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| `yarn workspace @artgod/indexer test:reorg:recovery`         | [Reorg runner](../../indexer/vitest.reorg-recovery.config.ts)                   |
+| `yarn workspace @artgod/indexer test:orders:queues`          | [Order runner](../../indexer/vitest.order-queue.config.ts)                      |
+| `yarn workspace @artgod/indexer test:opensea:reconciliation` | [OpenSea Node runner](../../indexer/integration/opensea-reconciliation.test.ts) |
 
 The testing guide describes a unit/serialized-DB project split in
 [vitest.workspace.ts](../../indexer/vitest.workspace.ts). It uses

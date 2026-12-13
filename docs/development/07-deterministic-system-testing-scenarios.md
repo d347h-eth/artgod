@@ -142,7 +142,7 @@ generation-one core capture is outside the current diagnostic profile.
 
 Hold the actual A105 bidder-counter reply, then
 block every fresh Seaport status reply while real B rollback commits.
-A genuine first bid Stream observation creates newer source evidence and demand
+A provisional REST bid receives its signature through the stream, creating a new revision and demand
 before the baseline, while the actual resync obligation remains active. Release
 only the old counter before the original attempt could time out. Require its
 exact captured lease to record one failed release with the persisted
@@ -183,6 +183,40 @@ Holding a decorated `finish()` continuation is outside the workbench boundary.
 Record/replay and guest process control can reproduce genuine runtime schedules;
 only a trace showing the relevant cut earns that coverage.
 
+## Passive Orderbook Scenarios
+
+The [venue contract](../indexer/21-market-order-ingestion-and-prices.md)
+defines how a successful read, a pending price change and a settled placement
+differ. The following named cases use the actual readers and workers.
+
+- `multi-venue` bootstraps the embedded 111K collection through HTTP. Its
+  two mints, inventory and metadata are synthetic. The extension must read
+  holders at the chosen anchor. OpenSea and VVV then list the same token.
+  OpenSea costs less after fees, disappears from a complete poll and returns.
+  A stream revalidation notice for the unaffected bid requests each fresh read.
+  Require actual listings and offers responses and the completed market cutoff.
+  Check all three winners in collection, card and detail HTTP responses.
+  The unaffected VVV placement must stay fixed. A separate WETH bid exercises
+  gross price and lower seller proceeds.
+- The restart cases pause ingestion and deliver a listing, a bid withdrawal
+  and a metadata update. Domain can withdraw the bid while the new listing
+  waits in SQLite and the inline notification waits in JetStream. Require the
+  exact stored work to survive and reach the final projections. On a full
+  reopen, observe the original listing before periodic REST can replace it.
+- `newer-source-race` holds a real validation while the next REST response
+  adds a venue price summary to the same provisional listing. Signed terms,
+  order revision and chain stay fixed. An identical response would only
+  advance the book confirmation. The test requires a distinct admitted change
+  and a newer pending requirement before releasing the old response.
+- Provider disagreement and stale-result cases first expose a REST order
+  without a signature. The stream supplies that signature for the same hash.
+  This must advance the actual order revision and validation generation.
+
+A final empty JetStream count cannot hide a pending fetch, unprepared or
+unsettled change, quarantine, or failed fetch in these finite histories.
+The two-venue scenario covers independent listings on the same token. It
+does not establish shared signed execution or cross-chain behavior.
+
 ## Deliberate Scenario Families
 
 Each family needs authored initial world/provider states, named external events,
@@ -221,7 +255,7 @@ SC-05 began as a source-inspection hypothesis around numeric validation reads.
 The retained cohort now contains two reached counterexamples, including actual
 weighted routing: a completed current proof accepts another fork's ownership
 and exposes an invalid seller listing through HTTP. See the
-[execution evidence](08-simulation-workbench-execution.md#current-local-evidence)
+[execution evidence](08-simulation-workbench-execution.md#november-9-local-evidence)
 for their scope and independent checks. That reproduction does not qualify
 every SC-05 variant or authorize unrelated hardening. Preserve failed results;
 do not make a bad outcome an expected pass to complete the milestone.
@@ -255,6 +289,6 @@ while a provider still reports a competing tip.
 
 Keep the coverage ledger and failure corpus versioned. New unsupported
 interactions are findings to model and triage, not silent skips or permission
-to alter product guarantees. P2P, multiple-source evidence aggregation, remaining
+to alter product guarantees. P2P, further venue combinations, remaining
 partial-fill quantity, purge/reimport identity and non-EVM behavior need their
 own domain decisions before defining a passing oracle.
