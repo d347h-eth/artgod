@@ -161,6 +161,7 @@ describe("OpenSeaApiAdapter", () => {
             undefined,
             0,
             -1,
+            1,
             1.5,
             String(posted),
             posted + 1,

@@ -51,9 +51,12 @@ export function listingPostingTime(
 ): SnapshotListing {
     if (value == null || value === LISTING_DATE_ISSUE.Missing)
         return LISTING_DATE_ISSUE.Missing;
+    // Both supported markets post in ten-digit Unix seconds. Shorter
+    // values predate even the chain and can be validity sentinels such as
+    // 1. An upgraded market may have no baseline date to filter them yet.
     return typeof value === "number" &&
         Number.isSafeInteger(value) &&
-        value > 0 &&
+        value >= 1_000_000_000 &&
         value <= now
         ? value
         : LISTING_DATE_ISSUE.Invalid;
