@@ -1,0 +1,30 @@
+{
+    "version": 1,
+    "kind": "data-plane",
+    "qualificationId": "artgod-multi-venue-v1",
+    "journey": "multi-venue",
+    "runtimeProfile": "default",
+    "expectedChecks": [
+        "runtime-entrypoints",
+        "chain-acquisition",
+        "source-ingestion",
+        "order-validation",
+        "http-projection",
+        "collection-bootstrap",
+        "multi-venue-price-selection"
+    ],
+    "world": {
+        "providers": {
+            "default": {
+                "branch": "B",
+                "head": 105
+            }
+        },
+        "metadataTransport": "http",
+        "maximumBlock": 140,
+        "tailBlockIntervalSeconds": 12
+    },
+    "headProgress": {
+        "maximumHead": 140
+    }
+}

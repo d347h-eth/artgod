@@ -16,6 +16,7 @@ export const RUNTIME_PROCESS = Object.freeze({
     OpenSeaReconcileScheduler: "reconcile-scheduler",
     Backend: "backend",
     CollectionBootstrap: "collection-bootstrap",
+    CollectionExtension: "collection-extension",
     SqliteStartupMaintenance: "sqlite-startup-maintenance",
     NatsStartupMaintenance: "nats-startup-maintenance",
 });
@@ -85,13 +86,17 @@ export const PRODUCTION_STARTUP_MAINTENANCE = Object.freeze([
     },
 ]);
 
-// Generic ERC721 bootstrap has no extension-artifact work. Embedded collection
-// extensions require their own separately authored external contract fixtures.
+// Only an embedded collection starts the extension side lane.
 export const PRODUCTION_BOOTSTRAP_PROCESSES = Object.freeze([
     {
         id: RUNTIME_PROCESS.CollectionBootstrap,
         artifact: "indexer/dist-desktop/bootstrap-worker.mjs",
         readyMessage: READY.BootstrapWorker,
+    },
+    {
+        id: RUNTIME_PROCESS.CollectionExtension,
+        artifact: "indexer/dist-desktop/collection-extension-worker.mjs",
+        readyMessage: READY.CollectionExtensionWorker,
     },
 ]);
 

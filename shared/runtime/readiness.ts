@@ -10,6 +10,7 @@ export const RUNTIME_READY_MESSAGE = {
     OpenSeaBootstrapWorker: "OpenSea bootstrap worker ready",
     OpenSeaReconcileWorker: "OpenSea reconcile worker ready",
     OpenSeaReconcileSchedulerWorker: "OpenSea reconcile scheduler worker ready",
+    CollectionExtensionWorker: "Collection extension worker ready",
     BootstrapWorker: "Collection bootstrap worker ready",
 } as const;
 

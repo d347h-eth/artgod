@@ -43,6 +43,15 @@ function fixture({ branch = "B", head = 107, transferOnly = false } = {}) {
         currentHolder: state.owners.get(tokenId),
         listingPrice: tokenId === "1" ? "1000000000000000000" : null,
         listingCurrency: tokenId === "1" ? ledger.addresses.weth : null,
+        listingRoute:
+            tokenId === "1"
+                ? {
+                      venue: "opensea",
+                      nativeId: ledger.orders.listing.orderHash,
+                      confirmedAt: 1800000000000,
+                      href: `https://opensea.io/item/ethereum/${ledger.addresses.nft}/1`,
+                  }
+                : null,
     }));
     const details = tokens.map((token) => ({
         chain,
@@ -52,6 +61,13 @@ function fixture({ branch = "B", head = 107, transferOnly = false } = {}) {
     const { bid } = ledger.orders;
     const market = {
         orderId: bid.orderHash,
+        route: {
+            venue: "opensea",
+            nativeId: bid.orderHash,
+            confirmedAt: 1800000000000,
+            href: null,
+        },
+        sellerProceedsWei: "1000000000000000000",
         source: SOURCE.Orders,
         materialization: { kind: MATERIALIZATION.MarketBid, jobId: null },
         scope: { kind: SCOPE.Token, tokenId: bid.tokenId },
@@ -138,6 +154,7 @@ test("an explicit full-scope collection request preserves both tokens when the c
     for (const token of [f.tokens[0], f.details[0].token]) {
         token.listingPrice = null;
         token.listingCurrency = null;
+        token.listingRoute = null;
     }
     const inputs = [];
     const adapter = new GetCollectionDetailHttpAdapter({
@@ -223,6 +240,7 @@ test("the selected A-branch cut exposes its buyer holder and hides actual protoc
         token.currentHolder = f.context.ledger.addresses.buyer;
         token.listingPrice = null;
         token.listingCurrency = null;
+        token.listingRoute = null;
     }
     f.books[1].bidBook.bids = [];
     const result = await assertHttpProjection(f.context);
@@ -311,7 +329,11 @@ test("a filled/source-inactive ask must disappear from both HTTP surfaces", asyn
             failureProperty: PROPERTY.Ask,
         });
         for (const token of [f.tokens[0], f.details[0].token])
-            Object.assign(token, { listingPrice: null, listingCurrency: null });
+            Object.assign(token, {
+                listingPrice: null,
+                listingCurrency: null,
+                listingRoute: null,
+            });
         assert.equal((await assertHttpProjection(f.context)).passed, true);
     }
 });
@@ -380,4 +402,29 @@ test("token detail route uses the shared external encoding contract", () => {
         }),
         "/api/chain%20%2F/collection%20%2F/1%20%2F",
     );
+});
+
+test("the right price on the wrong venue or with stale market identity fails", async () => {
+    for (const change of [
+        { venue: "vvv" },
+        { nativeId: "other" },
+        { href: null },
+        { confirmedAt: null },
+    ]) {
+        const f = fixture();
+        Object.assign(f.tokens[0].listingRoute, change);
+        await assert.rejects(assertHttpProjection(f.context), {
+            failureProperty: PROPERTY.Ask,
+        });
+    }
+    for (const change of [
+        { sellerProceedsWei: "1" },
+        { route: { venue: "vvv" } },
+    ]) {
+        const f = fixture();
+        Object.assign(f.market, change);
+        await assert.rejects(assertHttpProjection(f.context), {
+            failureProperty: PROPERTY.BidBook,
+        });
+    }
 });

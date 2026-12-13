@@ -28,6 +28,13 @@ function fixture({
     const paths = [];
     const market = {
         orderId: bid.orderHash,
+        route: {
+            venue: "opensea",
+            nativeId: bid.orderHash,
+            confirmedAt: 1800000000000,
+            href: null,
+        },
+        sellerProceedsWei: "1000000000000000000",
         source: SOURCE.Orders,
         materialization: { kind: MATERIALIZATION.MarketBid, jobId: null },
         scope: { kind: SCOPE.Token, tokenId: wrongScope ? "1" : bid.tokenId },

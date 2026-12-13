@@ -50,5 +50,6 @@ export const DATA_PLANE_CHECK = Object.freeze({
     StaleResultSafetyCut: "stale-result-safety-cut",
     EventHeight: "event-height-validation",
     NewerSourceRace: "newer-source-requirement",
+    VenueSelection: "multi-venue-price-selection",
 });
 export const DATA_PLANE_CHECKS = Object.freeze(Object.values(DATA_PLANE_CHECK));
