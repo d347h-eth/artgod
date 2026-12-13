@@ -34,7 +34,10 @@ import { SqliteMarketDataMaintenance } from "../src/infra/storage/sqlite-market-
 import { MaintainMarketData } from "../src/application/storage/maintain-market-data.js";
 import { ORDER_STATUS, ORDER_SOURCE_STATUS } from "../src/domain/orders.js";
 import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
-import { seedAppliedMarketOrder } from "@artgod/shared/testing/applied-market";
+import {
+    seedAppliedMarketOrder,
+    seedAppliedMarketOrders,
+} from "@artgod/shared/testing/applied-market";
 import {
     MARKET_WORK_STAGE,
     ORDERBOOK_POLICY,
@@ -435,7 +438,7 @@ describe("permanent daily listings and current asks", () => {
         ]);
     });
 
-    function order(
+    function insertOrder(
         id: string,
         price: string,
         options: {
@@ -460,7 +463,10 @@ describe("permanent daily listings and current asks", () => {
             options.from ?? FIRST - 100,
             options.until ?? now + 3600,
         );
-        seedAppliedMarketOrder(id, now * 1000);
+    }
+    function order(...args: Parameters<typeof insertOrder>) {
+        insertOrder(...args);
+        seedAppliedMarketOrder(args[0], now * 1000);
     }
     const list = () =>
         feed.listCollectionActivities({
@@ -1014,8 +1020,10 @@ describe("permanent daily listings and current asks", () => {
     it("keeps multiple current asks and bids beyond the old history budget while spam produces one row", async () => {
         db.raw.transaction(() => {
             for (let i = 0; i < 10_001; i++)
-                order(`live-${i}`, String(100 + i));
-            order("passive-bid", "90");
+                insertOrder(`live-${i}`, String(100 + i));
+            insertOrder("passive-bid", "90");
+            // Materialize the same placements with one collection scan.
+            seedAppliedMarketOrders(1, now * 1000);
             db.prepare(
                 "UPDATE orders SET side='buy' WHERE id='passive-bid'",
             ).run();
