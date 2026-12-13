@@ -127,10 +127,16 @@ page fails and the previous absence cutoff stays in force.
 
 OpenSea history uses numeric `order_created_at` seconds from the collection
 listings response. Seaport `startTime` continues to govern validity.
-VVV uses `listedAt` and `buyerPaysWei`. Snapshot history rejects fractional
-seconds, values shorter than ten digits and times after receipt. These
-checks also apply to upgraded markets before a horizon exists.
-The first complete read records
+VVV uses `listedAt` and `buyerPaysWei`. At intake, posting metadata must
+be ten-digit Unix seconds no later than local receipt. A slow local clock
+can therefore exclude a freshly posted listing. Reconfirmation cannot
+recover it. Correlation and settlement reuse the admitted time across
+small clock corrections. Activities still applies its normal admission guard.
+
+VVV's required `updatedAt` must meet the same format and receipt checks.
+An invalid build time fails the read before rows are admitted. The usual
+reader retry can establish a reliable baseline without substituting local
+time for the cached source time. The first complete read records
 VVV's `updatedAt` or OpenSea's read start. Posting must be strictly later
 than that original second. This excludes old baseline orders after withdrawal
 cleanup while admitting a cached VVV listing first seen after a later local
@@ -250,8 +256,14 @@ existing durables requires a separate scope decision.
 
 Migration 085 adds nullable timestamps without rewriting existing data.
 Existing markets with a positive cutoff collect new identities immediately.
-They have no original source horizon until their first successful upgraded
-read. Earlier raw and prepared work stays price-only. Existing daily rows
+Until the first successful upgraded read records a source horizon, the
+previous completed poll start (`polled_at` in milliseconds) bounds history.
+This one-time fallback can miss a cached posting at or before the old poll,
+but prevents importing older orders whose placements have been pruned.
+A stored horizon outside the supported seconds range or later than the
+last completed read uses the same fallback. The next successful read
+replaces it. Without either time, that read is baseline work only.
+Earlier raw and prepared work stays price-only. Existing daily rows
 remain readable. There is no historical import. A passive reset also clears
 the horizon and starts each market with a new baseline.
 

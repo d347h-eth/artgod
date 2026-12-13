@@ -226,6 +226,35 @@ describe("permanent daily listings and current asks", () => {
         }
     }, 30000);
 
+    it.each([1, FIRST * 1000, FIRST + 101])(
+        "rejects a bad VVV build clock (%s) before intake and resumes from a valid baseline",
+        async (updatedAt) => {
+            const book = new SqliteOrderbook();
+            const baseline = vvvListing(1);
+            await expect(vvv(book, [baseline], updatedAt)).rejects.toThrow(
+                "updatedAt",
+            );
+            const state = () =>
+                db.raw
+                    .prepare(
+                        "SELECT cutoff,listing_baseline_at FROM orderbook_markets",
+                    )
+                    .get();
+            expect(state()).toEqual({ cutoff: 0, listing_baseline_at: null });
+            expect(capturedMarketWork()).toEqual([]);
+            await vvv(book, [baseline], FIRST + 10);
+            await drain(book);
+            const committed = state();
+            await expect(vvv(book, [], updatedAt)).rejects.toThrow("updatedAt");
+            expect(state()).toEqual(committed);
+            expect(book.due(MARKET_WORK_STAGE.Settle, 1)).toEqual([]);
+            await vvv(book, [baseline, vvvListing(2, FIRST + 15)], FIRST + 20);
+            await drain(book);
+            expect(list().items).toMatchObject([
+                { tokenId: "2", occurredAt: FIRST + 15 },
+            ]);
+        },
+    );
     it("uses the cached VVV build time, buyer cost and original posting through all Listings reads", async () => {
         const book = new SqliteOrderbook();
         const baseline = vvvListing(2);

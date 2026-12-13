@@ -13,7 +13,8 @@ import { db } from "@artgod/shared/database";
 import {
     OFFCHAIN_OBSERVATION_CHANNEL,
     offchainObservationSeconds,
-    listingPostingTime,
+    isSnapshotSecond,
+    isReceivedSnapshotSecond,
     type OffchainOrderRawPayload,
 } from "../../domain/offchain-jobs.js";
 import {
@@ -202,7 +203,7 @@ export class SqliteOrderbook implements SourceIntake {
     private advance(id: number) {
         return this.conn
             .prepare(
-                "UPDATE orderbook_markets SET position=position+1 WHERE market_id=? RETURNING position,cutoff,listing_baseline_at,confirmed_at,polled_at",
+                "UPDATE orderbook_markets SET position=position+1 WHERE market_id=? RETURNING position,cutoff,listing_baseline_at,confirmed_at,polled_at,successful_at",
             )
             .get(id) as {
             position: number;
@@ -210,6 +211,7 @@ export class SqliteOrderbook implements SourceIntake {
             listing_baseline_at: number | null;
             confirmed_at: number;
             polled_at: number;
+            successful_at: number;
         };
     }
 
@@ -267,14 +269,11 @@ export class SqliteOrderbook implements SourceIntake {
             return job;
         const activity = job.payload as ActivityUpsertPayload;
         if (!activity.orderId) return job;
-        const posted = listingPostingTime(
-            this.listingOrigin.get({
-                marketId: market.marketId,
-                nativeId: activity.orderId.toLowerCase(),
-            }),
-            Math.floor(this.now() / 1000),
-        );
-        if (typeof posted !== "number") return job;
+        const posted = this.listingOrigin.get({
+            marketId: market.marketId,
+            nativeId: activity.orderId.toLowerCase(),
+        });
+        if (!isSnapshotSecond(posted)) return job;
         return { ...job, payload: correlateStreamListing(activity, posted) };
     }
 
@@ -371,9 +370,20 @@ export class SqliteOrderbook implements SourceIntake {
         const startedAt = this.now();
         const id = market.marketId;
         const { position } = freshness;
+        // Pre-085 markets have a cutoff but no source horizon. Use the
+        // previous completed poll once, then keep the first source horizon.
+        // A cached source build cannot postdate the completed read that
+        // saved it. Compare with the recorded clock, never the current one.
+        const stored = isReceivedSnapshotSecond(
+            freshness.listing_baseline_at,
+            freshness.successful_at,
+        )
+            ? freshness.listing_baseline_at
+            : undefined;
+        const horizon = stored ?? Math.floor(freshness.polled_at / 1000);
         const baseline =
-            freshness.cutoff > 0
-                ? (freshness.listing_baseline_at ?? 0)
+            freshness.cutoff > 0 && isSnapshotSecond(horizon)
+                ? horizon
                 : undefined;
         const table = `source_read_${++nextRead}`;
         this.conn
@@ -461,6 +471,13 @@ export class SqliteOrderbook implements SourceIntake {
                 seen.run(nativeId, changeId, description.sellerTarget);
             },
             complete: async (sourceTime) => {
+                // Reject a bad build time before inferring any withdrawals,
+                // including when a caller supplies its own reader.
+                if (
+                    sourceTime !== undefined &&
+                    !isReceivedSnapshotSecond(sourceTime, this.now())
+                )
+                    throw new Error("Invalid orderbook snapshot build time");
                 let after = "",
                     withdrawn = 0;
                 while (check()) {
@@ -517,13 +534,20 @@ export class SqliteOrderbook implements SourceIntake {
                         WHERE native_id NOT IN (SELECT native_id FROM ${table}) LIMIT 1`,
                         )
                         .get(id, position, id, position);
+                    // Keep a horizon established by a concurrent complete read.
                     this.conn
                         .prepare(
-                            "UPDATE orderbook_markets SET cutoff=?,listing_baseline_at=COALESCE(listing_baseline_at,?),polled_at=?,successful_at=?,next_fetch_at=?+refresh_ms,confirmed_at=CASE WHEN ? THEN confirmed_at ELSE ? END WHERE market_id=? AND cutoff<?",
+                            `UPDATE orderbook_markets SET cutoff=?,
+                                listing_baseline_at=CASE WHEN listing_baseline_at IS ? THEN ? ELSE listing_baseline_at END,
+                                polled_at=?,successful_at=?,next_fetch_at=?+refresh_ms,
+                                confirmed_at=CASE WHEN ? THEN confirmed_at ELSE ? END WHERE market_id=? AND cutoff<?`,
                         )
                         .run(
                             position,
-                            sourceTime ?? Math.floor(startedAt / 1000),
+                            freshness.listing_baseline_at,
+                            stored ??
+                                sourceTime ??
+                                Math.floor(startedAt / 1000),
                             startedAt,
                             this.now(),
                             this.now(),
