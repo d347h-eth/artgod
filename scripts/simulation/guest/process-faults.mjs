@@ -140,6 +140,26 @@ export function assertRetainedListing(state, input, before) {
     );
 }
 
+// A later REST snapshot may legitimately replace this placement before a
+// retained broker delivery is redelivered. Observe the exact original first.
+export function settledListing(state, input, change) {
+    const listing = placementFor(state, input.listingId);
+    return listing?.change_id === change.change_id &&
+        listing.market_id === change.market_id &&
+        listing.position === change.position &&
+        listing.present === 1 &&
+        listing.order_id === input.listingId &&
+        listing.settled_at > 0 &&
+        state.observations.some(
+            (row) =>
+                row.order_id === input.listingId &&
+                row.channel === OFFCHAIN_OBSERVATION_CHANNEL.Stream &&
+                row.source_event_at === input.sourceEventAt,
+        )
+        ? listing
+        : undefined;
+}
+
 /**
  * Shared retained-input recovery boundary for process faults and startup lifecycle.
  * Only actual child handles and read-only broker/SQLite observations are used.
@@ -309,7 +329,14 @@ export async function withRetainedRawInput(
             queue: structuredClone(before),
         });
         await context.closeSources();
-        await operation({ original, input, before, evidence, record, resume });
+        const witness = await operation({
+            original,
+            input,
+            before,
+            evidence,
+            record,
+            resume,
+        });
         evidence.phase = PROCESS_FAULT_PROPERTY.Recovered;
         let recovered;
         await context.eventually(
@@ -319,7 +346,8 @@ export async function withRetainedRawInput(
                     Array.isArray(current.observations),
                     "Read-only observation must include raw ingestion evidence",
                 );
-                const listing = placementFor(current, input.listingId);
+                const listing =
+                    witness ?? settledListing(current, input, before.change);
                 if (
                     !current.observations.some((row) =>
                         metadataRecord(input, row),
@@ -329,17 +357,7 @@ export async function withRetainedRawInput(
                             row.token_id === input.tokenId &&
                             row.name === input.metadataName,
                     ) ||
-                    !current.observations.some(
-                        (row) =>
-                            row.order_id === input.listingId &&
-                            row.channel ===
-                                OFFCHAIN_OBSERVATION_CHANNEL.Stream &&
-                            row.source_event_at === input.sourceEventAt,
-                    ) ||
-                    listing?.change_id !== before.change.change_id ||
-                    listing.present !== 1 ||
-                    listing.order_id !== input.listingId ||
-                    !(listing.settled_at > 0) ||
+                    !listing ||
                     !current.orders.some(
                         (order) =>
                             order.id === input.orderId &&
@@ -360,7 +378,7 @@ export async function withRetainedRawInput(
                     (row.order_id === input.listingId &&
                         row.source_event_at === input.sourceEventAt),
             ),
-            listing: placementFor(recovered, input.listingId),
+            listing: witness ?? settledListing(recovered, input, before.change),
         });
         evidence.phase = PROCESS_FAULT_PROPERTY.Converged;
         await context.eventually(

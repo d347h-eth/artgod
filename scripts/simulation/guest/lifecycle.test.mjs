@@ -15,7 +15,7 @@ import { ORDER_SOURCE_STATUS } from "../../../shared/market-data/orders.ts";
 
 // Guard/ordering tests only; execution of real maintenance belongs to the VM.
 function fixture(options = {}) {
-    const f = processFixture();
+    const f = processFixture(options);
     const originals = PRODUCTION_RUNTIME_PROCESSES.map((spec, index) => ({
         ...spec,
         filename: `/workbench/runtime/${spec.artifact}`,
@@ -98,6 +98,11 @@ function fixture(options = {}) {
             replacement.artifact = "wrong-runtime.mjs";
         f.context.processes.splice(index, 1, replacement);
         if (id === RUNTIME_PROCESS.OffchainIngest) f.finishInput();
+        if (
+            id === RUNTIME_PROCESS.OpenSeaReconcileScheduler &&
+            options.laterRest
+        )
+            f.state.placements[1].change_id = 27;
         return replacement;
     };
     f.context.runOneShot = async (spec) => {
@@ -415,4 +420,15 @@ test("startup cannot substitute a new price read for retained work or lose an ap
             f.context.processes.every((actor) => actor.child.pid < 30000),
         );
     }
+});
+
+test("a later REST refresh can replace the witnessed stream placement only after reopen", async () => {
+    const f = fixture({ laterRest: true });
+    const evidence = await executeStartupMaintenance(f.context);
+    assert.equal(evidence.reopenedListing.change_id, 2);
+    assert.equal(evidence.finalState.placements[1].change_id, 27);
+    await assert.rejects(
+        executeStartupMaintenance(fixture({ replacedChange: true }).context),
+        /retained stream listing/,
+    );
 });
