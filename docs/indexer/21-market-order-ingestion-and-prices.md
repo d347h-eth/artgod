@@ -125,9 +125,10 @@ still enter intake if the seller recheck cannot be built.
 
 Only the first applied placement can contribute snapshot history or a
 date-issue count, and only if the final route is eligible. An applied
-order, confirmation, withdrawal or approval change supplies no new introduction. A different ID at
-the same price can qualify. An accepted positive can settle even if a later
-page fails and the previous absence cutoff stays in force.
+order, confirmation, withdrawal or approval change supplies no new
+introduction. A different ID at the same price can qualify. An accepted
+positive can settle even if a later page fails and the previous absence
+cutoff stays in force.
 
 OpenSea history uses numeric `order_created_at` seconds from the collection
 listings response. Seaport `startTime` continues to govern validity.
@@ -146,9 +147,9 @@ cached posting at or before that start. It never supplies a posting date.
 A valid stored boundary survives subsequent reads. Completion and scheduling
 share one clock sample clamped to the read start to tolerate clock rollback.
 
-Posting must be strictly later than the original boundary second. This excludes old baseline orders after withdrawal
-cleanup while admitting a cached VVV listing first seen after a later local
-poll. A posting during a multi-page OpenSea baseline can be newer than its
+Posting must be strictly later than the original boundary second.
+This excludes old baseline orders after withdrawal cleanup while admitting
+a cached VVV listing first seen after a later local poll. A posting during a multi-page OpenSea baseline can be newer than its
 start. After all identity evidence has expired, the time boundary alone
 cannot identify every such return.
 
@@ -171,6 +172,32 @@ An ask created and removed between reads during a stream outage is invisible.
 Exact cross-day correlation requires identity evidence at intake. A refused
 stream price can leave none, and a withdrawn placement can be pruned after
 24 hours. No receipt ledger or retained outbox is used to extend that window.
+
+### OpenSea listing timestamp checks
+
+On 2026-12-13 two read-only samples used the installed OpenSea SDK's
+`api.listings.getAllListings(slug, 100, undefined, false)` with
+`camelizeResponse: false`. Each sampled the first page for Terraforms,
+111K, Milady and eight collections selected from a 45-second
+`item_listed` stream window. Counts describe returned listing rows, with
+possible overlap across samples. Both checks matched by collection and order
+hash and rounded the parsed stream timestamp down to whole Unix seconds.
+
+- Before implementation, all 1,100 rows supplied positive integer
+  `order_created_at` seconds at or before receipt. All 205 matched events
+  agreed with that second. For the three named collections, Seaport
+  `startTime` preceded creation by up to 159, 15 and 685 seconds respectively.
+  The eight other pages had no start more than 60 seconds after creation.
+- The follow-up checked all 1,100 rows for field presence, ten-digit
+  numeric seconds and start offsets. All passed the date checks. Every one
+  of the 204 matched events agreed to the second, including one of three
+  orders starting one second after creation. Across the sample, starts ranged
+  from 685 seconds before creation to one second after it.
+
+These are live collection listings. The nullable API schema alone cannot
+establish coverage. Neither sample established intentional future scheduling
+or a real cross-midnight disagreement. Those cases have fixture coverage.
+The samples do not establish availability on later pages or for every market.
 
 ## Price selection
 
@@ -269,8 +296,9 @@ previous completed poll start (`polled_at` in milliseconds) bounds history.
 This one-time fallback can miss a cached posting at or before the old poll,
 but prevents importing older orders whose placements have been pruned.
 A stored horizon outside the supported seconds range or later than both
-recorded endpoints of the last complete read uses the same fallback. The next successful read
-replaces it. Without either time, that read is baseline work only.
+recorded endpoints of the last complete read uses the same fallback.
+The next successful read replaces it. Without either time, that read is
+baseline work only.
 Earlier raw and prepared work stays price-only. Existing daily rows
 remain readable. There is no historical import. A passive reset also clears
 the horizon and starts each market with a new baseline.
