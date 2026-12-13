@@ -2,7 +2,6 @@ import { MARKET_DATA_STORAGE_POLICY as storagePolicy } from "@artgod/shared/mark
 import { bindMarket } from "./sqlite-orderbook-markets.js";
 import { logger } from "@artgod/shared/utils";
 import { checkMarketAttemptDeadline } from "../../application/market-work-deadline.js";
-import { admitsOrderObservation } from "../../domain/order-retention.js";
 import { correlateStreamListing } from "../../domain/activities.js";
 import {
     ACTIVITY_JOB_KIND,
@@ -12,7 +11,6 @@ import type { JobEnvelope } from "../../domain/jobs.js";
 import { db } from "@artgod/shared/database";
 import {
     OFFCHAIN_OBSERVATION_CHANNEL,
-    offchainObservationSeconds,
     isSnapshotSecond,
     isReceivedSnapshotSecond,
     type OffchainOrderRawPayload,
@@ -36,6 +34,7 @@ import {
     type SourceRead,
 } from "../../domain/orderbook.js";
 import {
+    canReviseSnapshotListing,
     describeSighting,
     snapshotListing,
     isPlacementWithdrawal,
@@ -683,16 +682,10 @@ export class SqliteOrderbook implements SourceIntake {
                     introduction = (
                         JSON.parse(prior.raw_json) as OffchainOrderRawPayload
                     ).snapshotListing;
-                // Normalization would turn a rejected stream clock into an
-                // unpriced placement and discard the pending ask it overtook.
                 if (
                     stream &&
                     introduction !== undefined &&
-                    !admitsOrderObservation(
-                        null,
-                        offchainObservationSeconds(raw),
-                        Math.floor(time / 1000),
-                    )
+                    !canReviseSnapshotListing(raw)
                 )
                     return previous.change_id;
             }
