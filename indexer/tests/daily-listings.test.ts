@@ -117,7 +117,7 @@ describe("permanent daily listings and current asks", () => {
     async function vvv(
         book: SqliteOrderbook,
         listings: ReturnType<typeof vvvListing>[],
-        updatedAt: number,
+        updatedAt: unknown,
         settlePages = false,
     ) {
         const market = book.bind({
@@ -150,7 +150,7 @@ describe("permanent daily listings and current asks", () => {
         await sync.read(
             {
                 market,
-                fetchId: updatedAt,
+                fetchId: now,
                 attempt: 1,
                 expiresAt: Date.now() + 60000,
             },
@@ -229,35 +229,79 @@ describe("permanent daily listings and current asks", () => {
         }
     }, 30000);
 
-    it.each([1, FIRST * 1000, FIRST + 101])(
-        "rejects a bad VVV build clock (%s) before intake and resumes from a valid baseline",
+    it.each([1, FIRST * 1000, FIRST + 101, FIRST + 160, "abc", undefined])(
+        "keeps Asks, withdrawals and the cutoff independent of a bad VVV build clock (%s)",
         async (updatedAt) => {
             const book = new SqliteOrderbook();
-            const baseline = vvvListing(1);
-            await expect(vvv(book, [baseline], updatedAt)).rejects.toThrow(
-                "updatedAt",
-            );
             const state = () =>
                 db.raw
                     .prepare(
                         "SELECT cutoff,listing_baseline_at FROM orderbook_markets",
                     )
                     .get();
-            expect(state()).toEqual({ cutoff: 0, listing_baseline_at: null });
-            expect(capturedMarketWork()).toEqual([]);
-            await vvv(book, [baseline], FIRST + 10);
+            const current = (tokenId: string) =>
+                prices.bestAsk(
+                    {
+                        chain_id: 1,
+                        collection_id: 1,
+                        token_id: tokenId,
+                        maker: SELLER,
+                    },
+                    now,
+                );
+            const first = vvvListing(1);
+            const start = now;
+            await vvv(book, [first], updatedAt);
             await drain(book);
-            const committed = state();
-            await expect(vvv(book, [], updatedAt)).rejects.toThrow("updatedAt");
-            expect(state()).toEqual(committed);
-            expect(book.due(MARKET_WORK_STAGE.Settle, 1)).toEqual([]);
-            await vvv(book, [baseline, vvvListing(2, FIRST + 15)], FIRST + 20);
+            expect(current("1")?.price).toBe(first.buyerPaysWei);
+            expect(state()).toEqual({ cutoff: 1, listing_baseline_at: start });
+            expect(list().items).toEqual([]);
+            now += 10;
+            vi.setSystemTime(now * 1000);
+            const next = vvvListing(2, now - 1);
+            // Keep future input ahead of the new local clock on the next read.
+            const later =
+                typeof updatedAt === "number" && updatedAt > start
+                    ? updatedAt + 10
+                    : updatedAt;
+            await vvv(book, [next], later);
             await drain(book);
+            expect(current("1")).toBeUndefined();
+            expect(current("2")?.price).toBe(next.buyerPaysWei);
+            expect(state()).toEqual({ cutoff: 2, listing_baseline_at: start });
             expect(list().items).toMatchObject([
-                { tokenId: "2", occurredAt: FIRST + 15 },
+                { tokenId: "2", occurredAt: now - 1 },
             ]);
         },
     );
+    it("preserves the cached horizon and withdraws missing asks through a mid-read clock rollback", async () => {
+        const clock = vi.fn(() => now * 1000);
+        const book = new SqliteOrderbook(clock);
+        await vvv(book, [vvvListing(1)], FIRST + 10);
+        await drain(book);
+        // Start on time, then step back before the writer commits the book.
+        clock.mockReturnValueOnce(now * 1000).mockReturnValue((now - 2) * 1000);
+        await vvv(book, [vvvListing(2, FIRST + 20)], now);
+        await drain(book);
+        expect(
+            db
+                .prepare(
+                    "SELECT cutoff,listing_baseline_at FROM orderbook_markets",
+                )
+                .get(),
+        ).toEqual({ cutoff: 2, listing_baseline_at: FIRST + 10 });
+        expect(
+            db.raw
+                .prepare(
+                    "SELECT native_id FROM orderbook_placements WHERE present=1",
+                )
+                .pluck()
+                .all(),
+        ).toEqual([vvvListing(2).orderHash]);
+        expect(list().items).toMatchObject([
+            { tokenId: "2", occurredAt: FIRST + 20 },
+        ]);
+    });
     it.each([false, true])(
         "retains the canonical VVV price reference when settlement crosses midnight (%s)",
         async (delayed) => {

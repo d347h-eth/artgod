@@ -133,12 +133,16 @@ can therefore exclude a freshly posted listing. Reconfirmation cannot
 recover it. Correlation and settlement reuse the admitted time across
 small clock corrections. Activities still applies its normal admission guard.
 
-VVV's required `updatedAt` must meet the same format and receipt checks.
-An invalid build time fails the read before rows are admitted. The usual
-reader retry can establish a reliable baseline without substituting local
-time for the cached source time. The first complete read records
-VVV's `updatedAt` or OpenSea's read start. Posting must be strictly later
-than that original second. This excludes old baseline orders after withdrawal
+VVV's `updatedAt` only helps establish the listing history boundary.
+Missing, malformed or future build times leave prices, withdrawals and
+cutoff advancement intact. The first complete read uses the cached build
+time when it is a ten-digit Unix second no later than completion. Otherwise
+it uses the local read start, as OpenSea does. This fallback can miss a
+cached posting at or before that start. It never supplies a posting date.
+A valid stored boundary survives subsequent reads. Completion and scheduling
+share one clock sample clamped to the read start to tolerate clock rollback.
+
+Posting must be strictly later than the original boundary second. This excludes old baseline orders after withdrawal
 cleanup while admitting a cached VVV listing first seen after a later local
 poll. A posting during a multi-page OpenSea baseline can be newer than its
 start. After all identity evidence has expired, the time boundary alone
@@ -260,8 +264,8 @@ Until the first successful upgraded read records a source horizon, the
 previous completed poll start (`polled_at` in milliseconds) bounds history.
 This one-time fallback can miss a cached posting at or before the old poll,
 but prevents importing older orders whose placements have been pruned.
-A stored horizon outside the supported seconds range or later than the
-last completed read uses the same fallback. The next successful read
+A stored horizon outside the supported seconds range or later than both
+recorded endpoints of the last complete read uses the same fallback. The next successful read
 replaces it. Without either time, that read is baseline work only.
 Earlier raw and prepared work stays price-only. Existing daily rows
 remain readable. There is no historical import. A passive reset also clears

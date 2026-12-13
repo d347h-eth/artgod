@@ -369,16 +369,15 @@ export class SqliteOrderbook implements SourceIntake {
         const startedAt = this.now();
         const id = market.marketId;
         const { position } = freshness;
-        // Pre-085 markets have a cutoff but no source horizon. Use the
-        // previous completed poll once, then keep the first source horizon.
-        // A cached source build cannot postdate the completed read that
-        // saved it. Compare with the recorded clock, never the current one.
+        // A clock correction can put an older build's completion before its
+        // read start. Both recorded instants bound the original source time.
         const stored = isReceivedSnapshotSecond(
             freshness.listing_baseline_at,
-            freshness.successful_at,
+            Math.max(freshness.polled_at, freshness.successful_at),
         )
             ? freshness.listing_baseline_at
             : undefined;
+        // Pre-085 markets lack a source horizon. Use their last poll once.
         const horizon = stored ?? Math.floor(freshness.polled_at / 1000);
         const baseline =
             freshness.cutoff > 0 && isSnapshotSecond(horizon)
@@ -470,13 +469,6 @@ export class SqliteOrderbook implements SourceIntake {
                 seen.run(nativeId, changeId, description.sellerTarget);
             },
             complete: async (sourceTime) => {
-                // Reject a bad build time before inferring any withdrawals,
-                // including when a caller supplies its own reader.
-                if (
-                    sourceTime !== undefined &&
-                    !isReceivedSnapshotSecond(sourceTime, this.now())
-                )
-                    throw new Error("Invalid orderbook snapshot build time");
                 let after = "",
                     withdrawn = 0;
                 while (check()) {
@@ -533,6 +525,14 @@ export class SqliteOrderbook implements SourceIntake {
                         WHERE native_id NOT IN (SELECT native_id FROM ${table}) LIMIT 1`,
                         )
                         .get(id, position, id, position);
+                    // A bad optional build clock cannot veto an otherwise complete
+                    // book. Fall back only when establishing or repairing history.
+                    const completedAt = Math.max(startedAt, this.now());
+                    const historyStart =
+                        stored ??
+                        (isReceivedSnapshotSecond(sourceTime, completedAt)
+                            ? sourceTime
+                            : Math.floor(startedAt / 1000));
                     // Keep a horizon established by a concurrent complete read.
                     this.conn
                         .prepare(
@@ -544,12 +544,10 @@ export class SqliteOrderbook implements SourceIntake {
                         .run(
                             position,
                             freshness.listing_baseline_at,
-                            stored ??
-                                sourceTime ??
-                                Math.floor(startedAt / 1000),
+                            historyStart,
                             startedAt,
-                            this.now(),
-                            this.now(),
+                            completedAt,
+                            completedAt,
                             Number(!!unconfirmed),
                             startedAt,
                             id,

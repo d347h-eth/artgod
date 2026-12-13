@@ -33,7 +33,8 @@ export type VvvListingsSnapshot = {
     chainId: number;
     contract: string;
     count: number;
-    updatedAt: number;
+    /** Optional build time for the first history boundary. Membership is independent. */
+    updatedAt?: number;
     listings: VvvListing[];
     responseBytes: number;
     headersMs: number;
