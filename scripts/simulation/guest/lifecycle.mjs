@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
     assertRestartedRuntime,
+    assertRetainedListing,
     withRetainedRawInput,
 } from "./process-faults.mjs";
 import {
@@ -51,6 +52,8 @@ async function observeValidationCoverage(context, pendingValidation) {
     );
     return structuredClone({
         orders: snapshot.orders,
+        placements: snapshot.placements,
+        pendingChanges: snapshot.pendingChanges,
         validationProofs: snapshot.validationProofs,
         ...(pendingValidation
             ? { pendingValidation: pendingValidation.observePending(snapshot) }
@@ -287,6 +290,13 @@ export async function executeStartupMaintenance(
                     );
                 }
                 phase = current.phase = STARTUP_LIFECYCLE_PROPERTY.Retained;
+                assertRetainedListing(coverage.before, input, before.change);
+                assertRetainedListing(coverage.after, input, before.change);
+                assert.deepEqual(
+                    coverage.after.placements,
+                    coverage.before.placements,
+                    "Stopped maintenance must preserve applied venue placements",
+                );
                 const pending = await context.queueState(input);
                 assert.ok(
                     pending.matchingInputRetained === true &&

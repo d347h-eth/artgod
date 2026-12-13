@@ -95,6 +95,8 @@ test("a stable final cut cancels further publication before exact assertions", (
 test("business drain freezes a continuously lagging tip before final acquisition and mature checks", () => {
     const f = fixture();
     const work = {
+        pendingChanges: [],
+        pendingFetches: [],
         pendingDemand: [],
         pendingOutbox: [],
         unfinishedMaker: [],

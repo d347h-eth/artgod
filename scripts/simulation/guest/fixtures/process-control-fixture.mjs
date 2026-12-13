@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { ORDER_SOURCE_STATUS } from "../../../../shared/market-data/orders.ts";
+import { OPENSEA_STREAM_EVENT_TYPE } from "../../../../shared/opensea/payload.ts";
+import { OFFCHAIN_OBSERVATION_CHANNEL } from "../../../../indexer/src/domain/offchain-jobs.ts";
+import {
+    ORDERBOOK_VENUE,
+    ORDER_SOURCE_STATUS,
+} from "../../../../shared/market-data/orders.ts";
 import {
     PRODUCTION_RUNTIME_PROCESSES,
     RUNTIME_PROCESS,
@@ -12,10 +17,27 @@ export function processFixture(options = {}) {
     const input = {
         orderId: `0x${"1".repeat(64)}`,
         sourceEventAt: 1_800_000_001,
-        expectedSourceStatus: ORDER_SOURCE_STATUS.Cancelled,
+        expectedSourceStatus: ORDER_SOURCE_STATUS.Inactive,
+        listingId: `0x${"3".repeat(64)}`,
+        eventType: OPENSEA_STREAM_EVENT_TYPE.ItemMetadataUpdated,
+        tokenId: "2",
+        collectionId: 1,
+        nftId: "ethereum/fixture/2",
+        metadataName: "Recovered metadata",
     };
     const state = {
         observations: [],
+        metadata: [],
+        pendingChanges: [],
+        pendingFetches: [],
+        placements: [input.orderId, input.listingId].map((id) => ({
+            venue: ORDERBOOK_VENUE.OpenSea,
+            native_id: id,
+            order_id: id,
+            change_id: 1,
+            present: 1,
+            settled_at: 100,
+        })),
         orders: [
             { id: input.orderId, source_status: ORDER_SOURCE_STATUS.Active },
         ],
@@ -29,13 +51,27 @@ export function processFixture(options = {}) {
     const finishInput = () => {
         pending = false;
         if (!options.missingObservation)
-            state.observations.push({
-                order_id: input.orderId,
-                source_event_at: input.sourceEventAt,
-                channel: "stream",
+            state.observations.push(
+                {
+                    nft_id: input.nftId,
+                    event_type: input.eventType,
+                    source_event_at: input.sourceEventAt,
+                    channel: OFFCHAIN_OBSERVATION_CHANNEL.Stream,
+                },
+                {
+                    order_id: input.listingId,
+                    source_event_at: input.sourceEventAt,
+                    channel: OFFCHAIN_OBSERVATION_CHANNEL.Stream,
+                },
+            );
+        if (!options.missingMetadata)
+            state.metadata.push({
+                token_id: input.tokenId,
+                name: input.metadataName,
             });
         if (!options.missingCanonicalChange)
-            state.orders[0].source_status = ORDER_SOURCE_STATUS.Cancelled;
+            state.placements[1].change_id = options.replacedChange ? 66 : 2;
+        if (!options.pendingChange) state.pendingChanges = [];
         if (options.pendingDemand)
             state.pendingDemand.push({ order_id: input.orderId });
     };
@@ -96,6 +132,24 @@ export function processFixture(options = {}) {
         async emitExternalInput() {
             actions.push(["external-input"]);
             pending = true;
+            if (!options.missingChange)
+                state.pendingChanges.push({
+                    venue: ORDERBOOK_VENUE.OpenSea,
+                    native_id: input.listingId,
+                    change_id: 2,
+                    channel: OFFCHAIN_OBSERVATION_CHANNEL.Stream,
+                    source_event_at: input.sourceEventAt,
+                    present: 1,
+                    prepared: 0,
+                    quarantined_at: null,
+                });
+            if (!options.missingWithdrawal) {
+                Object.assign(state.placements[0], {
+                    change_id: 3,
+                    present: 0,
+                });
+                state.orders[0].source_status = ORDER_SOURCE_STATUS.Inactive;
+            }
             return input;
         },
         async closeSources() {

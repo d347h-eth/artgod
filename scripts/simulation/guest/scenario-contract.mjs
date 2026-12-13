@@ -7,13 +7,17 @@ import {
     DATA_PLANE_CHECK as CHECK,
     DATA_PLANE_CHECKS,
 } from "../qualification-protocol.mjs";
-import { PROCESS_FAULT_KIND } from "./process-faults.mjs";
 import { validateSplitProviderSelection } from "./split-provider-fork.mjs";
 import {
     EVENT_HEIGHT_APPROVAL,
     METADATA_TRANSPORT,
     tailBlockIntervalSeconds,
 } from "../world/contract.mjs";
+
+export const PROCESS_FAULT_KIND = Object.freeze({
+    OffchainRestart: "offchain-restart",
+    BrokerRestart: "broker-restart",
+});
 
 export const SCENARIO_KIND = Object.freeze({
     Qualification: "qualification",
@@ -201,6 +205,16 @@ export function validateScenario(value) {
                 "Metadata transport must select modeled HTTP or a data URI",
             );
     }
+    if (
+        [
+            DATA_PLANE_JOURNEY.ProcessRecovery,
+            DATA_PLANE_JOURNEY.StartupMaintenance,
+        ].includes(value.journey) &&
+        value.world?.metadataTransport !== METADATA_TRANSPORT.Http
+    )
+        throw new Error(
+            "Restart recovery requires an external HTTP metadata document",
+        );
     if (value.schedule !== undefined) {
         if (
             value.journey !== DATA_PLANE_JOURNEY.Fork ||

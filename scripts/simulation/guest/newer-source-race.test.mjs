@@ -3,6 +3,7 @@ import test from "node:test";
 import { OFFCHAIN_OBSERVATION_CHANNEL } from "../../../indexer/src/domain/offchain-jobs.ts";
 import { ORDER_SEAPORT_DATA_SOURCE_KIND } from "../../../indexer/src/domain/orders.ts";
 import {
+    ORDERBOOK_VENUE,
     ORDER_SOURCE_STATUS,
     ORDER_STATUS,
 } from "../../../shared/market-data/orders.ts";
@@ -41,6 +42,7 @@ function fixture({
         coverage: [{ block_number: block.number }],
         orders: [],
         observations: [],
+        placements: [],
         validationProofs: [],
     };
     let time = ledger.epochSeconds * 1000 + 100;
@@ -56,6 +58,7 @@ function fixture({
     const observation = () => ({
         order_id: orderId,
         channel: OFFCHAIN_OBSERVATION_CHANNEL.Reconcile,
+        run_id: state.observations.length + 1,
         received_at: time,
     });
     const capture = (gate) => {
@@ -88,10 +91,11 @@ function fixture({
             gates.push({ name, captures: [], events: [], pending: 0 });
         },
         setMarket({ listings }) {
-            assert.deepEqual(listings, [ledger.orders.listing.raw]);
             this.market.listings = listings;
+            if (state.orders.length) return;
             state.orders.push({
                 id: orderId,
+                execution_hash: null,
                 state_revision: 3,
                 source_status: ORDER_SOURCE_STATUS.Active,
                 fillability_status: ORDER_STATUS.Fillable,
@@ -100,6 +104,14 @@ function fixture({
             });
             time += 10;
             state.observations.push(observation());
+            state.placements.push({
+                venue: ORDERBOOK_VENUE.OpenSea,
+                order_id: orderId,
+                native_id: orderId,
+                present: 1,
+                change_id: 1,
+                confirmed_at: time,
+            });
             oldProofAt = time + 1;
             state.validationProofs.push({
                 order_id: orderId,
@@ -121,6 +133,10 @@ function fixture({
             actions.push(() => {
                 time = floor(time) + 1020;
                 state.observations.push(observation());
+                Object.assign(state.placements[0], {
+                    change_id: 2,
+                    confirmed_at: time,
+                });
                 Object.assign(state.validationProofs[0], {
                     generation: 2,
                     required_at: floor(time),
@@ -260,6 +276,12 @@ test("a newer row revision or chain rollback cannot pass as a generation-only ob
         },
         (state) => {
             state.revision++;
+        },
+        (state) => {
+            state.placements[0].change_id = 1;
+        },
+        (state) => {
+            state.observations[1].run_id = 1;
         },
     ]) {
         const f = fixture({ changeAdmission });

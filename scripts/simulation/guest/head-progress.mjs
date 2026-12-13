@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 
+import { marketWorkDrained } from "./market-state.mjs";
+
 export const HEAD_PROGRESS_EVENT = Object.freeze({
     Start: "head-progress-started",
     Advance: "head-progress",
@@ -15,6 +17,7 @@ const POLL_MS = 1_000;
  * and mature header checks still have to finish against the resulting fixed cut. */
 export function publishedBusinessWorkDrained(observation, retainedMessages) {
     return (
+        marketWorkDrained(observation) &&
         observation.pendingDemand.length === 0 &&
         observation.pendingOutbox.length === 0 &&
         observation.unfinishedMaker.length === 0 &&

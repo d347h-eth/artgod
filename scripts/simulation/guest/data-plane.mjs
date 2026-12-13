@@ -49,6 +49,14 @@ import {
     ORDER_SOURCE_STATUS,
 } from "../../../shared/market-data/orders.ts";
 import { resolveNatsJobStreamName } from "../../../shared/queue/nats-job-stream.ts";
+import {
+    observeMarkets,
+    assertOpenSeaPlacements,
+    marketWorkDrained,
+    latestConfirmation,
+    placementFor,
+} from "./market-state.mjs";
+import { restWithoutSignature, metadataStreamEvent } from "../world/wire.mjs";
 import { MARKET_HOST } from "../world/contract.mjs";
 import { startWorldServer } from "../world/server.mjs";
 import { QUEUE_OUTBOX_STATUS } from "../../../indexer/src/domain/queue-outbox.ts";
@@ -272,6 +280,7 @@ function observe(database, collectionId) {
             return {
                 makerRuns,
                 collectionId,
+                ...observeMarkets(database, 1, collectionId),
                 gapRepairIntents: observeGapRepairIntents(
                     database,
                     1,
@@ -300,7 +309,7 @@ function observe(database, collectionId) {
                     .all(collectionId),
                 orders: database
                     .prepare(
-                        "SELECT id,side,fillability_status,source_status,validated_at,state_revision,seaport_data_source_kind,block_number FROM orders WHERE chain_id=1 AND collection_id=? ORDER BY id",
+                        "SELECT id,side,source,execution_hash,price,currency,fillability_status,source_status,validated_at,state_revision,seaport_data_source_kind,block_number FROM orders WHERE chain_id=1 AND collection_id=? ORDER BY id",
                     )
                     .all(collectionId),
                 transfers: database
@@ -355,9 +364,14 @@ function observe(database, collectionId) {
                         "SELECT block_number,block_hash FROM blocks WHERE chain_id=1 AND canonical_check_pending=1 ORDER BY block_number",
                     )
                     .all(),
+                metadata: database
+                    .prepare(
+                        "SELECT token_id,name FROM token_metadata WHERE chain_id=1 AND collection_id=? ORDER BY token_id",
+                    )
+                    .all(collectionId),
                 observations: database
                     .prepare(
-                        "SELECT channel,event_type,order_id,source_event_at,received_at FROM offchain_order_observations WHERE chain_id=1 AND collection_id=? ORDER BY observation_id",
+                        "SELECT channel,event_type,order_id,source_event_at,received_at,run_id, json_extract(payload_json,'$.payload.item.nft_id') AS nft_id FROM offchain_order_observations WHERE chain_id=1 AND collection_id=? ORDER BY observation_id",
                     )
                     .all(collectionId),
             };
@@ -466,6 +480,17 @@ export async function runDataPlane(
     let providerDisagreementReached = false;
     let activeCheck = CHECK.RuntimeEntrypoints;
     try {
+        // A source already linked to a verified execution reuses its canonical
+        // order. The two revision races start with the ordinary REST shape
+        // without a signature, then supply that same order's signature via WS.
+        if (scenario.staleResultCut)
+            server.world.setMarket({
+                offers: [restWithoutSignature(ledger.orders.bid)],
+            });
+        if (scenario.journey === DATA_PLANE_JOURNEY.ProviderDisagreement)
+            server.world.setMarket({
+                listings: [restWithoutSignature(ledger.orders.listing)],
+            });
         if (newerSourceRaceJourney) server.world.setMarket({ listings: [] });
         if (scenario.nativeDiagnostics)
             nativeDiagnostics = await prepareNativeDiagnostics({
@@ -606,6 +631,16 @@ export async function runDataPlane(
                 await stopProcess(entry.child);
             }
         };
+        const nextStreamTime = async (orderId) => {
+            await eventually(
+                () =>
+                    Math.floor(Date.now() / 1000) * 1000 >
+                    latestConfirmation(snapshot(), orderId),
+                "current stream time exceeds the settled REST confirmation",
+                15_000,
+            );
+            return Math.floor(Date.now() / 1000);
+        };
         const faultContext = {
             processes,
             broker,
@@ -645,38 +680,62 @@ export async function runDataPlane(
             },
             async emitExternalInput() {
                 const orderId = ledger.orders.bid.orderHash;
-                const previous = snapshot()
-                    .observations.filter((entry) => entry.order_id === orderId)
-                    .map((entry) => entry.source_event_at ?? 0);
-                const latest = Math.max(0, ...previous);
+                // Stop admitting new polls and finish any already claimed read.
+                // A later successful REST crawl must not be able to repair a
+                // lost stream observation and masquerade as restart recovery.
+                await closeSources([
+                    RUNTIME_PROCESS.OpenSeaReconcileScheduler,
+                    RUNTIME_PROCESS.OpenSeaBootstrap,
+                ]);
                 await eventually(
-                    () => Math.floor(Date.now() / 1000) > latest,
-                    "a real current source timestamp newer than prior audit input",
-                    10_000,
+                    () => snapshot().pendingFetches.length === 0,
+                    "all admitted source reads finish before the recovery inputs",
+                    60_000,
                 );
-                const sourceEventAt = Math.floor(Date.now() / 1000);
-                // Cancellation is a coherent external marketplace transition.
-                // REST/stream skew needs its own authored fault history.
-                server.world.setMarket({
-                    offers: server.world.market.offers.filter(
-                        (order) => order.order_hash !== orderId,
-                    ),
-                });
-                const deliveredRecipients = server.pushStreamEvent(
+                const listingId = ledger.orders.listing.orderHash;
+                const sourceEventAt = Math.max(
+                    await nextStreamTime(orderId),
+                    await nextStreamTime(listingId),
+                );
+                const tokenId = ledger.orders.bid.tokenId;
+                const metadataName = "Recovered stream metadata";
+                server.world.setTokenMetadataDocument(
+                    tokenId,
+                    JSON.stringify({ name: metadataName, attributes: [] }),
+                );
+                const metadata = metadataStreamEvent(
+                    ledger,
+                    tokenId,
+                    sourceEventAt,
+                    server.world.tokenMetadataUri(tokenId),
+                );
+                // Positive sightings wait in SQLite for this worker. Plain
+                // withdrawals settle independently, and inline events use NATS.
+                server.world.setMarket({ offers: [] });
+                for (const event of [
+                    server.world.streamEventFor("listing", {
+                        observedAt: sourceEventAt,
+                    }),
                     server.world.cancellationEventFor("bid", {
                         observedAt: sourceEventAt,
                     }),
-                );
-                assert.ok(
-                    deliveredRecipients > 0,
-                    "Fault input must reach a real OpenSea stream subscriber",
-                );
-                expectedSourceStatuses[orderId] = ORDER_SOURCE_STATUS.Cancelled;
+                    metadata,
+                ])
+                    assert.ok(
+                        server.pushStreamEvent(event) > 0,
+                        "Each fault input needs a live stream subscriber",
+                    );
+                expectedSourceStatuses[orderId] = ORDER_SOURCE_STATUS.Inactive;
                 return {
                     orderId,
+                    listingId,
                     sourceEventAt,
-                    deliveredRecipients,
-                    expectedSourceStatus: ORDER_SOURCE_STATUS.Cancelled,
+                    expectedSourceStatus: ORDER_SOURCE_STATUS.Inactive,
+                    collectionId,
+                    metadataName,
+                    tokenId,
+                    nftId: metadata.payload.payload.item.nft_id,
+                    eventType: metadata.eventType,
                 };
             },
             queueState(input) {
@@ -793,7 +852,10 @@ export async function runDataPlane(
                                     env.NATS_STREAM_PREFIX,
                                 ),
                             );
-                            return stream.state.messages === 0;
+                            return (
+                                marketWorkDrained(snapshot()) &&
+                                stream.state.messages === 0
+                            );
                         },
                         "retained REST and broker inputs drain before the old reply release",
                         requestTimeoutMs,
@@ -844,18 +906,33 @@ export async function runDataPlane(
             scenario.journey === DATA_PLANE_JOURNEY.ProviderDisagreement
                 ? "bid"
                 : "listing";
-        server.pushStreamEvent(server.world.streamEventFor(initialStreamOrder));
+        const initialId = ledger.orders[initialStreamOrder].orderHash;
+        const observedAt = await nextStreamTime(initialId);
+        assert.ok(
+            server.pushStreamEvent(
+                server.world.streamEventFor(initialStreamOrder, { observedAt }),
+            ) > 0,
+        );
         await eventually(
-            () =>
-                snapshot().observations.some(
-                    (entry) =>
-                        entry.channel === OFFCHAIN_OBSERVATION_CHANNEL.Stream &&
-                        entry.order_id ===
-                            ledger.orders[initialStreamOrder].orderHash,
-                ),
+            () => {
+                const state = snapshot();
+                return (
+                    state.observations.some(
+                        (entry) =>
+                            entry.channel ===
+                                OFFCHAIN_OBSERVATION_CHANNEL.Stream &&
+                            entry.order_id === initialId &&
+                            entry.source_event_at === observedAt,
+                    ) &&
+                    marketWorkDrained(state) &&
+                    state.pendingDemand.length === 0 &&
+                    placementFor(state, initialId)?.present === 1
+                );
+            },
             "actual stream payload admission",
             60_000,
         );
+        assertOpenSeaPlacements(snapshot(), ledger, expectedSourceStatuses);
         checks[CHECK.SourceIngestion] = true;
         const api = `http://127.0.0.1:42722/api/ethereum/${ledger.collectionSlug}`;
         const collectionApi = buildFullCollectionProjectionUrl(api);
@@ -1024,12 +1101,9 @@ export async function runDataPlane(
                         const stream = await manager.streams.info(
                             resolveNatsJobStreamName(env.NATS_STREAM_PREFIX),
                         );
-                        return (
-                            current.pendingDemand.length === 0 &&
-                            current.pendingOutbox.length === 0 &&
-                            current.unfinishedMaker.length === 0 &&
-                            current.recovery.length === 0 &&
-                            stream.state.messages === 0
+                        return publishedBusinessWorkDrained(
+                            current,
+                            stream.state.messages,
                         );
                     },
                     "retained REST prefix settles before the stale-result cut",
@@ -1128,8 +1202,11 @@ export async function runDataPlane(
                             ORDER_SEAPORT_DATA_SOURCE_KIND.Rest,
                             "The guarded bid must still be owned by its real REST prefix",
                         );
+                        assert.equal(previous.execution_hash, null);
                         const priorSourceEventAt = Math.max(
-                            0,
+                            Math.floor(
+                                latestConfirmation(before, orderId) / 1000,
+                            ),
                             ...before.observations
                                 .filter((entry) => entry.order_id === orderId)
                                 .map((entry) => entry.source_event_at ?? 0),
@@ -1168,6 +1245,7 @@ export async function runDataPlane(
                                 return (
                                     order?.state_revision >
                                         previous.state_revision &&
+                                    order.execution_hash === orderId &&
                                     order.seaport_data_source_kind ===
                                         ORDER_SEAPORT_DATA_SOURCE_KIND.Stream &&
                                     proof?.generation >
@@ -1348,7 +1426,9 @@ export async function runDataPlane(
                         ];
                         break;
                     case EXTERNAL_ACTION.StreamListing:
-                        const observedAt = Math.floor(Date.now() / 1000);
+                        const observedAt = await nextStreamTime(
+                            ledger.orders.listing.orderHash,
+                        );
                         detail = {
                             deliveredRecipients: server.pushStreamEvent(
                                 server.world.streamEventFor("listing", {
@@ -1393,7 +1473,15 @@ export async function runDataPlane(
                                     ORDER_STATUS.Fillable &&
                                 row.validated_at > 0,
                         ) &&
-                        current.pendingDemand.length === 0
+                        current.pendingDemand.length === 0 &&
+                        placementFor(current, ledger.orders.listing.orderHash)
+                            ?.present === 1 &&
+                        current.orders.some(
+                            (row) =>
+                                row.id === ledger.orders.listing.orderHash &&
+                                row.source_status ===
+                                    ORDER_SOURCE_STATUS.Active,
+                        )
                     );
                 },
                 "canonical B state and orderbook convergence",
@@ -1454,14 +1542,13 @@ export async function runDataPlane(
                             current.coverage.some(
                                 (row) => row.block_number === 104,
                             ) &&
-                            current.pendingDemand.length === 0 &&
-                            current.pendingOutbox.length === 0 &&
-                            current.unfinishedMaker.length === 0 &&
-                            current.recovery.length === 0 &&
+                            publishedBusinessWorkDrained(
+                                current,
+                                stream.state.messages,
+                            ) &&
                             current.canonicalChecks.every(
                                 (check) => check.block_number > 102,
-                            ) &&
-                            stream.state.messages === 0
+                            )
                         );
                     },
                     "coherent A104 chain and metadata work quiesce before the provider fault is armed",
@@ -1485,8 +1572,9 @@ export async function runDataPlane(
                     state: before,
                 });
                 property = DISAGREEMENT_PROPERTY.Admission;
+                assert.equal(listing.execution_hash, null);
                 const latestSource = Math.max(
-                    0,
+                    Math.floor(latestConfirmation(before, orderId) / 1000),
                     ...before.observations
                         .filter((row) => row.order_id === orderId)
                         .map((row) => row.source_event_at ?? 0),
@@ -1517,6 +1605,7 @@ export async function runDataPlane(
                                     row.id === orderId &&
                                     row.state_revision >
                                         listing.state_revision &&
+                                    row.execution_hash === orderId &&
                                     row.seaport_data_source_kind ===
                                         ORDER_SEAPORT_DATA_SOURCE_KIND.Stream,
                             ) &&
@@ -1671,6 +1760,10 @@ export async function runDataPlane(
                 ),
                 `The actual weighted RPC adapter must exercise configured provider ${provider}`,
             );
+        checks[activeCheck] = true;
+        activeCheck = CHECK.SourceIngestion;
+        checks[activeCheck] = false;
+        assertOpenSeaPlacements(settledState, ledger, expectedSourceStatuses);
         checks[activeCheck] = true;
         // Both orders need a final canonical status/proof oracle before HTTP
         // derives visibility from their stored state, including the PVD sentinel.
