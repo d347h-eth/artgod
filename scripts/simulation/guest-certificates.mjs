@@ -22,10 +22,11 @@ import { executeCommand } from "./qemu-replay.mjs";
 
 export { assertImageReference as assertBuilderImageReference } from "./docker.mjs";
 
+import { MARKET_HOST } from "./world/contract.mjs";
+
 const CA_SUBJECT = "/CN=ArtGod Simulation CA";
 export const GUEST_CERTIFICATE_HOSTS = Object.freeze([
-    "api.opensea.io",
-    "stream-api.opensea.io",
+    ...Object.values(MARKET_HOST),
     "localhost",
 ]);
 export const GUEST_CERTIFICATE_IP = "127.0.0.1";

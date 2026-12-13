@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { executeCommand } from "./qemu-replay.mjs";
+import { MARKET_HOST } from "./world/contract.mjs";
 import { readInputPins } from "./input-pins.mjs";
 import {
     assertBuilderImageReference,
@@ -78,13 +79,13 @@ test("provisioned builder creates fixed-date certificates that pass real TLS ver
         server.once("error", reject);
         server.listen(0, "127.0.0.1", resolve);
     });
-    const request = (trust) =>
+    const request = (trust, servername = MARKET_HOST.OpenSea) =>
         new Promise((resolve, reject) => {
             const req = https.get(
                 {
                     host: "127.0.0.1",
                     port: server.address().port,
-                    servername: "api.opensea.io",
+                    servername,
                     ca: trust,
                     rejectUnauthorized: true,
                 },
@@ -103,7 +104,11 @@ test("provisioned builder creates fixed-date certificates that pass real TLS ver
             );
         });
     try {
-        assert.equal(await request(ca), "synthetic verified endpoint");
+        for (const host of Object.values(MARKET_HOST))
+            assert.equal(
+                await request(ca, host),
+                "synthetic verified endpoint",
+            );
         await assert.rejects(
             request(undefined),
             /unable to verify|self.signed/i,
