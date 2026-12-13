@@ -172,12 +172,23 @@ export async function bootstrapMultiVenue({
             )
                 return false;
             assertSnapshot(snapshot, world, anchor);
+            // Successful task rows are disposable after live finalization.
+            // Require the completed step and the actual durable token values.
+            assert.ok(success(snapshot.steps, BOOTSTRAP_STEP_KEY.Metadata));
+            assert.deepEqual(
+                snapshot.metadata,
+                TOKENS.map((token_id) => ({
+                    token_id,
+                    name: JSON.parse(world.tokenMetadataDocument(token_id))
+                        .name,
+                })),
+            );
             return true;
         },
         "live extension ownership and catch-up",
         120_000,
     );
-    assert.equal(current.metadataTasks.succeeded, TOKENS.length);
+    assert.equal(current.metadataTasks.failedTerminal, 0);
     const inventory = world.trace.find(
         (row) =>
             row.type === "read" &&
