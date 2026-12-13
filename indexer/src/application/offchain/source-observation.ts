@@ -8,7 +8,6 @@ import {
 } from "@artgod/shared/opensea/payload";
 import {
     OFFCHAIN_OBSERVATION_CHANNEL,
-    offchainObservationSeconds,
     isReceivedSnapshotSecond,
     LISTING_DATE_ISSUE,
     type SnapshotListing,
@@ -16,7 +15,7 @@ import {
     type OffchainOrderRawPayload,
     VVV_ORDER_SIDE,
 } from "../../domain/offchain-jobs.js";
-import { admitsOrderObservation } from "../../domain/order-retention.js";
+import { normalizeAdmittedOrder } from "./normalize.js";
 import { ORDERBOOK_VENUE } from "../../domain/orderbook.js";
 
 const positiveStreamEvents = new Set<string>([
@@ -82,18 +81,16 @@ export function hasOpenSeaCashTerms(raw: OffchainOrderRawPayload) {
     );
 }
 
-/** A stream frame known to fail price admission cannot replace the
- * only pending listing evidence. Preparation still verifies the full order. */
-export function canReviseSnapshotListing(raw: OffchainOrderRawPayload) {
-    return (
-        raw.eventType === STREAM.ItemListed &&
-        hasOpenSeaCashTerms(raw) &&
-        admitsOrderObservation(
-            null,
-            offchainObservationSeconds(raw),
-            Math.floor(raw.receivedAt / 1000),
-        )
-    );
+/** Only a pending snapshot introduction needs this check. A rejected
+ * price would otherwise supersede the ask with an unpriced placement. */
+export function canReviseSnapshotListing(
+    raw: OffchainOrderRawPayload,
+    contract: string,
+) {
+    if (raw.eventType !== STREAM.ItemListed || !hasOpenSeaCashTerms(raw))
+        return false;
+    const admitted = normalizeAdmittedOrder(raw, raw.receivedAt);
+    return admitted?.normalized.contract.toLowerCase() === contract;
 }
 
 /** Called only for a new identity after its market has completed a read.

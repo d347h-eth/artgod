@@ -117,11 +117,15 @@ After that baseline, intake checks the native ID against both applied and
 unsettled state. The first positive listing carries an optional
 `snapshotListing` value in its existing raw and prepared evidence. A pending
 correction inherits the original posting time, including when a stream price
-wins the race to settlement. A stream frame with an inadmissible timestamp
-or no cash terms cannot displace that pending ask. Only the first applied placement can contribute snapshot
-history or a date-issue count, and only if the final route is eligible.
-An applied order, confirmation,
-withdrawal or approval change supplies no new introduction. A different ID at
+wins the race to settlement. To replace a pending snapshot introduction,
+a stream listing must have cash terms, match the market contract and pass
+normal order admission with its actual expiry. Malformed positives that
+fail activity normalization stay out of price intake. Identified withdrawals
+still enter intake if the seller recheck cannot be built.
+
+Only the first applied placement can contribute snapshot history or a
+date-issue count, and only if the final route is eligible. An applied
+order, confirmation, withdrawal or approval change supplies no new introduction. A different ID at
 the same price can qualify. An accepted positive can settle even if a later
 page fails and the previous absence cutoff stays in force.
 
