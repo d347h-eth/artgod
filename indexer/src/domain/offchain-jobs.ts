@@ -43,23 +43,23 @@ export type SnapshotListing =
     | number
     | (typeof LISTING_DATE_ISSUE)[keyof typeof LISTING_DATE_ISSUE];
 
-/** Snapshot dates must be actual posting seconds already reached at intake.
- * The stream's wider clock tolerance and fallback chain do not apply. */
-export function listingPostingTime(
-    value: unknown,
-    now: number,
-): SnapshotListing {
-    if (value == null || value === LISTING_DATE_ISSUE.Missing)
-        return LISTING_DATE_ISSUE.Missing;
-    // Both supported markets post in ten-digit Unix seconds. Shorter
-    // values predate even the chain and can be validity sentinels such as
-    // 1. An upgraded market may have no baseline date to filter them yet.
-    return typeof value === "number" &&
+/** Both markets supply ten-digit Unix seconds. Reject sentinels and
+ * milliseconds without consulting a later worker's wall clock. */
+export function isSnapshotSecond(value: unknown): value is number {
+    return (
+        typeof value === "number" &&
         Number.isSafeInteger(value) &&
         value >= 1_000_000_000 &&
-        value <= now
-        ? value
-        : LISTING_DATE_ISSUE.Invalid;
+        value < 10_000_000_000
+    );
+}
+
+/** Compare new source metadata with local receipt only at intake. */
+export function isReceivedSnapshotSecond(
+    value: unknown,
+    receivedAtMs: number,
+): value is number {
+    return isSnapshotSecond(value) && value <= Math.floor(receivedAtMs / 1000);
 }
 
 export type OffchainOrderRawPayload = {

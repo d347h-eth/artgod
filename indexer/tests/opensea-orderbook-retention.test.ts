@@ -198,6 +198,7 @@ describe("durable source observations", () => {
             postedListing(2, t),
             postedListing(3, t + 5),
             postedListing(4, 1),
+            postedListing(5, 1_700_000_000),
         );
         await apply(prepared!);
         await apply(unprepared!);
@@ -205,7 +206,50 @@ describe("durable source observations", () => {
         for (const work of book.due(MARKET_WORK_STAGE.Prepare, 1))
             await apply(work);
         expect(placed(4)).toMatchObject({ price: "800" });
+        expect(placed(5)).toMatchObject({ price: "800" });
         expect(history()).toMatchObject([{ occurred_at: t + 5 }]);
+    });
+
+    it.each([1, 1_800_057_610_000, 1_900_000_000])(
+        "replaces an impossible stored horizon (%s) on the next complete read",
+        async (bad) => {
+            at = 1_800_057_610_000;
+            const prior = at / 1000;
+            await complete();
+            db.raw
+                .prepare("UPDATE orderbook_markets SET listing_baseline_at=?")
+                .run(bad);
+            at += 5000;
+            await complete(
+                postedListing(1, prior - 1),
+                postedListing(2, prior + 1),
+            );
+            for (const work of capturedMarketWork()) await apply(work);
+            expect(history()).toMatchObject([{ occurred_at: prior + 1 }]);
+            expect(
+                db.raw
+                    .prepare(
+                        "SELECT listing_baseline_at FROM orderbook_markets",
+                    )
+                    .pluck()
+                    .get(),
+            ).toBe(at / 1000);
+        },
+    );
+
+    it("rejects an impossible reader build time before applying absence", async () => {
+        await complete(raw(1));
+        await apply(capturedMarketWork()[0]!);
+        const read = book.beginRead(market);
+        try {
+            await expect(read.complete(at)).rejects.toThrow(
+                "snapshot build time",
+            );
+        } finally {
+            read.close();
+        }
+        expect(capturedMarketWork()).toHaveLength(1);
+        expect(placed(1)).toMatchObject({ present: 1 });
     });
 
     async function complete(...rows: OffchainOrderRawPayload[]) {
@@ -519,6 +563,27 @@ describe("durable source observations", () => {
         await deliverStream();
         expect(history()).toEqual(first);
     });
+
+    it.each(["pending", "applied"])(
+        "preserves %s posting evidence through a two-second backward clock correction",
+        async (state) => {
+            const midnight =
+                Math.floor(Date.now() / 1000 / storagePolicy.utcDaySeconds) *
+                storagePolicy.utcDaySeconds;
+            at = (midnight - 20) * 1000;
+            await complete();
+            at = (midnight + 1) * 1000;
+            await complete(postedListing(1, midnight + 1));
+            const [intro] = capturedMarketWork();
+            if (state === "applied") await apply(intro!);
+            at -= 2000;
+            captureStream(midnight - 1);
+            if (state === "pending") await apply(intro!);
+            expect(history()).toMatchObject([{ occurred_at: midnight + 1 }]);
+            await deliverStream();
+            expect(history()).toMatchObject([{ occurred_at: midnight + 1 }]);
+        },
+    );
 
     it("correlates a second websocket arrival after the first frame overtakes a snapshot", async () => {
         const midnight =

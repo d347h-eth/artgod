@@ -18,6 +18,7 @@ import {
     type VvvListingsSnapshot,
 } from "../../application/offchain/vvv-listings-orderbook-sync.js";
 import { MarketReadError } from "../../application/offchain/market-fetch.js";
+import { isReceivedSnapshotSecond } from "../../domain/offchain-jobs.js";
 import { ORDERBOOK_POLICY } from "../../domain/orderbook.js";
 
 const VVV_ORIGIN = "https://www.vvv.so";
@@ -163,9 +164,12 @@ function normalizeListingsResponse(
     "responseBytes" | "headersMs" | "bodyMs" | "parseMs"
 > {
     const body = asRecord(value);
+    if (!isReceivedSnapshotSecond(body.updatedAt, Date.now()))
+        throw new Error(
+            "VVV listings API returned an invalid updatedAt build time",
+        );
     if (
         !isSafeInteger(body.chainId) ||
-        !isUnixSeconds(body.updatedAt) ||
         !isSafeInteger(body.count) ||
         !Array.isArray(body.listings)
     ) {

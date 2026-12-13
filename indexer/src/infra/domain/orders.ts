@@ -14,7 +14,8 @@ import {
 import type { OrderbookChangePort } from "../../ports/orderbook-changes.js";
 import { SqliteActivityDomain } from "./activities.js";
 import {
-    listingPostingTime,
+    isSnapshotSecond,
+    LISTING_DATE_ISSUE,
     type SnapshotListing,
 } from "../../domain/offchain-jobs.js";
 import type {
@@ -1294,16 +1295,19 @@ export class SqliteOrdersDomain
                 if (replacement) apply(replacement);
             }
             apply(change);
-            for (const { part, posted: hint } of listings) {
+            for (const { part, posted } of listings) {
                 const route = this.listingPrices.asks.forPlacement(
                     part.market_id,
                     part.native_id,
                     now,
                 );
                 if (!route) continue;
-                const posted = listingPostingTime(hint, now);
-                if (typeof posted !== "number") {
-                    outcomes.push(posted);
+                if (!isSnapshotSecond(posted)) {
+                    outcomes.push(
+                        posted === LISTING_DATE_ISSUE.Missing
+                            ? posted
+                            : LISTING_DATE_ISSUE.Invalid,
+                    );
                     continue;
                 }
                 const projected = this.activities.projectListing(
