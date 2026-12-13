@@ -5,11 +5,31 @@
     "icon": "ethereum",
     "rpc": [
       {
-        "url": "https://rpc.nodeflare.app/eth/public",
+        "url": "https://eth.backrun.io",
+        "tracking": "limited"
+      },
+      {
+        "url": "https://xrpc.cl/eth",
         "tracking": "none"
       },
       {
-        "url": "https://go.getblock.io/aefd01aa907c4805ba3c00a9e5b48c6b",
+        "url": "https://rpc.hostdefi.com/api/rpc/ethereum",
+        "tracking": "limited"
+      },
+      {
+        "url": "https://lb.routeme.sh/rpc/evm/1",
+        "tracking": "limited"
+      },
+      {
+        "url": "https://one.valve.city/rpc/vk_demo/evm/1",
+        "tracking": "none"
+      },
+      {
+        "url": "wss://one.valve.city/rpc/vk_demo/evm/1",
+        "tracking": "none"
+      },
+      {
+        "url": "https://rpc.nodeflare.app/eth/public",
         "tracking": "none"
       },
       {
@@ -21,19 +41,11 @@
         "tracking": "none"
       },
       {
-        "url": "https://rpc.ankr.com/eth/c4cc6a8c87ec30258076de433ab2cf3d834228aae3fc4d76087873e4fea11635",
-        "tracking": "yes"
-      },
-      {
         "url": "wss://ethereum-rpc.publicnode.com",
         "tracking": "none"
       },
       {
-        "url": "https://1rpc.io/eth",
-        "tracking": "none"
-      },
-      {
-        "url": "https://rpc.builder0x69.io",
+        "url": "https://public.1rpc.io/eth",
         "tracking": "none"
       },
       {
@@ -69,32 +81,12 @@
         "tracking": "limited"
       },
       {
-        "url": "https://api.securerpc.com/v1",
-        "tracking": "unspecified"
-      },
-      {
-        "url": "https://openapi.bitstack.com/v1/wNFxbiJyQsSeLrX8RRCHi7NpRxrlErZk/DjShIqLishPCTB9HiMkPHXjUM9CNM9Na/ETH/mainnet",
-        "tracking": "yes"
-      },
-      {
         "url": "https://ethereum-public.nodies.app",
-        "tracking": "limited"
-      },
-      {
-        "url": "https://eth-mainnet-public.unifra.io",
         "tracking": "limited"
       },
       {
         "url": "https://ethereum.public.blockpi.network/v1/rpc/public",
         "tracking": "limited"
-      },
-      {
-        "url": "https://rpc.payload.de",
-        "tracking": "none"
-      },
-      {
-        "url": "https://api.zmok.io/mainnet/oaen6dy8ff6hju9k",
-        "tracking": "none"
       },
       {
         "url": "https://eth-mainnet.g.alchemy.com/v2/demo",
@@ -108,9 +100,6 @@
       },
       {
         "url": "https://eth-mainnet.rpcfast.com?api_key=xbhWBI1Wkguk8SNMu1bvvLurPGLXmgwYeC4S6g2H7WdwFigZSmPWVZRxrskEQwIf"
-      },
-      {
-        "url": "https://main-light.eth.linkpool.io"
       },
       {
         "url": "https://rpc.eth.gateway.fm",
@@ -129,11 +118,11 @@
         "tracking": "none"
       },
       {
-        "url": "https://mainnet.gateway.tenderly.co",
-        "tracking": "yes"
+        "url": "wss://eth.drpc.org",
+        "tracking": "none"
       },
       {
-        "url": "https://virtual.mainnet.rpc.tenderly.co/7355b215-ef17-4e3e-8f64-d494284ef18a",
+        "url": "https://mainnet.gateway.tenderly.co",
         "tracking": "yes"
       },
       {
@@ -149,18 +138,7 @@
         "tracking": "limited"
       },
       {
-        "url": "https://eth-mainnet.diamondswap.org/rpc",
-        "tracking": "limited"
-      },
-      {
-        "url": "https://rpc.notadegen.com/eth"
-      },
-      {
         "url": "https://eth.merkle.io",
-        "tracking": "none"
-      },
-      {
-        "url": "https://rpc.lokibuilder.xyz/wallet",
         "tracking": "none"
       },
       {
@@ -168,20 +146,8 @@
         "tracking": "yes"
       },
       {
-        "url": "https://eth.nodeconnect.org",
-        "tracking": "yes"
-      },
-      {
-        "url": "https://api.stateless.solutions/ethereum/v1/demo",
-        "tracking": "none"
-      },
-      {
         "url": "https://rpc.polysplit.cloud/v1/chain/1",
         "tracking": "none"
-      },
-      {
-        "url": "https://public.stackup.sh/api/v1/node/ethereum-mainnet",
-        "tracking": "limited"
       },
       {
         "url": "https://ethereum-mainnet.gateway.tatum.io",
@@ -192,63 +158,27 @@
         "tracking": "yes"
       },
       {
-        "url": "https://rpc.nodifi.ai/api/rpc/free",
-        "tracking": "none"
-      },
-      {
-        "url": "https://rpc.graffiti.farm",
-        "tracking": "limited"
-      },
-      {
-        "url": "https://rpc.public.curie.radiumblock.co/http/ethereum",
-        "tracking": "none"
-      },
-      {
-        "url": "https://eth-mainnet.4everland.org/v1/37fa9972c1b1cd5fab542c7bdd4cde2f",
-        "tracking": "limited"
-      },
-      {
         "url": "wss://eth-mainnet.4everland.org/ws/v1/37fa9972c1b1cd5fab542c7bdd4cde2f",
         "tracking": "limited"
-      },
-      {
-        "url": "https://rpc.public.curie.radiumblock.co/ws/ethereum",
-        "tracking": "none"
       },
       {
         "url": "wss://ws-rpc.graffiti.farm",
         "tracking": "limited"
       },
       {
-        "url": "wss://ethereum.callstaticrpc.com",
-        "tracking": "none"
-      },
-      {
         "url": "https://eth.blockrazor.xyz",
         "tracking": "none"
       },
       {
-        "url": "https://endpoints.omniatech.io/v1/eth/mainnet/public",
+        "url": "https://eth.blockrazor.xyz/fullprivacy",
         "tracking": "none"
       },
       {
-        "url": "https://eth1.lava.build",
-        "tracking": "yes"
-      },
-      {
-        "url": "https://0xrpc.io/eth",
-        "tracking": "none"
-      },
-      {
-        "url": "wss://0xrpc.io/eth",
+        "url": "https://eth.blockrazor.xyz/maxbackrun",
         "tracking": "none"
       },
       {
         "url": "https://rpc.owlracle.info/eth/70d38ce1826c4a60bb2a8e05a6c8b20f",
-        "tracking": "limited"
-      },
-      {
-        "url": "https://ethereum.therpc.io",
         "tracking": "limited"
       },
       {
@@ -258,10 +188,6 @@
       {
         "url": "https://ethereum-json-rpc.stakely.io",
         "tracking": "none"
-      },
-      {
-        "url": "https://rpc.poolz.finance/eth",
-        "tracking": "limited"
       },
       {
         "url": "https://eth.api.pocket.network",
@@ -284,16 +210,28 @@
         "tracking": "limited"
       },
       {
-        "url": "https://rpcfree.com/ethereum-rpc",
+        "url": "https://rpc-eth.blockmachine.io",
+        "tracking": "none"
+      },
+      {
+        "url": "wss://eth.api.pocket.network",
+        "tracking": "none"
+      },
+      {
+        "url": "https://rpc.driftguard.live/eth",
+        "tracking": "none"
+      },
+      {
+        "url": "https://eth.blocktailor.com",
+        "tracking": "none"
+      },
+      {
+        "url": "https://ethereum-mainnet.rpc.thyme.sh/public",
+        "tracking": "none"
+      },
+      {
+        "url": "https://ethras.org/public/ethereum",
         "tracking": "limited"
-      },
-      {
-        "url": "https://gw-aql.tomo.services/v1/ethereum/aql_live_2dba7f55b5cf0f356538a727da2079fe",
-        "tracking": "yes"
-      },
-      {
-        "url": "wss://gw-aql.tomo.services/v1/ethereum/aql_live_2dba7f55b5cf0f356538a727da2079fe",
-        "tracking": "yes"
       },
       {
         "url": "https://api.mycryptoapi.com/eth"
@@ -317,7 +255,20 @@
         "url": "https://rpc.mevblocker.io/fullprivacy"
       },
       {
-        "url": "wss://eth.drpc.org"
+        "url": "https://api.securerpc.com/v1"
+      },
+      {
+        "url": "https://ethereum-rpc.blockreq.com/v1/rpc/public"
+      },
+      {
+        "url": "https://rpc.swiftnodes.io/rpc/eth?key=${SWIFTNODES_API_KEY}"
+      },
+      {
+        "url": "https://api.blockvectra.com/v1/eth_mainnet/public"
+      },
+      {
+        "url": "https://1.rpc.thirdweb.com",
+        "tracking": "yes"
       }
     ],
     "features": [
@@ -355,18 +306,17 @@
         "standard": "EIP3091"
       },
       {
-        "name": "dexguru",
-        "url": "https://ethereum.dex.guru",
-        "icon": "dexguru",
-        "standard": "EIP3091"
-      },
-      {
         "name": "Routescan",
         "url": "https://ethereum.routescan.io",
         "standard": "EIP3091"
+      },
+      {
+        "name": "Codex Scan",
+        "url": "https://scan.codex.io/eth",
+        "standard": "EIP3091"
       }
     ],
-    "tvl": 84423750187.09717,
+    "tvl": 74058106550.64998,
     "chainSlug": "ethereum",
     "isTestnet": false
   }
