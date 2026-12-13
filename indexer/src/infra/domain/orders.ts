@@ -1310,9 +1310,11 @@ export class SqliteOrdersDomain
                     );
                     continue;
                 }
+                const { id: orderId, ...terms } = route;
                 const projected = this.activities.projectListing(
                     {
-                        ...route,
+                        ...terms,
+                        orderId,
                         chainId: part.chain_id,
                         collectionId: part.collection_id,
                         contract: part.contract,

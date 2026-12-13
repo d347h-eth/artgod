@@ -132,6 +132,10 @@ Neither poll time nor the start of Seaport validity substitutes for posting time
   across venues, including a cheaper order posted earlier. The price winner
   supplies the order reference, quantity and currency. If none remains, keep
   the last price. The order reference can change independently of provenance.
+  An applied price records the canonical `orders.id` of its route, including
+  delayed snapshot projections. The native venue hash identifies the source
+  event. A standalone stream event can supply only its native order reference
+  when no applied price is used.
 - Delayed historical listings carry their own price. The latest applicable
   price observation wins even when it repeats an earlier amount. Today's
   winner never supplies yesterday's price.

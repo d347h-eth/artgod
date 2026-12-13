@@ -255,6 +255,36 @@ describe("permanent daily listings and current asks", () => {
             ]);
         },
     );
+    it.each([false, true])(
+        "retains the canonical VVV price reference when settlement crosses midnight (%s)",
+        async (delayed) => {
+            const book = new SqliteOrderbook();
+            const ask = vvvListing(1, FIRST + 20);
+            await vvv(book, [], FIRST);
+            await vvv(book, [ask], FIRST + 30);
+            if (delayed) {
+                now = FIRST + POLICY.utcDaySeconds;
+                vi.setSystemTime(now * 1000);
+            }
+            await drain(book);
+            const id = db.raw
+                .prepare(
+                    "SELECT order_id FROM orderbook_placements WHERE native_id=?",
+                )
+                .pluck()
+                .get(ask.orderHash);
+            expect(id).toBeTypeOf("string");
+            expect(id).not.toBe(ask.orderHash);
+            expect(list().items).toMatchObject([
+                {
+                    orderId: id,
+                    occurredAt: ask.listedAt,
+                    price: ask.buyerPaysWei,
+                },
+            ]);
+        },
+    );
+
     it("uses the cached VVV build time, buyer cost and original posting through all Listings reads", async () => {
         const book = new SqliteOrderbook();
         const baseline = vvvListing(2);
