@@ -60,7 +60,7 @@ jobs:
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
-                  name: system-simulation-matrix
+                  name: system-simulation-matrix-attempt-${{ github.run_attempt }}
                   retention-days: 7
                   if-no-files-found: warn
                   path: tmp/simulation-ci-matrix.json
@@ -151,7 +151,7 @@ jobs:
               id: substrate
               env:
                   BASE_MANIFEST: ${{ steps.build.outputs.base_manifest }}
-              run: yarn node scripts/simulation/qemu-replay.mjs --manifest "$BASE_MANIFEST" --run
+              run: yarn node scripts/simulation/qemu-replay.mjs --manifest "$BASE_MANIFEST" --run > tmp/simulation-ci-qualification.json
 
             - name: Run the declared bounded lane
               if: ${{ always() && !cancelled() && steps.substrate.outcome == 'success' }}
@@ -159,25 +159,31 @@ jobs:
                   SIMULATION_BASE_MANIFEST: ${{ steps.build.outputs.base_manifest }}
                   SIMULATION_CI_LANE: ${{ toJSON(matrix) }}
                   SIMULATION_CI_MATRIX: ${{ needs.plan.outputs.matrix }}
-              run: yarn node scripts/simulation/ci.mjs run
+              run: yarn node scripts/simulation/ci.mjs run > "$RUNNER_TEMP/dst-report.json"
 
             - name: Account for a lane blocked by guest qualification
               if: ${{ always() && steps.substrate.outcome != 'success' }}
               env:
                   SIMULATION_CI_LANE: ${{ toJSON(matrix) }}
                   SIMULATION_CI_MATRIX: ${{ needs.plan.outputs.matrix }}
-                  SIMULATION_CI_BLOCKER: Simulation prerequisites did not pass; inputs=${{ steps.inputs.outcome }}, contracts=${{ steps.contracts.outcome }}, build=${{ steps.build.outcome }}, substrate=${{ steps.substrate.outcome }}
-              run: node scripts/simulation/ci.mjs blocked
+                  SIMULATION_CI_BLOCKER: >-
+                      ${{ steps.inputs.outcome == 'failure' && 'Emulator or guest input preparation failed' ||
+                          steps.contracts.outcome == 'failure' && 'Workbench tests failed' ||
+                          steps.build.outcome == 'failure' && 'Guest build failed' ||
+                          steps.substrate.outcome == 'failure' && 'VM qualification failed' ||
+                          'Runner or dependency setup did not complete' }}
+              run: node scripts/simulation/ci.mjs blocked > "$RUNNER_TEMP/dst-report.json"
 
             - name: Package bounded complete counterexamples
               if: always()
-              run: yarn simulation export-failures --max-bundles 1
+              run: yarn simulation export-failures --max-bundles 1 > tmp/simulation-ci-exports.json
 
             - name: Retain synthetic reports and replay traces
+              id: evidence
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
-                  name: system-simulation-evidence-${{ matrix.id }}
+                  name: system-simulation-evidence-${{ matrix.id }}-attempt-${{ github.run_attempt }}
                   retention-days: 7
                   if-no-files-found: warn
                   path: |
@@ -221,7 +227,7 @@ jobs:
               if: ${{ failure() || cancelled() }}
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
-                  name: system-simulation-failed-guest-${{ matrix.id }}
+                  name: system-simulation-failed-guest-${{ matrix.id }}-attempt-${{ github.run_attempt }}
                   retention-days: 3
                   if-no-files-found: warn
                   compression-level: 0
@@ -239,3 +245,61 @@ jobs:
                       tmp/simulation-tools/tools-*/qemu-img
                       tmp/simulation-tools/tools-*/qboot.rom
                       tmp/simulation-failed-exports/exports-*/bundles/**
+
+            - name: Extract compact scenario results
+              if: always()
+              env:
+                  SUBSTRATE: ${{ steps.substrate.outcome }}
+                  EVIDENCE_ID: ${{ steps.evidence.outputs.artifact-id }}
+              run: |
+                  mkdir -p tmp
+                  node scripts/simulation/ci-summary.mjs lane
+
+            - name: Share compact results with the report job
+              if: always()
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: system-simulation-result-${{ matrix.id }}
+                  path: tmp/simulation-ci-result.json
+                  overwrite: true
+                  retention-days: 7
+                  if-no-files-found: error
+
+    summary:
+        name: Simulation report
+        if: always()
+        needs: [plan, data-consistency]
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Setup Node
+              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              with:
+                  node-version-file: package.json
+                  package-manager-cache: false
+
+            - name: Collect compact results only
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  pattern: system-simulation-result-*
+                  path: tmp/dst-results
+
+            - name: Summarize the full declared run
+              if: always()
+              env:
+                  INCLUDE_CAMPAIGNS: ${{ github.event_name == 'schedule' || inputs.campaign == true }}
+                  SIMULATION_CI_MATRIX: ${{ needs.plan.outputs.matrix }}
+                  JOBS: ${{ needs.data-consistency.result }}
+              run: |
+                  if ! node scripts/simulation/ci-summary.mjs report; then
+                      if [ ! -s "$GITHUB_STEP_SUMMARY" ]; then
+                          echo '## System simulation incomplete' >> "$GITHUB_STEP_SUMMARY"
+                          echo 'Could not read the simulation plan or results. Inspect the plan and report jobs.' >> "$GITHUB_STEP_SUMMARY"
+                      fi
+                      exit 1
+                  fi

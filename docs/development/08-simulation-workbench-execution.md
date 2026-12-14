@@ -868,6 +868,20 @@ The plan job uploads the global matrix independently, retaining the declaration
 needed to identify absent or interrupted lane artifacts. A lane that lacks
 executed evidence is not covered.
 
+Open the run summary first. The **Simulation report** job shows the passed,
+failed and incomplete counts, VM qualification, and exact replay including disk
+parity. Failures come first with the failed check or diagnostic, the run ID
+when available and a link to that lane's evidence. Passed cases follow by name.
+A matched replay can reproduce a failure. Missing reports and blocked cases
+remain incomplete, and failures outside the scenarios stay visible even when
+every case passed.
+
+The [reporter](../../scripts/simulation/ci-summary.mjs) reads only compact
+per-lane results in the final job. It checks them against the declared matrix
+and prints the same Markdown in the job log. The original JSON reports stay in
+the evidence artifacts. Rerunning a lane replaces its compact result. The evidence for each attempt
+stays separate.
+
 Artifacts use the lane ID to keep their scopes distinct. Each lane exports at
 most one complete counterexample bundle. A measured bundle was 510,134,028
 bytes. Four scheduled lanes therefore retain at most four complete copies,
