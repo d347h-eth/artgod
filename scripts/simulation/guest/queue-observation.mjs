@@ -1,3 +1,4 @@
+import { rpcEndpointBudgetKey } from "../../../shared/evm/rpc-budget.ts";
 import assert from "node:assert/strict";
 import {
     resolveNatsJobStreamName,
@@ -64,5 +65,46 @@ export async function observeRetainedRawInput(connection, streamPrefix, input) {
         streamMessages: streamInfo.state.messages,
         matchingInputRetained: retainedSequence !== undefined,
         retainedSequence: retainedSequence ?? null,
+    };
+}
+
+// Observe the actual broker wire, without responding or joining a worker
+// queue. The client publishes Release only after matching a grant to its ID.
+export async function observeRpcPermits(connection, prefix, chainId, url) {
+    const acquired = new Map();
+    const released = new Set();
+    const endpoint = rpcEndpointBudgetKey(url);
+    const sub = connection.subscribe(`${prefix}.rpc-budget.${chainId}.*`, {
+        callback: (error, msg) => {
+            if (error) return;
+            const action = msg.subject.split(".").at(-1);
+            if (action !== "acquire" && action !== "release") return;
+            const data = JSON.parse(new TextDecoder().decode(msg.data));
+            if (
+                action === "acquire" &&
+                data.endpointKey === endpoint &&
+                data.id &&
+                data.workClass &&
+                msg.reply
+            )
+                acquired.set(data.id, data.workClass);
+            if (action === "release" && acquired.has(data.id))
+                released.add(data.id);
+        },
+    });
+    await connection.flush();
+    return async () => {
+        await connection.flush();
+        sub.unsubscribe();
+        assert.ok(
+            released.size > 0,
+            "No successful NATS RPC budget lease observed",
+        );
+        const [id] = released;
+        return {
+            acquired: acquired.size,
+            released: released.size,
+            example: { id, workClass: acquired.get(id), endpoint },
+        };
     };
 }

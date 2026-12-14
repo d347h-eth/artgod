@@ -27,10 +27,6 @@
         "maximumBlock": 140,
         "tailBlockIntervalSeconds": 12,
         "providers": {
-            "default": {
-                "branch": "A",
-                "head": 103
-            },
             "a": {
                 "branch": "A",
                 "head": 103
@@ -58,5 +54,9 @@
         "canonical-switch",
         "restore-inventory",
         "stream-listing"
+    ],
+    "rpcWeights": [
+        2,
+        1
     ]
 }

@@ -4,7 +4,10 @@
     "qualificationId": "artgod-lagging-rpc-providers-v1",
     "journey": "baseline",
     "runtimeProfile": "default",
-    "rpcProviders": ["a", "b"],
+    "rpcProviders": [
+        "a",
+        "b"
+    ],
     "expectedChecks": [
         "runtime-entrypoints",
         "chain-acquisition",
@@ -14,9 +17,20 @@
     ],
     "world": {
         "providers": {
-            "default": { "branch": "A", "head": 103 },
-            "a": { "branch": "A", "head": 103 },
-            "b": { "branch": "A", "head": 102 }
-        }
+            "a": {
+                "branch": "B",
+                "head": 103
+            },
+            "b": {
+                "branch": "B",
+                "head": 102
+            }
+        },
+        "tailBlockIntervalSeconds": 12,
+        "maximumBlock": 140
+    },
+    "laggingProvider": "b",
+    "headProgress": {
+        "maximumHead": 140
     }
 }

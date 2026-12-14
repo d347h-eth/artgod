@@ -34,6 +34,9 @@ import {
     PROVIDER_DISAGREEMENT_PHASE as DISAGREEMENT_PHASE,
     PROVIDER_DISAGREEMENT_PROPERTY as DISAGREEMENT_PROPERTY,
     completedDisagreementRead,
+    PROVIDER_READ_OUTCOME,
+    successfulPeerRead,
+    lagRecovery,
     healDisagreementProviders,
     assertFreshValidatorProof,
 } from "./provider-disagreement.mjs";
@@ -95,7 +98,10 @@ import {
 import { executeNewerSourceRace } from "./newer-source-race.mjs";
 import { declareTradingIntent } from "./operator-inputs.mjs";
 import { DATA_PLANE_CHECK as CHECK } from "../qualification-protocol.mjs";
-import { observeRetainedRawInput } from "./queue-observation.mjs";
+import {
+    observeRpcPermits,
+    observeRetainedRawInput,
+} from "./queue-observation.mjs";
 import { verifyRefusedProof } from "./refused-proof.mjs";
 import { exerciseVenueSelection, assertVvvListing } from "./multi-venue.mjs";
 import { multiVenueWorld } from "../world/vvv.mjs";
@@ -474,6 +480,8 @@ export async function runDataPlane(
     const acquisitionLedger = bootstrapJourney
         ? { ...ledger, anchorBlock: ledger.firstBlock + 102 }
         : ledger;
+    const providers = scenario.rpcProviders ?? ["default"];
+    const [primary, secondary] = providers;
     const processes = [];
     let broker;
     let observer;
@@ -534,20 +542,29 @@ export async function runDataPlane(
         const env = runtimeFixtureEnvironment({
             root,
             databasePath,
-            rpcUrl: server.rpcUrl,
-            rpcEndpoints: (scenario.rpcProviders ?? ["default"]).map(
-                (provider) => {
-                    assert.ok(
-                        server.rpcUrls[provider],
-                        `Unknown simulated RPC provider ${provider}`,
-                    );
-                    return { url: server.rpcUrls[provider], weight: 1 };
-                },
-            ),
+            rpcUrl: server.rpcUrls[primary],
+            rpcEndpoints: providers.map((provider, index) => {
+                assert.ok(
+                    server.rpcUrls[provider],
+                    `Unknown simulated RPC provider ${provider}`,
+                );
+                return {
+                    url: server.rpcUrls[provider],
+                    weight: scenario.rpcWeights?.[index] ?? 1,
+                };
+            }),
             natsUrl: broker.url,
             addresses: ledger.addresses,
             runtimeProfile: scenario.runtimeProfile,
         });
+        const permitEvidence = scenario.verifyBudget
+            ? await observeRpcPermits(
+                  broker.connection,
+                  env.NATS_STREAM_PREFIX,
+                  ledger.chainId,
+                  server.rpcUrls[primary],
+              )
+            : undefined;
         if (multiVenue) {
             const { VVV_POLL_INTERVAL_KEY } =
                 await import("../../../indexer/src/config/opensea.ts");
@@ -823,6 +840,24 @@ export async function runDataPlane(
                 : "actual initial mint acquisition",
             120_000,
         );
+        if (scenario.laggingProvider) {
+            let failover;
+            await eventually(
+                () =>
+                    !!(failover = lagRecovery(
+                        server.world.trace,
+                        scenario.laggingProvider,
+                        primary,
+                    )),
+                "lagging peer refused a future log range and its coherent peer completed that same range",
+                60000,
+            );
+            server.world.setProviderView(
+                scenario.laggingProvider,
+                server.world.providerView(primary),
+            );
+            checkpoints.push({ name: "log-range-failover", ...failover });
+        }
         const initial = snapshot();
         assert.deepEqual(
             initial.owners.map((row) => [row.token_id, row.owner, row.amount]),
@@ -1744,18 +1779,41 @@ export async function runDataPlane(
                     "the new validator reaches and completes the armed provider fault",
                     90_000,
                 );
-                // A correct hash-pinned refusal may bypass the script's after
-                // effect. Explicitly heal every endpoint before the fair retry.
-                healDisagreementProviders(
-                    server.world,
-                    Object.keys(server.rpcUrls),
-                    104,
-                );
+                assert.equal(read.outcome, PROVIDER_READ_OUTCOME.HashRefused);
+                assert.equal(read.request.provider, primary);
+                let failover;
+                if (secondary) {
+                    await eventually(
+                        () =>
+                            !!(failover = successfulPeerRead(
+                                server.world.trace,
+                                read.request,
+                                read.delivery,
+                                secondary,
+                            )),
+                        "the same pinned ownerOf retry reaches the coherent peer before healing",
+                        30000,
+                    );
+                    assert.equal(
+                        failover.read.blockHash,
+                        ledger.blockAt("A", 104).hash,
+                    );
+                    assert.deepEqual(server.world.providerView(primary), {
+                        branch: "B",
+                        head: 104,
+                    });
+                    assert.deepEqual(server.world.providerView(secondary), {
+                        branch: "A",
+                        head: 104,
+                    });
+                }
+                healDisagreementProviders(server.world, providers, 104);
                 checkpoints.push({
                     name: "provider-disagreement-read-and-healing",
                     sourceEventAt,
                     deliveredRecipients,
                     read,
+                    failover,
                 });
                 property = DISAGREEMENT_PROPERTY.Proof;
                 let fresh;
@@ -1805,7 +1863,7 @@ export async function runDataPlane(
                 const stream = await manager.streams.info(
                     resolveNatsJobStreamName(env.NATS_STREAM_PREFIX),
                 );
-                const head = server.world.providerView("default").head;
+                const head = server.world.providerView(primary).head;
                 const businessDrained = publishedBusinessWorkDrained(
                     current,
                     stream.state.messages,
@@ -1854,7 +1912,7 @@ export async function runDataPlane(
         });
         activeCheck = CHECK.ChainAcquisition;
         checks[activeCheck] = false;
-        const winningView = server.world.providerView("default");
+        const winningView = server.world.providerView(primary);
         assertCanonicalAcquisition({
             snapshot: settledState,
             ledger: acquisitionLedger,
@@ -1870,7 +1928,12 @@ export async function runDataPlane(
         );
         assertGapRepairIntentsSettled(acquisitionIntents);
         assertObligations(settledState, multiVenue);
-        for (const provider of scenario.rpcProviders ?? ["default"])
+        if (permitEvidence)
+            checkpoints.push({
+                name: "rpc-budget",
+                ...(await permitEvidence()),
+            });
+        for (const provider of providers)
             assert.ok(
                 server.world.trace.some(
                     (entry) =>
@@ -2043,7 +2106,7 @@ export async function runDataPlane(
                 ).slice(-4096),
             })),
         );
-        const provider = server.world.providerView("default");
+        const provider = server.world.providerView(primary);
         const processStates = await Promise.all(
             processes.map(async (entry) => ({
                 id: entry.id,
