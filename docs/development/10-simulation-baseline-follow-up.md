@@ -26,6 +26,37 @@ fork could release after a transport timeout. The earlier deep-fork run
 stored a replacement header over a conflicting parent. Its success cannot
 qualify either of those properties.
 
+### Local verification on 14 December 2026
+
+Executable source `12a15b51` produced `guest-c3sVYQ`. All 83 host SQLite
+package files retained identical contents and modification times. The
+eight substrate checks passed in `run-dpdGPa`. The first pass of the 18
+named cases took 43 minutes with four local workers. **The gate failed.**
+Seventeen cases passed. Sync exited with `SIGSEGV` after the initial
+checkpoint in `baseline` (`run-ex1Uxy`). Runtime liveness failed and the
+four outstanding checks remained unreached. A separate recording on the
+same guest (`run-ZLrnyI`) passed all five. This leaves the failure
+unattributed. The repeat cannot replace the first result.
+
+All 20 pairs, including the failure, M0 and the repeat, reproduced the
+exact serial bytes and complete visible guest disk. Read-only extraction
+and `e2fsck -fn` passed on every record disk. The longest individual phase
+took 419.088 seconds against the 1,800-second phase limit. The local
+receipt `tmp/dst-grill/vm-verification.json` keeps the first attempts and
+the separate repeat. This is local evidence for these named inputs only.
+
+- `run-OCERZh` delivered the held A105 validation in 47 ms while providers
+  disagreed. `run-3YcqL8` delivered it after rollback in 3,170 ms.
+- `run-dgkPAp` restored the verified OpenSea ask after an unsigned sighting,
+  switched to a lower VVV buyer cost, then restored OpenSea on VVV withdrawal.
+- `run-P7Q4NY` retained minimum block 104 before maintenance, after
+  maintenance and at reopen. Proof at 111 settled the demand. The pair took
+  631.97 seconds with four listings polls. `run-Va44FC` separately removed
+  one expired order and detached its placement.
+- `run-DZq5Ws` retained the A108 owner and sale with one recovery record.
+  B109 could not extend A108. The independently delivered B110 header had
+  its exact B parent hash with no stored predecessor at 109.
+
 ## December rebase
 
 The DST branch now builds on `98262c23`. The [current scenario descriptions](07-deterministic-system-testing-scenarios.md#passive-orderbook-scenarios)
