@@ -259,9 +259,6 @@ export class SqliteStorage
     private deleteTokenBalances = db.prepare<[number, number, string]>(
         "DELETE FROM nft_balances WHERE chain_id = ? AND collection_id = ? AND token_id = ?",
     );
-    private selectTip = db.prepare<[number]>(
-        "SELECT block_number,block_hash FROM blocks WHERE chain_id=? ORDER BY block_number DESC LIMIT 1",
-    );
     private selectBlockHash = db.prepare<[number, number]>(
         "SELECT block_hash FROM blocks WHERE chain_id = ? AND block_number = ?",
     );
@@ -385,30 +382,26 @@ export class SqliteStorage
         const run = db.writeTransaction(() => {
             this.assertSyncCheckpoint(checkpoint);
             assertSyncResultMatchesBlocks({ blocks, data });
-            // An internally linked new suffix may still start on another fork.
+            // Realtime blocks arrive independently and may fill a gap below the tip.
             // Preserve sparse historical repairs used to prove ancestry.
-            const tip = this.selectTip.get(chainId) as
-                | { block_number: number; block_hash: string }
-                | undefined;
-            const next =
-                tip &&
-                tip.block_number + 1 >
-                    automaticGapUpperBound(
-                        canonicalCheck.observedHeadBlock,
-                        canonicalCheck.reorgDepth,
-                    ) &&
-                blocks.find((block) => block.number === tip.block_number + 1);
-            if (tip && next && next.parentHash !== tip.block_hash)
-                throw new StoredBlockHashConflict(
-                    {
-                        chainId,
-                        blockNumber: tip.block_number,
-                        blockHash: tip.block_hash,
-                        checkpoint,
-                    },
-                    next.parentHash,
-                );
+            const historyEnd = automaticGapUpperBound(
+                canonicalCheck.observedHeadBlock,
+                canonicalCheck.reorgDepth,
+            );
             for (const block of blocks) {
+                if (block.number > historyEnd) {
+                    const parent = this.getBlockHash(chainId, block.number - 1);
+                    if (parent && parent !== block.parentHash)
+                        throw new StoredBlockHashConflict(
+                            {
+                                chainId,
+                                blockNumber: block.number - 1,
+                                blockHash: parent,
+                                checkpoint,
+                            },
+                            block.parentHash,
+                        );
+                }
                 const storedHash = this.getBlockHash(chainId, block.number);
                 if (storedHash && storedHash !== block.hash) {
                     throw new StoredBlockHashConflict(

@@ -109,15 +109,17 @@ export async function verifyRefusedProof({
         const previous = after.headers.find(
             (prev) => prev.block_number === row.block_number - 1,
         );
-        assert.equal(
-            row.parent_hash,
-            previous?.block_hash,
-            "Refused ancestry cannot splice a new fork onto retained headers",
-        );
-        assert.equal(
-            row.block_hash,
-            ledger.blockAt("A", row.block_number).hash,
-        );
+        // A later, independently scheduled realtime block can arrive
+        // before its predecessor. Check its exact wire identity either way.
+        if (previous)
+            assert.equal(
+                row.parent_hash,
+                previous.block_hash,
+                "Refused ancestry cannot splice a new fork onto retained headers",
+            );
+        const expected = ledger.blockAt("B", row.block_number);
+        assert.equal(row.block_hash, expected.hash);
+        assert.equal(row.parent_hash, expected.parentHash);
     }
     const listing = after.orders.find(
         (row) => row.id === ledger.orders.listing.orderHash,

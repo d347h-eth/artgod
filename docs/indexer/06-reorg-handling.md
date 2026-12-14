@@ -215,9 +215,10 @@ coordination for already admitted work remains deferred.
 ## Safety Rules
 
 - The worker never schedules ranges that start at or below block 0.
-- When a realtime sync range extends the stored tip, its first new header must name that
-  tip as parent. A mismatch rejects the entire write and retains the existing
-  tip for canonical verification. Sparse historical repairs remain possible.
+- When a realtime block's predecessor is stored, its parent must match that
+  predecessor even when a later header arrived first. A mismatch rejects
+  the entire write and retains the predecessor for canonical verification.
+  Sparse historical repairs remain possible.
 - If no common ancestor is verified, keep recovery pending and warn.
 - Rollback at or below any retained collection bootstrap anchor is refused,
   before ownership RPC and again inside the atomic rollback writer. State and
