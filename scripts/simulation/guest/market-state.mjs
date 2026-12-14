@@ -125,7 +125,7 @@ export function assertOpenSeaPlacements(state, ledger, expectedSourceStatuses) {
     }
     assert.equal(
         state.placements.filter((row) => row.venue === book.venue).length,
-        Object.keys(ledger.orders).length,
+        Object.keys(ledger.orders).length + Number(!!ledger.expiringOrder),
     );
     for (const [name, order] of Object.entries(ledger.orders)) {
         const row = placementFor(state, order.orderHash);

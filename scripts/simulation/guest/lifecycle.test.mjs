@@ -78,6 +78,12 @@ function fixture(options = {}) {
         ],
     };
     if (options.emptyIntent) declarations.priceTiers = [];
+    f.context.inspectMaintenance = () => ({
+        stage: "complete",
+        leftovers: [],
+        integrity: ["ok"],
+        foreignKeys: [],
+    });
     f.context.observeDeclarations = async () => declarations;
     f.context.startupMaintenance = PRODUCTION_STARTUP_MAINTENANCE.map(
         (spec) => ({
@@ -431,4 +437,21 @@ test("a later REST refresh can replace the witnessed stream placement only after
         executeStartupMaintenance(fixture({ replacedChange: true }).context),
         /retained stream listing/,
     );
+});
+
+test("offline maintenance cannot restart over an unfinished or broken database", async () => {
+    for (const change of [
+        { stage: "orders" },
+        { leftovers: ["market_rebuild_orders"] },
+        { integrity: ["corrupt"] },
+        { foreignKeys: [{ table: "orders" }] },
+    ]) {
+        const f = fixture();
+        const inspect = f.context.inspectMaintenance;
+        f.context.inspectMaintenance = () => ({ ...inspect(), ...change });
+        await assert.rejects(executeStartupMaintenance(f.context));
+        assert.ok(
+            f.context.processes.every((entry) => entry.child.pid < 30000),
+        );
+    }
 });

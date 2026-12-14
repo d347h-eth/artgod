@@ -84,7 +84,10 @@ import {
     executeProcessFault,
     assertRestartedRuntime,
 } from "./process-faults.mjs";
-import { executeStartupMaintenance } from "./lifecycle.mjs";
+import {
+    executeStartupMaintenance,
+    inspectOfflineDatabase,
+} from "./lifecycle.mjs";
 import {
     eventHeightWorldOptions,
     prepareEventHeight,
@@ -312,7 +315,7 @@ function observe(database, collectionId) {
                     .all(collectionId),
                 orders: database
                     .prepare(
-                        "SELECT id,side,source,execution_hash,price,currency,fillability_status,source_status,validated_at,state_revision,seaport_data_source_kind,block_number FROM orders WHERE chain_id=1 AND collection_id=? ORDER BY id",
+                        "SELECT id,side,source,execution_hash,valid_until,price,currency,fillability_status,source_status,validated_at,state_revision,seaport_data_source_kind,block_number FROM orders WHERE chain_id=1 AND collection_id=? ORDER BY id",
                     )
                     .all(collectionId),
                 transfers: database
@@ -454,6 +457,7 @@ export async function runDataPlane(
         scenario: {
             ...(multiVenue ? multiVenueWorld(scenario.world) : scenario.world),
             epochSeconds,
+            expiringOffer: maintenanceJourney && !scenario.eventHeight,
             ...(scenario.eventHeight
                 ? eventHeightWorldOptions({ maintenance: maintenanceJourney })
                 : {}),
@@ -643,6 +647,8 @@ export async function runDataPlane(
             closeSources,
             observe: snapshot,
             startupMaintenance: layout.startupMaintenance,
+            expiringOrder: ledger.expiringOrder,
+            inspectMaintenance: () => inspectOfflineDatabase(observer),
             observeDeclarations: () =>
                 observeDeclarations(observer, collectionId),
             runOneShot: (spec) =>
@@ -901,6 +907,29 @@ export async function runDataPlane(
                 ? "bid"
                 : "listing";
         const initialId = ledger.orders[initialStreamOrder].orderHash;
+        if (ledger.expiringOrder)
+            await eventually(
+                () => {
+                    const current = snapshot();
+                    const id = ledger.expiringOrder.orderHash;
+                    return (
+                        current.orders.some(
+                            (o) =>
+                                o.id === id &&
+                                o.validated_at > 0 &&
+                                o.fillability_status === ORDER_STATUS.Fillable,
+                        ) &&
+                        current.validationProofs.some(
+                            (p) =>
+                                p.order_id === id &&
+                                p.pending === 0 &&
+                                p.proof_at > 0,
+                        )
+                    );
+                },
+                "the short-lived REST offer is admitted and proved by production",
+                60000,
+            );
         const unsigned = snapshot().orders.find((row) => row.id === initialId);
         assert.equal(
             unsigned.execution_hash,

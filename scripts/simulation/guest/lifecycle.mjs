@@ -1,3 +1,4 @@
+import { MARKET_DATA_RECOVERY_STAGE } from "../../../shared/market-data/storage-policy.ts";
 import assert from "node:assert/strict";
 import {
     assertRestartedRuntime,
@@ -97,6 +98,7 @@ export async function executeStartupMaintenance(
         "restartProcess",
         "runOneShot",
         "observeDeclarations",
+        "inspectMaintenance",
         "observe",
     ])
         assert.equal(
@@ -189,6 +191,31 @@ export async function executeStartupMaintenance(
                     current.pendingValidationRetention = {
                         before: coverage.before.pendingValidation,
                     };
+                const expiring = context.expiringOrder;
+                if (expiring) {
+                    assert.ok(
+                        coverage.before.placements.some(
+                            (row) =>
+                                row.order_id === expiring.orderHash &&
+                                row.present === 1,
+                        ),
+                    );
+                    assert.equal(
+                        coverage.before.orders.find(
+                            (order) => order.id === expiring.orderHash,
+                        )?.valid_until,
+                        Number(expiring.components.endTime),
+                    );
+                    // Freeze all actors first. Only the offline rebuild can
+                    // detach this order once its signed validity interval ends.
+                    await context.eventually(
+                        () =>
+                            Date.now() >=
+                            Number(expiring.components.endTime) * 1000,
+                        "the admitted order expires with all actors stopped",
+                        90000,
+                    );
+                }
                 const completed = completedCoverage(coverage.before);
                 assert.ok(
                     completed.length > 0,
@@ -235,6 +262,13 @@ export async function executeStartupMaintenance(
                     }
                     current.maintenance.push(structuredClone(result));
                 }
+                current.integrity = await context.inspectMaintenance();
+                assert.deepEqual(current.integrity, {
+                    stage: MARKET_DATA_RECOVERY_STAGE.Complete,
+                    leftovers: [],
+                    integrity: ["ok"],
+                    foreignKeys: [],
+                });
                 record(STARTUP_LIFECYCLE_PROPERTY.Maintenance, {
                     artifacts: maintenance.map((spec) => spec.artifact),
                 });
@@ -256,6 +290,22 @@ export async function executeStartupMaintenance(
                 coverage.removedOrderIds = completed
                     .filter((proof) => !retainedOrders.has(proof.order_id))
                     .map((proof) => proof.order_id);
+                if (expiring) {
+                    assert.deepEqual(coverage.removedOrderIds, [
+                        expiring.orderHash,
+                    ]);
+                    assert.equal(
+                        coverage.after.placements.find(
+                            (row) => row.native_id === expiring.orderHash,
+                        )?.order_id,
+                        null,
+                    );
+                    assert.ok(
+                        !coverage.after.validationProofs.some(
+                            (proof) => proof.order_id === expiring.orderHash,
+                        ),
+                    );
+                }
                 assert.ok(
                     retained.length > 0,
                     "Startup retention requires completed coverage for at least one retained canonical order",
@@ -296,7 +346,11 @@ export async function executeStartupMaintenance(
                 assertRetainedListing(coverage.after, input, before.change);
                 assert.deepEqual(
                     coverage.after.placements,
-                    coverage.before.placements,
+                    coverage.before.placements.map((row) =>
+                        expiring && row.order_id === expiring.orderHash
+                            ? { ...row, order_id: null }
+                            : row,
+                    ),
                     "Stopped maintenance must preserve applied venue placements",
                 );
                 const pending = await context.queueState(input);
@@ -405,4 +459,21 @@ export async function executeStartupMaintenance(
         };
         throw error;
     }
+}
+
+export function inspectOfflineDatabase(database) {
+    return {
+        stage: database
+            .prepare("SELECT stage FROM market_data_recovery WHERE singleton=1")
+            .pluck()
+            .get(),
+        leftovers: database
+            .prepare(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name GLOB 'market_rebuild_*'",
+            )
+            .pluck()
+            .all(),
+        integrity: database.prepare("PRAGMA integrity_check").pluck().all(),
+        foreignKeys: database.prepare("PRAGMA foreign_key_check").all(),
+    };
 }

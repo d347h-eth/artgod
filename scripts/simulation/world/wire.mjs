@@ -217,6 +217,7 @@ export function prepareMarketOrder({
     side,
     tokenId,
     bidFeeWei = 0n,
+    lifetimeSeconds = 86_400,
 }) {
     const maker = side === "sell" ? addresses.seller : addresses.bidder;
     const item = (itemType, token, identifier, amount) => ({
@@ -245,7 +246,7 @@ export function prepareMarketOrder({
         ],
         orderType: 0,
         startTime: BigInt(nowSeconds - 3_600),
-        endTime: BigInt(nowSeconds + 86_400),
+        endTime: BigInt(nowSeconds + lifetimeSeconds),
         zoneHash: ZERO_HASH,
         salt: BigInt(tokenId),
         conduitKey: ZERO_HASH,
