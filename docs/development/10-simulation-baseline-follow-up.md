@@ -59,7 +59,7 @@ the separate repeat. This is local evidence for these named inputs only.
 
 ## December rebase
 
-The DST branch now builds on `98262c23`. The [current scenario descriptions](07-deterministic-system-testing-scenarios.md#passive-orderbook-scenarios)
+The first December rebase integrated `98262c23`. The [current scenario descriptions](07-deterministic-system-testing-scenarios.md#passive-orderbook-scenarios)
 cover SQLite price preparation, venue settlement, source hydration, inline
 broker work and route selection. The default [CI plan](08-simulation-workbench-execution.md#continuous-integration)
 discovers 18 named cases. The extra twelve scheduled histories remain a
@@ -130,6 +130,15 @@ visibility contracts govern these histories. Record actual reached boundaries
 and distinguish runtime, setup, assertion and replay outcomes. Reuse the
 existing fixture, runtime, capture and report owners.
 
+## Listing history and run reporting
+
+The next rebase integrated `db699ed6`. On `ae54668c` the new guest
+`guest-TdCwTt` passed qualification and four focused local VM pairs with
+exact serial and disk parity. The source race and two-venue runs checked
+post-baseline listings, and both fork variants checked retained listing
+history after rollback. The [CI report](08-simulation-workbench-execution.md#continuous-integration)
+summarizes a single run. Comparison with a pinned previous run remains open.
+
 ## Next Decision
 
 The owner will decide whether to implement or defer the following items after
@@ -140,7 +149,7 @@ the current scope is reviewed.
 | Exact early resync                              | Exercise the fixed schema at the actual runtime boundary. Stage a supported early rollback, witness a nonempty recovery row with outstanding resync work, then heal and verify convergence. The hosted weighted fork took the retained A105 check path instead.                                                                                                                                                                             |
 | Coherent validation fork against persisted sync | Hold persisted A and its revision steady while validation coherently observes B at the same height. Witness the actual commit, heal to A without rollback and observe what is scheduled. Exercise convergence after a real eligible nonterminal source observation and fair head progress. Set expectations for the split and recovery before judging results. Immediate redrive on healing and terminal revival require product decisions. |
 | Uninterrupted reorg polling                     | Verify the old result is rejected while the Reorg worker follows its normal polling and the original RPC lifetime. Record the reached rejection boundary. Keep deeper generation, lease and SQL fence claims tied to independent evidence at those boundaries.                                                                                                                                                                              |
-| Compact CI comparison                           | Summarize each declared case with its source, engine, reached phase, assertion and replay results, and artifact. Compare against a pinned previous result and identify profile differences and missing cases.                                                                                                                                                                                                                               |
+| Compact CI comparison                           | Extend the single-run summary with source, engine and phase details. Compare against a pinned previous result and identify profile differences and missing cases.                                                                                                                                                                                                                               |
 | Full corpus qualification                       | Freeze the final candidate and execute the named cases and both six-history campaigns. Account for every history and the five previously failed campaign cases. The [original execution criteria](09-simulation-qualification-closure.md#4-final-source-execution-and-ci) govern the qualification claim.                                                                                                                                   |
 
 ## Coverage Expansion
