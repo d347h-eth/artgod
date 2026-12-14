@@ -396,7 +396,9 @@ async function main() {
                             queueName,
                             config.chainId,
                         ),
-                        maxInFlight: 1,
+                        // A provider behind an event height needs time to catch up.
+                        // Release the slot while retaining this queue's finite budget.
+                        ...ORDER_UPDATE_WORKER_POLICY,
                         extendLeaseMs: ORDER_UPDATE_BY_MAKER_LEASE_EXTENSION_MS,
                         maxAttempts: 5,
                         deadLetterQueue: QUEUE_NAMES.DeadLetter,

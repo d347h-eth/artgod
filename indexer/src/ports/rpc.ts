@@ -85,7 +85,11 @@ export type RpcLog = {
 };
 
 export interface RpcProviderPort {
-    getBlockNumber(beforeRequest?: () => void): Promise<number>;
+    // Positive-height validation retries need a new observation of provider progress.
+    getBlockNumber(
+        beforeRequest?: () => void,
+        options?: { fresh: boolean },
+    ): Promise<number>;
     getBlock(
         blockNumber: number,
         options?: { fresh: boolean; beforeRequest?: () => void },

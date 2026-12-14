@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createPublicClient, custom } from "viem";
 import {
     ORDER_SOURCE_STATUS,
     ORDER_STATUS,
@@ -20,7 +19,7 @@ const PHASE = Object.freeze({
 export const EVENT_HEIGHT_PROPERTY = Object.freeze({
     Acquisition: "event-height-approval-acquired",
     Lagged: "event-height-retained-under-lag",
-    CacheExpired: "event-height-cache-expired-after-healing",
+    Healing: "event-height-provider-healed",
     Handoff: "event-height-pending-order-handoff",
     Retention: "event-height-pending-validation-retained",
     Completion: "event-height-adequate-proof",
@@ -33,8 +32,10 @@ const HEAD_BELOW_TRIGGER =
 const ISOLATED_READ_UNAVAILABLE =
     "OrderValidationReadUnavailable: Order-scoped validation read failed";
 const OWNER_UNAVAILABLE = Object.freeze({
-    code: -32000,
-    message: "Scripted event-height ownership read unavailable",
+    // An unrecognized contract revert is order-local uncertainty, not
+    // ERC-721 absence. Transport retry storms are a different experiment.
+    code: 3,
+    message: "execution reverted: scripted ownership unavailable",
 });
 const OWNER_FAULT_ID = "event-height-owner-unavailable";
 
@@ -52,7 +53,7 @@ export function eventHeightWorldOptions({ maintenance }) {
                               method: "eth_call",
                               functionName: "ownerOf",
                           },
-                          uses: 64,
+                          untilPhaseChange: true,
                           fault: OWNER_UNAVAILABLE,
                       },
                   ],
@@ -210,7 +211,6 @@ export function assertEventHeightCompletion(state, before, orderId, event) {
  * provider, and optionally carry its isolated per-order handoff into startup. */
 export async function prepareEventHeight(context, { maintenance }) {
     const { world, observe, eventually, headProgress, processes } = context;
-    const now = context.now ?? Date.now;
     const { ledger } = world;
     const event = ledger.eventHeightApproval;
     assert.ok(
@@ -343,56 +343,25 @@ export async function prepareEventHeight(context, { maintenance }) {
             120_000,
         );
 
-        property = EVENT_HEIGHT_PROPERTY.CacheExpired;
-        // The production Viem client supplies only its transport. Read the
-        // locked SDK's public default without opening any connection.
-        const { cacheTime } = createPublicClient({
-            transport: custom({
-                request() {
-                    throw new Error(
-                        "Cache policy observation does not issue RPC",
-                    );
-                },
-            }),
-        });
-        assert.ok(Number.isSafeInteger(cacheTime) && cacheTime >= 0);
-        const failureAfter = await whileDomainPaused(
-            "the real Domain process is stopped after the witnessed lag refusal",
-            async () => {
-                const run = makerForEvent(observe(), ledger, event);
-                assert.equal(run?.run_id, laggedRun.run_id);
-                assert.equal(run.step, laggedRun.step);
-                assert.equal(run.after_id, laggedRun.after_id);
-                assert.ok(
-                    Number.isSafeInteger(run.failures) &&
-                        run.failures >= laggedRun.failures,
-                    "The same maker obligation must retain its witnessed refusal",
-                );
-                const pausedAt = now();
-                world.setPhase(maintenance ? PHASE.Isolating : PHASE.Healed);
-                world.advanceHead(event.blockNumber);
-                headProgress.start();
-                const healedAfter = world.trace.at(-1)?.sequence ?? 0;
-                const cacheExpiresAt = pausedAt + cacheTime;
-                await eventually(
-                    () => now() >= cacheExpiresAt,
-                    "the stopped Domain client's cached low head expires after provider healing",
-                    cacheTime + 10_000,
-                );
-                mark(property, {
-                    runId: run.run_id,
-                    pausedDomainPid: domain.child.pid,
-                    lagFailures: run.failures,
-                    cacheTime,
-                    pausedAt,
-                    cacheExpiresAt,
-                    observedAt: now(),
-                    healedAfter,
-                    providerView: world.providerView("default"),
-                });
-                return healedAfter;
-            },
+        property = EVENT_HEIGHT_PROPERTY.Healing;
+        const run = makerForEvent(observe(), ledger, event);
+        assert.equal(run?.run_id, laggedRun.run_id);
+        assert.equal(run.step, laggedRun.step);
+        assert.equal(run.after_id, laggedRun.after_id);
+        assert.ok(
+            Number.isSafeInteger(run.failures) &&
+                run.failures >= laggedRun.failures,
         );
+        world.setPhase(maintenance ? PHASE.Isolating : PHASE.Healed);
+        world.advanceHead(event.blockNumber);
+        headProgress.start();
+        const failureAfter = world.trace.at(-1)?.sequence ?? 0;
+        mark(property, {
+            runId: run.run_id,
+            lagFailures: run.failures,
+            healedAfter: failureAfter,
+            providerView: world.providerView("default"),
+        });
         let pendingValidation;
         let requirement;
         if (maintenance) {

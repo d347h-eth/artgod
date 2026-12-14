@@ -151,10 +151,16 @@ export class ViemRpcProvider implements RpcProviderPort, RpcFirstLogPort {
         }
     }
 
-    async getBlockNumber(beforeRequest?: () => void): Promise<number> {
+    async getBlockNumber(
+        beforeRequest?: () => void,
+        options?: { fresh: boolean },
+    ): Promise<number> {
         const value = await this.executeRpc(
             "getBlockNumber",
-            (client) => client.getBlockNumber(),
+            (client) =>
+                options?.fresh
+                    ? client.getBlockNumber({ cacheTime: 0 })
+                    : client.getBlockNumber(),
             { beforeRequest },
         );
         return toSafeNumber(value, "blockNumber");
