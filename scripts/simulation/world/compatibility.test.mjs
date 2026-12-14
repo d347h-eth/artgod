@@ -125,13 +125,24 @@ test("the 111K listings reader consumes the VVV wire through production intake",
     const seen = [];
     let complete = false;
     const api = new VvvListingsApiAdapter(undefined, async (url, opts) => {
-        const {request}=await import("node:http");
-        const target=new URL(url);
-        return new Promise((resolve,reject)=>{
-            const outgoing=request(new URL(target.pathname,server.url),{
-                ...opts,headers:{...opts.headers,host:target.host}
-            },res=>resolve(new Response(res,{status:res.statusCode,headers:res.headers})));
-            outgoing.on("error",reject);
+        const { request } = await import("node:http");
+        const target = new URL(url);
+        return new Promise((resolve, reject) => {
+            const outgoing = request(
+                new URL(target.pathname, server.url),
+                {
+                    ...opts,
+                    headers: { ...opts.headers, host: target.host },
+                },
+                (res) =>
+                    resolve(
+                        new Response(res, {
+                            status: res.statusCode,
+                            headers: res.headers,
+                        }),
+                    ),
+            );
+            outgoing.on("error", reject);
             outgoing.end();
         });
     });

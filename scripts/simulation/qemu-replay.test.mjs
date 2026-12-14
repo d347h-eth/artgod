@@ -756,3 +756,35 @@ test("M0 rejects wall-clock, stalled, drifting and degenerate probe samples", ()
     ])
         assert.throws(() => assertGuestProbe({ ...probe, ...change }, epoch));
 });
+
+test("direct M0 qualification rejects a green completion with missing result, bad clock or missing shutdown receipt", async () => {
+    for (const invalid of ["result", "probe", "shutdown"]) {
+        const f = await fixture();
+        f.manifest.expectedChecks = [...QUALIFICATION_CHECKS];
+        f.messages[1].checks = Object.fromEntries(
+            QUALIFICATION_CHECKS.map((key) => [key, true]),
+        );
+        await writeFile(f.manifestPath, JSON.stringify(f.manifest));
+        const execute = async (file, args, options) => {
+            const result = await f.execute(file, args, options);
+            if (args.includes("-icount")) {
+                let serial = f.serial();
+                if (invalid === "result")
+                    serial = serial
+                        .split("\n")
+                        .filter((line) => !line.includes('{"result":'))
+                        .join("\n");
+                if (invalid === "probe")
+                    serial = serial.replace(/"now":\d+/, '"now":0');
+                if (invalid === "shutdown")
+                    serial = serial.replace(CLEAN_SHUTDOWN, "");
+                await writeFile(options.stdoutPath, serial);
+            }
+            return result;
+        };
+        await assert.rejects(
+            qualify(f.manifestPath, { ...f, execute }),
+            /result evidence frame|clock|remounted/,
+        );
+    }
+});

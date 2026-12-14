@@ -258,6 +258,12 @@ test("campaign aggregation accounts for missing and unreachable cases rather tha
         unqualified: 0,
     });
     assert.equal(result.engineReplayStatus, "incomplete");
+    const failed = reportingFixture(plan.cases[0]);
+    failed.engineReplayStatus = "failed";
+    assert.equal(
+        aggregateCampaignResults(plan, [failed]).engineReplayStatus,
+        "failed",
+    );
     assert.equal(result.propertyStatus, "incomplete");
     assert.throws(
         () => aggregateCampaignResults(plan, [{ caseId: "undeclared" }]),
