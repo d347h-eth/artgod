@@ -132,7 +132,6 @@ async function exportImage(image, destination, run) {
     );
 }
 
-/** Builds a fresh synthetic guest; never mounts an operator store into a container or VM. */
 // Only this private source tree is writable by node-gyp. Other dependency
 // locators continue to resolve through the project's actual PnP API.
 export async function guestPackageSources(run, pnpApi = loadPnpApi()) {
@@ -154,13 +153,17 @@ export async function guestPackageSources(run, pnpApi = loadPnpApi()) {
             if (name !== sqlite)
                 return pnpApi.resolveToUnqualified(
                     name,
-                    issuer === path.join(destination, "package.json")
+                    typeof issuer === "string" &&
+                        path.resolve(issuer) ===
+                            path.resolve(destination, "package.json")
                         ? path.join(source, "package.json")
                         : issuer,
                 );
+            const resolved = pnpApi.resolveToUnqualified(name, issuer);
             if (
-                path.resolve(pnpApi.resolveToUnqualified(name, issuer)) !==
-                path.resolve(source)
+                typeof resolved !== "string" ||
+                !path.isAbsolute(resolved) ||
+                path.resolve(resolved) !== path.resolve(source)
             )
                 throw new Error(
                     "Runtime SQLite locator differs from the compiled source",
@@ -170,6 +173,17 @@ export async function guestPackageSources(run, pnpApi = loadPnpApi()) {
     };
 }
 
+export async function createGuestBuildDirectories(run) {
+    const rootfs = path.join(run, "rootfs");
+    const logs = path.join(run, "logs");
+    const buildTmp = path.join(run, "tmp");
+    await mkdir(rootfs);
+    await mkdir(logs);
+    await mkdir(buildTmp);
+    return { rootfs, logs, buildTmp };
+}
+
+/** Builds a fresh synthetic guest without mounting an operator store. */
 export async function buildGuest(configurationPath) {
     const configurationFile = path.resolve(configurationPath);
     const config = validateBuildConfiguration(
@@ -279,10 +293,7 @@ export async function buildGuest(configurationPath) {
         path.join(ROOT, "tmp/simulation"),
         "guest-",
     );
-    const rootfs = path.join(run, "rootfs");
-    const logs = path.join(run, "logs");
-    await mkdir(rootfs);
-    await mkdir(logs);
+    const { rootfs, logs, buildTmp } = await createGuestBuildDirectories(run);
     const frozenScenario = path.join(run, "scenario.json");
     await writeFile(frozenScenario, `${JSON.stringify(scenario, null, 2)}\n`, {
         flag: "wx",
@@ -297,7 +308,7 @@ export async function buildGuest(configurationPath) {
     const runtimeSource = await snapshotSource(ROOT);
     await command(runtimeBuild.command, runtimeBuild.args, {
         log: path.join(logs, "runtime-build.log"),
-        env: { ...process.env, TMPDIR: path.join(ROOT, "tmp/tooling") },
+        env: { ...process.env, TMPDIR: buildTmp },
     });
     assertSameSource(runtimeSource, await snapshotSource(ROOT));
     containerArtifacts.push(
@@ -332,7 +343,7 @@ export async function buildGuest(configurationPath) {
         nodeVersion: "v" + expectedNode,
         nodeModulesAbi,
         rootDir: ROOT,
-        temporaryDirectory: path.join(ROOT, "tmp/tooling"),
+        temporaryDirectory: buildTmp,
         packageInstaller: async ({ packageDir }) => {
             const native = await runOwnedContainer({
                 image: config.builderImage,
@@ -528,6 +539,7 @@ export async function buildGuest(configurationPath) {
         `Guest prepared; execution remains unqualified: ${path.relative(ROOT, path.join(run, "manifest.json"))}`,
     );
     for (const scratch of [
+        buildTmp,
         rootfs,
         raw,
         path.join(run, "rootfs.tar"),
