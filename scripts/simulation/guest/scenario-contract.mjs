@@ -102,6 +102,9 @@ export function validateScenario(value) {
         "schedule",
         "processFault",
         "rpcProviders",
+        "rpcWeights",
+        "verifyBudget",
+        "laggingProvider",
         "runtimeProfile",
         "validationRelease",
         "headProgress",
@@ -244,6 +247,41 @@ export function validateScenario(value) {
             "RPC provider selection must be an explicit small list of simulated provider identities",
         );
     if (
+        value.rpcWeights !== undefined &&
+        (!value.rpcProviders ||
+            !Array.isArray(value.rpcWeights) ||
+            value.rpcWeights.length !== value.rpcProviders.length ||
+            value.rpcWeights.some(
+                (w) => !Number.isSafeInteger(w) || w < 1 || w > 100,
+            ))
+    )
+        throw new Error(
+            "RPC weights require positive bounded values for each provider",
+        );
+    if (
+        value.verifyBudget !== undefined &&
+        (value.verifyBudget !== true ||
+            value.runtimeProfile !== RUNTIME_PROFILE.Default ||
+            value.journey !== DATA_PLANE_JOURNEY.Baseline)
+    )
+        throw new Error(
+            "Budget observation requires the default baseline runtime",
+        );
+    if (
+        value.laggingProvider !== undefined &&
+        (value.rpcProviders?.length !== 2 ||
+            value.laggingProvider !== value.rpcProviders[1] ||
+            !value.headProgress ||
+            value.journey !== DATA_PLANE_JOURNEY.Baseline ||
+            !(
+                value.world?.providers?.[value.laggingProvider]?.head <
+                value.world?.providers?.[value.rpcProviders[0]]?.head
+            ))
+    )
+        throw new Error(
+            "Lag requires two selected providers and a bounded recovery tail",
+        );
+    if (
         value.runtimeProfile !== undefined &&
         (value.kind !== SCENARIO_KIND.DataPlane ||
             !Object.values(RUNTIME_PROFILE).includes(value.runtimeProfile))
@@ -326,7 +364,7 @@ export function validateScenario(value) {
             );
         if (
             value.journey !== DATA_PLANE_JOURNEY.Fork &&
-            (!value.world?.providers?.default ||
+            (!value.world?.providers?.[value.rpcProviders?.[0] ?? "default"] ||
                 Object.values(value.world.providers).some(
                     (provider) => provider.branch !== "B",
                 ))

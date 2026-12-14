@@ -492,9 +492,14 @@ async function main() {
         `${SIMULATION_EVIDENCE_PREFIX}${JSON.stringify({ [SIMULATION_EVIDENCE_EVENT.Probe]: probe })}\n`,
     );
     if (dataPlane) assertGuestProbe(probe, epoch);
+    // Publish the same chain times on every boot. Start workers only once
+    // the initial head is available, even on fast hosts.
+    const epochSeconds = Date.parse(epoch) / 1000 + 30;
+    if (dataPlane)
+        await delay(Math.max(0, (epochSeconds + 2) * 1000 - Date.now()));
     const result = dataPlane
         ? await dataPlane.runDataPlane(scenario, {
-              epochSeconds: Date.parse(epoch) / 1000,
+              epochSeconds,
               root,
               layout,
               state,

@@ -35,7 +35,10 @@ export function assertVvvListing(
         JSON.stringify([ask.seller, String(ask.tokenId)]),
     );
     assert.equal(row.restricted, 0);
-    assert.equal(row.order_id, ask.orderHash);
+    assert.equal(
+        row.order_id,
+        `${book.market_id}:${VENUE.Vvv}:${ask.orderHash}`,
+    );
     assert.ok(
         row.settled_at > 0 &&
             row.raw_retained === 0 &&

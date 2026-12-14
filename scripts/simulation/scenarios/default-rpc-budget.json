@@ -31,5 +31,6 @@
                 "head": 103
             }
         }
-    }
+    },
+    "verifyBudget": true
 }

@@ -1,3 +1,8 @@
+import {
+    isRpcProviderHeadLagError,
+    shouldPenalizeRpcEndpointFailure,
+} from "../../../shared/evm/rpc-errors.ts";
+import { isDeepStrictEqual } from "node:util";
 import assert from "node:assert/strict";
 import { ORDER_SEAPORT_DATA_SOURCE_KIND } from "../../../indexer/src/domain/orders.ts";
 import { RPC_RESPONSE_EVENT } from "../world/contract.mjs";
@@ -184,4 +189,58 @@ export function assertFreshValidatorProof({
     );
     assert.ok(order.validated_at > 0);
     return { order, proof };
+}
+
+// Require a finished HTTP retry of the same operation on another peer,
+// including the original selector and calldata (or the same log filter).
+export function successfulPeerRead(trace, request, delivery, peer) {
+    const retry = trace.find(
+        (entry) =>
+            entry.type === "request" &&
+            entry.provider === peer &&
+            entry.method === request.method &&
+            entry.sequence > delivery.sequence &&
+            isDeepStrictEqual(request.params, entry.params) &&
+            trace.some(
+                (done) =>
+                    done.requestIndex === entry.requestIndex &&
+                    done.type === RPC_RESPONSE_EVENT.Finished &&
+                    done.outcome === "response",
+            ),
+    );
+    if (!retry) return;
+    const read = trace.find(
+        (entry) =>
+            entry.requestIndex === retry.requestIndex && entry.type === "read",
+    );
+    assert.ok(read);
+    return { retry, read };
+}
+
+export function lagRecovery(trace, lagging, peer) {
+    for (const request of trace) {
+        if (
+            request.type !== "request" ||
+            request.method !== "eth_getLogs" ||
+            request.provider !== lagging ||
+            !(Number(request.params[0].toBlock) > request.view.head)
+        )
+            continue;
+        const error = trace.find(
+            (entry) =>
+                entry.type === RPC_RESPONSE_EVENT.Finished &&
+                entry.requestIndex === request.requestIndex &&
+                entry.outcome === "error",
+        );
+        if (!error) continue;
+        assert.ok(isRpcProviderHeadLagError(error));
+        assert.equal(shouldPenalizeRpcEndpointFailure(error), false);
+        const success = successfulPeerRead(trace, request, error, peer);
+        if (success) {
+            assert.ok(
+                success.read.view.head >= Number(request.params[0].toBlock),
+            );
+            return { request, error, ...success };
+        }
+    }
 }
