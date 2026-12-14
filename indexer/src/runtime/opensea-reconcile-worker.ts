@@ -86,7 +86,7 @@ async function main() {
                     ORDERBOOK_VENUE.Vvv,
                     runs,
                     vvv.read,
-                    ORDERBOOK_POLICY.refreshMs,
+                    config.vvvReconcileIntervalMs,
                     undefined,
                     bookTelemetry,
                 ),

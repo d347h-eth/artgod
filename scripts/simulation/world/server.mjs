@@ -24,6 +24,7 @@ export async function startWorldServer({
         throw new Error("External simulation server must bind loopback");
     const world = createSimulationWorld(scenario);
     await world.signMarketOrders();
+    let vvv = scenario.vvv ? vvvSnapshot(world.ledger) : undefined;
     const sockets = new Set();
     const subscriptions = new Map();
     const websocket = new WebSocketServer({
@@ -96,7 +97,7 @@ export async function startWorldServer({
                     });
                     return;
                 }
-                const snapshot = vvvSnapshot(world.ledger);
+                const snapshot = vvv;
                 world.recordExternal({ type: "vvv-listings", snapshot });
                 send(response, 200, snapshot);
                 return;
@@ -357,6 +358,11 @@ export async function startWorldServer({
                 `${url}/rpc/${id}`,
             ]),
         ),
+        setVvvListing(options) {
+            if (!scenario.vvv) throw new Error("No VVV market");
+            vvv = vvvSnapshot(world.ledger, options);
+            world.recordExternal({ type: "vvv-inventory", snapshot: vvv });
+        },
         streamUrl: `${tls ? "wss" : "ws"}://${hostname}:${actualPort}/socket`,
         world,
         pushStreamEvent({

@@ -6,6 +6,7 @@ import {
 import {
     loadOpenSeaConfig,
     loadOrderbookConfig,
+    VVV_POLL_INTERVAL_KEY,
 } from "../src/config/opensea.js";
 
 const REQUIRED_ENV = {
@@ -15,6 +16,26 @@ const REQUIRED_ENV = {
 };
 
 describe("OpenSea config", () => {
+    it("keeps the production VVV cadence independent of OpenSea", () => {
+        expect(
+            loadOrderbookConfig({
+                ...REQUIRED_ENV,
+                OPENSEA_RECONCILE_INTERVAL_MS: "1000",
+            }).vvvReconcileIntervalMs,
+        ).toBe(900000);
+        expect(
+            loadOrderbookConfig({
+                ...REQUIRED_ENV,
+                [VVV_POLL_INTERVAL_KEY]: "5000",
+            }).vvvReconcileIntervalMs,
+        ).toBe(5000);
+        expect(() =>
+            loadOrderbookConfig({
+                ...REQUIRED_ENV,
+                [VVV_POLL_INTERVAL_KEY]: "0",
+            }),
+        ).toThrow(VVV_POLL_INTERVAL_KEY);
+    });
     it.each([undefined, "", "not-an-address"])(
         "rejects invalid required WETH configuration: %s",
         (wethAddress) => {

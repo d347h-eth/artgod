@@ -137,7 +137,7 @@ export function assertOpenSeaPlacements(state, ledger, expectedSourceStatuses) {
         assert.equal(row.present, Number(present));
         assert.equal(
             row.seller_target,
-            present && name === "listing"
+            name === "listing"
                 ? JSON.stringify([order.maker, order.tokenId])
                 : null,
         );

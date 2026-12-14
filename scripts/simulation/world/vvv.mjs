@@ -27,16 +27,18 @@ export function multiVenueWorld(world) {
 
 export const VVV_LISTINGS_PATH = `/api/${NFT111K_EXTENSION_KEY}/listings`;
 
-export function vvvSnapshot(ledger) {
+export function vvvSnapshot(ledger, { undercut = false, empty = false } = {}) {
     assert.equal(ledger.addresses.nft, NFT111K_MAINNET_CONTRACT_ADDRESS);
     const time = ledger.epochSeconds;
     // VVV's seller amount undercuts OpenSea, but the buyer pays more.
     const listing = {
-        orderHash: hashIdentity("111k-vvv-listing-1"),
+        orderHash: hashIdentity(
+            undercut ? "111k-vvv-listing-lower" : "111k-vvv-listing-1",
+        ),
         tokenId: 1,
         seller: ledger.addresses.seller,
-        priceWei: "995000000000000000",
-        buyerPaysWei: "1014900000000000000",
+        priceWei: undercut ? "950000000000000000" : "995000000000000000",
+        buyerPaysWei: undercut ? "969000000000000000" : "1014900000000000000",
         listedAt: time - 3600,
         expiresAt: time + 86400,
     };
@@ -44,7 +46,7 @@ export function vvvSnapshot(ledger) {
         chainId: ledger.chainId,
         contract: ledger.addresses.nft,
         updatedAt: time,
-        count: 1,
-        listings: [listing],
+        count: empty ? 0 : 1,
+        listings: empty ? [] : [listing],
     };
 }

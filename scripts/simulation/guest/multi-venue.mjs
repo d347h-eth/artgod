@@ -17,15 +17,25 @@ import {
     placementFor,
 } from "./market-state.mjs";
 
-export function assertVvvListing(state, ledger) {
-    const [ask] = vvvSnapshot(ledger).listings;
+export function assertVvvListing(
+    state,
+    ledger,
+    { undercut = false, empty = false } = {},
+) {
+    const [ask] = vvvSnapshot(ledger, { undercut }).listings;
     const row = placementFor(state, ask.orderHash, VENUE.Vvv);
     const book = state.markets.find((m) => m.market_id === row?.market_id);
     assert.equal(book?.contract, ledger.addresses.nft);
     assert.equal(book.venue, VENUE.Vvv);
     assert.ok(book.successful_at > 0 && book.cutoff >= row.position);
-    assert.equal(row.present, 1);
-    assert.equal(row.price, ask.buyerPaysWei);
+    assert.equal(row.present, Number(!empty));
+    assert.equal(row.price, empty ? null : ask.buyerPaysWei);
+    assert.equal(
+        row.seller_target,
+        JSON.stringify([ask.seller, String(ask.tokenId)]),
+    );
+    assert.equal(row.restricted, 0);
+    assert.equal(row.order_id, ask.orderHash);
     assert.ok(
         row.settled_at > 0 &&
             row.raw_retained === 0 &&
@@ -35,7 +45,10 @@ export function assertVvvListing(state, ledger) {
     assert.equal(order?.source, VENUE.Vvv);
     assert.equal(order.price, ask.priceWei);
     assert.equal(order.currency, ZERO_ADDRESS);
-    assert.equal(order.source_status, ORDER_SOURCE_STATUS.Active);
+    assert.equal(
+        order.source_status,
+        empty ? ORDER_SOURCE_STATUS.Inactive : ORDER_SOURCE_STATUS.Active,
+    );
     assert.equal(order.fillability_status, ORDER_STATUS.Fillable);
     assert.equal(order.execution_hash, null);
     assert.equal(order.validated_at, 0);
@@ -44,8 +57,21 @@ export function assertVvvListing(state, ledger) {
         "A venue-only listing cannot earn a local Seaport proof",
     );
     assert.equal(state.markets.length, 2);
-    assert.equal(state.orders.length, 3);
-    assert.equal(state.placements.length, 3);
+    if (undercut) {
+        const old = placementFor(
+            state,
+            vvvSnapshot(ledger).listings[0].orderHash,
+            VENUE.Vvv,
+        );
+        assert.equal(old.present, 0);
+        assert.equal(old.price, null);
+        assert.equal(
+            state.orders.find((row) => row.id === old.order_id)?.source_status,
+            ORDER_SOURCE_STATUS.Inactive,
+        );
+    }
+    assert.equal(state.orders.length, undercut ? 4 : 3);
+    assert.equal(state.placements.length, undercut ? 4 : 3);
     return row;
 }
 
@@ -54,6 +80,7 @@ export function assertVvvListing(state, ledger) {
 export async function exerciseVenueSelection({
     world,
     pushStreamEvent,
+    setVvvListing,
     observe,
     eventually,
     origin,
@@ -83,7 +110,10 @@ export async function exerciseVenueSelection({
     const evidence = [];
     let fixed;
     let priorPosition = 0;
-    const check = async (expected, present, afterSequence) => {
+    const check = async (expected, present, afterSequence, transition) => {
+        const [expectedVvv] = vvvSnapshot(ledger, {
+            undercut: !!transition,
+        }).listings;
         let current;
         await eventually(
             () => {
@@ -93,21 +123,37 @@ export async function exerciseVenueSelection({
                     marketWorkDrained(current) &&
                     current.pendingDemand.length === 0 &&
                     row?.present === Number(present) &&
-                    row.position > priorPosition &&
-                    placementFor(current, vvv.orderHash, VENUE.Vvv)?.present ===
-                        1
+                    (transition
+                        ? row.position >= priorPosition
+                        : row.position > priorPosition) &&
+                    placementFor(current, expectedVvv.orderHash, VENUE.Vvv)
+                        ?.present === Number(!transition?.empty)
                 );
             },
             `both venues settle before selecting ${expected.venue}`,
             90_000,
         );
-        const secondary = assertVvvListing(current, ledger);
-        fixed ??= secondary;
-        assert.deepEqual(
-            secondary,
-            fixed,
-            "OpenSea churn cannot rewrite VVV's listing",
-        );
+        const secondary = assertVvvListing(current, ledger, transition);
+        if (transition) {
+            assert.ok(
+                world.trace.some(
+                    (row) =>
+                        row.type === "vvv-listings" &&
+                        row.sequence > afterSequence &&
+                        (transition.empty
+                            ? row.snapshot.count === 0
+                            : row.snapshot.listings[0]?.orderHash ===
+                              expectedVvv.orderHash),
+                ),
+            );
+        } else {
+            fixed ??= secondary;
+            assert.deepEqual(
+                secondary,
+                fixed,
+                "OpenSea churn cannot rewrite VVV's listing",
+            );
+        }
         assertOpenSeaPlacements(
             current,
             ledger,
@@ -116,7 +162,7 @@ export async function exerciseVenueSelection({
                 : { [listing.orderHash]: ORDER_SOURCE_STATUS.Inactive },
         );
         const os = placementFor(current, listing.orderHash);
-        if (afterSequence !== undefined) {
+        if (!transition && afterSequence !== undefined) {
             const read = world.trace.filter(
                 (row) =>
                     row.type === "market-page" && row.sequence > afterSequence,
@@ -195,6 +241,24 @@ export async function exerciseVenueSelection({
             ) > 0,
         );
         await check(present ? primary : fallback, present, afterSequence);
+    }
+    const [cheaper] = vvvSnapshot(ledger, { undercut: true }).listings;
+    assert.ok(BigInt(cheaper.buyerPaysWei) < BigInt(primary.price));
+    for (const empty of [false, true]) {
+        const transition = { undercut: true, empty };
+        setVvvListing(transition);
+        await check(
+            empty
+                ? primary
+                : {
+                      ...fallback,
+                      nativeId: cheaper.orderHash,
+                      price: cheaper.buyerPaysWei,
+                  },
+            true,
+            world.trace.at(-1).sequence,
+            transition,
+        );
     }
     return evidence;
 }

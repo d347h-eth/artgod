@@ -548,6 +548,11 @@ export async function runDataPlane(
             addresses: ledger.addresses,
             runtimeProfile: scenario.runtimeProfile,
         });
+        if (multiVenue) {
+            const { VVV_POLL_INTERVAL_KEY } =
+                await import("../../../indexer/src/config/opensea.ts");
+            env[VVV_POLL_INTERVAL_KEY] = "5000";
+        }
         await writeFile(env.ARTGOD_ENV_FILE, serializeEnv(env));
         for (const spec of [
             ...layout.processes,
@@ -999,6 +1004,7 @@ export async function runDataPlane(
             activeCheck = CHECK.VenueSelection;
             checks[activeCheck] = false;
             const selections = await exerciseVenueSelection({
+                setVvvListing: server.setVvvListing,
                 world: server.world,
                 pushStreamEvent: server.pushStreamEvent,
                 observe: snapshot,
@@ -1876,7 +1882,11 @@ export async function runDataPlane(
         activeCheck = CHECK.SourceIngestion;
         checks[activeCheck] = false;
         assertOpenSeaPlacements(settledState, ledger, expectedSourceStatuses);
-        if (multiVenue) assertVvvListing(settledState, ledger);
+        if (multiVenue)
+            assertVvvListing(settledState, ledger, {
+                undercut: true,
+                empty: true,
+            });
         else {
             assert.equal(settledState.markets.length, 1);
             assert.equal(settledState.orders.length, 2);
