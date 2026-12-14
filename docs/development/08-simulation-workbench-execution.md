@@ -15,6 +15,10 @@ and [December results](10-simulation-baseline-follow-up.md#december-rebase) desc
 multi-venue settlement. Historical results below apply only to their recorded
 sources and guest images.
 
+The dated receipts describe their original revisions. The current runner has
+one execution path through QEMU. The old native comparison and optional crash
+capture tools and coordinator patch builds have been removed.
+
 ## November 9 Local Evidence
 
 The sealed 9 November cohort is `tmp/simulation-qualification-closure/cohorts/cohort-shGmQp/`.
@@ -258,9 +262,12 @@ host-mounted state or external network device. The VM backend uses fixed
 single-vCPU TCG execution, a pinned CPU/machine/epoch, an explicit kernel and
 firmware, and replay-aware block devices.
 
-The image builder may use project-scoped bind mounts inside authorized build
-containers to compile native SQLite. That build operation is distinct from the
-isolated guest execution. Neither phase attaches to application-data stores.
+The builder copies the pinned SQLite source without the host build directory
+and compiles only that copy in the builder container. It checks the guest
+platform, Node version and ABI. Only the leaf key, server certificate and CA
+certificate enter the image. Successful builds discard the root tree, tar,
+native build copy and raw ext4 after checking the qcow2 image. The source
+snapshot includes the build security helpers and database package manifest.
 
 The [two-venue case](../../scripts/simulation/scenarios/multi-venue.json)
 uses the actual 111K bootstrap and collection-extension workers. Its small
@@ -509,7 +516,17 @@ Exit zero alone cannot pass. The report separates `engineReplayStatus`
 from `propertyStatus`: a reproduced failed scenario keeps a passing replay result
 and a failed overall result, and the CLI exits nonzero. M0's separate
 `substrateQualificationStatus` requires all eight owned qualification checks to
-pass. Guest-reported checks still require implementation review.
+pass. Direct CI qualification validates both terminal evidence frames and the
+guest probe. The clock must advance with monotonic time during the first
+minute of the pinned epoch. Two distinct, nondegenerate entropy samples are
+a smoke check, with no statistical randomness claim.
+
+Data-plane worlds start 30 seconds after that same epoch. The guest waits
+for the initial block window before launching workers. Existing block
+timestamps and signed inputs are independent of boot speed. PID 1 suppresses
+asynchronous console logging, unmounts the scenario and remounts root
+read-only. Without the shutdown receipt a new run cannot qualify. The host
+compares the entire guest-visible disk, including logs and SQLite journals.
 
 `propertyStatus: failed` records a failed scenario assertion or required step;
 it does not by itself establish an ArtGod defect. A stalled prelude retains

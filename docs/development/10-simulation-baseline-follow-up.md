@@ -16,6 +16,16 @@ additional twelve campaign histories remain open on final source. The previous
 26-case cohort, including five failed campaign histories, retains its original
 verdicts.
 
+## December baseline review
+
+The [current checks](07-deterministic-system-testing-scenarios.md#passive-orderbook-scenarios)
+supersede the earlier acceptance criteria. The 13 December receipts below
+pre-date unsigned REST admission, stronger delivery and drain checks,
+mutable VVV snapshots and refusal checks. In particular, the earlier weighted
+fork could release after a transport timeout. The earlier deep-fork run
+stored a replacement header over a conflicting parent. Its success cannot
+qualify either of those properties.
+
 ## December rebase
 
 The DST branch now builds on `98262c23`. The [current scenario descriptions](07-deterministic-system-testing-scenarios.md#passive-orderbook-scenarios)
@@ -151,10 +161,11 @@ The earlier positive-height recording `run-rHz6mv` reached adequate proof at
 B111 and failed the final queue drain. The corresponding native maintenance
 control `control-vsYd2u` retained the pending row through maintenance and reopen,
 then left a dead-letter envelope for the lagging-head error. The SDK cached the
-low head through successive retries. The corrected fixture pauses the real
-Domain worker after the observed refusal and resumes it after provider healing
-and the SDK cache interval. Production retry policy and the final drain
-assertion still apply. The original failed outcomes remain retained.
+low head through successive retries. That revision paused Domain after the refusal to
+wait for cache expiry. The December follow-up removes that pause. Maker and
+token queues use the existing one-second delayed retry with their bounded
+attempt count. Height-bound snapshots request fresh heads. The original
+failed outcomes remain retained.
 
 ### Worker Reliability
 
