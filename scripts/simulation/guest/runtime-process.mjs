@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { open } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { isRuntimeReadyLog } from "../../../shared/runtime/readiness.ts";
@@ -39,10 +40,20 @@ export function findRuntimeProcessExit(error) {
     }
 }
 
-export async function launchRuntime(
-    spec,
-    { root, output, env, eventually },
-) {
+// Each pipe has one ordered writer. Observe both errors immediately and
+// surface them only after both streams have finished closing.
+export function retainRuntimeLogs(child, stdoutPath, stderrPath) {
+    const results = Promise.allSettled([
+        pipeline(child.stdout, createWriteStream(stdoutPath, { flags: "wx" })),
+        pipeline(child.stderr, createWriteStream(stderrPath, { flags: "wx" })),
+    ]);
+    child.drainLogs = async () => {
+        for (const result of await results)
+            if (result.status === "rejected") throw result.reason;
+    };
+}
+
+export async function launchRuntime(spec, { root, output, env, eventually }) {
     assert.ok(
         spec.readyMessage,
         "The selected production runtime needs its owning readiness label",
@@ -52,8 +63,6 @@ export async function launchRuntime(
         : spec.id;
     const stdoutPath = path.join(output, `${stem}.stdout.log`);
     const stderrPath = path.join(output, `${stem}.stderr.log`);
-    const stdout = await open(stdoutPath, "w");
-    const stderr = await open(stderrPath, "w");
     const child = spawn(process.execPath, [spec.filename], {
         cwd: root,
         env,
@@ -73,19 +82,8 @@ export async function launchRuntime(
         pendingLine = lines.pop();
         if (lines.some((line) => isRuntimeReadyLog(line, spec.readyMessage)))
             ready = true;
-        void stdout.write(chunk).catch((error) => {
-            failure = error;
-        });
     });
-    child.stderr.on("data", (chunk) => {
-        void stderr.write(chunk).catch((error) => {
-            failure = error;
-        });
-    });
-    child.once("close", () => {
-        void stdout.close();
-        void stderr.close();
-    });
+    retainRuntimeLogs(child, stdoutPath, stderrPath);
     const assertAlive = () => {
         if (failure) throw failure;
         if (child.exitCode !== null || child.signalCode !== null)
@@ -107,6 +105,7 @@ export async function launchRuntime(
         );
     } catch (error) {
         child.kill("SIGKILL");
+        await child.drainLogs();
         throw error;
     }
     process.stdout.write(

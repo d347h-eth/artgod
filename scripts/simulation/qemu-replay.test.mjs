@@ -24,7 +24,12 @@ import {
     EXECUTION_INTERRUPTED_CODE,
     isExecutionInterrupted,
 } from "./qemu-replay.mjs";
-import { QUALIFICATION_CHECKS } from "./qualification-protocol.mjs";
+import {
+    QUALIFICATION_CHECKS,
+    SIMULATION_EVIDENCE_PREFIX,
+    CLEAN_SHUTDOWN,
+    assertGuestProbe,
+} from "./qualification-protocol.mjs";
 import { STORAGE_PROFILE, SCENARIO_DEVICE_ENV } from "./storage-profile.mjs";
 import { CPU_MODEL } from "./cpu-model.mjs";
 
@@ -96,7 +101,48 @@ async function fixture() {
                 (message) =>
                     `${QUALIFICATION_PROTOCOL}${JSON.stringify(message)}\n`,
             )
-            .join("");
+            .join("") +
+        (manifest.expectedChecks.includes(QUALIFICATION_CHECKS[0])
+            ? [
+                  {
+                      probe: {
+                          now: Date.parse(manifest.epoch),
+                          later: Date.parse(manifest.epoch) + 10,
+                          elapsedMs: 10,
+                          entropy: "0123456789abcdef0123456789abcdef",
+                          nextEntropy: "abcdef0123456789abcdef0123456789",
+                      },
+                  },
+                  messages[1].status === "passed"
+                      ? {
+                            result: {
+                                checks: messages[1].checks,
+                                evidence: { sqlite: {} },
+                            },
+                        }
+                      : {
+                            failure: {
+                                error: "fixture",
+                                checks: messages[1].checks,
+                                coverage: Object.entries(
+                                    messages[1].checks,
+                                ).map(([check, passed]) => ({
+                                    check,
+                                    status: passed ? "passed" : "failed",
+                                })),
+                            },
+                        },
+              ]
+                  .map(
+                      (event) =>
+                          SIMULATION_EVIDENCE_PREFIX +
+                          JSON.stringify(event) +
+                          "\n",
+                  )
+                  .join("") +
+              CLEAN_SHUTDOWN +
+              "\n"
+            : "");
     const calls = [];
     const execute = async (file, args, options = {}) => {
         calls.push({ file, args, options });
@@ -687,4 +733,26 @@ test("real executor captures a nonzero harmless fixture and kills a hung fixture
     );
     assert.equal(hung.timedOut, true);
     assert.notEqual(hung.code, 0);
+});
+
+test("M0 rejects wall-clock, stalled, drifting and degenerate probe samples", () => {
+    const epoch = "2026-11-08T00:00:00Z";
+    const now = Date.parse(epoch);
+    const probe = {
+        now,
+        later: now + 20,
+        elapsedMs: 20,
+        entropy: "0123456789abcdef0123456789abcdef",
+        nextEntropy: "abcdef0123456789abcdef0123456789",
+    };
+    assertGuestProbe(probe, epoch);
+    for (const change of [
+        { now: now - 1 },
+        { later: now },
+        { later: now + 70000, elapsedMs: 70000 },
+        { elapsedMs: 200 },
+        { entropy: "0".repeat(32) },
+        { entropy: probe.nextEntropy },
+    ])
+        assert.throws(() => assertGuestProbe({ ...probe, ...change }, epoch));
 });

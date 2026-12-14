@@ -6,11 +6,18 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { connect, consumerOpts, RetentionPolicy, StorageType, StringCodec } from "nats";
+import {
+    connect,
+    consumerOpts,
+    RetentionPolicy,
+    StorageType,
+    StringCodec,
+} from "nats";
 import { resolveRuntimeLayout } from "./runtime-manifest.mjs";
 import { inspectStorage } from "./storage-probe.mjs";
 import { formatFailureEvidence } from "./failure-evidence.mjs";
 import {
+    assertGuestProbe,
     QUALIFICATION_PROTOCOL_PREFIX,
     QUALIFICATION_PROTOCOL_VERSION,
     QUALIFICATION_EVENT,
@@ -236,7 +243,8 @@ async function startBroker() {
 }
 
 async function stopProcess(child, signal = "SIGTERM") {
-    if (child.exitCode !== null || child.signalCode !== null) return;
+    if (child.exitCode !== null || child.signalCode !== null)
+        return child.drainLogs?.();
     const stopped = new Promise((resolve, reject) => {
         child.once("exit", resolve);
         child.once("error", reject);
@@ -247,6 +255,7 @@ async function stopProcess(child, signal = "SIGTERM") {
         await stopped;
     } finally {
         clearTimeout(timeout);
+        await child.drainLogs?.();
     }
 }
 
@@ -255,49 +264,53 @@ async function stopBroker(broker) {
     await stopProcess(broker.child);
 }
 
-async function qualification() {
+async function qualification(probe, epoch) {
+    const checks = { [CHECK.GuestEntropyClock]: false };
     await mkdir(state, { recursive: true });
     await mkdir(output, { recursive: true });
     const databasePath = path.join(state, "qualification.sqlite");
     const database = sqlite(databasePath);
     let knownAnswers;
     try {
+        assertGuestProbe(probe, epoch);
+        checks[CHECK.GuestEntropyClock] = true;
         // The stage owner and SDK load only after ready/probe. An initialization
         // fault must remain a named substrate failure with prior evidence.
         const { qualifyRuntimeKnownAnswers } =
             await import("./runtime-known-answers.mjs");
         knownAnswers = await qualifyRuntimeKnownAnswers(database);
-        const native = await qualifyNativeQueues(database, databasePath);
+        Object.assign(checks, knownAnswers.checks);
+        const native = await qualifyNativeQueues(
+            database,
+            databasePath,
+            checks,
+        );
         return {
             evidence: { ...native, runtimeKnownAnswers: knownAnswers.evidence },
-            checks: {
-                ...knownAnswers.checks,
-                [CHECK.SqliteWal]: true,
-                [CHECK.SqliteCompetingWriters]: true,
-                [CHECK.SqliteReopen]: true,
-                [CHECK.NatsPersistentRestart]: true,
-                [CHECK.NatsRedeliveryAfterCommit]: true,
-                [CHECK.GuestEntropyClock]: true,
-            },
+            checks,
         };
     } catch (error) {
-        if (knownAnswers)
-            error.simulation = {
-                ...(error.simulation ?? {}),
-                checks: { ...knownAnswers.checks, ...error.simulation?.checks },
-                runtimeKnownAnswers: knownAnswers.evidence,
-            };
+        error.simulation = {
+            ...(error.simulation ?? {}),
+            checks: { ...checks, ...error.simulation?.checks },
+            ...(knownAnswers
+                ? { runtimeKnownAnswers: knownAnswers.evidence }
+                : {}),
+        };
         throw error;
     } finally {
         if (database.open) database.close();
     }
 }
 
-async function qualifyNativeQueues(database, databasePath) {
+async function qualifyNativeQueues(database, databasePath, checks) {
+    checks[CHECK.SqliteWal] = false;
     assert.equal(
         database.pragma("journal_mode = WAL", { simple: true }),
         "wal",
     );
+    checks[CHECK.SqliteWal] = true;
+    checks[CHECK.SqliteCompetingWriters] = false;
     database.exec(
         "CREATE TABLE counters(id INTEGER PRIMARY KEY, value INTEGER NOT NULL); INSERT INTO counters VALUES(1,0); CREATE TABLE writes(id TEXT PRIMARY KEY, writer TEXT NOT NULL); CREATE TABLE deliveries(id TEXT PRIMARY KEY);",
     );
@@ -335,6 +348,20 @@ async function qualifyNativeQueues(database, databasePath) {
     );
     database.close();
 
+    checks[CHECK.SqliteCompetingWriters] = true;
+    checks[CHECK.SqliteReopen] = false;
+    const verify = sqlite(databasePath);
+    try {
+        assert.equal(
+            verify.prepare("SELECT count(*) AS n FROM writes").get().n,
+            32,
+        );
+        assert.equal(verify.pragma("integrity_check", { simple: true }), "ok");
+    } finally {
+        verify.close();
+    }
+    checks[CHECK.SqliteReopen] = true;
+    checks[CHECK.NatsPersistentRestart] = false;
     let broker = await startBroker();
     const children = [];
     try {
@@ -365,6 +392,13 @@ async function qualifyNativeQueues(database, databasePath) {
         await stopProcess(interrupted.child, "SIGKILL");
         await stopBroker(broker);
         broker = await startBroker();
+        const restarted = await broker.connection.jetstreamManager();
+        assert.equal(
+            (await restarted.streams.info("QUALIFICATION")).state.messages,
+            8,
+        );
+        checks[CHECK.NatsPersistentRestart] = true;
+        checks[CHECK.NatsRedeliveryAfterCommit] = false;
         const resumed = await childWorker("consumer-resumed", {
             database: databasePath,
             natsUrl: broker.url,
@@ -404,6 +438,7 @@ async function qualifyNativeQueues(database, databasePath) {
                 ).state.messages === 0,
             "durable ACK completion",
         );
+        checks[CHECK.NatsRedeliveryAfterCommit] = true;
         return {
             sqlite: {
                 journalMode: "wal",
@@ -441,17 +476,25 @@ async function main() {
             ? await import("./data-plane.mjs")
             : undefined;
     emit({ event: QUALIFICATION_EVENT.Ready });
+    const epoch = await readFile(path.join(root, "epoch"), "utf8");
+    const start = performance.now();
     const probe = {
         pid: process.pid,
         now: Date.now(),
         entropy: randomBytes(16).toString("hex"),
         storage: await inspectStorage(),
     };
+    await delay(10);
+    probe.later = Date.now();
+    probe.elapsedMs = performance.now() - start;
+    probe.nextEntropy = randomBytes(16).toString("hex");
     process.stdout.write(
         `${SIMULATION_EVIDENCE_PREFIX}${JSON.stringify({ [SIMULATION_EVIDENCE_EVENT.Probe]: probe })}\n`,
     );
+    if (dataPlane) assertGuestProbe(probe, epoch);
     const result = dataPlane
         ? await dataPlane.runDataPlane(scenario, {
+              epochSeconds: Date.parse(epoch) / 1000,
               root,
               layout,
               state,
@@ -461,7 +504,7 @@ async function main() {
               stopBroker,
               stopProcess,
           })
-          : await qualification();
+        : await qualification(probe, epoch);
     const { evidence } = result;
     evidence.storage = { before: probe.storage, after: await inspectStorage() };
     const checks = Object.fromEntries(

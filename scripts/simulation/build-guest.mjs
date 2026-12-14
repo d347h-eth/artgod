@@ -355,6 +355,7 @@ export async function buildGuest(configurationPath) {
     const workbench = path.join(rootfs, "workbench");
     const runtime = path.join(workbench, "runtime");
     await mkdir(runtime, { recursive: true });
+    await writeFile(path.join(workbench, "epoch"), config.epoch);
     const certificates = path.join(workbench, "certs");
     await mkdir(certificates);
     const certificateEvidence = await prepareGuestCertificates({
