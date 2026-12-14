@@ -1,3 +1,4 @@
+import { RPC_RESPONSE_EVENT } from "../world/contract.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { verifyRefusedProof } from "./refused-proof.mjs";
@@ -74,6 +75,7 @@ function fixture({
             transfer(102, "2", ZERO_ADDRESS, ledger.addresses.seller),
             transfer(104, "1", ledger.addresses.seller, ledger.addresses.buyer),
         ],
+        transactions: [],
         activities: [{ kind: "transfer", block_number: 101, token_id: "1" }],
         coverage: Array.from({ length: 8 }, (_, i) => ({
             block_number: 101 + i,
@@ -90,6 +92,18 @@ function fixture({
         after.headers.push({
             ...header(109),
             parent_hash: ledger.blockAt("B", 108).hash,
+        });
+    if (headerFault === "skip")
+        after.headers.push({
+            block_number: 110,
+            block_hash: ledger.blockAt("B", 110).hash,
+            parent_hash: ledger.blockAt("B", 109).hash,
+        });
+    if (headerFault === "coverage") after.coverage.push({ block_number: 110 });
+    if (headerFault === "pending")
+        after.canonicalChecks.push({
+            block_number: 110,
+            block_hash: ledger.blockAt("B", 110).hash,
         });
     if (deleteHistory) after.activities = [];
     // This reproduces the observed framework counterexample: independently
@@ -117,6 +131,25 @@ function fixture({
                 blockNumber,
                 view: { branch: "B" },
             }));
+            for (const requestIndex of [1, 2]) {
+                this.trace.push({
+                    type: "read",
+                    phase: "refusal-requested-b",
+                    method: "eth_getBlockByNumber",
+                    blockNumber: 110,
+                    blockHash: ledger.blockAt("B", 110).hash,
+                    view: { branch: "B" },
+                    requestIndex,
+                    sequence: requestIndex * 2,
+                });
+                if (headerFault !== "unfinished" || requestIndex !== 2)
+                    this.trace.push({
+                        type: RPC_RESPONSE_EVENT.Finished,
+                        requestIndex,
+                        sequence: requestIndex * 2 + 1,
+                        outcome: "response",
+                    });
+            }
         },
     };
     return {
@@ -181,5 +214,20 @@ test("a new disconnected suffix cannot pass retained ancestry", async () => {
     await assert.rejects(
         verifyRefusedProof(fixture({ headerFault: "splice" })),
         /cannot splice/,
+    );
+});
+
+test("an isolated B110 header, coverage row or pending check cannot qualify refusal", async () => {
+    for (const headerFault of ["skip", "coverage", "pending"])
+        await assert.rejects(
+            verifyRefusedProof(fixture({ headerFault })),
+            /above the retained head/,
+        );
+});
+
+test("refusal without a delivered replacement tip recheck cannot qualify", async () => {
+    await assert.rejects(
+        verifyRefusedProof(fixture({ headerFault: "unfinished" })),
+        /complete bounded B proof attempt/,
     );
 });

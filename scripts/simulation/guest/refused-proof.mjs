@@ -1,3 +1,4 @@
+import { RPC_RESPONSE_EVENT } from "../world/contract.mjs";
 import { ORDER_STATUS } from "../../../shared/market-data/orders.ts";
 import assert from "node:assert/strict";
 import { REORG_RECOVERY_PHASE } from "../../../indexer/src/domain/reorg-recovery.ts";
@@ -58,6 +59,7 @@ export async function verifyRefusedProof({
     world.setPhase("refusal-requested-b");
     world.switchBranch("B", { head: replacementHead });
     let after;
+    let replacementReads;
     await eventually(
         () => {
             const state = observe();
@@ -87,6 +89,31 @@ export async function verifyRefusedProof({
                 )
             )
                 return false;
+            // The sync pipeline fetches the range tip and rechecks it.
+            // A refusal observed before either request cannot expose the
+            // skipped-predecessor race. Recovery itself reads only up to A108.
+            replacementReads = world.trace.filter(
+                (entry) =>
+                    entry.type === "read" &&
+                    entry.phase === "refusal-requested-b" &&
+                    entry.method === "eth_getBlockByNumber" &&
+                    entry.view.branch === "B" &&
+                    entry.blockNumber === replacementHead &&
+                    entry.blockHash ===
+                        ledger.blockAt("B", replacementHead).hash &&
+                    world.trace.some(
+                        (done) =>
+                            done.type === RPC_RESPONSE_EVENT.Finished &&
+                            done.requestIndex === entry.requestIndex &&
+                            done.sequence > entry.sequence &&
+                            done.outcome === "response",
+                    ),
+            );
+            if (
+                new Set(replacementReads.map((read) => read.requestIndex))
+                    .size < 2
+            )
+                return false;
             after = state;
             return true;
         },
@@ -103,24 +130,26 @@ export async function verifyRefusedProof({
         recovery.observed_hash,
         ledger.blockAt("B", recovery.checked_block).hash,
     );
-    for (const row of after.headers.filter(
-        (row) => row.block_number > acquiredHead,
-    )) {
-        const previous = after.headers.find(
-            (prev) => prev.block_number === row.block_number - 1,
+    for (const key of [
+        "headers",
+        "coverage",
+        "canonicalChecks",
+        "transactions",
+        "transfers",
+        "activities",
+    ]) {
+        assert.deepEqual(
+            after[key].filter((row) => row.block_number > acquiredHead),
+            [],
+            `Refused ancestry cannot splice ${key} above the retained head`,
         );
-        // A later, independently scheduled realtime block can arrive
-        // before its predecessor. Check its exact wire identity either way.
-        if (previous)
-            assert.equal(
-                row.parent_hash,
-                previous.block_hash,
-                "Refused ancestry cannot splice a new fork onto retained headers",
-            );
-        const expected = ledger.blockAt("B", row.block_number);
-        assert.equal(row.block_hash, expected.hash);
-        assert.equal(row.parent_hash, expected.parentHash);
     }
+    // Retained A coverage must survive too. An independently repaired
+    // anchor may be added while the acquisition worker is still running.
+    assert.deepEqual(
+        after.coverage.filter((row) => row.block_number > ledger.anchorBlock),
+        before.coverage.filter((row) => row.block_number > ledger.anchorBlock),
+    );
     const listing = after.orders.find(
         (row) => row.id === ledger.orders.listing.orderHash,
     );
@@ -186,6 +215,7 @@ export async function verifyRefusedProof({
         retainedBranch: "A",
         acquiredHead,
         replacementHead,
+        replacementReads,
         commonPrefix: ledger.forkBlock,
         before,
         after,
