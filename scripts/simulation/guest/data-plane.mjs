@@ -20,11 +20,6 @@ import {
 } from "./stale-result-cut.mjs";
 import { recordDataPlaneFailureChecks } from "./data-plane-failure.mjs";
 import {
-    captureGuestNativeFailure,
-    prepareNativeDiagnostics,
-    NATIVE_FAILURE_ARTIFACT,
-} from "./native-failure-evidence.mjs";
-import {
     assertCanonicalFillFacts,
     assertCanonicalSaleActivity,
 } from "./fill-oracle.mjs";
@@ -477,7 +472,6 @@ export async function runDataPlane(
     let collectionId;
     let headProgress;
     let staleResultCut;
-    let nativeDiagnostics;
     const checkpoints = [];
     const checks = {};
     const expectedSourceStatuses = {};
@@ -499,12 +493,6 @@ export async function runDataPlane(
                 listings: [restWithoutSignature(ledger.orders.listing)],
             });
         if (newerSourceRaceJourney) server.world.setMarket({ listings: [] });
-        if (scenario.nativeDiagnostics)
-            nativeDiagnostics = await prepareNativeDiagnostics({
-                settings: scenario.nativeDiagnostics,
-                root,
-                output,
-            });
         if (scenario.headProgress)
             headProgress = createHeadProgress({
                 world: server.world,
@@ -580,7 +568,6 @@ export async function runDataPlane(
                     output,
                     env,
                     eventually,
-                    nativeDiagnostics,
                 }),
             );
         checks[CHECK.RuntimeEntrypoints] = true;
@@ -1937,9 +1924,6 @@ export async function runDataPlane(
                     scenario.runtimeProfile ?? RUNTIME_PROFILE.Unrestricted,
                 headProgress: headProgress?.evidence(),
                 staleResultCut: staleResultCut?.evidence(),
-                ...(nativeDiagnostics
-                    ? { nativeDiagnostics: await nativeDiagnostics.capture() }
-                    : {}),
                 ...scheduleEvidence(server.world),
             },
         };
@@ -1950,15 +1934,6 @@ export async function runDataPlane(
             activeCheck,
             scenario.expectedChecks,
         );
-        const nativeFailure = await captureGuestNativeFailure({
-            diagnostics: nativeDiagnostics,
-        }).catch((diagnosticError) => ({ error: diagnosticError.message }));
-        await writeFile(
-            path.join(output, NATIVE_FAILURE_ARTIFACT),
-            `${JSON.stringify(nativeFailure, null, 2)}\n`,
-        ).catch((diagnosticError) => {
-            nativeFailure.artifactError = diagnosticError.message;
-        });
         const logTails = await Promise.all(
             processes.map(async (entry) => ({
                 process: entry.id,
@@ -2047,7 +2022,6 @@ export async function runDataPlane(
             requestTrace: server.world.trace.slice(-40),
             logTails,
             processStates,
-            nativeFailure,
             brokerState,
             headProgress: headProgress?.evidence(),
         };
