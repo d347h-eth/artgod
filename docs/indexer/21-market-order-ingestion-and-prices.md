@@ -95,7 +95,10 @@ age. Broker acceptance lets the publisher reclaim those disposable rows.
 
 A chain, exchange address, signed order hash and recovered signer establish
 shared execution identity. Ordinary venue withdrawals remain scoped to one
-placement. Full fills and protocol cancellations apply to the matching
+placement. If a verified OpenSea order returns after an omission, unsigned
+terms can restore its quote when the components recompute to the verified
+hash on the same exchange. The verified link and terminal state are preserved.
+Full fills and protocol cancellations apply to the matching
 execution. For a source-only OpenSea order, matching chain, emitting exchange
 and recomputed component hash establish a terminal fact. Linking placements across venues
 still requires signer verification. A protocol cancellation that precedes a listing uses the existing
