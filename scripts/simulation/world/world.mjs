@@ -883,6 +883,7 @@ export function createSimulationWorld(scenario = {}) {
         }
         addTrace({
             type: "request",
+            receivedAt: Date.now(),
             ...context,
             params: request.params,
             view: { ...providerView(provider) },

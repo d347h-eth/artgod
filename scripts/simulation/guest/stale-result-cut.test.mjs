@@ -326,6 +326,7 @@ async function fixture({
         state.owners = ["1", "2"].map((token_id) => ({
             token_id,
             owner: ledger.addresses.seller,
+            last_block_number: token_id === "1" ? 103 : 102,
             amount: "1",
         }));
         // Reviewed two-mint wire truth table, independent of product reducers.

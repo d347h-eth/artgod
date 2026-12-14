@@ -9,20 +9,12 @@ const lower = (value) =>
  * order row. Scalar read traces omit return bytes: a completed known-contract
  * call at this immutable A block has the ledger's counter. Deployless traces
  * additionally retain each executed leaf, whose success/value must agree.
- * The optional read bound fences external computation, not response delivery
- * or SQLite commit. A later completed transport handoff remains eligible. */
+ */
 export function completedCounterValidationRead(trace, options) {
-    const { ledger, afterSequence, blockNumber, readBeforeSequence } = options;
+    const { ledger, afterSequence, blockNumber } = options;
     assert.ok(Array.isArray(trace));
     assert.ok(Number.isSafeInteger(afterSequence) && afterSequence >= 0);
     assert.ok(Number.isSafeInteger(blockNumber) && blockNumber >= 0);
-    const hasReadBound = Object.hasOwn(options, "readBeforeSequence");
-    if (hasReadBound)
-        assert.ok(
-            Number.isSafeInteger(readBeforeSequence) &&
-                readBeforeSequence >= afterSequence,
-            "Counter read bound must be an explicit safe sequence at or after its window start",
-        );
     const block = ledger.blockAt("A", blockNumber);
     const expectedCounter =
         ledger
@@ -82,7 +74,6 @@ export function completedCounterValidationRead(trace, options) {
                 request.sequence < read.sequence &&
                 read.sequence < completion.sequence
             ) ||
-            (hasReadBound && read.sequence > readBeforeSequence) ||
             read.method !== "eth_call" ||
             completion.method !== "eth_call" ||
             read.provider !== request.provider ||

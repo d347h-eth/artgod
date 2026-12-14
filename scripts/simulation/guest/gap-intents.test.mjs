@@ -78,7 +78,9 @@ test("the exact maturity and retry boundaries become due while deferred work rem
         [{ retry_at: 1_001 }, GAP_INTENT_DEFERRED.Retry],
     ]) {
         const result = inspect([{ ...intent(), ...change }]);
-        assertGapRepairIntentsSettled(result);
+        if (reason === GAP_INTENT_DEFERRED.Immature)
+            assertGapRepairIntentsSettled(result);
+        else assert.throws(() => assertGapRepairIntentsSettled(result));
         assert.deepEqual(
             result.deferred.map((entry) => entry.reason),
             [reason],

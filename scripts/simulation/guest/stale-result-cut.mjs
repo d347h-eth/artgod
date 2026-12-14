@@ -770,6 +770,7 @@ export function createStaleResultCut({
                             ledger,
                             branch: "B",
                             head: 103,
+                            rolledBack: true,
                         });
                         const appended = state.headers.filter(
                             (row) => row.block_number > 103,

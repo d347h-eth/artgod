@@ -1,3 +1,8 @@
+import {
+    observeObligations,
+    obligationsDrained,
+    assertObligations,
+} from "./obligations.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
@@ -11,6 +16,7 @@ import {
 } from "./head-progress.mjs";
 import {
     executeSplitProviderFork,
+    heldValidation,
     beginSplitProviderRecovery,
     SPLIT_PROVIDER_EVENT,
 } from "./split-provider-fork.mjs";
@@ -52,7 +58,7 @@ import {
     placementFor,
 } from "./market-state.mjs";
 import { metadataStreamEvent } from "../world/wire.mjs";
-import { MARKET_HOST } from "../world/contract.mjs";
+import { MARKET_HOST, RPC_RESPONSE_EVENT } from "../world/contract.mjs";
 import { startWorldServer } from "../world/server.mjs";
 import { QUEUE_OUTBOX_STATUS } from "../../../indexer/src/domain/queue-outbox.ts";
 import { MAKER_REVALIDATION_STATUS } from "../../../indexer/src/domain/maker-revalidation.ts";
@@ -68,6 +74,7 @@ import {
 import { OFFCHAIN_OBSERVATION_CHANNEL } from "../../../indexer/src/domain/offchain-jobs.ts";
 import {
     assertCanonicalAcquisition,
+    assertStoredHistory,
     assertMarketConvergence,
     SIMULATION_PROPERTY,
 } from "./oracle.mjs";
@@ -105,6 +112,7 @@ import {
     observeGapRepairIntents,
     inspectGapRepairIntents,
     assertGapRepairIntentsSettled,
+    gapIntentsDrained,
 } from "./gap-intents.mjs";
 
 const SIMULATION_STREAM_PREFIX = "simulation";
@@ -270,6 +278,12 @@ function observe(database, collectionId) {
                 makerRuns,
                 collectionId,
                 ...observeMarkets(database, 1, collectionId),
+                obligations: observeObligations(database),
+                transactions: database
+                    .prepare(
+                        "SELECT block_number,block_hash,tx_hash FROM transactions ORDER BY block_number,tx_hash",
+                    )
+                    .all(),
                 gapRepairIntents: observeGapRepairIntents(
                     database,
                     1,
@@ -467,7 +481,7 @@ export async function runDataPlane(
     const expectedSourceStatuses = {};
     const retainedCancellationWitnesses = [];
     let cancellationReadAfterSequence;
-    let cancellationHealingSequence;
+
     let providerDisagreementReached = false;
     let activeCheck = CHECK.RuntimeEntrypoints;
     try {
@@ -1309,6 +1323,33 @@ export async function runDataPlane(
                     120_000,
                 );
             }
+            let heldRequest;
+            if (!staleResultCut) {
+                heldRequest = await heldValidation(server.world, ledger);
+            }
+            const releaseValidation = async () => {
+                server.world.release("old-validation");
+                let delivery;
+                await eventually(
+                    () => {
+                        delivery = server.world.trace.find(
+                            (e) =>
+                                e.type === RPC_RESPONSE_EVENT.Finished &&
+                                e.requestIndex === heldRequest.requestIndex,
+                        );
+                        return !!delivery;
+                    },
+                    "the original held A105 validation response reaches a live HTTP socket",
+                    parseRpcHttpRequestTimeoutMs(env),
+                );
+                assert.equal(delivery.outcome, "response");
+                const elapsed = Date.now() - heldRequest.receivedAt;
+                assert.ok(
+                    elapsed < parseRpcHttpRequestTimeoutMs(env),
+                    "The held RPC outlived its request deadline",
+                );
+                return { heldRequest, delivery, elapsed };
+            };
             if (scenario.splitProviderFork) {
                 const split = await executeSplitProviderFork(
                     scenario.splitProviderFork,
@@ -1318,6 +1359,13 @@ export async function runDataPlane(
                         rpcProviders: scenario.rpcProviders,
                         reorgDepth: Number(env.REORG_DEPTH),
                         barrierName: "old-validation",
+                        onSplit: async () => {
+                            const receipt = await releaseValidation();
+                            server.world.recordAction(
+                                EXTERNAL_ACTION.ReleaseValidation,
+                                receipt,
+                            );
+                        },
                         observe: snapshot,
                         eventually,
                         assertAlive: alive,
@@ -1327,9 +1375,13 @@ export async function runDataPlane(
                     name: SPLIT_PROVIDER_EVENT.Healed,
                     splitProviderFork: split,
                 });
-                cancellationHealingSequence = split.healing.sequence;
             }
             for (const action of scenario.schedule ?? DEFAULT_FORK_SCHEDULE) {
+                if (
+                    scenario.splitProviderFork &&
+                    action === EXTERNAL_ACTION.ReleaseValidation
+                )
+                    continue;
                 let detail = {};
                 switch (action) {
                     case EXTERNAL_ACTION.CanonicalSwitch:
@@ -1342,8 +1394,6 @@ export async function runDataPlane(
                             });
                         else {
                             server.world.switchBranch("B", { head: 107 });
-                            cancellationHealingSequence =
-                                server.world.trace.at(-1)?.sequence;
                         }
                         if (staleResultCut) {
                             if (scenario.staleResultReorgRestart)
@@ -1378,7 +1428,7 @@ export async function runDataPlane(
                                 name: STALE_RESULT_PROPERTY.Rejected,
                                 staleResultCut: cut,
                             });
-                        } else server.world.release("old-validation");
+                        } else detail = await releaseValidation();
                         if (
                             scenario.validationRelease ===
                             VALIDATION_RELEASE.BeforeRollback
@@ -1423,6 +1473,7 @@ export async function runDataPlane(
                                 before: committed,
                             });
                             detail = {
+                                ...detail,
                                 committedBeforeRollback: true,
                                 counterRead,
                                 chainRevision: committed.revision,
@@ -1740,7 +1791,8 @@ export async function runDataPlane(
                 });
                 const settled =
                     businessDrained &&
-                    intents.due.length === 0 &&
+                    gapIntentsDrained(intents) &&
+                    obligationsDrained(current.obligations) &&
                     current.canonicalChecks.every(
                         (check) => check.block_number > head - 2,
                     ) &&
@@ -1773,8 +1825,16 @@ export async function runDataPlane(
             ledger: acquisitionLedger,
             branch: winningView.branch,
             head: winningView.head,
+            rolledBack: scenario.journey === DATA_PLANE_JOURNEY.Fork,
         });
+        assertStoredHistory(
+            settledState,
+            acquisitionLedger,
+            winningView.branch,
+            winningView.head,
+        );
         assertGapRepairIntentsSettled(acquisitionIntents);
+        assertObligations(settledState, multiVenue);
         for (const provider of scenario.rpcProviders ?? ["default"])
             assert.ok(
                 server.world.trace.some(
@@ -1803,40 +1863,6 @@ export async function runDataPlane(
                   : CHECK.OrderValidation;
             checks[activeCheck] = false;
             const current = settledState;
-            const counterCancellationExposures = [];
-            if (
-                scenario.journey === DATA_PLANE_JOURNEY.Fork &&
-                !staleResultCut &&
-                scenario.validationRelease !==
-                    VALIDATION_RELEASE.BeforeRollback &&
-                current.orders.some(
-                    (order) =>
-                        order.id === ledger.orders.bid.orderHash &&
-                        order.fillability_status === ORDER_STATUS.Cancelled,
-                )
-            ) {
-                // Ordinary histories do not observe the SQL linearization
-                // point of every concurrent validation. A supplied negative
-                // protocol view can support a permitted conservative terminal
-                // endpoint, without earning retention or stale-fence coverage.
-                const counterRead = completedCounterValidationRead(
-                    server.world.trace,
-                    {
-                        ledger,
-                        afterSequence: cancellationReadAfterSequence,
-                        readBeforeSequence: cancellationHealingSequence,
-                        blockNumber: ledger.counterBlock,
-                    },
-                );
-                if (counterRead)
-                    counterCancellationExposures.push({
-                        orderId: ledger.orders.bid.orderHash,
-                        initial: initialState,
-                        counterRead,
-                        afterSequence: cancellationReadAfterSequence,
-                        readBeforeSequence: cancellationHealingSequence,
-                    });
-            }
             const market = assertMarketConvergence({
                 snapshot: current,
                 ledger,
@@ -1845,12 +1871,35 @@ export async function runDataPlane(
                     ? ORDER_STATUS.NoBalance
                     : ORDER_STATUS.Fillable,
                 retainedCancellationWitnesses,
-                counterCancellationExposures,
+                signedOrders: new Set([
+                    ledger.orders.listing.orderHash,
+                    ...(providerDisagreementReached || staleResultCut
+                        ? [ledger.orders.bid.orderHash]
+                        : []),
+                ]),
+                readmittedListing: scenario.journey === DATA_PLANE_JOURNEY.Fork,
+                proofFloors: Object.fromEntries(
+                    Object.values(ledger.orders).map((order) => [
+                        order.orderHash,
+                        {
+                            block:
+                                order === ledger.orders.listing &&
+                                (providerDisagreementReached ||
+                                    scenario.eventHeight ||
+                                    scenario.journey ===
+                                        DATA_PLANE_JOURNEY.Fork)
+                                    ? 104
+                                    : ledger.initialHead,
+                            time:
+                                order.orderHash === initialId
+                                    ? observedAt * 1000
+                                    : epochSeconds * 1000,
+                        },
+                    ]),
+                ),
             });
             for (const retained of market.retainedCancellations)
                 checkpoints.push({ name: retained.property, ...retained });
-            for (const permitted of market.permittedCancellations)
-                checkpoints.push({ name: permitted.property, ...permitted });
             if (staleResultCut) {
                 // Reuse the fresh-source oracle against the cut's actual
                 // post-rollback admission. An unrelated retained cache need
@@ -1908,7 +1957,9 @@ export async function runDataPlane(
             ledger,
             branch: winningView.branch,
             head: winningView.head,
-            snapshot: settledState,
+            expectedSourceStatuses,
+            retainedCancellation: retainedCancellationWitnesses.length > 0,
+            metadataDocuments: server.world.snapshot().metadataDocuments,
             collectionHttp: await fetchJson(collectionApi),
         });
         checkpoints.push({ name: "final-http-projection", ...httpProjection });

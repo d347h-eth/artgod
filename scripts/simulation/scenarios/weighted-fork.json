@@ -45,9 +45,18 @@
         "maximumHead": 140
     },
     "runtimeProfile": "default",
-    "rpcProviders": ["a", "b"],
+    "rpcProviders": [
+        "a",
+        "b"
+    ],
     "splitProviderFork": {
         "canonicalProvider": "a",
         "retainedProvider": "b"
-    }
+    },
+    "schedule": [
+        "release-validation",
+        "canonical-switch",
+        "restore-inventory",
+        "stream-listing"
+    ]
 }

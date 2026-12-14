@@ -291,35 +291,7 @@ export async function executeSplitProviderFork(config, context) {
         const { REORG_RECOVERY_PHASE } =
             await import("../../../indexer/src/domain/reorg-recovery.ts");
         assertAlive();
-        const barrier = world
-            .snapshot()
-            .barriers.find((entry) => entry.name === barrierName);
-        assert.ok(
-            barrier?.pending > 0 && barrier.released === false,
-            "Split-provider fork requires an actually held validation response",
-        );
-        const held = world.trace.find(
-            (entry) =>
-                entry.type === "barrier-reached" &&
-                entry.name === barrierName &&
-                world.trace.some(
-                    (read) =>
-                        read.type === "read" &&
-                        read.requestIndex === entry.requestIndex &&
-                        read.view.branch === RETAINED.branch &&
-                        read.blockNumber === RETAINED.head &&
-                        (read.functionName === "getOrderStatus" ||
-                            read.aggregateCalls?.some(
-                                (call) =>
-                                    call.functionName === "getOrderStatus" &&
-                                    call.success === true,
-                            )),
-                ),
-        );
-        assert.ok(
-            held,
-            "The held response must contain a real A105 order-status read",
-        );
+        const held = await heldValidation(world, ledger, barrierName);
         for (const provider of [
             config.canonicalProvider,
             config.retainedProvider,
@@ -362,6 +334,9 @@ export async function executeSplitProviderFork(config, context) {
             canonical: CANONICAL,
             retained: RETAINED,
         });
+        // The weighted case releases immediately into split views, while the
+        // real client is still waiting. The later two-provider poll can be slow.
+        await context.onSplit?.();
         const afterSequence = world.trace.at(-1).sequence;
         evidence.splitSequence = afterSequence;
         let observations;
@@ -482,4 +457,46 @@ export function beginSplitProviderRecovery({
         error.property ??= SPLIT_PROVIDER_PROPERTY.RecoveryInputs;
         throw error;
     }
+}
+
+export async function heldValidation(
+    world,
+    ledger,
+    barrierName = "old-validation",
+) {
+    const barrier = world
+        .snapshot()
+        .barriers.find((b) => b.name === barrierName);
+    assert.ok(
+        barrier?.pending === 1 && !barrier.released,
+        "Expected one actually held validation reply",
+    );
+    const reached = world.trace.filter(
+        (e) => e.type === "barrier-reached" && e.name === barrierName,
+    );
+    assert.equal(reached.length, 1);
+    const entries = world.trace.filter(
+        (e) => e.requestIndex === reached[0].requestIndex,
+    );
+    const request = entries.find((e) => e.type === "request");
+    const read = entries.find((e) => e.type === "read");
+    const { decodeRpcContractCalls } = await import("../world/wire.mjs");
+    const bid = ledger.orders.bid.orderHash;
+    assert.ok(
+        request &&
+            read &&
+            request.sequence < read.sequence &&
+            read.sequence < reached[0].sequence &&
+            read.view.branch === "A" &&
+            read.blockHash === ledger.blockAt("A", 105).hash &&
+            decodeRpcContractCalls(request).some(
+                (call) =>
+                    call.functionName === "getOrderStatus" &&
+                    call.target.toLowerCase() === ledger.addresses.seaport &&
+                    call.args[0] === bid,
+            ) &&
+            !entries.some((e) => ["error", "response"].includes(e.type)),
+        "Expected the actual held A105 bidder status request",
+    );
+    return { ...reached[0], receivedAt: request.receivedAt };
 }

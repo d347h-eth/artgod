@@ -88,13 +88,21 @@ export function inspectGapRepairIntents({ rows, head, reorgDepth, now }) {
     return { head, reorgDepth, now, eligibleUpperBound, due, deferred, idle };
 }
 
-/** Only due eligible work is a convergence obligation at this fixed cut.
- * A future retry is reported rather than credited as completed work. */
+/** Only an immature range may remain at the fixed live-collection cut. */
+export function gapIntentsDrained(inspection) {
+    return (
+        inspection.due.length === 0 &&
+        inspection.deferred.every(
+            ({ reason, intent }) =>
+                reason === GAP_INTENT_DEFERRED.Immature &&
+                intent.retry_at <= inspection.now,
+        )
+    );
+}
 export function assertGapRepairIntentsSettled(inspection) {
     assertSimulationProperty(GAP_INTENT_PROPERTY, () =>
-        assert.deepEqual(
-            inspection.due,
-            [],
+        assert.ok(
+            gapIntentsDrained(inspection),
             "The fixed endpoint still has due eligible collection repair intent",
         ),
     );

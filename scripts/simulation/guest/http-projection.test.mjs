@@ -28,10 +28,11 @@ import {
 } from "./http-projection.mjs";
 
 function fixture({ branch = "B", head = 107, transferOnly = false } = {}) {
-    const { ledger } = createSimulationWorld({
+    const world = createSimulationWorld({
         epochSeconds: 1_800_000_000,
         transferOnly,
     });
+    const { ledger } = world;
     const state = ledger.stateAt(branch, head);
     const chain = { publicChainId: ledger.chainId };
     const collection = {
@@ -41,6 +42,9 @@ function fixture({ branch = "B", head = 107, transferOnly = false } = {}) {
     const tokens = ["1", "2"].map((tokenId) => ({
         tokenId,
         currentHolder: state.owners.get(tokenId),
+        name: `Simulation token ${tokenId}`,
+        hasMetadata: true,
+        attributes: [],
         listingPrice: tokenId === "1" ? "1000000000000000000" : null,
         listingCurrency: tokenId === "1" ? ledger.addresses.weth : null,
         listingRoute:
@@ -92,6 +96,7 @@ function fixture({ branch = "B", head = 107, transferOnly = false } = {}) {
         ledger,
         branch,
         head,
+        metadataDocuments: world.snapshot().metadataDocuments,
         snapshot: {
             orders: Object.values(ledger.orders).map((order) => ({
                 id: order.orderHash,
@@ -257,7 +262,11 @@ test("correct canonical SQL with a stale source-cancelled or terminal HTTP bid f
         { fillability_status: ORDER_STATUS.Cancelled },
     ]) {
         const f = fixture();
-        Object.assign(f.context.snapshot.orders[1], change);
+        if (change.source_status)
+            f.context.expectedSourceStatuses = {
+                [f.context.ledger.orders.bid.orderHash]: change.source_status,
+            };
+        else f.context.retainedCancellation = true;
         await assert.rejects(assertHttpProjection(f.context), (error) => {
             assert.ok(error instanceof HttpProjectionFailure);
             assert.equal(error.failureProperty, PROPERTY.BidBook);
@@ -277,7 +286,11 @@ test("source-inactive and retained protocol-terminal bids disappear without requ
         { fillability_status: ORDER_STATUS.Filled },
     ]) {
         const f = fixture();
-        Object.assign(f.context.snapshot.orders[1], change);
+        if (change.source_status)
+            f.context.expectedSourceStatuses = {
+                [f.context.ledger.orders.bid.orderHash]: change.source_status,
+            };
+        else f.context.retainedCancellation = true;
         f.books[1].bidBook.bids = [];
         assert.equal((await assertHttpProjection(f.context)).passed, true);
     }
@@ -324,7 +337,10 @@ test("a filled/source-inactive ask must disappear from both HTTP surfaces", asyn
         { source_status: ORDER_SOURCE_STATUS.Cancelled },
     ]) {
         const f = fixture();
-        Object.assign(f.context.snapshot.orders[0], change);
+        f.context.expectedSourceStatuses = {
+            [f.context.ledger.orders.listing.orderHash]:
+                change.source_status ?? ORDER_SOURCE_STATUS.Filled,
+        };
         await assert.rejects(assertHttpProjection(f.context), {
             failureProperty: PROPERTY.Ask,
         });
@@ -370,12 +386,7 @@ test("separate declared intent may coexist without receiving market or maintenan
     assert.equal("intent" in result, false);
 });
 
-test("missing canonical order input and incomplete/misidentified HTTP collection cannot pass", async () => {
-    const missing = fixture();
-    missing.context.snapshot.orders.pop();
-    await assert.rejects(assertHttpProjection(missing.context), {
-        failureProperty: PROPERTY.Input,
-    });
+test("incomplete or misidentified HTTP collection cannot pass", async () => {
     for (const mutate of [
         (f) => f.context.collectionHttp.tokens.items.pop(),
         (f) => {
@@ -427,4 +438,19 @@ test("the right price on the wrong venue or with stale market identity fails", a
             failureProperty: PROPERTY.BidBook,
         });
     }
+});
+
+test("a stale token name, absent metadata flag or leaked trait fails each projection", async () => {
+    for (const change of [
+        { name: "wrong" },
+        { hasMetadata: false },
+        { attributes: [{ key: "x", value: "y" }] },
+    ])
+        for (const detail of [false, true]) {
+            const f = fixture();
+            Object.assign(detail ? f.details[1].token : f.tokens[1], change);
+            await assert.rejects(assertHttpProjection(f.context), {
+                failureProperty: PROPERTY.Metadata,
+            });
+        }
 });
