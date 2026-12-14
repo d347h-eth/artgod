@@ -14,7 +14,11 @@ test("guest SQLite is private to its build, excluding live binaries and stamps",
     );
     await writeFile(path.join(source, "build", "stamp"), "host");
     const api = await guestPackageSources(root, {
-        resolveToUnqualified: () => source,
+        resolveToUnqualified: (name, issuer) => {
+            if (name === "bindings")
+                assert.equal(issuer, path.join(source, "package.json"));
+            return source;
+        },
     });
     const guest = api.resolveToUnqualified("better-sqlite3");
     assert.deepEqual(await readdir(guest), ["package.json"]);
@@ -24,5 +28,8 @@ test("guest SQLite is private to its build, excluding live binaries and stamps",
         await readFile(path.join(source, "build", "stamp"), "utf8"),
         "host",
     );
-    assert.equal(api.resolveToUnqualified("other"), source);
+    assert.equal(
+        api.resolveToUnqualified("bindings", path.join(guest, "package.json")),
+        source,
+    );
 });
