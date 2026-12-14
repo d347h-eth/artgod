@@ -242,8 +242,10 @@ cleanup. Only an immature gap may remain deferred. Checks compare transaction
 and transfer activity with the ledger, balance update heights with mints or
 checkpoints, and both HTTP token surfaces with the authored metadata. The
 refusal case instead checks the retained sale and owner with one outstanding
-recovery. Sparse later headers must have exact replacement identities and
-may not claim a disconnected parent when its predecessor is present.
+recovery. Wait for both B110 header responses from realtime acquisition,
+including the fresh tip recheck. Refusal must preserve the A108 cutoff.
+No header, collection coverage, delayed canonical check, transaction,
+transfer or activity above 108 may be stored, even with 109 missing.
 The two-venue scenario covers independent listings on the same token. It
 does not establish shared signed execution or cross-chain behavior.
 
