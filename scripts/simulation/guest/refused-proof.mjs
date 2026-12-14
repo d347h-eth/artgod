@@ -1,3 +1,4 @@
+import { ORDER_STATUS } from "../../../shared/market-data/orders.ts";
 import assert from "node:assert/strict";
 import { REORG_RECOVERY_PHASE } from "../../../indexer/src/domain/reorg-recovery.ts";
 import { assertCanonicalAcquisition } from "./oracle.mjs";
@@ -91,6 +92,43 @@ export async function verifyRefusedProof({
         },
         "actual complete bounded B proof attempt retained without a matching ancestor",
         120_000,
+    );
+    assert.equal(after.recovery.length, 1);
+    const [recovery] = after.recovery;
+    assert.equal(
+        recovery.stored_hash,
+        ledger.blockAt("A", recovery.checked_block).hash,
+    );
+    assert.equal(
+        recovery.observed_hash,
+        ledger.blockAt("B", recovery.checked_block).hash,
+    );
+    for (const row of after.headers.filter(
+        (row) => row.block_number > acquiredHead,
+    )) {
+        const previous = after.headers.find(
+            (prev) => prev.block_number === row.block_number - 1,
+        );
+        assert.equal(
+            row.parent_hash,
+            previous?.block_hash,
+            "Refused ancestry cannot splice a new fork onto retained headers",
+        );
+        assert.equal(
+            row.block_hash,
+            ledger.blockAt("A", row.block_number).hash,
+        );
+    }
+    const listing = after.orders.find(
+        (row) => row.id === ledger.orders.listing.orderHash,
+    );
+    assert.equal(listing?.block_number, 104);
+    assert.equal(listing.fillability_status, ORDER_STATUS.Filled);
+    assert.deepEqual(
+        after.orders.map((o) => o.id).sort(),
+        Object.values(ledger.orders)
+            .map((order) => order.orderHash)
+            .sort(),
     );
     assert.equal(
         after.revision,

@@ -806,7 +806,6 @@ export async function runDataPlane(
                 ["2", ledger.addresses.seller, "1"],
             ],
         );
-        checks[CHECK.ChainAcquisition] = true;
         if (newerSourceRaceJourney) {
             activeCheck = CHECK.NewerSourceRace;
             checks[activeCheck] = false;
@@ -874,7 +873,6 @@ export async function runDataPlane(
             ),
             "The real validator must issue wire reads",
         );
-        checks[CHECK.OrderValidation] = true;
         activeCheck = CHECK.SourceIngestion;
         checks[activeCheck] = false;
         await eventually(
@@ -927,7 +925,6 @@ export async function runDataPlane(
             60_000,
         );
         assertOpenSeaPlacements(snapshot(), ledger, expectedSourceStatuses);
-        checks[CHECK.SourceIngestion] = true;
         const api = `http://127.0.0.1:42722/api/ethereum/${ledger.collectionSlug}`;
         const collectionApi = buildFullCollectionProjectionUrl(api);
         activeCheck = CHECK.HttpProjection;
@@ -981,8 +978,27 @@ export async function runDataPlane(
                 closeSources,
                 reorgDepth: Number(env.REORG_DEPTH),
             });
+            const retainedHttp = await fetchJson(`${api}/1/activity`);
+            assert.equal(
+                retainedHttp.token.currentHolder,
+                ledger.addresses.buyer,
+            );
+            const sale = assertCanonicalSaleActivity({
+                response: retainedHttp,
+                ledger,
+                branch: "A",
+                head: refusal.acquiredHead,
+                collectionId,
+                tokenId: "1",
+            });
             checks[activeCheck] = true;
-            checkpoints.push({ name: CHECK.SafeRefusal, ...refusal });
+            checks[CHECK.ChainAcquisition] = true;
+            checkpoints.push({
+                name: CHECK.SafeRefusal,
+                ...refusal,
+                retainedHttp,
+                sale,
+            });
             return {
                 checks,
                 evidence: {
@@ -1853,6 +1869,7 @@ export async function runDataPlane(
                         }),
                 );
             }
+            checks[CHECK.OrderValidation] = true;
             checks[activeCheck] = true;
         }
         if (providerDisagreementReached) {
