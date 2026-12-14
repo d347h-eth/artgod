@@ -223,3 +223,27 @@ or activating a release pin.
 The local verification receipt is `tmp/start-now-app/verification.json`.
 The earlier hosted result and the later decision scope are recorded separately
 above.
+
+## Round 2 verification on 14 December 2026
+
+Local guest `guest-N1MYKV` at `cfa60797` built with `tmp/tooling` absent.
+The build removed its private scratch and preserved the bytes and modification
+times of all 83 host SQLite package files. M0 passed 8/8 checks. The five
+requested cases passed 27/27 checks on their first recordings. All six
+pairs reproduced exact serial bytes and complete guest disks. Each extracted
+record disk passed `e2fsck -fn`. The longest phase took 397.683 seconds.
+
+- `refused-deep-fork` (`run-9csYBq`) delivered ten B110 header responses.
+  Headers and coverage stayed at 100–108 with zero checks or facts above 108.
+  One ancestor proof remained pending. This corrects the earlier `run-DZq5Ws`
+  acceptance of B110 with a missing predecessor.
+- `fork` and `weighted-fork` reached revision 1 with no outstanding recovery.
+  `multi-venue` restored the verified OpenSea price and passed all five
+  selections. `baseline` passed this time. The earlier crash remains unexplained.
+
+All 454 supporting tests ran without skips. The indexer passed 1,583 tests
+including smoke with the local simulation RPC. Shared passed 691. Backend
+passed 738 of 740. Both failures reproduced at `3fe1c03b`. The image cache
+test expects the previous default and the bidding adapter test omits the
+nullable price tier filter. The full repository gate remains red.
+See `tmp/dst-grill/round2-verification.json` for the local receipt.
