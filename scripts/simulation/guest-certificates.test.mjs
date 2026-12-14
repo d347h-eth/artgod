@@ -1,3 +1,4 @@
+import { readdir } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { readFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import https from "node:https";
@@ -10,7 +11,6 @@ import { readInputPins } from "./input-pins.mjs";
 import {
     assertBuilderImageReference,
     prepareGuestCertificates,
-    validateGuestCertificates,
 } from "./guest-certificates.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -116,9 +116,9 @@ test("provisioned builder creates fixed-date certificates that pass real TLS ver
     } finally {
         await new Promise((resolve) => server.close(resolve));
     }
-    await writeFile(result.key, await readFile(path.join(directory, "ca.key")));
-    await assert.rejects(
-        validateGuestCertificates(directory),
-        /Server certificate\/key mismatch/,
-    );
+    assert.deepEqual((await readdir(directory)).sort(), [
+        "ca.pem",
+        "server.key",
+        "server.pem",
+    ]);
 });

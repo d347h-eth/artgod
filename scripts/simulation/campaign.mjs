@@ -465,11 +465,17 @@ export function aggregateCampaignResults(plan, executions = []) {
         executed: executions.filter((execution) => !execution.unreachable)
             .length,
         counts,
-        engineReplayStatus: cases.every(
-            (entry) => entry.engineReplayStatus === QUALIFICATION_STATUS.Passed,
+        engineReplayStatus: cases.some(
+            (entry) => entry.engineReplayStatus === QUALIFICATION_STATUS.Failed,
         )
-            ? QUALIFICATION_STATUS.Passed
-            : "incomplete",
+            ? QUALIFICATION_STATUS.Failed
+            : cases.every(
+                    (entry) =>
+                        entry.engineReplayStatus ===
+                        QUALIFICATION_STATUS.Passed,
+                )
+              ? QUALIFICATION_STATUS.Passed
+              : "incomplete",
         propertyStatus: counts.failed
             ? QUALIFICATION_STATUS.Failed
             : counts.passed === plan.cases.length
