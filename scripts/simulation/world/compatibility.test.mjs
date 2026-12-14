@@ -93,6 +93,8 @@ test("REST publishes only component identity and scoped signed stream upgrades v
         );
         const [payload] = (await response.json())[lane];
         assert.equal(Object.hasOwn(payload.protocol_data, "signature"), false);
+        if (name === "listing")
+            assert.equal(payload.order_created_at, ledger.epochSeconds - 1);
         const rest = await terms(ledger, {
             source: OFFCHAIN_ORDER_SOURCE.OpenSea,
             chainId: 1,

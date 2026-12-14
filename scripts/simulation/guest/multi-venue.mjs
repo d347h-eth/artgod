@@ -9,6 +9,7 @@ import {
     ORDER_STATUS,
 } from "../../../shared/market-data/orders.ts";
 import { ZERO_ADDRESS, revalidationStreamEvent } from "../world/wire.mjs";
+import { assertDailyListing, readListingFeed } from "./listing-history.mjs";
 import { vvvSnapshot } from "../world/vvv.mjs";
 import { assertAsk, openSeaAsk } from "./http-projection.mjs";
 import {
@@ -27,6 +28,8 @@ export function assertVvvListing(
     const book = state.markets.find((m) => m.market_id === row?.market_id);
     assert.equal(book?.contract, ledger.addresses.nft);
     assert.equal(book.venue, VENUE.Vvv);
+    assert.equal(book.listing_baseline_at, ledger.epochSeconds);
+    assert.equal(row.listing_posted_at, undercut ? ask.listedAt : null);
     assert.ok(book.successful_at > 0 && book.cutoff >= row.position);
     assert.equal(row.present, Number(!empty));
     assert.equal(row.price, empty ? null : ask.buyerPaysWei);
@@ -67,6 +70,7 @@ export function assertVvvListing(
             VENUE.Vvv,
         );
         assert.equal(old.present, 0);
+        assert.equal(old.listing_posted_at, null);
         assert.equal(old.price, null);
         assert.equal(
             state.orders.find((row) => row.id === old.order_id)?.source_status,
@@ -84,6 +88,9 @@ export async function exerciseVenueSelection({
     world,
     pushStreamEvent,
     setVvvListing,
+    api,
+    listingId,
+    listingOrigin,
     observe,
     eventually,
     origin,
@@ -215,7 +222,39 @@ export async function exerciseVenueSelection({
             assert.equal(surface.tokenId, listing.tokenId);
             assertAsk(surface, expected);
         }
+        assert.equal(
+            os.listing_posted_at,
+            null,
+            "Returning baseline inventory is not a snapshot introduction",
+        );
+        // Price follows the currently eligible route. The earlier VVV posting
+        // corrects the original stream provenance even after VVV withdraws.
+        if (transition) {
+            assert.ok(
+                expectedVvv.listedAt > ledger.epochSeconds &&
+                    expectedVvv.listedAt < listingOrigin.postedAt,
+            );
+        }
+        const recordedOrigin = transition
+            ? { venue: VENUE.Vvv, postedAt: expectedVvv.listedAt }
+            : listingOrigin;
+        const daily = assertDailyListing({
+            state: current,
+            ledger,
+            origin: recordedOrigin,
+            priorId: listingId,
+            quote: {
+                ...expected,
+                orderId:
+                    expected.venue === VENUE.Vvv
+                        ? secondary.order_id
+                        : listing.orderHash,
+            },
+            feed: await readListingFeed(api, ledger, fetchJson),
+        });
         evidence.push({
+            daily,
+            listingOrigin: recordedOrigin,
             openSea: os,
             vvv: secondary,
             winner: token.listingRoute,

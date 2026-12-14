@@ -37,6 +37,15 @@ function fixture({
     const block = ledger.blockAt("A", ledger.initialHead);
     const state = {
         revision: 2,
+        activities: [],
+        markets: [
+            {
+                venue: ORDERBOOK_VENUE.OpenSea,
+                cutoff: 1,
+                successful_at: ledger.epochSeconds * 1000,
+                listing_baseline_at: ledger.epochSeconds - 3,
+            },
+        ],
         recovery: [],
         headers: [{ block_number: block.number, block_hash: block.hash }],
         coverage: [{ block_number: block.number }],
@@ -110,6 +119,7 @@ function fixture({
                 native_id: orderId,
                 present: 1,
                 change_id: 1,
+                listing_posted_at: listings[0].order_created_at,
                 confirmed_at: time,
             });
             oldProofAt = time + 1;

@@ -49,6 +49,7 @@ import {
 } from "../../../shared/types/browse.ts";
 import { ACTIVITY_KIND } from "../../../shared/types/activity-feed.ts";
 import {
+    ORDERBOOK_VENUE,
     ORDER_STATUS,
     ORDER_SOURCE_STATUS,
 } from "../../../shared/market-data/orders.ts";
@@ -103,6 +104,7 @@ import {
     observeRetainedRawInput,
 } from "./queue-observation.mjs";
 import { verifyRefusedProof } from "./refused-proof.mjs";
+import { assertDailyListing, readListingFeed } from "./listing-history.mjs";
 import { exerciseVenueSelection, assertVvvListing } from "./multi-venue.mjs";
 import { multiVenueWorld } from "../world/vvv.mjs";
 import {
@@ -114,6 +116,7 @@ import {
     PASSIVE_BID_BOOK_STAGE,
 } from "./passive-bid-book.mjs";
 import {
+    openSeaAsk,
     assertHttpProjection,
     buildFullCollectionProjectionUrl,
 } from "./http-projection.mjs";
@@ -331,7 +334,7 @@ function observe(database, collectionId) {
                     .all(collectionId),
                 activities: database
                     .prepare(
-                        "SELECT kind,block_number,token_id,order_id FROM activities WHERE chain_id=1 AND collection_id=? ORDER BY id",
+                        "SELECT id,kind,block_number,token_id,order_id,occurred_at,listing_day,source_kind,source_name,maker,price,currency,amount FROM activities WHERE chain_id=1 AND collection_id=? ORDER BY id",
                     )
                     .all(collectionId),
                 coverage: database
@@ -866,6 +869,25 @@ export async function runDataPlane(
                 ["2", ledger.addresses.seller, "1"],
             ],
         );
+        const api = `http://127.0.0.1:42722/api/ethereum/${ledger.collectionSlug}`;
+        const listingQuote = {
+            ...openSeaAsk(ledger),
+            orderId: ledger.orders.listing.orderHash,
+        };
+        const trackListing =
+            newerSourceRaceJourney ||
+            multiVenue ||
+            scenario.journey === DATA_PLANE_JOURNEY.Fork;
+        let listingOrigin, listingId;
+        const verifyListing = (state, feed) =>
+            assertDailyListing({
+                state,
+                ledger,
+                origin: listingOrigin,
+                quote: listingQuote,
+                priorId: listingId,
+                feed,
+            });
         if (newerSourceRaceJourney) {
             activeCheck = CHECK.NewerSourceRace;
             checks[activeCheck] = false;
@@ -903,8 +925,19 @@ export async function runDataPlane(
                     );
                 },
             });
+            listingOrigin = {
+                venue: ORDERBOOK_VENUE.OpenSea,
+                postedAt: newerSourceRace.listing.postedAt,
+            };
+            // The snapshot alone must account for this row before the stream signs it.
+            const restListing = verifyListing(
+                snapshot(),
+                await readListingFeed(api, ledger, fetchJson),
+            );
+            listingId = restListing.id;
             checkpoints.push({
                 name: CHECK.NewerSourceRace,
+                restListing,
                 ...newerSourceRace,
             });
             checks[activeCheck] = true;
@@ -976,6 +1009,38 @@ export async function runDataPlane(
             null,
             "REST admission must remain provisional",
         );
+        if (trackListing && !newerSourceRaceJourney) {
+            await eventually(
+                () => {
+                    const current = snapshot();
+                    return (
+                        current.markets.length === (multiVenue ? 2 : 1) &&
+                        current.markets.every(
+                            (m) => m.cutoff > 0 && m.successful_at > 0,
+                        ) &&
+                        marketWorkDrained(current) &&
+                        current.placements.length === (multiVenue ? 3 : 2)
+                    );
+                },
+                "first complete snapshots and applied prices before stream admission",
+                60000,
+            );
+            const baseline = snapshot();
+            assertDailyListing({ state: baseline, ledger });
+            for (const market of baseline.markets)
+                assert.ok(
+                    Number.isSafeInteger(market.listing_baseline_at) &&
+                        market.listing_baseline_at > 0,
+                );
+            for (const placement of baseline.placements)
+                assert.equal(placement.listing_posted_at, null);
+            checkpoints.push({
+                name: "listing-baseline",
+                markets: baseline.markets,
+                placements: baseline.placements,
+                activities: baseline.activities,
+            });
+        }
         const observedAt = await nextStreamTime(initialId);
         assert.ok(
             server.pushStreamEvent(
@@ -1008,7 +1073,21 @@ export async function runDataPlane(
             60_000,
         );
         assertOpenSeaPlacements(snapshot(), ledger, expectedSourceStatuses);
-        const api = `http://127.0.0.1:42722/api/ethereum/${ledger.collectionSlug}`;
+        if (trackListing) {
+            listingOrigin ??= {
+                venue: ORDERBOOK_VENUE.OpenSea,
+                postedAt: observedAt,
+            };
+            await eventually(
+                () =>
+                    snapshot().activities.some(
+                        (a) => a.kind === ACTIVITY_KIND.ListingCreated,
+                    ),
+                "initial daily listing settles",
+                60000,
+            );
+            listingId = verifyListing(snapshot()).id;
+        }
         const collectionApi = buildFullCollectionProjectionUrl(api);
         activeCheck = CHECK.HttpProjection;
         checks[activeCheck] = false;
@@ -1040,6 +1119,9 @@ export async function runDataPlane(
             checks[activeCheck] = false;
             const selections = await exerciseVenueSelection({
                 setVvvListing: server.setVvvListing,
+                api,
+                listingId,
+                listingOrigin,
                 world: server.world,
                 pushStreamEvent: server.pushStreamEvent,
                 observe: snapshot,
@@ -1048,6 +1130,7 @@ export async function runDataPlane(
                 collectionApi,
                 fetchJson,
             });
+            listingOrigin = selections.at(-1).listingOrigin;
             checkpoints.push({ name: activeCheck, selections });
             checks[activeCheck] = true;
         }
@@ -1264,6 +1347,7 @@ export async function runDataPlane(
                 saleActivity.token.currentHolder,
                 ledger.addresses.buyer,
             );
+            verifyListing(snapshot(), saleActivity);
             const saleProjection = assertCanonicalSaleActivity({
                 response: saleActivity,
                 ledger,
@@ -1652,6 +1736,7 @@ export async function runDataPlane(
                 ),
                 "Orphan sale must be absent from HTTP history",
             );
+            verifyListing(snapshot(), canonicalActivity);
             checkpoints.push({
                 name: "canonical-b",
                 state: snapshot(),
@@ -2064,6 +2149,11 @@ export async function runDataPlane(
             metadataDocuments: server.world.snapshot().metadataDocuments,
             collectionHttp: await fetchJson(collectionApi),
         });
+        if (trackListing)
+            httpProjection.listing = verifyListing(
+                settledState,
+                await readListingFeed(api, ledger, fetchJson),
+            );
         checkpoints.push({ name: "final-http-projection", ...httpProjection });
         checks[activeCheck] = true;
         for (const expected of scenario.expectedChecks)

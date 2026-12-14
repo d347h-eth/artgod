@@ -12,7 +12,7 @@ export function observeMarkets(database, chainId, collectionId) {
     return {
         markets: database
             .prepare(
-                `SELECT market_id,venue,contract,slug,position,cutoff,reset_at,confirmed_at,polled_at,successful_at,next_fetch_at,refresh_ms
+                `SELECT market_id,venue,contract,slug,position,cutoff,listing_baseline_at,reset_at,confirmed_at,polled_at,successful_at,next_fetch_at,refresh_ms
              FROM orderbook_markets WHERE chain_id=? AND collection_id=? ORDER BY market_id`,
             )
             .all(...scope),
@@ -43,7 +43,7 @@ export function observeMarkets(database, chainId, collectionId) {
         placements: database
             .prepare(
                 `SELECT m.venue,p.market_id,p.native_id,p.order_id,p.position,p.change_id,p.present,
-                    p.collection_id,p.restricted,p.seller_target,p.price,p.confirmed_at,p.observed_at,p.material_position,
+                    p.collection_id,p.restricted,p.seller_target,p.listing_posted_at,p.price,p.confirmed_at,p.observed_at,p.material_position,
                     c.settled_at,c.raw_json IS NOT NULL AS raw_retained,c.terms_json IS NOT NULL AS terms_retained
              FROM orderbook_placements p LEFT JOIN orderbook_markets m USING(market_id)
              LEFT JOIN orderbook_changes c ON c.change_id=p.change_id AND c.market_id=p.market_id
