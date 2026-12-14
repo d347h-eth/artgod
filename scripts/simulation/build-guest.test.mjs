@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, mkdir, writeFile, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
-import { guestPackageSources } from "./build-guest.mjs";
+import {
+    guestPackageSources,
+    createGuestBuildDirectories,
+} from "./build-guest.mjs";
 
 test("guest SQLite is private to its build, excluding live binaries and stamps", async () => {
     const root = await mkdtemp(path.resolve("tmp/sqlite-fixture-"));
@@ -29,7 +32,38 @@ test("guest SQLite is private to its build, excluding live binaries and stamps",
         "host",
     );
     assert.equal(
-        api.resolveToUnqualified("bindings", path.join(guest, "package.json")),
+        api.resolveToUnqualified("bindings", guest + "/src/../package.json"),
         source,
     );
+});
+
+test("fresh guest builds have isolated writable scratch before launching Yarn", async () => {
+    const parent = await mkdtemp(path.resolve("tmp/guest-build-fixture-"));
+    for (const id of ["one", "two"]) {
+        const run = path.join(parent, id);
+        await mkdir(run);
+        const { buildTmp } = await createGuestBuildDirectories(run);
+        assert.equal(path.dirname(buildTmp), run);
+        await writeFile(path.join(buildTmp, "scratch"), id, { flag: "wx" });
+    }
+});
+
+test("missing runtime SQLite locators fail before path normalization", async () => {
+    for (const missing of [null, undefined]) {
+        const run = await mkdtemp(path.resolve("tmp/sqlite-missing-"));
+        const source = path.join(run, "locked");
+        await mkdir(source);
+        await writeFile(
+            path.join(source, "package.json"),
+            '{"name":"better-sqlite3"}',
+        );
+        const api = await guestPackageSources(run, {
+            resolveToUnqualified: (_package, issuer) =>
+                issuer === "missing" ? missing : source,
+        });
+        assert.throws(
+            () => api.resolveToUnqualified("better-sqlite3", "missing"),
+            /Runtime SQLite locator/,
+        );
+    }
 });
