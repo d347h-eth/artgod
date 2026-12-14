@@ -5,6 +5,9 @@ import {
 } from "node:crypto";
 import {
     mkdir,
+    mkdtemp,
+    rm,
+    copyFile,
     readFile,
     readdir,
     realpath,
@@ -157,129 +160,142 @@ export async function prepareGuestCertificates({
         throw new Error(
             "Certificate directory must be an explicit Docker-mount-safe path",
         );
-    const actual = await realpath(await assertWorktreeTemporaryPath(directory));
-    if (!(await stat(actual)).isDirectory())
+    const destination = await realpath(
+        await assertWorktreeTemporaryPath(directory),
+    );
+    if (!(await stat(destination)).isDirectory())
         throw new Error(
             "Certificates must stay inside the active worktree tmp directory",
         );
-    if ((await readdir(actual)).length)
+    if ((await readdir(destination)).length)
         throw new Error("Certificate directory must be fresh and empty");
-    const dockerArtifacts = [];
-    const openssl = async (args) => {
-        const result = await runOwnedContainer({
-            image: builderImage,
-            command: ["openssl", ...args],
-            execute,
-            mounts: [
-                {
-                    source: actual,
-                    target: CONTAINER_MOUNT_TARGET.Certificates,
-                    readOnly: false,
-                },
-            ],
-            workdir: CONTAINER_MOUNT_TARGET.Certificates,
-            timeoutMs: 30_000,
-        });
-        dockerArtifacts.push(result.dockerArtifacts);
-        return result;
-    };
-    await mkdir(path.join(actual, "issued"));
-    await writeFile(path.join(actual, "ca.cnf"), configuration);
-    await writeFile(path.join(actual, "index.txt"), "");
-    await writeFile(path.join(actual, "serial"), "1000\n");
-    await openssl([
-        "genpkey",
-        "-algorithm",
-        "EC",
-        "-pkeyopt",
-        "ec_paramgen_curve:P-256",
-        "-out",
-        "ca.key",
-    ]);
-    await openssl([
-        "req",
-        "-new",
-        "-key",
-        "ca.key",
-        "-subj",
-        CA_SUBJECT,
-        "-out",
-        "ca.csr",
-    ]);
-    // A bootstrap certificate only supplies OpenSSL ca's signer identity. The
-    // final self-signed CA and leaf both use explicit dates, independent of host time.
-    await openssl([
-        "req",
-        "-new",
-        "-x509",
-        "-key",
-        "ca.key",
-        "-subj",
-        CA_SUBJECT,
-        "-days",
-        "1",
-        "-addext",
-        "subjectKeyIdentifier=hash",
-        "-addext",
-        "basicConstraints=critical,CA:TRUE",
-        "-out",
-        "bootstrap.pem",
-    ]);
-    const dates = [
-        "-startdate",
-        GUEST_CERTIFICATE_VALIDITY.start.replace(/[-:T]/g, ""),
-        "-enddate",
-        GUEST_CERTIFICATE_VALIDITY.end.replace(/[-:T]/g, ""),
-    ];
-    await openssl([
-        "ca",
-        "-batch",
-        "-selfsign",
-        "-config",
-        "ca.cnf",
-        "-cert",
-        "bootstrap.pem",
-        "-in",
-        "ca.csr",
-        "-out",
-        "ca.pem",
-        "-notext",
-        "-extensions",
-        "ca_extensions",
-        ...dates,
-    ]);
-    await openssl([
-        "genpkey",
-        "-algorithm",
-        "EC",
-        "-pkeyopt",
-        "ec_paramgen_curve:P-256",
-        "-out",
-        "server.key",
-    ]);
-    await openssl([
-        "req",
-        "-new",
-        "-key",
-        "server.key",
-        "-subj",
-        `/CN=${GUEST_CERTIFICATE_HOSTS[0]}`,
-        "-out",
-        "server.csr",
-    ]);
-    await openssl([
-        "ca",
-        "-batch",
-        "-config",
-        "ca.cnf",
-        "-in",
-        "server.csr",
-        "-out",
-        "server.pem",
-        "-notext",
-        "-extensions",
-        "server_extensions",
-        ...dates,
-    ]);
-    return { ...(await validateGuestCertificates(actual)), dockerArtifacts };
+    const actual = await mkdtemp(path.join(destination, "signing-"));
+    try {
+        const dockerArtifacts = [];
+        const openssl = async (args) => {
+            const result = await runOwnedContainer({
+                image: builderImage,
+                command: ["openssl", ...args],
+                execute,
+                mounts: [
+                    {
+                        source: actual,
+                        target: CONTAINER_MOUNT_TARGET.Certificates,
+                        readOnly: false,
+                    },
+                ],
+                workdir: CONTAINER_MOUNT_TARGET.Certificates,
+                timeoutMs: 30_000,
+            });
+            dockerArtifacts.push(result.dockerArtifacts);
+            return result;
+        };
+        await mkdir(path.join(actual, "issued"));
+        await writeFile(path.join(actual, "ca.cnf"), configuration);
+        await writeFile(path.join(actual, "index.txt"), "");
+        await writeFile(path.join(actual, "serial"), "1000\n");
+        await openssl([
+            "genpkey",
+            "-algorithm",
+            "EC",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-out",
+            "ca.key",
+        ]);
+        await openssl([
+            "req",
+            "-new",
+            "-key",
+            "ca.key",
+            "-subj",
+            CA_SUBJECT,
+            "-out",
+            "ca.csr",
+        ]);
+        // A bootstrap certificate only supplies OpenSSL ca's signer identity. The
+        // final self-signed CA and leaf both use explicit dates, independent of host time.
+        await openssl([
+            "req",
+            "-new",
+            "-x509",
+            "-key",
+            "ca.key",
+            "-subj",
+            CA_SUBJECT,
+            "-days",
+            "1",
+            "-addext",
+            "subjectKeyIdentifier=hash",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-out",
+            "bootstrap.pem",
+        ]);
+        const dates = [
+            "-startdate",
+            GUEST_CERTIFICATE_VALIDITY.start.replace(/[-:T]/g, ""),
+            "-enddate",
+            GUEST_CERTIFICATE_VALIDITY.end.replace(/[-:T]/g, ""),
+        ];
+        await openssl([
+            "ca",
+            "-batch",
+            "-selfsign",
+            "-config",
+            "ca.cnf",
+            "-cert",
+            "bootstrap.pem",
+            "-in",
+            "ca.csr",
+            "-out",
+            "ca.pem",
+            "-notext",
+            "-extensions",
+            "ca_extensions",
+            ...dates,
+        ]);
+        await openssl([
+            "genpkey",
+            "-algorithm",
+            "EC",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-out",
+            "server.key",
+        ]);
+        await openssl([
+            "req",
+            "-new",
+            "-key",
+            "server.key",
+            "-subj",
+            `/CN=${GUEST_CERTIFICATE_HOSTS[0]}`,
+            "-out",
+            "server.csr",
+        ]);
+        await openssl([
+            "ca",
+            "-batch",
+            "-config",
+            "ca.cnf",
+            "-in",
+            "server.csr",
+            "-out",
+            "server.pem",
+            "-notext",
+            "-extensions",
+            "server_extensions",
+            ...dates,
+        ]);
+        const result = await validateGuestCertificates(actual);
+        for (const field of ["ca", "certificate", "key"]) {
+            const target = path.join(destination, path.basename(result[field]));
+            await copyFile(result[field], target);
+            result[field] = target;
+        }
+        return { ...result, dockerArtifacts };
+    } finally {
+        await rm(actual, { recursive: true, force: true });
+    }
 }

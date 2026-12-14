@@ -105,6 +105,8 @@ export async function inspectToolImageArchive({ archive, recordedImageId }) {
         const members = new Map();
         let offset = 0;
         let ended = false;
+        let headers = 0;
+        let localPax;
         while (offset < archive.sizeBytes) {
             const header = await read(offset, 512);
             if (header.every((byte) => byte === 0)) {
@@ -128,7 +130,7 @@ export async function inspectToolImageArchive({ archive, recordedImageId }) {
                 ended = true;
                 break;
             }
-            if (members.size >= TOOL_IMAGE_ARCHIVE_LIMITS.memberCount)
+            if (++headers > TOOL_IMAGE_ARCHIVE_LIMITS.memberCount)
                 reject("member count exceeds its limit");
             if (
                 !header.subarray(257, 263).toString("ascii").startsWith("ustar")
@@ -146,12 +148,72 @@ export async function inspectToolImageArchive({ archive, recordedImageId }) {
                     .subarray(start, end)
                     .toString("utf8")
                     .replace(/\0.*$/, "");
-            const name = [text(345, 500), text(0, 100)]
+            let name = [text(345, 500), text(0, 100)]
                 .filter(Boolean)
                 .join("/")
                 .replace(/\/$/, "");
             const size = octal(header.subarray(124, 136));
             const type = header[156];
+            // Docker save can emit POSIX local/global metadata headers.
+            // Never allow size, link or sparse overrides to reinterpret bytes.
+            if (type === 120 || type === 103) {
+                if (localPax || size === 0 || size > 65536)
+                    reject("unsafe PAX header");
+                const data = await read(offset + 512, size);
+                const fields = new Map();
+                for (let cursor = 0; cursor < size; ) {
+                    const space = data.indexOf(32, cursor);
+                    const length = Number(
+                        data.toString("ascii", cursor, space),
+                    );
+                    const end = cursor + length;
+                    if (
+                        space <= cursor ||
+                        !Number.isSafeInteger(length) ||
+                        end <= space + 3 ||
+                        end > size ||
+                        data[end - 1] !== 10 ||
+                        String(length) !== data.toString("utf8", cursor, space)
+                    )
+                        reject("malformed PAX record");
+                    const record = new TextDecoder("utf-8", {
+                        fatal: true,
+                    }).decode(data.subarray(space + 1, end - 1));
+                    const split = record.indexOf("=");
+                    const key = record.slice(0, split);
+                    if (
+                        split < 1 ||
+                        fields.has(key) ||
+                        !(
+                            [
+                                "mtime",
+                                "atime",
+                                "ctime",
+                                "uid",
+                                "gid",
+                                "uname",
+                                "gname",
+                            ].includes(key) ||
+                            (type === 120 && key === "path")
+                        )
+                    )
+                        reject("unsupported PAX override");
+                    fields.set(key, record.slice(split + 1));
+                    cursor = end;
+                }
+                if (type === 120) localPax = fields;
+                const padding = (512 - (size % 512)) % 512;
+                if (
+                    !(await read(offset + 512 + size, padding)).every(
+                        (byte) => byte === 0,
+                    )
+                )
+                    reject("nonzero PAX padding");
+                offset += 512 + size + padding;
+                continue;
+            }
+            name = localPax?.get("path")?.replace(/\/$/, "") ?? name;
+            localPax = undefined;
             if (
                 !name ||
                 path.posix.isAbsolute(name) ||
@@ -186,6 +248,7 @@ export async function inspectToolImageArchive({ archive, recordedImageId }) {
             members.set(name, member);
             offset = end;
         }
+        if (localPax) reject("dangling PAX header");
         if (!ended) reject("has no complete TAR terminator");
         const json = async (name) => {
             const member = members.get(name);

@@ -18,7 +18,7 @@ permissions:
     contents: read
 
 concurrency:
-    group: system-simulation-${{ github.event.pull_request.number || github.ref }}
+    group: system-simulation-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
     cancel-in-progress: true
 
 jobs:
@@ -188,10 +188,7 @@ jobs:
                       tmp/simulation-regressions/regressions-*/plan.json
                       tmp/simulation-regressions/regressions-*/scenario-*.json
                       tmp/simulation-regressions/regressions-*/report.json
-                      tmp/simulation-campaigns/campaign-*/plan.json
-                      tmp/simulation-campaigns/campaign-*/executions.json
-                      tmp/simulation-campaigns/campaign-*/report.json
-                      tmp/simulation-campaigns/campaign-*/casefiles.json
+                      tmp/simulation-campaigns/campaign-*/*.json
                       tmp/simulation-inputs/inputs-*/build.json
                       tmp/simulation-inputs/inputs-*/build-capsule.json
                       tmp/simulation-inputs/inputs-*/provenance.json

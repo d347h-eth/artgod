@@ -411,7 +411,7 @@ function validatePackageRelativePath(relativePath) {
     return normalized;
 }
 
-function loadPnpApi() {
+export function loadPnpApi() {
     try {
         return moduleRequire("pnpapi");
     } catch (error) {

@@ -3,6 +3,7 @@ import {
     chmod,
     copyFile,
     cp,
+    rm,
     mkdir,
     readdir,
     readFile,
@@ -15,13 +16,15 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { buildSqliteNativeBinding } from "../build/build-sqlite-native-binding.mjs";
-import { stageDesktopRuntimeDependencies } from "../build/desktop-runtime-dependency-staging.mjs";
+import { NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES } from "../build/native-runtime-dependencies.mjs";
+import {
+    loadPnpApi,
+    resolveDesktopRuntimePackageSource,
+    stageDesktopRuntimeDependencies,
+} from "../build/desktop-runtime-dependency-staging.mjs";
 import { projectYarnCommand } from "../build/project-yarn-command.mjs";
 import { readDesktopRuntimeInputs } from "../build/desktop-runtime-inputs.mjs";
-import {
-    executeCommand,
-    QEMU_ENVIRONMENT,
-} from "./qemu-replay.mjs";
+import { executeCommand, QEMU_ENVIRONMENT } from "./qemu-replay.mjs";
 import {
     runOwnedContainer,
     withOwnedContainer,
@@ -36,10 +39,7 @@ import {
 import { validateBuildConfiguration } from "./input-pins.mjs";
 export { validateBuildConfiguration } from "./input-pins.mjs";
 import { prepareScenarioDisk } from "./prepare-case.mjs";
-import {
-    pinFile as pin,
-    createArtifactRunDirectory,
-} from "./artifacts.mjs";
+import { pinFile as pin, createArtifactRunDirectory } from "./artifacts.mjs";
 import { snapshotSource, assertSameSource } from "./source-snapshot.mjs";
 import {
     admitToolCapsule,
@@ -133,6 +133,38 @@ async function exportImage(image, destination, run) {
 }
 
 /** Builds a fresh synthetic guest; never mounts an operator store into a container or VM. */
+// Only this private source tree is writable by node-gyp. Other dependency
+// locators continue to resolve through the project's actual PnP API.
+export async function guestPackageSources(run, pnpApi = loadPnpApi()) {
+    const sqlite = NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES.BetterSqlite3;
+    const source = await resolveDesktopRuntimePackageSource({
+        packageName: sqlite,
+        issuerPath: path.join(ROOT, "package.json"),
+        pnpApi,
+    });
+    const destination = path.join(run, sqlite);
+    await cp(source, destination, {
+        recursive: true,
+        errorOnExist: true,
+        force: false,
+        filter: (filename) => path.relative(source, filename) !== "build",
+    });
+    return {
+        resolveToUnqualified(name, issuer) {
+            if (name !== sqlite)
+                return pnpApi.resolveToUnqualified(name, issuer);
+            if (
+                path.resolve(pnpApi.resolveToUnqualified(name, issuer)) !==
+                path.resolve(source)
+            )
+                throw new Error(
+                    "Runtime SQLite locator differs from the compiled source",
+                );
+            return destination;
+        },
+    };
+}
+
 export async function buildGuest(configurationPath) {
     const configurationFile = path.resolve(configurationPath);
     const config = validateBuildConfiguration(
@@ -209,13 +241,26 @@ export async function buildGuest(configurationPath) {
         await readFile(path.join(ROOT, "package.json"), "utf8"),
     ).engines.node;
     const containerArtifacts = [];
+    let nodeModulesAbi;
     for (const image of [config.runtimeImage, config.builderImage]) {
         const probe = await runOwnedContainer({
             image,
-            command: ["node", "--version"],
+            command: [
+                "node",
+                "-p",
+                "JSON.stringify([process.version,process.versions.modules,process.platform,process.arch])",
+            ],
         });
         containerArtifacts.push(probe.dockerArtifacts);
-        if (probe.stdout.trim() !== `v${expectedNode}`)
+        const [version, abi, platform, arch] = JSON.parse(probe.stdout.trim());
+        nodeModulesAbi ??= abi;
+        if (
+            platform !== "linux" ||
+            arch !== "x64" ||
+            !/^\d+$/.test(abi) ||
+            abi !== nodeModulesAbi ||
+            version !== `v${expectedNode}`
+        )
             throw new Error("Guest Node must match the production Node pin");
     }
     const runtimeInputs = await readDesktopRuntimeInputs({ rootDir: ROOT });
@@ -273,7 +318,14 @@ export async function buildGuest(configurationPath) {
     });
 
     // Reuse the trusted native-binding owner with a guest-compatible compiler image.
+    const pnpApi = await guestPackageSources(run);
     await buildSqliteNativeBinding({
+        pnpApi,
+        environment: {},
+        platform: "linux",
+        arch: "x64",
+        nodeVersion: "v" + expectedNode,
+        nodeModulesAbi,
         rootDir: ROOT,
         temporaryDirectory: path.join(ROOT, "tmp/tooling"),
         packageInstaller: async ({ packageDir }) => {
@@ -330,6 +382,7 @@ export async function buildGuest(configurationPath) {
         rootDir: ROOT,
         destinationRootDir: runtime,
         nodeTarget: "linux-x64",
+        pnpApi,
     });
     await mkdir(path.join(runtime, "nats"));
     await copyFile(
@@ -379,6 +432,11 @@ export async function buildGuest(configurationPath) {
     await engineCommand(
         local(config.qemuImg),
         ["convert", "-f", "raw", "-O", "qcow2", raw, guest],
+        { cwd: run },
+    );
+    await engineCommand(
+        local(config.qemuImg),
+        ["check", "-f", "qcow2", guest],
         { cwd: run },
     );
     await assertBuildInputsUnchanged();
@@ -463,6 +521,13 @@ export async function buildGuest(configurationPath) {
     console.log(
         `Guest prepared; execution remains unqualified: ${path.relative(ROOT, path.join(run, "manifest.json"))}`,
     );
+    for (const scratch of [
+        rootfs,
+        raw,
+        path.join(run, "rootfs.tar"),
+        path.join(run, NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES.BetterSqlite3),
+    ])
+        await rm(scratch, { recursive: true });
     return { run, manifest };
 }
 
@@ -471,9 +536,7 @@ if (
     import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
 ) {
     if (process.argv.length !== 4 || process.argv[2] !== "--config") {
-        console.error(
-            "Usage: build-guest.mjs --config INPUT.json",
-        );
+        console.error("Usage: build-guest.mjs --config INPUT.json");
         process.exitCode = 1;
     } else
         await buildGuest(process.argv[3]).catch((error) => {

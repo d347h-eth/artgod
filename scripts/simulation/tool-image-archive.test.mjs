@@ -296,3 +296,21 @@ test("admission rejects stale size or digest pins before trusting archive conten
     await writeFile(f.filename, Buffer.alloc(f.input.archive.sizeBytes, 1));
     await assert.rejects(inspectToolImageArchive(f.input));
 });
+
+test("bounded global and local PAX metadata preserve digest checks and reject path escapes and size overrides", async () => {
+    const header = (type, field) => {
+        const length = Buffer.byteLength(field) + 4;
+        return { name: "pax", type, data: Buffer.from(`${length} ${field}\n`) };
+    };
+    const fixture = layout();
+    fixture.members.unshift(
+        header("g", "mtime=100.0"),
+        header("x", "atime=200.0"),
+    );
+    await inspectToolImageArchive((await persist(fixture)).input);
+    for (const field of ["size=1024", "path=../escape", "linkpath=bad"]) {
+        const bad = layout();
+        bad.members.unshift(header("x", field));
+        await rejectLayout(bad);
+    }
+});
