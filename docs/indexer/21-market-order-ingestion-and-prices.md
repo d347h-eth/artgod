@@ -96,8 +96,12 @@ age. Broker acceptance lets the publisher reclaim those disposable rows.
 A chain, exchange address, signed order hash and recovered signer establish
 shared execution identity. Ordinary venue withdrawals remain scoped to one
 placement. If a verified OpenSea order returns after an omission, unsigned
-terms can restore its quote when the components recompute to the verified
-hash on the same exchange. The verified link and terminal state are preserved.
+terms can restore a missing quote when the components recompute to the
+verified hash on the same exchange. An intervening unpriced sighting may
+already have restored presence. A weaker report preserves an existing price,
+the verified link and terminal state. With Seaport components, the payment
+leg must establish a nonempty fixed-currency total. Outer price summaries
+cannot supply the quote or change the unit scale.
 Full fills and protocol cancellations apply to the matching
 execution. For a source-only OpenSea order, matching chain, emitting exchange
 and recomputed component hash establish a terminal fact. Linking placements across venues
