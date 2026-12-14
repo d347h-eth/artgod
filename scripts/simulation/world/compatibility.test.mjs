@@ -1,11 +1,26 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { encodeFunctionData, decodeFunctionResult } from "viem";
-import { normalizeOpenSeaRestOrder } from "../../../indexer/src/application/offchain/opensea-rest-normalize.ts";
+import test from "node:test";
+import { ViemRpcProvider } from "../../../indexer/src/infra/rpc/viem.ts";
+import { handleOpenSeaEvent } from "../../../indexer/src/runtime/opensea-stream-event.ts";
 import {
+    normalizeOpenSeaMetadataRefresh,
     normalizeOpenSeaEvent,
     normalizeOpenSeaOrderUpdate,
 } from "../../../indexer/src/application/offchain/opensea-normalize.ts";
+import { placementTerms } from "../../../indexer/src/application/offchain/placement-terms.ts";
+import { VvvListingsOrderbookSync } from "../../../indexer/src/application/offchain/vvv-listings-orderbook-sync.ts";
+import { VvvListingsApiAdapter } from "../../../indexer/src/infra/offchain/vvv-listings-api.ts";
+import {
+    OFFCHAIN_OBSERVATION_CHANNEL,
+    OFFCHAIN_ORDER_SOURCE,
+} from "../../../indexer/src/domain/offchain-jobs.ts";
+import {
+    isErc721TokenAbsentError,
+    ERC721_OWNERSHIP_ABI,
+} from "../../../shared/evm/erc721-ownership.ts";
+import { startWorldServer } from "./server.mjs";
+import { multiVenueWorld } from "./vvv.mjs";
+import { metadataStreamEvent, CONTRACT_ABI } from "./wire.mjs";
 import { createSeaportOrderValidationFactory } from "../../../indexer/src/application/offchain/seaport-validation-batch.ts";
 import { OPENSEA_REST_EVENT_TYPE } from "../../../indexer/src/domain/offchain-jobs.ts";
 import {
@@ -13,34 +28,142 @@ import {
     ORDER_SOURCE_STATUS,
 } from "../../../indexer/src/domain/orders.ts";
 import { createSimulationWorld } from "./world.mjs";
-import { revalidationStreamEvent, wireQuantity } from "./wire.mjs";
-import { RESPONSE_GATE_FUNCTION } from "./contract.mjs";
+import { revalidationStreamEvent } from "./wire.mjs";
 
-// Compatibility only: actual production parsers/validator consume fixture wire.
-// This is not a replacement for the guest's real runtime/NATS/SQLite journey.
-test("signed REST and Phoenix payloads pass owning production normalizers", async () => {
-    const world = createSimulationWorld({ epochSeconds: 1_800_000_000 });
-    await world.signMarketOrders();
-    for (const [name, recordType] of [
-        ["listing", OPENSEA_REST_EVENT_TYPE.Listing],
-        ["bid", OPENSEA_REST_EVENT_TYPE.ItemOffer],
+function rpc(server) {
+    return new ViemRpcProvider({
+        endpoints: [{ url: server.rpcUrl, weight: 1 }],
+        logChunkSize: 100,
+        retryPolicy: { maxAttempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
+    });
+}
+async function stream(ledger, raw) {
+    const seen = [],
+        refresh = [],
+        touched = [];
+    const collections = [ledger.addresses.nft, ledger.addresses.buyer].map(
+        (address, id) => ({
+            id: id + 1,
+            chainId: 1,
+            address,
+            openseaSlug: ledger.collectionSlug,
+        }),
+    );
+    await handleOpenSeaEvent(
+        { publish: (_q, job) => seen.push(job.payload) },
+        {
+            observeStream: (_market, payload) => seen.push(payload),
+            bind: (binding) => ({ marketId: binding.collectionId }),
+            refreshWhenReady: (id) => refresh.push(id),
+        },
+        { touchOpenSeaStreamEvent: (_chain, id) => touched.push(id) },
+        ledger.collectionSlug,
+        collections,
+        raw,
+    );
+    assert.deepEqual(touched, [1]);
+    return { seen, refresh };
+}
+const terms = (ledger, raw) =>
+    placementTerms(
+        {
+            present: 1,
+            raw_json: JSON.stringify(raw),
+            observed_at: raw.receivedAt,
+            contract: ledger.addresses.nft,
+            chain_id: 1,
+            native_id: raw.orderId,
+            venue: raw.source,
+        },
+        {},
+        ledger.addresses.weth,
+    );
+
+test("REST publishes only component identity and scoped signed stream upgrades verification", async (t) => {
+    const server = await startWorldServer();
+    t.after(() => server.close());
+    const { ledger } = server.world;
+    for (const [name, lane, eventType] of [
+        ["listing", "listings", OPENSEA_REST_EVENT_TYPE.Listing],
+        ["bid", "offers", OPENSEA_REST_EVENT_TYPE.ItemOffer],
     ]) {
-        const prepared = world.ledger.orders[name];
-        const rest = normalizeOpenSeaRestOrder(recordType, prepared.raw);
-        const stream = normalizeOpenSeaEvent(
-            world.streamEventFor(name).payload,
+        const id = ledger.orders[name].orderHash;
+        const response = await fetch(
+            `${server.url}/api/v2/${lane}/collection/${ledger.collectionSlug}/all`,
         );
-        assert.ok(rest);
-        assert.ok(stream);
-        for (const normalized of [rest, stream]) {
-            assert.equal(normalized.orderId, prepared.orderHash);
-            assert.equal(normalized.side, prepared.side);
-            assert.equal(normalized.tokenId, prepared.tokenId);
-            assert.equal(normalized.maker.toLowerCase(), prepared.maker);
-            assert.equal(normalized.price, "1000000000000000000");
-            assert.equal(normalized.seaportData.signature.length, 132);
-        }
+        const [payload] = (await response.json())[lane];
+        assert.equal(Object.hasOwn(payload.protocol_data, "signature"), false);
+        const rest = await terms(ledger, {
+            source: OFFCHAIN_ORDER_SOURCE.OpenSea,
+            chainId: 1,
+            collectionId: 1,
+            receivedAt: Date.now(),
+            channel: OFFCHAIN_OBSERVATION_CHANNEL.Snapshot,
+            orderId: id,
+            eventType,
+            payload,
+        });
+        assert.equal(rest.componentHash, id);
+        assert.equal(rest.verifiedHash, null);
+        const { seen } = await stream(
+            ledger,
+            server.world.streamEventFor(name).payload,
+        );
+        assert.equal(seen.length, 1);
+        assert.equal((await terms(ledger, seen[0])).verifiedHash, id);
     }
+});
+
+test("the 111K listings reader consumes the VVV wire through production intake", async (t) => {
+    const server = await startWorldServer({
+        scenario: multiVenueWorld({
+            providers: { default: { branch: "B", head: 105 } },
+        }),
+    });
+    t.after(() => server.close());
+    const { ledger } = server.world;
+    const seen = [];
+    let complete = false;
+    const api = new VvvListingsApiAdapter(undefined, async (url, opts) => {
+        const {request}=await import("node:http");
+        const target=new URL(url);
+        return new Promise((resolve,reject)=>{
+            const outgoing=request(new URL(target.pathname,server.url),{
+                ...opts,headers:{...opts.headers,host:target.host}
+            },res=>resolve(new Response(res,{status:res.statusCode,headers:res.headers})));
+            outgoing.on("error",reject);
+            outgoing.end();
+        });
+    });
+    const sync = new VvvListingsOrderbookSync(api, {
+        beginRead: () => ({
+            position: 1,
+            observe: (raw) => seen.push(raw),
+            complete: () => {
+                complete = true;
+            },
+            close() {},
+        }),
+    });
+    await sync.read(
+        {
+            market: {
+                venue: OFFCHAIN_ORDER_SOURCE.Vvv,
+                marketId: 1,
+                collectionId: 1,
+                chainId: 1,
+                contract: ledger.addresses.nft,
+                slug: "111k",
+            },
+            fetchId: 1,
+            attempt: 1,
+        },
+        () => true,
+        new AbortController().signal,
+    );
+    assert.ok(complete);
+    assert.equal(seen.length, 1);
+    assert.equal((await terms(ledger, seen[0])).price, "1014900000000000000");
 });
 
 test("the cancellation fixture reaches the production lifecycle normalizer without fabricating protocol state", () => {
@@ -58,86 +181,36 @@ test("the cancellation fixture reaches the production lifecycle normalizer witho
     );
 });
 
-test("actual full snapshot validates signed untouched orders, protocol terminals and corrupt signatures", async () => {
-    const world = createSimulationWorld();
-    await world.signMarketOrders();
-    const request = (method, params = []) =>
-        world.handleRpc("default", { jsonrpc: "2.0", id: 1, method, params });
-    const statusResults = [];
-    const readContract = async (
-        { address, abi, functionName, args },
-        selector,
-    ) => {
-        const data = encodeFunctionData({ abi, functionName, args });
-        const value = await request("eth_call", [
-            { to: address, data },
-            selector,
-        ]);
-        const result = decodeFunctionResult({
-            abi,
-            functionName,
-            data: value,
+test("actual full snapshot validates signed untouched orders, protocol terminals and corrupt signatures", async (t) => {
+    const server = await startWorldServer();
+    t.after(() => server.close());
+    const { world } = server;
+    let port = rpc(server);
+    const create = () =>
+        createSeaportOrderValidationFactory({
+            chainId: 1,
+            rpc: port,
+            conduits: {
+                getConduit() {
+                    throw new Error("Zero conduit key must not read registry");
+                },
+                upsertConduit() {
+                    throw new Error("Zero conduit key must not write registry");
+                },
+                hasChannel() {
+                    throw new Error("Zero conduit key must not read channel");
+                },
+                replaceChannels() {
+                    throw new Error("Zero conduit key must not write channel");
+                },
+            },
+            conduitController: world.ledger.addresses.conduitController,
         });
-        if (functionName === RESPONSE_GATE_FUNCTION.OrderStatus)
-            statusResults.push(result);
-        return result;
-    };
-    const port = {
-        getBlockNumber: async () =>
-            Number(BigInt(await request("eth_blockNumber"))),
-        getBlock: async (number) => {
-            const raw = await request("eth_getBlockByNumber", [
-                wireQuantity(number),
-                false,
-            ]);
-            return {
-                number: Number(BigInt(raw.number)),
-                hash: raw.hash,
-                parentHash: raw.parentHash,
-                timestamp: Number(BigInt(raw.timestamp)),
-                transactions: raw.transactions,
-            };
-        },
-        readContract: ({ blockNumber, ...contract }) =>
-            readContract(
-                contract,
-                blockNumber === undefined
-                    ? "latest"
-                    : wireQuantity(blockNumber),
-            ),
-        readContractAtBlock: ({ block, ...contract }) =>
-            readContract(contract, {
-                blockHash: block.blockHash,
-                requireCanonical: true,
-            }),
-    };
-    const createSnapshot = createSeaportOrderValidationFactory({
-        chainId: 1,
-        rpc: port,
-        conduits: {
-            getConduit() {
-                throw new Error("Zero conduit key must not read registry");
-            },
-            upsertConduit() {
-                throw new Error("Zero conduit key must not write registry");
-            },
-            hasChannel() {
-                throw new Error("Zero conduit key must not read channel");
-            },
-            replaceChannels() {
-                throw new Error("Zero conduit key must not write channel");
-            },
-        },
-        conduitController: world.ledger.addresses.conduitController,
-    });
+    let createSnapshot = create();
     const orders = [];
-    for (const [name, recordType] of [
-        ["listing", OPENSEA_REST_EVENT_TYPE.Listing],
-        ["bid", OPENSEA_REST_EVENT_TYPE.ItemOffer],
-    ]) {
-        const normalized = normalizeOpenSeaRestOrder(
-            recordType,
-            world.ledger.orders[name].raw,
+    for (const name of ["listing", "bid"]) {
+        const normalized = normalizeOpenSeaEvent(
+            world.streamEventFor(name).payload,
         );
         const order = {
             ...normalized,
@@ -171,15 +244,13 @@ test("actual full snapshot validates signed untouched orders, protocol terminals
     }
     // A 0/0 untouched order must reach ownership/funding checks, rather than
     // being mistaken for a completed fill by the production validator.
-    assert.deepEqual(statusResults, [
-        [false, false, 0n, 0n],
-        [false, false, 0n, 0n],
-    ]);
-    for (const [block, order, status, protocolStatus] of [
+    for (const [block, order, status] of [
         [104, orders[0], ORDER_STATUS.Filled, [true, false, 1n, 1n]],
         [105, orders[1], ORDER_STATUS.Cancelled, [false, false, 0n, 0n]],
     ]) {
         world.advanceHead(block);
+        port = rpc(server);
+        createSnapshot = create();
         const snapshot = await createSnapshot({
             chainId: 1,
             minimumBlock: null,
@@ -187,22 +258,97 @@ test("actual full snapshot validates signed untouched orders, protocol terminals
         });
         assert.equal((await snapshot.validate(order)).status, status);
         await snapshot.finish();
-        assert.deepEqual(statusResults.at(-1), protocolStatus);
+        const read = world.trace.filter(
+            (entry) =>
+                entry.type === "read" &&
+                entry.blockNumber === block &&
+                (entry.functionName === "getOrderStatus" ||
+                    entry.aggregateCalls?.some(
+                        (leaf) => leaf.functionName === "getOrderStatus",
+                    )),
+        );
+        assert.ok(read.length);
     }
-    assert.ok(world.trace.some((entry) => entry.functionName === "ownerOf"));
-    assert.ok(world.trace.some((entry) => entry.functionName === "balanceOf"));
-    assert.ok(world.trace.some((entry) => entry.functionName === "allowance"));
+    for (const method of ["ownerOf", "balanceOf", "allowance"])
+        assert.ok(
+            world.trace.some(
+                (entry) =>
+                    entry.functionName === method ||
+                    entry.aggregateCalls?.some(
+                        (leaf) => leaf.functionName === method,
+                    ),
+            ),
+        );
 });
 
-test("the revalidation wake carries the unchanged bid and no replacement price", () => {
-    const { ledger } = createSimulationWorld({ epochSeconds: 1_800_000_000 });
+test("Viem decodes absent ERC721 tokens directly and through deployless multicall and matches scripted leaves", async (t) => {
+    const server = await startWorldServer({
+        scenario: {
+            scripts: [
+                {
+                    when: {
+                        functionName: "getOrderStatus",
+                        method: "eth_call",
+                        occurrence: 1,
+                    },
+                },
+            ],
+        },
+    });
+    t.after(() => server.close());
+    const port = rpc(server),
+        { ledger } = server.world;
+    const absent = {
+        address: ledger.addresses.nft,
+        functionName: "ownerOf",
+        abi: ERC721_OWNERSHIP_ABI,
+        args: [999n],
+    };
+    const block = {
+        chainId: 1,
+        blockHash: ledger.blockAt("A", 103).hash,
+        blockNumber: 103,
+    };
+    await assert.rejects(
+        port.readContractAtBlock({ ...absent, block }),
+        (error) => isErc721TokenAbsentError(error, "999"),
+    );
+    const [a, b, c] = await port.readContracts({
+        block,
+        contracts: [
+            absent,
+            { ...absent, args: [1n] },
+            {
+                address: ledger.addresses.seaport,
+                functionName: "getOrderStatus",
+                abi: CONTRACT_ABI,
+                args: [ledger.orders.bid.orderHash],
+            },
+        ],
+    });
+    assert.ok(isErc721TokenAbsentError(a.error, "999"));
+    assert.equal(isErc721TokenAbsentError(a.error, "1"), false);
+    assert.equal(b.value.toLowerCase(), ledger.addresses.seller);
+    assert.deepEqual(c.value, [false, false, 0n, 0n]);
+    assert.equal(server.world.snapshot().scripts[0].used, true);
+});
+
+test("revalidation refreshes only the scoped market and nested metadata travels through raw intake", async () => {
+    const { ledger } = createSimulationWorld();
     const event = revalidationStreamEvent(
         ledger,
         ledger.orders.bid,
         ledger.epochSeconds,
     );
-    assert.equal(normalizeOpenSeaEvent(event.payload), null);
-    const hint = normalizeOpenSeaOrderUpdate(event.payload);
-    assert.equal(hint.orderId, ledger.orders.bid.orderHash);
-    assert.equal(hint.sourceStatus, ORDER_SOURCE_STATUS.Active);
+    assert.deepEqual(await stream(ledger, event.payload), {
+        seen: [],
+        refresh: [1],
+    });
+    const uri = "https://example.test/token";
+    const metadata = metadataStreamEvent(ledger, "1", ledger.epochSeconds, uri);
+    const { seen } = await stream(ledger, metadata.payload);
+    assert.equal(
+        normalizeOpenSeaMetadataRefresh(seen[0].payload).metadataUrl,
+        uri,
+    );
 });

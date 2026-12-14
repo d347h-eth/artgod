@@ -130,7 +130,7 @@ export function createBaselineLedger({
             if (
                 eventHeightApproval &&
                 branch === EVENT_HEIGHT_APPROVAL.branch &&
-                number === EVENT_HEIGHT_APPROVAL.blockNumber
+                offset === EVENT_HEIGHT_APPROVAL.blockNumber
             ) {
                 const approval = {
                     owner: a.seller,
@@ -305,7 +305,7 @@ export function createBaselineLedger({
     const approval = eventHeightApproval
         ? blockAt(
               EVENT_HEIGHT_APPROVAL.branch,
-              EVENT_HEIGHT_APPROVAL.blockNumber,
+              firstBlock + EVENT_HEIGHT_APPROVAL.blockNumber,
           ).logs[0]
         : undefined;
     return {
@@ -313,6 +313,8 @@ export function createBaselineLedger({
             ? {
                   eventHeightApproval: {
                       ...EVENT_HEIGHT_APPROVAL,
+                      blockNumber:
+                          firstBlock + EVENT_HEIGHT_APPROVAL.blockNumber,
                       blockHash: approval.blockHash,
                       txHash: approval.transactionHash,
                       logIndex: Number(BigInt(approval.logIndex)),

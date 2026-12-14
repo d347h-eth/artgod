@@ -1,3 +1,7 @@
+import { decodeSeaportFills } from "../../../indexer/src/application/fills/seaport.ts";
+import { decodeNftTransferLog } from "../../../indexer/src/application/nft-transfers.ts";
+import { isRpcProviderHeadLagError } from "../../../shared/evm/rpc-errors.ts";
+import { multiVenueWorld } from "./vvv.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -61,11 +65,24 @@ test("independent providers expose authentic fork history, receipt and ownership
     assert.equal(receipt.status, "success");
     assert.equal(receipt.blockHash, block.hash);
     assert.equal(receipt.logs.length, 2);
-    const fill = decodeEventLog({ abi: FULFILLED_ABI, ...receipt.logs[1] });
-    assert.equal(fill.eventName, "OrderFulfilled");
-    assert.equal(fill.args.orderHash, world.ledger.orders.listing.orderHash);
-    assert.equal(fill.args.offer[0].identifier, 1n);
-    assert.equal(fill.args.consideration[0].amount, 1_000_000_000_000_000_000n);
+    const logs = receipt.logs.map((log) => ({
+        ...log,
+        blockNumber: Number(log.blockNumber),
+    }));
+    const events = logs.flatMap(decodeNftTransferLog);
+    assert.equal(events[0].decoded.tokenId, "1");
+    const fills = decodeSeaportFills(
+        {
+            receiptLogs: logs,
+            events,
+            transaction: { from: a.buyer },
+            blockNumber: 104,
+            blockHash: block.hash,
+            txHash: receipt.transactionHash,
+        },
+        new Set([a.nft]),
+    );
+    assert.equal(fills[0].orderId, world.ledger.orders.listing.orderHash);
     assert.equal(
         (await call(world, "a", a.nft, "ownerOf", [1n])).toLowerCase(),
         a.buyer,
@@ -966,4 +983,85 @@ test("HTTP metadata repair changes only the external document, never historical 
         ),
         "https://api.opensea.io/metadata/1",
     );
+});
+
+test("hash selectors distinguish retained forks, unknown headers, exact logs and provider lag", async () => {
+    const world = createSimulationWorld({ epochSeconds });
+    world.advanceHead(107);
+    const blockHash = world.ledger.blockAt("A", 104).hash;
+    for (const selector of [
+        { blockHash },
+        { blockHash, requireCanonical: false },
+    ])
+        assert.equal(
+            (
+                await call(
+                    world,
+                    "b",
+                    world.ledger.addresses.nft,
+                    "ownerOf",
+                    [1n],
+                    selector,
+                )
+            ).toLowerCase(),
+            world.ledger.addresses.buyer,
+        );
+    const logs = await rpc(world, "b", "eth_getLogs", [{ blockHash }]);
+    assert.equal(logs.length, 2);
+    assert.ok(logs.every((log) => log.blockHash === blockHash));
+    assert.equal(
+        await rpc(world, "b", "eth_getBlockByNumber", ["0x70", false]),
+        null,
+    );
+    assert.equal(
+        await rpc(world, "b", "eth_getBlockByHash", [
+            world.ledger.blockAt("B", 108).hash,
+            false,
+        ]),
+        null,
+    );
+    await assert.rejects(
+        rpc(world, "b", "eth_getLogs", [{ fromBlock: "0x70" }]),
+        isRpcProviderHeadLagError,
+    );
+    await assert.rejects(
+        rpc(world, "b", "eth_getLogs", [{ fromBlock: "0x65", blockHash }]),
+        /excludes range/,
+    );
+});
+test("nonzero 111K window has offset events and no enumerable fallback", async () => {
+    const world = createSimulationWorld(
+        multiVenueWorld({
+            providers: { a: { head: 105, branch: "B" } },
+            eventHeightApproval: true,
+        }),
+    );
+    const { firstBlock, eventHeightApproval, addresses } = world.ledger;
+    assert.equal(eventHeightApproval.blockNumber, firstBlock + 104);
+    assert.equal(
+        await rpc(world, "a", "eth_getBlockByNumber", ["0x0", false]),
+        null,
+    );
+    assert.equal(
+        (await rpc(world, "a", "eth_getBlockByNumber", ["earliest", false]))
+            .number,
+        wireQuantity(firstBlock),
+    );
+    assert.equal((await rpc(world, "a", "eth_getLogs", [{}])).length, 3);
+    assert.equal(
+        await call(
+            world,
+            "a",
+            addresses.nft,
+            "supportsInterface",
+            ["0x780e9d63"],
+            "latest",
+        ),
+        false,
+    );
+    for (const name of ["tokenByIndex", "tokenURI", "getApproved"])
+        await assert.rejects(
+            call(world, "a", addresses.nft, name, [999n], "latest"),
+            (error) => error.code === 3,
+        );
 });

@@ -15,7 +15,6 @@ import {
     RPC_RESPONSE_EVENT,
 } from "../world/contract.mjs";
 
-import { restWithoutSignature } from "../world/wire.mjs";
 import { placementFor } from "./market-state.mjs";
 
 export const NEWER_SOURCE_RACE_PROPERTY = Object.freeze({
@@ -205,7 +204,7 @@ export async function executeNewerSourceRace({
         // An identical poll advances only the book cutoff. Supply two
         // provisional REST sightings of the same Seaport terms. The second
         // adds a venue price summary without changing the canonical price.
-        const complete = restWithoutSignature(listing);
+        const complete = structuredClone(listing.raw);
         const { price, ...initial } = complete;
         assert.ok(price);
         world.setMarket({ listings: [initial] });
