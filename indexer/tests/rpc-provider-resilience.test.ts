@@ -400,6 +400,27 @@ describe("ViemRpcProvider RPC resilience", () => {
         expect(getTransactionReceipt).toHaveBeenCalledTimes(2);
     });
 
+    it("observes a healed event height immediately despite the SDK head cache", async () => {
+        const getBlockNumber = vi.fn(
+            async (options?: { cacheTime?: number }) =>
+                options?.cacheTime === 0 ? 104n : 103n,
+        );
+        const provider = new ViemRpcProvider({
+            endpoints: [{ url: TEST_RPC_ENDPOINT_A_URL, weight: 1 }],
+            logChunkSize: TEST_LOG_CHUNK_SIZE,
+            retryPolicy: TEST_SINGLE_ATTEMPT_RETRY_POLICY,
+            resilience: DISABLED_RATE_LIMIT_RESILIENCE,
+            createClient: () =>
+                ({
+                    getBlockNumber,
+                }) as unknown as ReturnType<ViemRpcClientFactory>,
+        });
+        expect(await provider.getBlockNumber()).toBe(103);
+        expect(await provider.getBlockNumber(undefined, { fresh: true })).toBe(
+            104,
+        );
+    });
+
     it("retries failed reads through the next weighted endpoint", async () => {
         const attemptedUrls: string[] = [];
         const createClient: ViemRpcClientFactory = (url) =>

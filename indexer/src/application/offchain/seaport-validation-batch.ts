@@ -63,7 +63,10 @@ function createValidationSnapshotFactory(
         if (chainId !== input.chainId)
             throw new Error("Validation batch chain mismatch");
         const startedAt = now();
-        const number = await rpc.getBlockNumber();
+        const number =
+            minimumBlock === null
+                ? await rpc.getBlockNumber()
+                : await rpc.getBlockNumber(undefined, { fresh: true });
         if (minimumBlock !== null && number < minimumBlock) {
             throw new OrderValidationSnapshotUnavailable(
                 "RPC head precedes maker trigger",

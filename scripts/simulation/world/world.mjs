@@ -75,6 +75,17 @@ export function createSimulationWorld(scenario = {}) {
     const barriers = new Map();
     const responseGates = new Map();
     const scripts = (scenario.scripts ?? []).map((script) => {
+        if (script.untilPhaseChange) {
+            if (
+                !script.when?.phase ||
+                !script.fault ||
+                script.uses !== undefined
+            )
+                throw invalid(
+                    "Persistent faults require a phase and no use count",
+                );
+            return { ...script, used: false };
+        }
         const remainingUses = script.uses === undefined ? 1 : script.uses;
         if (
             !Number.isSafeInteger(remainingUses) ||
@@ -862,11 +873,13 @@ export function createSimulationWorld(scenario = {}) {
             );
         };
         const selected = scripts.filter(
-            (script) => script.remainingUses > 0 && matches(script),
+            (script) =>
+                (script.untilPhaseChange || script.remainingUses > 0) &&
+                matches(script),
         );
         for (const script of selected) {
             script.used = true;
-            script.remainingUses--;
+            if (!script.untilPhaseChange) script.remainingUses--;
         }
         addTrace({
             type: "request",

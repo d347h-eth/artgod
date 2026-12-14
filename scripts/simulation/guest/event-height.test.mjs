@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-    createPublicClient,
-    custom,
-    decodeEventLog,
-    encodeFunctionData,
-} from "viem";
+import { decodeEventLog, encodeFunctionData } from "viem";
 import {
     ORDER_SOURCE_STATUS,
     ORDER_STATUS,
@@ -70,7 +65,7 @@ test("the event-height world emits one real approval on a quiet, distinct B hist
     );
 });
 
-test("order-local external errors are phase scoped and have a finite use count", async () => {
+test("order-local external errors remain armed only for the authored phase", async () => {
     const options = eventHeightWorldOptions({ maintenance: true });
     const script = options.scripts[0];
     const world = createSimulationWorld({
@@ -79,7 +74,6 @@ test("order-local external errors are phase scoped and have a finite use count",
         providers: {
             default: { branch: event.branch, head: event.blockNumber },
         },
-        scripts: [{ ...script, uses: 2 }],
     });
     const read = () =>
         world.handleRpc("default", {
@@ -101,17 +95,16 @@ test("order-local external errors are phase scoped and have a finite use count",
     try {
         const ownership = await read();
         world.setPhase(script.when.phase);
-        await assert.rejects(read, script.fault);
-        await assert.rejects(read, script.fault);
+        for (let i = 0; i < 65; i++) await assert.rejects(read, script.fault);
+        world.setPhase("healed");
         assert.equal(await read(), ownership);
-        assert.equal(world.snapshot().scripts[0].remainingUses, 0);
         assert.equal(
             world.trace.filter(
                 (entry) =>
                     entry.type === "fault-injected" &&
                     entry.fault === script.id,
             ).length,
-            2,
+            65,
         );
     } finally {
         world.close();
@@ -121,7 +114,7 @@ test("order-local external errors are phase scoped and have a finite use count",
             () =>
                 createSimulationWorld({
                     ...options,
-                    scripts: [{ ...script, uses }],
+                    scripts: [{ ...script, untilPhaseChange: false, uses }],
                 }),
             /script uses must be between 1 and 128/,
         );
@@ -247,7 +240,7 @@ test("a pending H handoff survives a new lease with its original requirement", (
 
 // Driver ordering guard. The actual process and SQLite/transport receipts
 // are supplied by the separate production VM scenario.
-function laggedMakerFixture(onHealingPause) {
+function laggedMakerFixture(onHealing) {
     const world = createSimulationWorld({
         ...eventHeightWorldOptions({ maintenance: false }),
         epochSeconds,
@@ -264,14 +257,8 @@ function laggedMakerFixture(onHealingPause) {
         collectionId: 42,
     };
     state.validationProofs[0].proof_block = event.blockNumber - 1;
-    const { cacheTime } = createPublicClient({
-        transport: custom({
-            request() {
-                throw new Error("Unexpected RPC");
-            },
-        }),
-    });
     let now = 100_000;
+    let observationsAfterLag = 0;
     const signals = [];
     const child = {
         pid: 42,
@@ -280,8 +267,6 @@ function laggedMakerFixture(onHealingPause) {
         paused: false,
         kill(signal) {
             this.paused = signal === "SIGSTOP";
-            if (this.paused && state.makerRuns.length)
-                onHealingPause(state.makerRuns[0]);
             signals.push({
                 signal,
                 now,
@@ -293,14 +278,18 @@ function laggedMakerFixture(onHealingPause) {
     const context = {
         world,
         processes: [{ id: RUNTIME_PROCESS.Domain, child }],
-        observe: () => structuredClone(state),
+        observe: () => {
+            if (state.makerRuns.length && ++observationsAfterLag === 2)
+                onHealing(state.makerRuns[0]);
+            return structuredClone(state);
+        },
         now: () => now,
         closeRestSources: async () => {},
         quiet: () => true,
         readProcessState: () => (child.paused ? "T" : "R"),
         headProgress: {
             start() {
-                assert.equal(child.paused, true);
+                assert.equal(child.paused, false);
             },
         },
         async eventually(predicate, label) {
@@ -346,43 +335,30 @@ function laggedMakerFixture(onHealingPause) {
                     step: 0,
                     after_id: "",
                 });
-            } else if (child.paused && head === event.blockNumber) {
-                now += cacheTime - 1;
-                assert.equal(
-                    await predicate(),
-                    false,
-                    "Domain stays paused for the entire SDK cache lifetime",
-                );
-                now++;
             }
             assert.equal(await predicate(), true, label);
         },
     };
-    return { world, context, signals, cacheTime };
+    return { world, context, signals };
 }
 
-test("a second refusal can finish before Domain pauses through the cache lifetime", async () => {
+test("healing never suspends Domain after the lag refusal", async () => {
     const f = laggedMakerFixture((run) => {
         run.failures++;
     });
     try {
         const cut = await prepareEventHeight(f.context, { maintenance: false });
-        const reached =
-            cut.prepared.reached[EVENT_HEIGHT_PROPERTY.CacheExpired];
+        const reached = cut.prepared.reached[EVENT_HEIGHT_PROPERTY.Healing];
         assert.equal(
             cut.prepared.reached[EVENT_HEIGHT_PROPERTY.Lagged].run.failures,
             1,
         );
         assert.equal(reached.lagFailures, 2);
-        assert.equal(reached.cacheTime, f.cacheTime);
         assert.equal(reached.providerView.head, event.blockNumber);
         assert.deepEqual(
             f.signals.map(({ signal }) => signal),
-            ["SIGSTOP", "SIGCONT", "SIGSTOP", "SIGCONT"],
+            ["SIGSTOP", "SIGCONT"],
         );
-        assert.equal(f.signals[2].head, event.blockNumber - 1);
-        assert.equal(f.signals[3].head, event.blockNumber);
-        assert.equal(f.signals[3].now - f.signals[2].now, f.cacheTime);
     } finally {
         f.world.close();
     }
@@ -395,7 +371,7 @@ test("a replacement maker run cannot stand in for the retained obligation at hea
     try {
         await assert.rejects(
             prepareEventHeight(f.context, { maintenance: false }),
-            { failureProperty: EVENT_HEIGHT_PROPERTY.CacheExpired },
+            { failureProperty: EVENT_HEIGHT_PROPERTY.Healing },
         );
         assert.equal(
             f.world.providerView("default").head,
