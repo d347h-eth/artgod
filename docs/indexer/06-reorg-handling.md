@@ -218,7 +218,16 @@ coordination for already admitted work remains deferred.
 - When a realtime block's predecessor is stored, its parent must match that
   predecessor even when a later header arrived first. A mismatch rejects
   the entire write and retains the predecessor for canonical verification.
-  Sparse historical repairs remain possible.
+  If the stored tip is above `HEAD - REORG_DEPTH`, a newer block cannot
+  skip a missing predecessor above that tip. A linked batch can supply the
+  predecessor atomically. An empty database or a tip at or below that bound
+  can start a new recent window after downtime.
+- Retaining a mismatch leaves the revision unchanged. The range writer checks
+  recovery in its transaction and rejects realtime deliveries during
+  `awaiting_ancestor`, even when their blocks have aged out of the current
+  window. No facts, collection coverage or follow-ups commit for those jobs.
+  Sparse historical repairs remain possible. After rollback, `resync` owns
+  its range and linked realtime work may proceed on the new revision.
 - If no common ancestor is verified, keep recovery pending and warn.
 - Rollback at or below any retained collection bootstrap anchor is refused,
   before ownership RPC and again inside the atomic rollback writer. State and

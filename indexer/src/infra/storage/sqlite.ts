@@ -259,6 +259,9 @@ export class SqliteStorage
     private deleteTokenBalances = db.prepare<[number, number, string]>(
         "DELETE FROM nft_balances WHERE chain_id = ? AND collection_id = ? AND token_id = ?",
     );
+    private selectRecentTip = db.prepare<[number, number]>(
+        "SELECT block_number FROM blocks WHERE chain_id=? AND block_number>? ORDER BY block_number DESC LIMIT 1",
+    );
     private selectBlockHash = db.prepare<[number, number]>(
         "SELECT block_hash FROM blocks WHERE chain_id = ? AND block_number = ?",
     );
@@ -382,8 +385,9 @@ export class SqliteStorage
         const run = db.writeTransaction(() => {
             this.assertSyncCheckpoint(checkpoint);
             assertSyncResultMatchesBlocks({ blocks, data });
-            // Realtime blocks arrive independently and may fill a gap below the tip.
-            // Preserve sparse historical repairs used to prove ancestry.
+            const blockMeta = buildBlockMeta(blocks);
+            // A rejected parent must not let the next independent delivery
+            // jump across the missing height before recovery is retained.
             const historyEnd = automaticGapUpperBound(
                 canonicalCheck.observedHeadBlock,
                 canonicalCheck.reorgDepth,
@@ -391,6 +395,20 @@ export class SqliteStorage
             for (const block of blocks) {
                 if (block.number > historyEnd) {
                     const parent = this.getBlockHash(chainId, block.number - 1);
+                    if (
+                        !parent &&
+                        !blockMeta.has(block.number - 1) &&
+                        block.number - 1 > historyEnd
+                    ) {
+                        const tip = this.selectRecentTip.get(
+                            chainId,
+                            historyEnd,
+                        ) as { block_number: number } | undefined;
+                        if (tip && block.number > tip.block_number + 1)
+                            throw new ChainSyncConflict(
+                                `Realtime block ${block.number} skips the predecessor above stored tip ${tip.block_number}`,
+                            );
+                    }
                     if (parent && parent !== block.parentHash)
                         throw new StoredBlockHashConflict(
                             {
@@ -415,7 +433,6 @@ export class SqliteStorage
                     );
                 }
             }
-            const blockMeta = buildBlockMeta(blocks);
             const currentStateCollections = new Map(
                 collections.map((collection) => [collection.id, collection]),
             );

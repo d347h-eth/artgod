@@ -125,6 +125,7 @@ export function metadataRangeFixture(input: {
             BACKFILL_ORDER_MAINTENANCE_POLICY.CurrentState,
         );
         services.commit.commitSyncRange({
+            mode: "backfill",
             result: {
                 canonicalCheck: FINALIZED_SYNC_CHECK_POLICY,
                 checkpoint: services.storage.captureSyncCheckpoint(1),
