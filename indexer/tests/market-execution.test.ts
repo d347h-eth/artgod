@@ -199,6 +199,9 @@ async function settle(
               },
     });
     read.close();
+    await settleLatestChange();
+}
+async function settleLatestChange() {
     const id = Number(
         db.raw
             .prepare("SELECT MAX(change_id) FROM orderbook_changes")
@@ -269,6 +272,57 @@ it.each(["same day", "historical"])(
         ]);
     },
 );
+it.each(["sell", "buy"] as const)(
+    "restores a withdrawn verified %s price only for matching unsigned components and exchange",
+    async (side) => {
+        const venue = ORDERBOOK_VENUE.OpenSea;
+        const order = await signed(side);
+        await settle(venue, order, side);
+        const placement = () =>
+            db.raw
+                .prepare(
+                    "SELECT p.present,p.price,p.restricted,o.execution_hash FROM orderbook_placements p JOIN orders o ON o.id=p.order_id",
+                )
+                .get();
+        const before = placement();
+        expect(before).toMatchObject({
+            present: 1,
+            execution_hash: order.hash,
+            price: expect.any(String),
+        });
+        const withdraw = async () => {
+            const empty = book.beginRead({
+                chainId: 1,
+                collectionId,
+                venue,
+                slug: "project",
+                contract,
+            });
+            try {
+                await empty.complete();
+            } finally {
+                empty.close();
+            }
+            await settleLatestChange();
+            expect(placement()).toMatchObject({ present: 0, price: null });
+        };
+        await withdraw();
+        await settle(venue, order, side, true);
+        expect(placement()).toMatchObject({ present: 1, price: null });
+        await withdraw();
+        const unsigned = { ...order, data: { ...order.data, signature: null } };
+        await settle(
+            venue,
+            { ...unsigned, data: { ...unsigned.data, salt: "101" } },
+            side,
+        );
+        expect(placement()).toMatchObject({ present: 1, price: null });
+        await withdraw();
+        await settle(venue, unsigned, side);
+        expect(placement()).toEqual(before);
+    },
+);
+
 it("links verified copies, keeps exchanges separate and preserves a fill under weaker later evidence", async () => {
     const first = await signed("sell");
     await settle(ORDERBOOK_VENUE.OpenSea, first, "sell");
