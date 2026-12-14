@@ -86,7 +86,12 @@ describe("public cache observes canonical owner mutations", () => {
             result.data,
             BACKFILL_ORDER_MAINTENANCE_POLICY.SkipGlobalMakerRevalidation,
         );
-        commit.commitSyncRange({ result, followUps, completion });
+        commit.commitSyncRange({
+            mode: "backfill",
+            result,
+            followUps,
+            completion,
+        });
     }
 
     async function refresh() {

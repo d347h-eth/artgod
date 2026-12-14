@@ -5,7 +5,10 @@ import { db, setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { COLLECTION_STATUS } from "@artgod/shared/types";
-import { processSyncRange } from "../src/application/sync-range-processing.js";
+import {
+    processSyncRange,
+    buildSyncFollowUps,
+} from "../src/application/sync-range-processing.js";
 import { SYNC_WORK_COMPLETION } from "../src/domain/sync-work.js";
 import { startReorgRecoveryLoop } from "../src/application/reorg-recovery.js";
 import { SyncGapScheduler } from "../src/application/sync-gap-scheduler.js";
@@ -901,6 +904,107 @@ describe("durable production reorg recovery", () => {
         await services.recovery.resumeDue();
         expect(revision()).toBe(1);
         expect(selectTransferCount(1, fixture.collectionId, "2")).toBe(0);
+    });
+
+    it("fences realtime facts, coverage and follow-ups throughout ancestor proof, including after reopen", async () => {
+        const fixture = seedRecoveryHistory(false);
+        const number = F.Orphan + 1;
+        // The parent and revision still match. Only the active recovery can
+        // prevent this already acquired result from advancing retained state.
+        const result = {
+            checkpoint: services.storage.captureSyncCheckpoint(1),
+            canonicalCheck: { observedHeadBlock: F.Head, reorgDepth: 3 },
+            blocks: [syncBlockFixture(number)],
+            collections: [
+                services.registry.getCollection(1, fixture.collectionId)!,
+            ],
+            data: emptyOnChainData(),
+        };
+        result.data.collectionScoped.nftTransferEvents.push(
+            fixture.transfer(number, 1, F.OrphanOwner, F.Owner),
+        );
+        const followUps = buildSyncFollowUps(
+            1,
+            result.collections,
+            { fromBlock: number, toBlock: number },
+            [
+                {
+                    fanoutId: "retained",
+                    sourceJobId: "retained",
+                    sourceKind: SYNC_JOB_KIND.RealtimeBlock,
+                },
+            ],
+            "realtime",
+            result.data,
+            BACKFILL_ORDER_MAINTENANCE_POLICY.CurrentState,
+        );
+        expect(followUps.length).toBeGreaterThan(0);
+        await services.recovery.checkBlock(
+            retainCanonicalCheckFixture(services.storage, F.Orphan),
+        );
+        reopen();
+        const recovery = services.recoveries.getRecovery(1);
+        expect(recovery?.phase).toBe(REORG_RECOVERY_PHASE.AwaitingAncestor);
+        const write = () =>
+            services.commit.commitSyncRange({
+                mode: "realtime",
+                result,
+                followUps,
+                completion: { kind: SYNC_WORK_COMPLETION.Unmanaged },
+            });
+        expect(write).toThrow(ChainSyncConflict);
+        // A delayed realtime delivery can age out of the current RPC window.
+        result.canonicalCheck.observedHeadBlock = 200;
+        expect(write).toThrow(ChainSyncConflict);
+        expect(services.recoveries.getRecovery(1)).toEqual(recovery);
+        expect(services.storage.getBlockHash(1, number)).toBeNull();
+        expect(
+            services.storage.countCollectionSyncedBlocksInRange(
+                1,
+                fixture.collectionId,
+                number,
+                number,
+            ),
+        ).toBe(0);
+        expect(owners(fixture.collectionId)).toEqual([
+            { owner: F.OrphanOwner, amount: "1" },
+        ]);
+        expect(
+            db.raw.prepare("SELECT count(*) FROM queue_outbox").pluck().get(),
+        ).toBe(0);
+    });
+
+    it("allows a linked realtime extension while the owned resync continues", async () => {
+        const fixture = seedRecoveryHistory();
+        await services.recovery.checkBlock(
+            retainCanonicalCheckFixture(services.storage, F.Orphan),
+        );
+        const range = pendingRecoveryRange();
+        expect(range.fromBlock).toBe(F.Orphan);
+        await services.acquireRecoveryRange(range);
+        const pending = pendingRecoveryRange();
+        expect(pending.fromBlock).toBe(F.Head);
+        const number = F.Head;
+        services.commit.commitSyncRange({
+            mode: "realtime",
+            completion: { kind: SYNC_WORK_COMPLETION.Unmanaged },
+            followUps: [],
+            result: {
+                checkpoint: services.storage.captureSyncCheckpoint(1),
+                canonicalCheck: { observedHeadBlock: number, reorgDepth: 3 },
+                blocks: [canonicalRecoveryBlock(number)],
+                data: emptyOnChainData(),
+                collections: [
+                    services.registry.getCollection(1, fixture.collectionId)!,
+                ],
+            },
+        });
+        expect(services.storage.getBlockHash(1, number)).toBe(
+            canonicalRecoveryBlock(number).hash,
+        );
+        expect(pendingRecoveryRange()).toEqual(pending);
+        await services.acquireRecoveryRange(pending);
+        expect(services.recoveries.getRecovery(1)).toBeNull();
     });
 
     it("rejects pre-rollback realtime persistence through the actual range pipeline", async () => {

@@ -96,6 +96,7 @@ describe("atomic sync follow-up retention", () => {
         const outbox = new SqliteQueueOutbox();
         return {
             ...f,
+            mode: "backfill" as const,
             result,
             followUps,
             completion: { kind: SYNC_WORK_COMPLETION.Unmanaged },

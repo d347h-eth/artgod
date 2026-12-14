@@ -959,6 +959,7 @@ describe("direct automatic sync execution", () => {
         );
         expect(() =>
             s.commit.commitSyncRange({
+                mode: "backfill",
                 result,
                 followUps,
                 completion: {
@@ -1030,6 +1031,7 @@ describe("direct automatic sync execution", () => {
         })[0];
         expect(() =>
             s.commit.commitSyncRange({
+                mode: "backfill",
                 result: {
                     checkpoint: s.storage.captureSyncCheckpoint(1),
                     canonicalCheck: FINALIZED_SYNC_CHECK_POLICY,
