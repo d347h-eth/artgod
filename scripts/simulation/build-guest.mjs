@@ -152,7 +152,12 @@ export async function guestPackageSources(run, pnpApi = loadPnpApi()) {
     return {
         resolveToUnqualified(name, issuer) {
             if (name !== sqlite)
-                return pnpApi.resolveToUnqualified(name, issuer);
+                return pnpApi.resolveToUnqualified(
+                    name,
+                    issuer === path.join(destination, "package.json")
+                        ? path.join(source, "package.json")
+                        : issuer,
+                );
             if (
                 path.resolve(pnpApi.resolveToUnqualified(name, issuer)) !==
                 path.resolve(source)
