@@ -19,7 +19,7 @@ import {
     validateToolCapsule,
     TOOL_IMAGE_ADDRESSING,
 } from "./tool-capsule.mjs";
-import { createToolImageArchiveFixture } from "./tool-image-archive-fixture.mjs";
+import { createToolImageArchiveFixture } from "./fixtures/tool-image-archive-fixture.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const IMAGE = `sha256:${"a".repeat(64)}`;

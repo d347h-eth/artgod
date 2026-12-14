@@ -28,7 +28,7 @@ import {
 } from "./portable-run.mjs";
 import { replayRun } from "./replay-run.mjs";
 import { restoreToolCapsule, TOOL_IMAGE_ADDRESSING } from "./tool-capsule.mjs";
-import { createToolImageArchiveFixture } from "./tool-image-archive-fixture.mjs";
+import { createToolImageArchiveFixture } from "./fixtures/tool-image-archive-fixture.mjs";
 import { CPU_MODEL } from "./cpu-model.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));

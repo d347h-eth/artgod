@@ -41,7 +41,7 @@ export function findRuntimeProcessExit(error) {
 
 export async function launchRuntime(
     spec,
-    { root, output, env, eventually, nativeDiagnostics },
+    { root, output, env, eventually },
 ) {
     assert.ok(
         spec.readyMessage,
@@ -54,10 +54,7 @@ export async function launchRuntime(
     const stderrPath = path.join(output, `${stem}.stderr.log`);
     const stdout = await open(stdoutPath, "w");
     const stderr = await open(stderrPath, "w");
-    const command = nativeDiagnostics?.launchCommand(spec, process.execPath, [
-        spec.filename,
-    ]) ?? { file: process.execPath, args: [spec.filename] };
-    const child = spawn(command.file, command.args, {
+    const child = spawn(process.execPath, [spec.filename], {
         cwd: root,
         env,
         stdio: ["ignore", "pipe", "pipe"],
@@ -100,7 +97,6 @@ export async function launchRuntime(
             });
     };
     try {
-        await nativeDiagnostics?.track(spec, child);
         await eventually(
             () => {
                 assertAlive();
@@ -109,7 +105,6 @@ export async function launchRuntime(
             `${spec.id} entrypoint ready`,
             90_000,
         );
-        await nativeDiagnostics?.verifyRuntime(spec, child);
     } catch (error) {
         child.kill("SIGKILL");
         throw error;

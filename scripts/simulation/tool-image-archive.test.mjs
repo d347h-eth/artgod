@@ -13,7 +13,7 @@ import {
     createToolImageArchiveFixture as layout,
     encodeToolImageArchiveFixture as tar,
     checksumToolImageArchiveFixtureHeader as checksum,
-} from "./tool-image-archive-fixture.mjs";
+} from "./fixtures/tool-image-archive-fixture.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const json = (value) => Buffer.from(JSON.stringify(value));
