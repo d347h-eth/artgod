@@ -407,22 +407,32 @@ describe("canonical sync persistence", () => {
         expect(snapshot()).toEqual(before);
     });
 
-    it("refuses a suffix whose first header does not extend the stored parent", () => {
-        const f = harness();
-        const before = snapshot();
-        expect(() =>
-            f.storage.persistSyncResult({
-                ...f,
-                canonicalCheck: { observedHeadBlock: 103, reorgDepth: 3 },
-                blocks: [
-                    { ...block(102), parentHash: ORPHAN_HASH },
-                    block(103),
-                ],
-                data: emptyOnChainData(),
-            }),
-        ).toThrow("conflicts with stored block 101");
-        expect(snapshot()).toEqual(before);
-    });
+    it.each([true, false])(
+        "refuses a suffix disconnected from its stored parent (later header already present=%s)",
+        (sparse) => {
+            const f = harness();
+            if (sparse)
+                f.storage.persistSyncResult({
+                    ...f,
+                    canonicalCheck: { observedHeadBlock: 103, reorgDepth: 3 },
+                    blocks: [block(103)],
+                    data: emptyOnChainData(),
+                });
+            const before = snapshot();
+            expect(() =>
+                f.storage.persistSyncResult({
+                    ...f,
+                    canonicalCheck: { observedHeadBlock: 103, reorgDepth: 3 },
+                    blocks: [
+                        { ...block(102), parentHash: ORPHAN_HASH },
+                        block(103),
+                    ],
+                    data: emptyOnChainData(),
+                }),
+            ).toThrow("conflicts with stored block 101");
+            expect(snapshot()).toEqual(before);
+        },
+    );
 
     it("rejects a mixed parent chain even when there are no events", () => {
         const f = harness();
