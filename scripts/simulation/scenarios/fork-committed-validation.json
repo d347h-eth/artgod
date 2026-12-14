@@ -29,16 +29,6 @@
                 "after": {
                     "barrier": "old-validation"
                 }
-            },
-            {
-                "when": {
-                    "phase": "fork-held",
-                    "method": "eth_call",
-                    "functionName": "aggregate3"
-                },
-                "after": {
-                    "barrier": "old-validation"
-                }
             }
         ],
         "maximumBlock": 140,

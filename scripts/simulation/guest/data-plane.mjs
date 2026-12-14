@@ -51,7 +51,7 @@ import {
     latestConfirmation,
     placementFor,
 } from "./market-state.mjs";
-import { restWithoutSignature, metadataStreamEvent } from "../world/wire.mjs";
+import { metadataStreamEvent } from "../world/wire.mjs";
 import { MARKET_HOST } from "../world/contract.mjs";
 import { startWorldServer } from "../world/server.mjs";
 import { QUEUE_OUTBOX_STATUS } from "../../../indexer/src/domain/queue-outbox.ts";
@@ -471,17 +471,6 @@ export async function runDataPlane(
     let providerDisagreementReached = false;
     let activeCheck = CHECK.RuntimeEntrypoints;
     try {
-        // A source already linked to a verified execution reuses its canonical
-        // order. The two revision races start with the ordinary REST shape
-        // without a signature, then supply that same order's signature via WS.
-        if (scenario.staleResultCut)
-            server.world.setMarket({
-                offers: [restWithoutSignature(ledger.orders.bid)],
-            });
-        if (scenario.journey === DATA_PLANE_JOURNEY.ProviderDisagreement)
-            server.world.setMarket({
-                listings: [restWithoutSignature(ledger.orders.listing)],
-            });
         if (newerSourceRaceJourney) server.world.setMarket({ listings: [] });
         if (scenario.headProgress)
             headProgress = createHeadProgress({
@@ -900,6 +889,12 @@ export async function runDataPlane(
                 ? "bid"
                 : "listing";
         const initialId = ledger.orders[initialStreamOrder].orderHash;
+        const unsigned = snapshot().orders.find((row) => row.id === initialId);
+        assert.equal(
+            unsigned.execution_hash,
+            null,
+            "REST admission must remain provisional",
+        );
         const observedAt = await nextStreamTime(initialId);
         assert.ok(
             server.pushStreamEvent(
@@ -919,6 +914,12 @@ export async function runDataPlane(
                     ) &&
                     marketWorkDrained(state) &&
                     state.pendingDemand.length === 0 &&
+                    state.orders.some(
+                        (row) =>
+                            row.id === initialId &&
+                            row.execution_hash === initialId &&
+                            row.validated_at > 0,
+                    ) &&
                     placementFor(state, initialId)?.present === 1
                 );
             },

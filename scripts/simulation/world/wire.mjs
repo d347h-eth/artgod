@@ -273,8 +273,6 @@ export function prepareMarketOrder({
                     totalOriginalConsiderationItems:
                         components.consideration.length,
                 }),
-                // REST absence is intentional; this does not test signer recovery.
-                signature: null,
             },
             price: {
                 current: {
@@ -291,13 +289,6 @@ export function prepareMarketOrder({
     };
 }
 
-/** REST may omit the signature. The independent stream still has the signed order. */
-export function restWithoutSignature(order) {
-    const raw = structuredClone(order.raw);
-    raw.protocol_data.signature = null;
-    return raw;
-}
-
 /** Sign only synthetic fixture actors; signature failure is never papered over. */
 export async function signMarketOrder(order, protocolAddress, chainId = 1) {
     const account = Object.values(WORLD_FIXTURE_ACCOUNTS).find(
@@ -306,7 +297,7 @@ export async function signMarketOrder(order, protocolAddress, chainId = 1) {
     );
     if (!account)
         throw new Error("No public fixture key for marketplace maker");
-    order.raw.protocol_data.signature = await account.signTypedData({
+    const signature = await account.signTypedData({
         domain: {
             name: "Seaport",
             version: "1.6",
@@ -317,7 +308,7 @@ export async function signMarketOrder(order, protocolAddress, chainId = 1) {
         types: ORDER_TYPES,
         message: order.components,
     });
-    return order;
+    return signature;
 }
 
 /** SDK event callback payload, passed through the actual Phoenix transport. */
@@ -326,6 +317,7 @@ export function marketStreamEvent(
     addresses,
     collectionSlug,
     epochSeconds,
+    signature,
 ) {
     const eventType =
         order.side === "sell" ? "item_listed" : "item_received_offer";
@@ -337,7 +329,7 @@ export function marketStreamEvent(
             payload: {
                 order_hash: order.orderHash,
                 protocol_address: addresses.seaport,
-                protocol_data: order.raw.protocol_data,
+                protocol_data: { ...order.raw.protocol_data, signature },
                 event_timestamp: new Date(epochSeconds * 1_000).toISOString(),
                 expiration_date: new Date(
                     Number(order.components.endTime) * 1_000,
@@ -374,7 +366,9 @@ export function revalidationStreamEvent(ledger, order, observedAt) {
             payload: {
                 chain: { name: "ethereum" },
                 collection: { slug: ledger.collectionSlug },
-                item: {},
+                item: {
+                    nft_id: `ethereum/${ledger.addresses.nft}/${order.tokenId}`,
+                },
                 order_hash: order.orderHash,
                 protocol_address: ledger.addresses.seaport,
                 event_timestamp: timestamp,
@@ -397,8 +391,10 @@ export function metadataStreamEvent(ledger, tokenId, observedAt, uri) {
             event_type: eventType,
             sent_at: sentAt,
             payload: {
-                metadata_url: uri,
-                item: { nft_id: `ethereum/${ledger.addresses.nft}/${tokenId}` },
+                item: {
+                    metadata: { metadata_url: uri },
+                    nft_id: `ethereum/${ledger.addresses.nft}/${tokenId}`,
+                },
             },
         },
     };

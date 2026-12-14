@@ -1,3 +1,12 @@
+import { encodeErrorResult } from "viem";
+import {
+    ERC721_OWNERSHIP_ABI,
+    ERC721_ABSENT_TOKEN_ERROR,
+} from "../../../shared/evm/erc721-ownership.ts";
+import {
+    JSON_RPC_ERROR_CODE,
+    RPC_PROVIDER_HEAD_LAG_ERROR_DATA,
+} from "../../../shared/evm/rpc-errors.ts";
 import { createBaselineLedger, blockToWire } from "./ledger.mjs";
 import {
     METADATA_TRANSPORT,
@@ -26,6 +35,16 @@ export class WorldRpcError extends Error {
     }
 }
 
+const absentToken = (tokenId) =>
+    new WorldRpcError(
+        3,
+        "execution reverted: nonexistent token",
+        encodeErrorResult({
+            abi: ERC721_OWNERSHIP_ABI,
+            errorName: ERC721_ABSENT_TOKEN_ERROR.NonexistentToken,
+            args: [tokenId],
+        }),
+    );
 const invalid = (message) => new WorldRpcError(-32602, message);
 const unavailable = (message) => new WorldRpcError(-32001, message);
 const lower = (value) => String(value).toLowerCase();
@@ -51,6 +70,7 @@ export function createSimulationWorld(scenario = {}) {
             },
         ).map(([id, view]) => [id, { ...view }]),
     );
+    const signatures = new Map();
     const trace = [];
     const barriers = new Map();
     const responseGates = new Map();
@@ -337,29 +357,44 @@ export function createSimulationWorld(scenario = {}) {
         if (selector && typeof selector === "object") {
             if (typeof selector.blockHash !== "string")
                 throw invalid("Expected EIP-1898 blockHash selector");
-            for (
-                let number = ledger.firstBlock;
-                number <= view.head;
-                number++
-            ) {
-                const block = ledger.blockAt(view.branch, number);
-                if (block.hash === lower(selector.blockHash)) return block;
+            if (
+                selector.requireCanonical !== undefined &&
+                typeof selector.requireCanonical !== "boolean"
+            )
+                throw invalid("Expected boolean requireCanonical");
+            for (const branch of [
+                view.branch,
+                ...(selector.requireCanonical
+                    ? []
+                    : [view.branch === "A" ? "B" : "A"]),
+            ]) {
+                for (
+                    let number = ledger.firstBlock;
+                    number <= view.head;
+                    number++
+                ) {
+                    const block = ledger.blockAt(branch, number);
+                    if (block.hash === lower(selector.blockHash)) return block;
+                }
             }
-            // Noncanonical hashes are intentionally not silently mapped to a height.
             throw unavailable(
                 "Requested block hash is not canonical at provider",
             );
         }
         let number;
         if (selector === "latest" || selector === "pending") number = view.head;
-        else if (selector === "earliest") number = 0;
+        else if (selector === "earliest") number = ledger.firstBlock;
         else if (
             typeof selector === "string" &&
             /^0x[0-9a-f]+$/i.test(selector)
         )
             number = Number(BigInt(selector));
         else throw invalid("Expected Ethereum block tag or quantity");
-        if (!Number.isSafeInteger(number) || number > view.head)
+        if (
+            !Number.isSafeInteger(number) ||
+            number < ledger.firstBlock ||
+            number > view.head
+        )
             throw unavailable(
                 "Requested block height is not available at provider",
             );
@@ -451,7 +486,10 @@ export function createSimulationWorld(scenario = {}) {
         }
         const { functionName: name, args = [] } = call;
         const block = resolveBlock(view, selector);
-        const state = ledger.stateAt(view.branch, block.number);
+        const state = ledger.stateAt(
+            block.branch === "common" ? view.branch : block.branch,
+            block.number,
+        );
         const a = ledger.addresses;
         const requireContract = (expected) => {
             if (address !== lower(expected))
@@ -470,19 +508,12 @@ export function createSimulationWorld(scenario = {}) {
             case "ownerOf":
                 requireContract(a.nft);
                 result = state.owners.get(String(args[0]));
-                if (!result)
-                    throw new WorldRpcError(
-                        3,
-                        "execution reverted: nonexistent token",
-                    );
+                if (!result) throw absentToken(args[0]);
                 break;
             case "getApproved":
                 requireContract(a.nft);
                 if (!state.owners.has(String(args[0])))
-                    throw new WorldRpcError(
-                        3,
-                        "execution reverted: nonexistent token",
-                    );
+                    throw absentToken(args[0]);
                 result = ZERO_ADDRESS;
                 break;
             case "isApprovedForAll":
@@ -560,9 +591,19 @@ export function createSimulationWorld(scenario = {}) {
                 break;
             case "tokenByIndex": {
                 requireContract(a.nft);
+                if (scenario.vvv)
+                    throw new WorldRpcError(
+                        3,
+                        "execution reverted: non-enumerable",
+                        "0x",
+                    );
                 const token = [...state.owners.keys()][Number(args[0])];
                 if (token === undefined)
-                    throw invalid("Token index outside supply");
+                    throw new WorldRpcError(
+                        3,
+                        "execution reverted: token index outside supply",
+                        "0x",
+                    );
                 result = BigInt(token);
                 break;
             }
@@ -571,14 +612,14 @@ export function createSimulationWorld(scenario = {}) {
                 result = [
                     "0x80ac58cd",
                     "0x5b5e139f",
-                    "0x780e9d63",
+                    ...(scenario.vvv ? [] : ["0x780e9d63"]),
                     "0x01ffc9a7",
                 ].includes(lower(args[0]));
                 break;
             case "tokenURI":
                 requireContract(a.nft);
                 if (!state.owners.has(String(args[0])))
-                    throw invalid("Unknown metadata token");
+                    throw absentToken(args[0]);
                 result = metadataOrigin
                     ? `${metadataOrigin}/metadata/${args[0]}`
                     : `data:application/json;base64,${Buffer.from(metadataDocuments.get(String(args[0]))).toString("base64")}`;
@@ -614,15 +655,23 @@ export function createSimulationWorld(scenario = {}) {
                 result = wireQuantity(view.head);
                 break;
             case "eth_getBlockByNumber":
-                block = resolveBlock(view, p[0]);
-                result = blockToWire(block, p[1] === true, ledger.transactions);
-                break;
             case "eth_getBlockByHash":
-                block = resolveBlock(view, {
-                    blockHash: p[0],
-                    requireCanonical: true,
-                });
-                result = blockToWire(block, p[1] === true, ledger.transactions);
+                try {
+                    block = resolveBlock(
+                        view,
+                        request.method === "eth_getBlockByNumber"
+                            ? p[0]
+                            : { blockHash: p[0] },
+                    );
+                    result = blockToWire(
+                        block,
+                        p[1] === true,
+                        ledger.transactions,
+                    );
+                } catch (error) {
+                    if (error.code !== -32001) throw error;
+                    result = null;
+                }
                 break;
             case "eth_call": {
                 const response = callContract(
@@ -668,14 +717,35 @@ export function createSimulationWorld(scenario = {}) {
                 break;
             case "eth_getLogs": {
                 const filter = p[0] ?? {};
-                const from = resolveBlock(
-                    view,
-                    filter.fromBlock ?? "earliest",
-                ).number;
-                const through = resolveBlock(
-                    view,
-                    filter.toBlock ?? "latest",
-                ).number;
+                if (
+                    filter.blockHash !== undefined &&
+                    (filter.fromBlock !== undefined ||
+                        filter.toBlock !== undefined)
+                )
+                    throw invalid("blockHash excludes range");
+                const exact =
+                    filter.blockHash === undefined
+                        ? undefined
+                        : resolveBlock(view, { blockHash: filter.blockHash });
+                let from, through;
+                try {
+                    from =
+                        exact?.number ??
+                        resolveBlock(view, filter.fromBlock ?? "earliest")
+                            .number;
+                    through =
+                        exact?.number ??
+                        resolveBlock(view, filter.toBlock ?? "latest").number;
+                } catch (error) {
+                    if (error.code !== -32001) throw error;
+                    const message =
+                        RPC_PROVIDER_HEAD_LAG_ERROR_DATA.FromBlockGreaterThanLatestBlock;
+                    throw new WorldRpcError(
+                        JSON_RPC_ERROR_CODE.InvalidParams,
+                        message,
+                        message,
+                    );
+                }
                 if (from > through) throw invalid("Invalid log range");
                 const addresses =
                     filter.address === undefined
@@ -683,7 +753,8 @@ export function createSimulationWorld(scenario = {}) {
                         : [filter.address].flat().map(lower);
                 result = [];
                 for (let n = from; n <= through; n++) {
-                    for (const log of ledger.blockAt(view.branch, n).logs) {
+                    for (const log of (exact ?? ledger.blockAt(view.branch, n))
+                        .logs) {
                         if (
                             addresses &&
                             !addresses.includes(lower(log.address))
@@ -765,11 +836,31 @@ export function createSimulationWorld(scenario = {}) {
             functionName: call?.functionName,
             occurrence,
         };
-        const matches = (script) =>
-            Object.entries(script.when ?? {}).every(
+        const leaves = new Map();
+        for (const leaf of decodedAggregate ?? []) {
+            let name;
+            try {
+                name = decodeCall(leaf.callData).functionName;
+            } catch {
+                continue;
+            }
+            if (leaves.has(name)) continue;
+            const key = `${provider}:${request.method}:${name}`;
+            const count = (occurrences.get(key) ?? 0) + 1;
+            occurrences.set(key, count);
+            leaves.set(name, {
+                ...context,
+                functionName: name,
+                occurrence: count,
+            });
+        }
+        const matches = (script) => {
+            const target = leaves.get(script.when?.functionName) ?? context;
+            return Object.entries(script.when ?? {}).every(
                 ([key, value]) =>
-                    (key === "phase" ? phase : context[key]) === value,
+                    (key === "phase" ? phase : target[key]) === value,
             );
+        };
         const selected = scripts.filter(
             (script) => script.remainingUses > 0 && matches(script),
         );
@@ -933,10 +1024,13 @@ export function createSimulationWorld(scenario = {}) {
         },
         async signMarketOrders() {
             for (const order of Object.values(ledger.orders))
-                await signMarketOrder(
-                    order,
-                    ledger.addresses.seaport,
-                    ledger.chainId,
+                signatures.set(
+                    order.orderHash,
+                    await signMarketOrder(
+                        order,
+                        ledger.addresses.seaport,
+                        ledger.chainId,
+                    ),
                 );
         },
         streamEventFor(name, { observedAt = ledger.epochSeconds } = {}) {
@@ -949,6 +1043,7 @@ export function createSimulationWorld(scenario = {}) {
                 ledger.addresses,
                 ledger.collectionSlug,
                 observedAt,
+                signatures.get(order.orderHash),
             );
         },
         cancellationEventFor(name, { observedAt = ledger.epochSeconds } = {}) {
