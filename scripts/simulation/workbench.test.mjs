@@ -113,7 +113,7 @@ test("a counterexample and emulator failure are retained while later cases execu
     assert.equal(report.counts.unqualified, 1);
     assert.equal(report.counts.passed, 4);
     assert.equal(report.propertyStatus, "failed");
-    assert.equal(report.engineReplayStatus, "incomplete");
+    assert.equal(report.engineReplayStatus, "failed");
 });
 
 test("failed property keeps qualified replay, explicit coverage and original artifact location", async () => {

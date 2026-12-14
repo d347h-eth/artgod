@@ -1955,8 +1955,8 @@ export async function runDataPlane(
             assert.equal(settledState.orders.length, 2);
         }
         checks[activeCheck] = true;
-        // Both orders need a final canonical status/proof oracle before HTTP
-        // derives visibility from their stored state, including the PVD sentinel.
+        // Check canonical status and proof separately from the independently
+        // authored visibility expectations used for the HTTP requests.
         {
             activeCheck = providerDisagreementReached
                 ? CHECK.ProviderDisagreement

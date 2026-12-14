@@ -4,6 +4,7 @@ import { ORDER_SEAPORT_DATA_SOURCE_KIND as SOURCE_KIND } from "../../../indexer/
 import { RPC_RESPONSE_EVENT } from "../world/contract.mjs";
 import {
     completedDisagreementRead,
+    lagRecovery,
     healDisagreementProviders,
     assertFreshValidatorProof,
     PROVIDER_DISAGREEMENT_PHASE as PHASE,
@@ -356,4 +357,47 @@ test("fresh validation rejects missing or malformed block floors and observed bl
             /explicit valid observed block/,
         );
     }
+});
+
+test("a successful unrelated range or a retry without HTTP completion cannot prove head-lag recovery", () => {
+    const request = {
+        type: "request",
+        provider: "b",
+        sequence: 1,
+        requestIndex: 1,
+        method: "eth_getLogs",
+        view: { head: 102 },
+        params: [{ fromBlock: "0x67", toBlock: "0x67" }],
+    };
+    const error = {
+        type: RPC_RESPONSE_EVENT.Finished,
+        sequence: 2,
+        requestIndex: 1,
+        outcome: "error",
+        code: -32602,
+        message: "from block is greater than latest block",
+    };
+    const retry = {
+        ...request,
+        provider: "a",
+        sequence: 3,
+        requestIndex: 2,
+        view: { head: 103 },
+    };
+    const trace = [
+        request,
+        error,
+        retry,
+        { ...retry, type: "read", sequence: 4 },
+    ];
+    assert.equal(lagRecovery(trace, "b", "a"), undefined);
+    trace.push({
+        type: RPC_RESPONSE_EVENT.Finished,
+        sequence: 5,
+        requestIndex: 2,
+        outcome: "response",
+    });
+    assert.equal(lagRecovery(trace, "b", "a").retry.provider, "a");
+    retry.params = [{ fromBlock: "0x66", toBlock: "0x66" }];
+    assert.equal(lagRecovery(trace, "b", "a"), undefined);
 });
