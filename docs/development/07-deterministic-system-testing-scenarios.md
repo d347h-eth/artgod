@@ -40,6 +40,9 @@ but cannot require ArtGod to know it before sufficient evidence is available.
 Completed validation coverage is not automatically reusable after a rollback.
 Generic convergence checks the current source revision and actual retained
 source-time/event-height requirements, permitting an older cached chain revision.
+A listing deleted by rollback and readmitted on B needs a proof on the new
+revision. A committed cancellation still needs a settled, unleased demand and
+positive validation time. A read alone cannot establish a terminal outcome.
 The stale-result cut separately witnesses a new post-rollback bid generation and
 requires its completed proof to use the current chain. Fresh-provider histories
 also retain their explicit source-generation and chain-proof checks.
@@ -99,6 +102,12 @@ views concurrently, observe actual completed non-prefix header reads from both,
 and record explicit healing before final convergence. Weighted routing with a
 global simultaneous view change alone does not establish that boundary. The
 ordinary four-command campaign retains its own narrower declared model.
+
+Both fork cases identify the exact A105 bid status request, require a
+successful HTTP response before its production timeout, and retain that
+receipt. The weighted case releases as the providers split, before waiting
+for the two independent header reads. The single-provider case releases
+after rollback. Only the dedicated stale-result case claims rejection.
 
 The version-2 weighted history uses B106 against retained A105 so the A105
 delayed check cannot mature against the retained endpoint before healing. It
@@ -167,14 +176,9 @@ and observes the actual cancelled, source-active bid before switching branches.
 It retains the completed bidder-counter-one request/read/transport handoff and
 explicit `orders.block_number = NULL`. The current product preserves that
 unattributed terminal state; this endpoint verifies retention, not automatic bid
-reactivation or a fresh canonical-B proof. Ordinary fork retries can encounter
-the same negative protocol view, including after early recovery. Where commit
-timing was not observed, a narrowly validated conservative terminal endpoint
-establishes only compatibility with that supplied view. Its diagnostics must
-not claim actual retention, restored bid executability or stale-result rejection.
-Canonical chain/listing/HTTP and durable-work assertions still apply. The
-dedicated stale-result cut forbids this alternative and requires its actual
-rejection and fresh-proof witnesses.
+reactivation or a fresh canonical-B proof. Ordinary forks require an executable
+bid unless a pre-rollback SQLite cancellation was witnessed. A delayed counter
+response by itself cannot authorize a cancelled bid.
 
 No application-level barrier can stand in for an unobserved race. In particular,
 an old RPC response may fail snapshot verification before the database commit
@@ -195,8 +199,11 @@ differ. The following named cases use the actual readers and workers.
   OpenSea costs less after fees, disappears from a complete poll and returns.
   A stream revalidation notice for the unaffected bid requests each fresh read.
   Require actual listings and offers responses and the completed market cutoff.
-  Check all three winners in collection, card and detail HTTP responses.
-  The unaffected VVV placement must stay fixed. A separate WETH bid exercises
+  Then a cheaper VVV replacement wins while both markets list the token.
+  An empty VVV response restores OpenSea. Check each transition in collection,
+  card and detail HTTP responses. The test selects a five-second VVV interval
+  through the production reader. Its default remains fifteen minutes.
+  A separate WETH bid exercises
   gross price and lower seller proceeds.
 - The restart cases pause ingestion and deliver a listing, a bid withdrawal
   and a metadata update. Domain can withdraw the bid while the new listing
@@ -208,12 +215,35 @@ differ. The following named cases use the actual readers and workers.
   order revision and chain stay fixed. An identical response would only
   advance the book confirmation. The test requires a distinct admitted change
   and a newer pending requirement before releasing the old response.
-- Provider disagreement and stale-result cases first expose a REST order
-  without a signature. The stream supplies that signature for the same hash.
-  This must advance the actual order revision and validation generation.
+- OpenSea REST omits the signature for every order. The first signed stream
+  event must upgrade the corresponding provisional order. A later unsigned
+  confirmation must preserve the verified execution link.
+- Disagreement requires a refused canonical hash. With weighted endpoints,
+  the same calldata and hash must succeed via the coherent peer before healing.
+  The lag case likewise requires a finished log-range retry, followed by a
+  coherent advancing chain. The budget case observes matching NATS acquire
+  and release messages. The client publishes release only after a grant.
+- Startup maintenance admits an extra expiring REST offer. Once workers
+  stop, its expiry makes it eligible for offline deletion. Check link
+  detachment and surviving proofs before reopening. Both maintenance cases
+  require completed recovery, no rebuild tables, integrity and foreign keys.
+- In the event-height cases, staging stops Domain only while acquiring the
+  approval and preparing the lagging endpoint. From the first refusal onward,
+  production controls retries and refreshes the head for height-bound work.
+  A phase-scoped unrecognized contract revert isolates the maintenance case
+  until reopen. This exercises order-local uncertainty without implying token
+  absence or exhausting transport retries.
 
 A final empty JetStream count cannot hide a pending fetch, unprepared or
 unsettled change, quarantine, or failed fetch in these finite histories.
+The final SQLite cut checks every settled receipt, marker and failure archive,
+metadata work, bootstrap reclamation, trait classification, projection and
+cleanup. Only an immature gap may remain deferred. Checks compare transaction
+and transfer activity with the ledger, balance update heights with mints or
+checkpoints, and both HTTP token surfaces with the authored metadata. The
+refusal case instead checks the retained sale and owner with one outstanding
+recovery. Sparse later headers must have exact replacement identities and
+may not claim a disconnected parent when its predecessor is present.
 The two-venue scenario covers independent listings on the same token. It
 does not establish shared signed execution or cross-chain behavior.
 
