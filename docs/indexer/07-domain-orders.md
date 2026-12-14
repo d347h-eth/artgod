@@ -320,9 +320,10 @@ SQLite tables. It stages missing identities once, updates 500 at a time and
 rechecks eligibility between batches. New stream observations, including their
 coalesced freshness bucket, win over older REST absence. Temporary membership
 is closed on success, failure or collection removal; no whole-orderbook JS array
-or durable reconcile receipt ledger is retained. Each deactivation batch also
-refreshes today's existing listing price once per affected ask seller/NFT, in the
-same transaction. Bids and orders whose eligibility changed do not cause a refresh.
+or durable reconcile receipt ledger is retained. [Placement settlement](21-market-order-ingestion-and-prices.md#snapshot-listing-history)
+passes new eligible asks to Activities synchronously. The final seller price
+is resolved after both parts of a ready replacement apply. Withdrawals can
+refresh an existing row and never create or delete listing history.
 
 Maker-update selection excludes expired orders in SQL and pages 500 candidates
 at a time. The known-maker index likewise includes current/recoverable buy orders

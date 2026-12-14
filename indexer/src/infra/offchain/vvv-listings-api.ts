@@ -18,6 +18,7 @@ import {
     type VvvListingsSnapshot,
 } from "../../application/offchain/vvv-listings-orderbook-sync.js";
 import { MarketReadError } from "../../application/offchain/market-fetch.js";
+import { isSnapshotSecond } from "../../domain/offchain-jobs.js";
 import { ORDERBOOK_POLICY } from "../../domain/orderbook.js";
 
 const VVV_ORIGIN = "https://www.vvv.so";
@@ -165,7 +166,6 @@ function normalizeListingsResponse(
     const body = asRecord(value);
     if (
         !isSafeInteger(body.chainId) ||
-        !isUnixSeconds(body.updatedAt) ||
         !isSafeInteger(body.count) ||
         !Array.isArray(body.listings)
     ) {
@@ -182,7 +182,9 @@ function normalizeListingsResponse(
         chainId: body.chainId,
         contract,
         count: body.count,
-        updatedAt: body.updatedAt,
+        updatedAt: isSnapshotSecond(body.updatedAt)
+            ? body.updatedAt
+            : undefined,
         listings,
     };
 }

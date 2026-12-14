@@ -62,7 +62,7 @@ it("publishes the listing before the last cursor and converges after an overlapp
             slug: BLOCKSPACE_FIXTURE_SLUG,
             contract,
         };
-        const book = new SqliteOrderbook(),
+        const book = new SqliteOrderbook(() => Date.now() - 10_000),
             sets = new SqliteTokenSetRegistry();
         const orders = new SqliteOrdersDomain(env.WETH_ADDRESS!, async () => {
             throw Error("Unexpected validation RPC");
@@ -160,6 +160,81 @@ it("publishes the listing before the last cursor and converges after an overlapp
                 .pluck()
                 .get(),
         ).toBe(0);
+        const posted = Math.floor(Date.now() / 1000) - 5;
+        const introduce = async (n: string, localId = collectionId) => {
+            const orderId = "0x" + n.repeat(64);
+            const poll = book.beginRead({ ...binding, collectionId: localId });
+            poll.observe({
+                ...raw,
+                orderId,
+                collectionId: localId,
+                dedupeKey: orderId,
+                receivedAt: Date.now(),
+                payload: {
+                    ...raw.payload,
+                    order_hash: orderId,
+                    order_created_at: posted,
+                },
+            });
+            await poll.complete();
+            poll.close();
+            await prepareAvailable(book, sets, env.WETH_ADDRESS!);
+            return book.due(MARKET_WORK_STAGE.Settle, 1);
+        };
+        for (const work of await introduce("b"))
+            orders.settlePreparedPlacement(work, book);
+        const base = `/api/ethereum/${BLOCKSPACE_FIXTURE_SLUG}`;
+        for (const url of [
+            base + "/activity?kind=listings",
+            base + "/1/activity?kind=listings",
+            base + "/activity?kind=listings&maker=" + maker,
+        ]) {
+            const result = await app.inject({ url });
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json().activities.items).toMatchObject([
+                {
+                    maker,
+                    tokenId: "1",
+                    sourceName: binding.venue,
+                    occurredAt: posted,
+                    price: "800",
+                    currency: zeroAddress,
+                },
+            ]);
+        }
+        const late = await introduce("c");
+        expect(late.length).toBeGreaterThan(0);
+        new SqliteCollectionPurgeRepository().purgeCollectionData({
+            chainId,
+            collectionId,
+        });
+        const nextId = Number(
+            db.raw
+                .prepare(
+                    "INSERT INTO collections(chain_id,slug,address,standard,status,token_scope_kind,opensea_slug) VALUES(1,?,?,'erc721','live','contract_all_tokens',?)",
+                )
+                .run(binding.slug, contract, binding.slug).lastInsertRowid,
+        );
+        expect(nextId).not.toBe(collectionId);
+        for (const work of late) orders.settlePreparedPlacement(work, book);
+        for (const work of await introduce("c", nextId))
+            orders.settlePreparedPlacement(work, book);
+        expect(
+            db.raw
+                .prepare(
+                    "SELECT count(*) FROM activities WHERE listing_day IS NOT NULL",
+                )
+                .pluck()
+                .get(),
+        ).toBe(0);
+        expect(
+            db.raw
+                .prepare(
+                    "SELECT collection_id FROM orderbook_routes WHERE native_id=?",
+                )
+                .pluck()
+                .get("0x" + "c".repeat(64)),
+        ).toBe(nextId);
     } finally {
         await app.close();
         fixture.close();

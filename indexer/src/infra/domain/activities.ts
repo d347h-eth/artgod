@@ -1,3 +1,4 @@
+import { ORDER_SIDE } from "@artgod/shared/market-data/orders";
 import { db } from "@artgod/shared/database";
 import {
     allocateFillPayment,
@@ -7,12 +8,14 @@ import {
 import {
     admitsListingObservation,
     listingDayIdentity,
-    MARKET_DATA_STORAGE_POLICY,
+    listingDay,
     retainsOffchainActivity,
 } from "@artgod/shared/market-data/storage-policy";
 import { logger } from "@artgod/shared/utils";
 import { SqliteDailyListingPrices } from "../storage/sqlite-daily-listing-prices.js";
 import {
+    LISTING_MERGE,
+    type AppliedListing,
     ACTIVITY_KIND,
     ACTIVITY_PROJECTION_STATE,
     ACTIVITY_SCOPE_KIND,
@@ -89,6 +92,7 @@ type CollectionExtensionEventRow = {
 type ActivityIdRow = {
     id: number;
     occurred_at: number;
+    source_name: string;
     listing_price_at: number | null;
 };
 
@@ -122,11 +126,14 @@ type NormalizedActivityUpsert = {
 export class SqliteActivityDomain implements ActivityDomainPort {
     private readonly prices: SqliteDailyListingPrices;
     constructor(
-        currencies: readonly string[],
+        currencies: readonly string[] | SqliteDailyListingPrices,
         private readonly nowSeconds: () => number = () =>
             Math.floor(Date.now() / 1000),
     ) {
-        this.prices = new SqliteDailyListingPrices(db, currencies);
+        this.prices =
+            currencies instanceof SqliteDailyListingPrices
+                ? currencies
+                : new SqliteDailyListingPrices(db, currencies);
     }
     private selectTransfers = db.prepare<[number, number, number]>(
         "SELECT collection_id, contract_address AS contract, token_id, from_address, to_address, amount, block_number, block_timestamp, tx_hash, log_index, kind AS transfer_standard " +
@@ -202,7 +209,7 @@ export class SqliteActivityDomain implements ActivityDomainPort {
         chainId: number;
         dedupeKey: string;
     }>(
-        "SELECT id, occurred_at, listing_price_at FROM activities WHERE chain_id = @chainId AND dedupe_key = @dedupeKey LIMIT 1",
+        "SELECT id, occurred_at, source_name, listing_price_at FROM activities WHERE chain_id = @chainId AND dedupe_key = @dedupeKey LIMIT 1",
     );
 
     async handleDomainSync(context: DomainSyncContext): Promise<void> {
@@ -261,7 +268,41 @@ export class SqliteActivityDomain implements ActivityDomainPort {
         run();
     }
 
-    private applyActivityUpsert(payload: NormalizedActivityUpsert): void {
+    /** Synchronous inside Orders' writer, after all companion placements are visible. */
+    projectListing(listing: AppliedListing, now: number) {
+        if (
+            !listing.tokenId.trim() ||
+            !listing.maker ||
+            !admitsListingObservation(listing.postedAt, now)
+        )
+            return;
+        return this.applyActivityUpsert(
+            normalizeActivityUpsert({
+                chainId: listing.chainId,
+                collectionId: listing.collectionId,
+                scopeKind: ACTIVITY_SCOPE_KIND.Token,
+                kind: ACTIVITY_KIND.ListingCreated,
+                contract: listing.contract,
+                tokenId: listing.tokenId,
+                maker: listing.maker,
+                occurredAt: listing.postedAt,
+                sourceKind: ACTIVITY_SOURCE_KIND.Offchain,
+                sourceName: listing.venue,
+                sourceEventKey: listing.nativeId,
+                orderId: listing.orderId,
+                side: ORDER_SIDE.Sell,
+                price: listing.price,
+                currency: listing.currency,
+                amount: listing.quantity,
+            }),
+            now,
+        );
+    }
+
+    private applyActivityUpsert(
+        payload: NormalizedActivityUpsert,
+        now = this.nowSeconds(),
+    ) {
         if (
             !db
                 .prepare(
@@ -272,14 +313,10 @@ export class SqliteActivityDomain implements ActivityDomainPort {
             return;
         const daily = payload.kind === ACTIVITY_KIND.ListingCreated;
         if (daily && (!payload.tokenId || !payload.maker)) return;
-        const now = this.nowSeconds();
         // Late historical events retain their own historical price. Today's
         // events use the best known current ask, even if that order began earlier.
         const ask =
-            daily &&
-            Math.floor(
-                payload.occurredAt / MARKET_DATA_STORAGE_POLICY.utcDaySeconds,
-            ) === Math.floor(now / MARKET_DATA_STORAGE_POLICY.utcDaySeconds)
+            daily && listingDay(payload.occurredAt) === listingDay(now)
                 ? this.prices.bestAsk(
                       {
                           chain_id: payload.chainId,
@@ -290,7 +327,7 @@ export class SqliteActivityDomain implements ActivityDomainPort {
                       now,
                   )
                 : undefined;
-        this.insertDirectActivity(
+        const outcome = this.insertDirectActivity(
             daily
                 ? {
                       ...payload,
@@ -305,13 +342,14 @@ export class SqliteActivityDomain implements ActivityDomainPort {
             ACTIVITY_PROJECTION_STATE.Closed,
             !!ask,
         );
+        return { outcome, refreshed: !!ask };
     }
 
     private insertDirectActivity(
         payload: NormalizedActivityUpsert,
         projectionState: ActivityProjectionState,
         currentWinner = false,
-    ): number {
+    ) {
         const dedupeKey =
             payload.kind === ACTIVITY_KIND.ListingCreated
                 ? listingDayIdentity(
@@ -335,11 +373,13 @@ export class SqliteActivityDomain implements ActivityDomainPort {
             // later events never promote the row, though its price may change.
             if (
                 payload.kind === ACTIVITY_KIND.ListingCreated &&
-                payload.occurredAt < existing.occurred_at
+                (payload.occurredAt < existing.occurred_at ||
+                    (payload.occurredAt === existing.occurred_at &&
+                        payload.sourceName < existing.source_name))
             ) {
                 db.prepare(
-                    "UPDATE activities SET occurred_at=? WHERE id=?",
-                ).run(payload.occurredAt, existing.id);
+                    "UPDATE activities SET occurred_at=?,source_name=? WHERE id=?",
+                ).run(payload.occurredAt, payload.sourceName, existing.id);
             }
             if (
                 payload.kind === ACTIVITY_KIND.ListingCreated &&
@@ -357,11 +397,12 @@ export class SqliteActivityDomain implements ActivityDomainPort {
                         observedAt: payload.listingPriceAt ?? 0,
                     },
                     currentWinner,
+                    payload.occurredAt,
                 );
             }
-            return existing.id;
+            return LISTING_MERGE.Merged;
         }
-        this.insertActivity.run({
+        const result = this.insertActivity.run({
             chainId: payload.chainId,
             collectionId: payload.collectionId,
             scopeKind: payload.scopeKind,
@@ -388,21 +429,12 @@ export class SqliteActivityDomain implements ActivityDomainPort {
             isOpen: toStoredActivityOpenFlag(projectionState),
             listingDay:
                 payload.kind === ACTIVITY_KIND.ListingCreated
-                    ? Math.floor(
-                          payload.occurredAt /
-                              MARKET_DATA_STORAGE_POLICY.utcDaySeconds,
-                      )
+                    ? listingDay(payload.occurredAt)
                     : null,
             listingPriceAt: payload.listingPriceAt ?? null,
         });
-        const row = this.selectActivityIdByDedupeKey.get({
-            chainId: payload.chainId,
-            dedupeKey,
-        }) as ActivityIdRow | undefined;
-        if (!row) {
-            throw new Error("Failed to resolve activity id after insert");
-        }
-        return row.id;
+        if (!result.changes) throw new Error("Failed to insert activity");
+        return LISTING_MERGE.Created;
     }
 
     private persistTransferActivities(

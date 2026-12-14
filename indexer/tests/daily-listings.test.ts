@@ -2,6 +2,10 @@ import {
     capturedMarketWork,
     prepareAvailable,
 } from "./helpers/orderbook-work.js";
+import { inspectOrderProcessing } from "../scripts/order-processing-inspection.js";
+import { VvvListingsApiAdapter } from "../src/infra/offchain/vvv-listings-api.js";
+import { VvvListingsOrderbookSync } from "../src/application/offchain/vvv-listings-orderbook-sync.js";
+import { NOOP_ORDERBOOK_OBSERVER } from "../src/application/offchain/orderbook-observability.js";
 import { SqliteTokenSetRegistry } from "../src/infra/token-sets/sqlite.js";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
@@ -30,7 +34,10 @@ import { SqliteMarketDataMaintenance } from "../src/infra/storage/sqlite-market-
 import { MaintainMarketData } from "../src/application/storage/maintain-market-data.js";
 import { ORDER_STATUS, ORDER_SOURCE_STATUS } from "../src/domain/orders.js";
 import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
-import { seedAppliedMarketOrder } from "@artgod/shared/testing/applied-market";
+import {
+    seedAppliedMarketOrder,
+    seedAppliedMarketOrders,
+} from "@artgod/shared/testing/applied-market";
 import {
     MARKET_WORK_STAGE,
     ORDERBOOK_POLICY,
@@ -87,7 +94,395 @@ describe("permanent daily listings and current asks", () => {
         vi.useRealTimers();
     });
 
-    function order(
+    function vvvListing(n: number, listedAt = FIRST) {
+        return {
+            orderHash: "0x" + n.toString(16).padStart(64, "0"),
+            seller: SELLER,
+            tokenId: n,
+            priceWei: "45000000000000000",
+            buyerPaysWei: "45202500000000000",
+            listedAt,
+            expiresAt: FIRST + 10 * POLICY.utcDaySeconds,
+        };
+    }
+    async function drain(book: SqliteOrderbook) {
+        const sets = new SqliteTokenSetRegistry();
+        do {
+            await prepareAvailable(book, sets, WETH);
+            const page = book.due(MARKET_WORK_STAGE.Settle, 1);
+            if (!page.length) return;
+            for (const work of page) orders.settlePreparedPlacement(work, book);
+        } while (true);
+    }
+    async function vvv(
+        book: SqliteOrderbook,
+        listings: ReturnType<typeof vvvListing>[],
+        updatedAt: unknown,
+        settlePages = false,
+    ) {
+        const market = book.bind({
+            chainId: 1,
+            collectionId: 1,
+            contract: CONTRACT,
+            slug: "daily",
+            venue: OFFCHAIN_ORDER_SOURCE.Vvv,
+        })!;
+        const api = new VvvListingsApiAdapter(
+            undefined,
+            async () =>
+                Response.json({
+                    chainId: 1,
+                    contract: CONTRACT,
+                    count: listings.length,
+                    updatedAt,
+                    listings,
+                }),
+            { wait: async () => {} },
+        );
+        const sync = new VvvListingsOrderbookSync(api, book, {
+            ...NOOP_ORDERBOOK_OBSERVER,
+            async measure(operation, context, work) {
+                const result = await work();
+                if (settlePages && context.page) await drain(book);
+                return result;
+            },
+        });
+        await sync.read(
+            {
+                market,
+                fetchId: now,
+                attempt: 1,
+                expiresAt: Date.now() + 60000,
+            },
+            () => true,
+            new AbortController().signal,
+            () => {},
+        );
+    }
+
+    it("keeps a large repeated book and duplicate pages free of listing work across midnight", async () => {
+        const book = new SqliteOrderbook();
+        const rows = Array.from({ length: 1000 }, (_, i) => vvvListing(i + 1));
+        db.exec("CREATE TEMP TABLE writes(name TEXT)");
+        for (const table of [
+            "activities",
+            "orders",
+            "orderbook_placements",
+            "orderbook_changes",
+            "queue_outbox",
+            "orderbook_markets",
+        ])
+            for (const action of ["INSERT", "UPDATE", "DELETE"])
+                db.exec(
+                    `CREATE TEMP TRIGGER count_${table}_${action} AFTER ${action} ON ${table} BEGIN INSERT INTO writes VALUES ('${table}'); END`,
+                );
+        const sample = async () => {
+            db.exec("DELETE FROM writes");
+            const start = performance.now();
+            await vvv(book, rows, now, true);
+            const writes = Object.fromEntries(
+                db.raw
+                    .prepare("SELECT name,count(*) FROM writes GROUP BY name")
+                    .raw()
+                    .all() as [string, number][],
+            );
+            console.info(
+                "VVV",
+                rows.length,
+                Math.round(performance.now() - start),
+                "ms",
+                writes,
+            );
+            expect(writes.queue_outbox).toBeUndefined();
+            return writes;
+        };
+        expect((await sample()).activities).toBeUndefined();
+        now += 60;
+        vi.setSystemTime(now * 1000);
+        rows.push(vvvListing(1001, now - 1));
+        const added = await sample();
+        expect(added.activities).toBe(1);
+        expect(added.orderbook_placements).toBe(2);
+        const sequence = () =>
+            db
+                .prepare(
+                    "SELECT seq FROM sqlite_sequence WHERE name='activities'",
+                )
+                .get();
+        const before = sequence();
+        expect(
+            inspectOrderProcessing({
+                databasePath: db.raw.name,
+                chainId: 1,
+                limit: 1,
+                counts: true,
+            }).counts?.dailyListings,
+        ).toBe(1);
+        now += POLICY.utcDaySeconds;
+        vi.setSystemTime(now * 1000);
+        for (let i = 0; i < 2; i++) {
+            if (i) rows.push(...rows.slice(0, ORDERBOOK_POLICY.pageRows));
+            const { orderbook_markets, ...work } = await sample();
+            expect(orderbook_markets).toBeGreaterThan(0);
+            expect(work).toEqual({});
+            expect(sequence()).toEqual(before);
+        }
+    }, 30000);
+
+    it.each([1, FIRST * 1000, FIRST + 101, FIRST + 160, "abc", undefined])(
+        "keeps Asks, withdrawals and the cutoff independent of a bad VVV build clock (%s)",
+        async (updatedAt) => {
+            const book = new SqliteOrderbook();
+            const state = () =>
+                db.raw
+                    .prepare(
+                        "SELECT cutoff,listing_baseline_at FROM orderbook_markets",
+                    )
+                    .get();
+            const current = (tokenId: string) =>
+                prices.bestAsk(
+                    {
+                        chain_id: 1,
+                        collection_id: 1,
+                        token_id: tokenId,
+                        maker: SELLER,
+                    },
+                    now,
+                );
+            const first = vvvListing(1);
+            const start = now;
+            await vvv(book, [first], updatedAt);
+            await drain(book);
+            expect(current("1")?.price).toBe(first.buyerPaysWei);
+            expect(state()).toEqual({ cutoff: 1, listing_baseline_at: start });
+            expect(list().items).toEqual([]);
+            now += 10;
+            vi.setSystemTime(now * 1000);
+            const next = vvvListing(2, now - 1);
+            // Keep future input ahead of the new local clock on the next read.
+            const later =
+                typeof updatedAt === "number" && updatedAt > start
+                    ? updatedAt + 10
+                    : updatedAt;
+            await vvv(book, [next], later);
+            await drain(book);
+            expect(current("1")).toBeUndefined();
+            expect(current("2")?.price).toBe(next.buyerPaysWei);
+            expect(state()).toEqual({ cutoff: 2, listing_baseline_at: start });
+            expect(list().items).toMatchObject([
+                { tokenId: "2", occurredAt: now - 1 },
+            ]);
+        },
+    );
+    it("preserves the cached horizon and withdraws missing asks through a mid-read clock rollback", async () => {
+        const clock = vi.fn(() => now * 1000);
+        const book = new SqliteOrderbook(clock);
+        await vvv(book, [vvvListing(1)], FIRST + 10);
+        await drain(book);
+        // Start on time, then step back before the writer commits the book.
+        clock.mockReturnValueOnce(now * 1000).mockReturnValue((now - 2) * 1000);
+        await vvv(book, [vvvListing(2, FIRST + 20)], now);
+        await drain(book);
+        expect(
+            db
+                .prepare(
+                    "SELECT cutoff,listing_baseline_at FROM orderbook_markets",
+                )
+                .get(),
+        ).toEqual({ cutoff: 2, listing_baseline_at: FIRST + 10 });
+        expect(
+            db.raw
+                .prepare(
+                    "SELECT native_id FROM orderbook_placements WHERE present=1",
+                )
+                .pluck()
+                .all(),
+        ).toEqual([vvvListing(2).orderHash]);
+        expect(list().items).toMatchObject([
+            { tokenId: "2", occurredAt: FIRST + 20 },
+        ]);
+    });
+    it.each([false, true])(
+        "retains the canonical VVV price reference when settlement crosses midnight (%s)",
+        async (delayed) => {
+            const book = new SqliteOrderbook();
+            const ask = vvvListing(1, FIRST + 20);
+            await vvv(book, [], FIRST);
+            await vvv(book, [ask], FIRST + 30);
+            if (delayed) {
+                now = FIRST + POLICY.utcDaySeconds;
+                vi.setSystemTime(now * 1000);
+            }
+            await drain(book);
+            const id = db.raw
+                .prepare(
+                    "SELECT order_id FROM orderbook_placements WHERE native_id=?",
+                )
+                .pluck()
+                .get(ask.orderHash);
+            expect(id).toBeTypeOf("string");
+            expect(id).not.toBe(ask.orderHash);
+            expect(list().items).toMatchObject([
+                {
+                    orderId: id,
+                    occurredAt: ask.listedAt,
+                    price: ask.buyerPaysWei,
+                },
+            ]);
+        },
+    );
+
+    it("uses the cached VVV build time, buyer cost and original posting through all Listings reads", async () => {
+        const book = new SqliteOrderbook();
+        const baseline = vvvListing(2);
+        await vvv(book, [baseline], FIRST + 10);
+        await drain(book);
+        expect(list().items).toHaveLength(0);
+        const posted = FIRST + 20;
+        const ask = vvvListing(1, posted);
+        // Newer than the first source build, older than the previous local poll.
+        await vvv(book, [ask], FIRST + 30);
+        await drain(book);
+        const items = list().items;
+        expect(items).toHaveLength(1);
+        expect(items[0]).toMatchObject({
+            maker: SELLER,
+            tokenId: "1",
+            sourceName: OFFCHAIN_ORDER_SOURCE.Vvv,
+            occurredAt: posted,
+            price: ask.buyerPaysWei,
+            currency: ETH,
+            amount: "1",
+        });
+        expect(
+            feed.listTokenActivities({
+                chainId: 1,
+                collectionId: 1,
+                tokenId: "1",
+                limit: 10,
+            }).items,
+        ).toEqual(items);
+        expect(
+            feed.listCollectionActivities({
+                chainId: 1,
+                collectionId: 1,
+                maker: SELLER,
+                limit: 10,
+            }).items,
+        ).toEqual(items);
+        expect(
+            prices.bestAsk(
+                { chain_id: 1, collection_id: 1, token_id: "1", maker: SELLER },
+                now,
+            )?.price,
+        ).toBe(ask.buyerPaysWei);
+        expect(
+            db.prepare("SELECT price FROM orders WHERE token_id='1'").get(),
+        ).toEqual({ price: ask.priceWei });
+        now += 2 * POLICY.utcDaySeconds;
+        vi.setSystemTime(now * 1000);
+        book.maintain(Date.now());
+        expect(
+            db
+                .prepare(
+                    "SELECT count(*) AS n FROM orderbook_placements WHERE present=0",
+                )
+                .get(),
+        ).toEqual({ n: 0 });
+        await vvv(book, [baseline], now);
+        await drain(book);
+        expect(list().items).toEqual(items);
+        now += 2 * POLICY.utcDaySeconds;
+        vi.setSystemTime(now * 1000);
+        book.maintain(Date.now());
+        await vvv(book, [ask], now);
+        await drain(book);
+        expect(list().items).toEqual(items);
+    });
+
+    it("starts each venue independently, ties provenance to the earliest event and keeps today's seller winner across venues", async () => {
+        const book = new SqliteOrderbook();
+        // An OpenSea seller has a cheaper WETH route when VVV first goes live.
+        order("cheap", "200", { currency: WETH });
+        await event("cheap", FIRST + 40);
+        const ask = vvvListing(1, FIRST + 20);
+        await vvv(book, [vvvListing(2, FIRST + 30)], FIRST + 35);
+        await drain(book);
+        expect(list().items).toMatchObject([
+            {
+                sourceName: OFFCHAIN_ORDER_SOURCE.OpenSea,
+                occurredAt: FIRST + 40,
+            },
+        ]);
+        const added = { ...ask, listedAt: FIRST + 37 };
+        const other = {
+            ...vvvListing(3, FIRST + 38),
+            tokenId: 1,
+            seller: OTHER,
+        };
+        await vvv(book, [added, other], FIRST + 60);
+        await drain(book);
+        expect(list().items).toMatchObject([
+            { maker: OTHER, price: other.buyerPaysWei },
+            {
+                maker: SELLER,
+                sourceName: OFFCHAIN_ORDER_SOURCE.Vvv,
+                occurredAt: added.listedAt,
+                price: "200",
+                currency: WETH,
+            },
+        ]);
+        await event("tie", added.listedAt);
+        expect(list().items[1]).toMatchObject({
+            sourceName: OFFCHAIN_ORDER_SOURCE.OpenSea,
+            occurredAt: added.listedAt,
+        });
+        const equalPriceRelist = { ...vvvListing(4, FIRST + 70), tokenId: 1 };
+        await vvv(book, [equalPriceRelist], FIRST + 80);
+        await drain(book);
+        expect(list().items).toHaveLength(2);
+        now += POLICY.utcDaySeconds;
+        vi.setSystemTime(now * 1000);
+        const tomorrow = { ...vvvListing(5, now - 1), tokenId: 1 };
+        await vvv(book, [tomorrow], now);
+        await drain(book);
+        expect(list().items).toMatchObject([
+            {
+                occurredAt: now - 1,
+                price: tomorrow.buyerPaysWei,
+                sourceName: OFFCHAIN_ORDER_SOURCE.Vvv,
+            },
+            { maker: OTHER, price: other.buyerPaysWei },
+            { maker: SELLER, price: "200", currency: WETH },
+        ]);
+    });
+    it("resets the source horizon with passive state and fences a prepared pre-reset introduction", async () => {
+        const book = new SqliteOrderbook();
+        await vvv(book, [], FIRST);
+        await vvv(book, [vvvListing(1, FIRST + 10)], FIRST + 20);
+        await prepareAvailable(book, new SqliteTokenSetRegistry(), WETH);
+        const late = book.due(MARKET_WORK_STAGE.Settle, 1)[0]!;
+        storage.resetPassive(Date.now());
+        orders.settlePreparedPlacement(late, book);
+        const restarted = new SqliteOrderbook();
+        await vvv(restarted, [vvvListing(1, FIRST + 10)], FIRST + 50);
+        await drain(restarted);
+        expect(list().items).toHaveLength(0);
+        await vvv(
+            restarted,
+            [
+                vvvListing(2, FIRST + 40),
+                { ...vvvListing(3, FIRST + 60), tokenId: 1 },
+            ],
+            FIRST + 90,
+        );
+        await drain(restarted);
+        expect(list().items).toMatchObject([
+            { tokenId: "1", occurredAt: FIRST + 60 },
+        ]);
+    });
+
+    function insertOrder(
         id: string,
         price: string,
         options: {
@@ -112,7 +507,10 @@ describe("permanent daily listings and current asks", () => {
             options.from ?? FIRST - 100,
             options.until ?? now + 3600,
         );
-        seedAppliedMarketOrder(id, now * 1000);
+    }
+    function order(...args: Parameters<typeof insertOrder>) {
+        insertOrder(...args);
+        seedAppliedMarketOrder(args[0], now * 1000);
     }
     const list = () =>
         feed.listCollectionActivities({
@@ -154,6 +552,8 @@ describe("permanent daily listings and current asks", () => {
         await event("c", FIRST + 20, OTHER);
         await event("d", FIRST + 30, SELLER, "2");
         const before = db.raw.prepare("SELECT total_changes() AS n").get();
+        now++;
+        await event("a");
         for (let i = 0; i < 1_000; i++) await event(`spam-${i}`, FIRST + 50);
         expect(db.raw.prepare("SELECT total_changes() AS n").get()).toEqual(
             before,
@@ -664,8 +1064,10 @@ describe("permanent daily listings and current asks", () => {
     it("keeps multiple current asks and bids beyond the old history budget while spam produces one row", async () => {
         db.raw.transaction(() => {
             for (let i = 0; i < 10_001; i++)
-                order(`live-${i}`, String(100 + i));
-            order("passive-bid", "90");
+                insertOrder(`live-${i}`, String(100 + i));
+            insertOrder("passive-bid", "90");
+            // Materialize the same placements with one collection scan.
+            seedAppliedMarketOrders(1, now * 1000);
             db.prepare(
                 "UPDATE orders SET side='buy' WHERE id='passive-bid'",
             ).run();

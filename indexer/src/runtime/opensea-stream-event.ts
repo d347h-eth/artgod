@@ -121,8 +121,9 @@ function recordPlacementObservation(
                 ? buildOffchainMakerUpdateJob(rawPayload, rawPayload.dedupeKey)
                 : buildOffchainActivityJob(rawPayload);
         } catch (error) {
-            // A malformed seller hint, for example, cannot invalidate a known withdrawal.
-            book.observeStream(binding, rawPayload);
+            // A malformed seller hint cannot invalidate an identified withdrawal.
+            // A positive that failed normalization must not enter price intake.
+            if (withdrawal) book.observeStream(binding, rawPayload);
             throw error;
         }
         const eventJob = job

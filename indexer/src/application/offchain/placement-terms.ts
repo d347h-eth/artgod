@@ -4,15 +4,8 @@ import type { OrderbookChangePort } from "../../ports/orderbook-changes.js";
 import { sellerProceeds } from "@artgod/shared/market-data/seller-proceeds";
 import { ceilWeiPerUnit } from "@artgod/shared/trading/open-sea-bidding-offers";
 import { isSellerRestricted } from "@artgod/shared/market-data/seller-eligibility";
-import {
-    getOpenSeaPayload,
-    getOpenSeaProtocolParameters,
-    OPENSEA_STREAM_EVENT_TYPE,
-} from "@artgod/shared/opensea/payload";
-import {
-    OPENSEA_REST_EVENT_TYPE,
-    VVV_ORDER_SIDE,
-} from "../../domain/offchain-jobs.js";
+import { VVV_ORDER_SIDE } from "../../domain/offchain-jobs.js";
+import { hasOpenSeaCashTerms } from "./source-observation.js";
 import { zeroAddress } from "viem";
 import {
     asRecord,
@@ -240,33 +233,6 @@ async function verifiedHash(
     }
 }
 
-function hasCashTerms(raw: OffchainOrderRawPayload) {
-    const body = getOpenSeaPayload(raw.payload),
-        params = getOpenSeaProtocolParameters(body);
-    const sell =
-        raw.eventType === OPENSEA_REST_EVENT_TYPE.Listing ||
-        raw.eventType === OPENSEA_STREAM_EVENT_TYPE.ItemListed;
-    const pay = sell ? params.consideration : params.offer;
-    if (Array.isArray(pay) && pay.length) {
-        // A signed NFT leg on the payment side makes this barter even when
-        // the venue supplies a convenient numeric display value.
-        if (
-            pay.some(
-                (item) => ![0, 1].includes(Number(asRecord(item).itemType)),
-            )
-        )
-            return false;
-        if (pay.some((item) => asRecord(item).startAmount != null)) return true;
-    }
-    const price = asRecord(body.price);
-    return (
-        body.base_price != null ||
-        body.current_price != null ||
-        price.value != null ||
-        asRecord(price.current).value != null
-    );
-}
-
 export async function placementTerms(
     change: MarketChange,
     sets: TokenSetRegistryPort,
@@ -283,7 +249,7 @@ export async function placementTerms(
     const listingsApiOrder = listingsApi
         ? vvvListingsApiOrder(raw, body, change.contract)
         : null;
-    if (change.venue === ORDERBOOK_VENUE.OpenSea && !hasCashTerms(raw))
+    if (change.venue === ORDERBOOK_VENUE.OpenSea && !hasOpenSeaCashTerms(raw))
         return UNPRICED_PLACEMENT;
     const order = vvv
         ? (listingsApiOrder?.order ?? vvvOrder(raw, change.contract))
@@ -319,6 +285,7 @@ export async function placementTerms(
     if (order.side === "buy")
         price = sellerProceeds(price, order.quantity, data, weth);
     return {
+        snapshotListing: raw.snapshotListing,
         order: { ...order, rawPayload: undefined },
         price,
         restricted: isSellerRestricted(change.venue, change.chain_id, data),

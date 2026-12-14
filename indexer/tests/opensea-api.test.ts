@@ -1,3 +1,9 @@
+import { snapshotListing } from "../src/application/offchain/source-observation.js";
+import {
+    LISTING_DATE_ISSUE,
+    OFFCHAIN_OBSERVATION_CHANNEL,
+    OFFCHAIN_ORDER_SOURCE,
+} from "../src/domain/offchain-jobs.js";
 import { describe, expect, it } from "vitest";
 import type { OpenSeaContractLookupPort } from "@artgod/shared/network/opensea-contract-lookup";
 import { getOpenSeaProtocolParameters } from "@artgod/shared/opensea/payload";
@@ -113,7 +119,8 @@ describe("OpenSeaApiAdapter", () => {
     });
 
     it("emits raw listing records with the REST listing type", async () => {
-        const listing = buildListingRecord();
+        const posted = 1797181788;
+        const listing = { ...buildListingRecord(), order_created_at: posted };
         const adapter = createAdapter();
         adapter.api = {
             listings: {
@@ -136,6 +143,41 @@ describe("OpenSeaApiAdapter", () => {
         expect(events).toHaveLength(1);
         expect(events[0]?.eventType).toBe(OPENSEA_REST_EVENT_TYPE.Listing);
         expect(events[0]?.payload).toEqual(listing);
+        const record = events[0]!;
+        const raw = {
+            ...record,
+            channel: OFFCHAIN_OBSERVATION_CHANNEL.Reconcile,
+            source: OFFCHAIN_ORDER_SOURCE.OpenSea,
+            chainId: 1,
+            collectionId: 1,
+            dedupeKey: record.orderId,
+            receivedAt: posted * 1000,
+        };
+        expect(record.sourceEventAt).not.toBe(posted);
+        expect(snapshotListing(raw, posted - 1)).toBe(posted);
+        expect(snapshotListing(raw, posted)).toBeUndefined();
+        for (const date of [
+            null,
+            undefined,
+            0,
+            -1,
+            1,
+            1.5,
+            String(posted),
+            posted + 1,
+            posted * 1000,
+        ]) {
+            expect(
+                snapshotListing(
+                    { ...raw, payload: { ...listing, order_created_at: date } },
+                    0,
+                ),
+            ).toBe(
+                date == null
+                    ? LISTING_DATE_ISSUE.Missing
+                    : LISTING_DATE_ISSUE.Invalid,
+            );
+        }
     });
 
     it("emits raw offer records with rest offer types", async () => {

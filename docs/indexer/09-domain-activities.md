@@ -27,13 +27,13 @@ Raw source facts remain authoritative:
 
 - `nft_transfer_events` for transfers
 - `fills` for sales
-- offchain stream payloads plus canonical order state for listings/bids
+- OpenSea stream events and applied OpenSea and VVV asks for listings
 
 `activities` is the historical feed projection built from those sources.
 
 ## Inputs
 
-The activities domain consumes two inputs:
+The activities domain consumes three inputs.
 
 1. `domain.activity.sync`
     - block-range sync input from the onchain pipeline
@@ -43,6 +43,9 @@ The activities domain consumes two inputs:
 2. `activities.upsert`
     - immutable normalized activity input from non-block-range producers
     - currently used by offchain dispatch for OpenSea stream-derived activity
+
+3. `SqliteActivityDomain.projectListing`
+    - synchronous projection of a newly applied snapshot ask inside Orders settlement
 
 ## Activity Shape
 
@@ -104,44 +107,40 @@ execution remain distinct. See [fill pricing](15-fill-decoding.md#execution-fact
 
 ## Offchain Projection
 
-Offchain producers publish normalized `activities.upsert` jobs.
+OpenSea stream intake queues a normalized `activities.upsert` through
+`indexer/src/application/offchain/dispatch.ts`. It preserves short-lived
+listings even during the initial read or a pause in price intake. Stream
+time falls back to the original receipt time when the source supplies no
+parseable time. Invalid times and times over five minutes ahead are rejected.
 
-Current producer:
-
-- `indexer/src/application/offchain/dispatch.ts`
-
-Current policy:
-
-- historical offchain activity is emitted from stream events only
-- snapshot / reconcile inputs update canonical order state but do not create
-  historical activity rows
-
-OpenSea listing creation records a daily `listing_created` row, not a copy of
-each order event. REST snapshots maintain orders but never invent daily events.
+Each market's first successful snapshot establishes its baseline for Asks.
+Subsequent reads can contribute a newly discovered listing through
+[local settlement](21-market-order-ingestion-and-prices.md#snapshot-listing-history).
+OpenSea supplies `order_created_at` and VVV supplies `listedAt`, both in Unix
+seconds. Missing or invalid optional posting data contributes no history.
+Neither poll time nor the start of Seaport validity substitutes for posting time.
 
 ## Permanent Daily Listings
 
-- **Identity:** chain, collection, token, seller and UTC day. Currency and order
-  ID do not create separate daily rows.
-- **Position:** the earliest source event time in that day. A late earlier event
-  can correct the time downward; later events never promote the row.
-- **Retention:** permanent, including after cancellation, sale and expiry. No
-  age or count cap. An idle day does not create a row.
-- **Stored content:** identity, pinned time, source attribution and the last
-  recorded price/currency/order reference for that day. No order payload archive
-  or individual event count.
-- **Price updates:** today's row uses the lowest valid ask for that token and
-  seller when orders change, REST reconciliation deactivates an ask, or maintenance
-  runs. Order mutations and their price refresh commit together. If none remains,
-  keep the last recorded price. Never replace older days with today's price.
-- **Delayed events:** an event from an earlier day carries its own historical
-  price; it must not use today's orderbook. The latest observation time wins,
-  including when that observation repeats the previous price.
-
-Source occurrence time is preferred; missing source time uses the original
-envelope's receive time. Missing token/seller, invalid time, inputs over five
-minutes in the future and deleted collections are rejected. Older valid events
-remain admissible; they belong in permanent history.
+- Chain, local collection, token, normalized seller and UTC day identify one
+  permanent `listing_created` row. Another currency, venue or order ID can
+  contribute evidence to that row. Cancellation, sale and expiry preserve it.
+- The earliest occurrence determines position and provenance. For equal
+  timestamps the lexicographically earlier venue name wins. Price changes
+  and reconfirmations leave the position alone.
+- Today's price is the lowest eligible buyer cost for that seller and NFT
+  across venues, including a cheaper order posted earlier. The price winner
+  supplies the order reference, quantity and currency. If none remains, keep
+  the last price. The order reference can change independently of provenance.
+  An applied price records the canonical `orders.id` of its route, including
+  delayed snapshot projections. The native venue hash identifies the source
+  event. A standalone stream event can supply only its native order reference
+  when no applied price is used.
+- Delayed historical listings carry their own price. The latest applicable
+  price observation wins even when it repeats an earlier amount. Today's
+  winner never supplies yesterday's price.
+- Storage has no age or count cap. An idle day creates no row. There is no
+  per-event archive, payload or relisting count.
 
 ## Source Attribution vs Idempotency
 

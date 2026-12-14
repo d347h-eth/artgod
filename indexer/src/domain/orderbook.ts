@@ -1,5 +1,8 @@
 import { UnsupportedJob } from "./unsupported-job.js";
-import type { OffchainOrderRawPayload } from "./offchain-jobs.js";
+import type {
+    OffchainOrderRawPayload,
+    SnapshotListing,
+} from "./offchain-jobs.js";
 import type { OrderUpsertPayload } from "./order-jobs.js";
 import type { JobEnvelope } from "./jobs.js";
 import { ORDERBOOK_VENUE } from "@artgod/shared/market-data/orders";
@@ -68,9 +71,9 @@ export function pacedMarketRead(
                 skipped = error;
             }
         },
-        complete() {
+        complete(sourceTime?: number) {
             if (skipped) throw skipped;
-            return read.complete();
+            return read.complete(sourceTime);
         },
         close: () => read.close(),
     };
@@ -132,6 +135,7 @@ export function isPreviousPriceNotice(
     return true;
 }
 export type PlacementTerms = {
+    snapshotListing?: SnapshotListing;
     unavailable?: boolean;
     order: OrderUpsertPayload | null;
     price: string | null;
@@ -171,7 +175,8 @@ export type MarketChange = {
 export type SourceRead = {
     readonly position?: number;
     observe(raw: OffchainOrderRawPayload): void;
-    complete(): Promise<number>;
+    /** Optional build time in Unix seconds for cached source snapshots. */
+    complete(sourceTime?: number): Promise<number>;
     close(): void;
 };
 export interface SourceIntake {

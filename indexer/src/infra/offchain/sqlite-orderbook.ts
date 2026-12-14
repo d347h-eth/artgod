@@ -2,10 +2,17 @@ import { MARKET_DATA_STORAGE_POLICY as storagePolicy } from "@artgod/shared/mark
 import { bindMarket } from "./sqlite-orderbook-markets.js";
 import { logger } from "@artgod/shared/utils";
 import { checkMarketAttemptDeadline } from "../../application/market-work-deadline.js";
+import { correlateStreamListing } from "../../domain/activities.js";
+import {
+    ACTIVITY_JOB_KIND,
+    type ActivityUpsertPayload,
+} from "../../domain/activity-jobs.js";
 import type { JobEnvelope } from "../../domain/jobs.js";
 import { db } from "@artgod/shared/database";
 import {
     OFFCHAIN_OBSERVATION_CHANNEL,
+    isSnapshotSecond,
+    isReceivedSnapshotSecond,
     type OffchainOrderRawPayload,
 } from "../../domain/offchain-jobs.js";
 import {
@@ -27,7 +34,9 @@ import {
     type SourceRead,
 } from "../../domain/orderbook.js";
 import {
+    canReviseSnapshotListing,
     describeSighting,
+    snapshotListing,
     isPlacementWithdrawal,
 } from "../../application/offchain/source-observation.js";
 import { SqliteQueueOutbox } from "../queue/sqlite-queue-outbox.js";
@@ -191,13 +200,18 @@ export class SqliteOrderbook implements SourceIntake {
     }
 
     private advance(id: number) {
-        return (
-            this.conn
-                .prepare(
-                    "UPDATE orderbook_markets SET position=position+1 WHERE market_id=? RETURNING position",
-                )
-                .get(id) as { position: number }
-        ).position;
+        return this.conn
+            .prepare(
+                "UPDATE orderbook_markets SET position=position+1 WHERE market_id=? RETURNING position,cutoff,listing_baseline_at,confirmed_at,polled_at,successful_at",
+            )
+            .get(id) as {
+            position: number;
+            cutoff: number;
+            listing_baseline_at: number | null;
+            confirmed_at: number;
+            polled_at: number;
+            successful_at: number;
+        };
     }
 
     change(id: number, collectionId: number) {
@@ -231,6 +245,37 @@ export class SqliteOrderbook implements SourceIntake {
         })();
     }
 
+    // Resolve against this exact binding before admitting the stream price.
+    // The daily row's order_id can already refer to a different seller price.
+    private readonly listingOrigin = this.conn
+        .prepare(
+            `
+        SELECT COALESCE(
+            (SELECT listing_posted_at FROM orderbook_placements WHERE market_id=@marketId AND native_id=@nativeId),
+            (SELECT json_extract(raw_json,'$.snapshotListing') FROM orderbook_changes
+             WHERE market_id=@marketId AND native_id=@nativeId AND settled_at IS NULL AND present=1
+             AND json_valid(raw_json) AND json_type(raw_json,'$.snapshotListing')='integer'
+             ORDER BY position DESC,change_id DESC LIMIT 1)
+        )`,
+        )
+        .pluck();
+
+    private correlateActivity(market: Market, job: JobEnvelope) {
+        if (
+            job.kind !== ACTIVITY_JOB_KIND.Upsert ||
+            market.venue !== ORDERBOOK_VENUE.OpenSea
+        )
+            return job;
+        const activity = job.payload as ActivityUpsertPayload;
+        if (!activity.orderId) return job;
+        const posted = this.listingOrigin.get({
+            marketId: market.marketId,
+            nativeId: activity.orderId.toLowerCase(),
+        });
+        if (!isSnapshotSecond(posted)) return job;
+        return { ...job, payload: correlateStreamListing(activity, posted) };
+    }
+
     observeStream(
         binding: MarketBinding,
         raw: OffchainOrderRawPayload,
@@ -246,7 +291,7 @@ export class SqliteOrderbook implements SourceIntake {
             this.accept(
                 market,
                 raw.orderId!.toLowerCase(),
-                this.advance(market.marketId),
+                this.advance(market.marketId).position,
                 raw.receivedAt,
                 raw,
                 description,
@@ -257,6 +302,8 @@ export class SqliteOrderbook implements SourceIntake {
         const commit = db.writeTransaction(() => {
             const market = this.bind(binding);
             if (!market) return false;
+            const publication =
+                eventJob && this.correlateActivity(market, eventJob);
             let deferred = false;
             try {
                 acceptPrice(market);
@@ -267,9 +314,9 @@ export class SqliteOrderbook implements SourceIntake {
             }
             // A snapshot can recover the price. It cannot reconstruct a stream-only
             // activity or seller recheck. Keep its outgoing job until JetStream accepts it.
-            if (eventJob)
+            if (publication)
                 this.outbox.enqueueDisposable(
-                    eventJob,
+                    publication,
                     QUEUE_OUTBOX_RETRY_POLICY.Required,
                 );
             return deferred;
@@ -304,8 +351,13 @@ export class SqliteOrderbook implements SourceIntake {
         finish?: () => void,
     ): SourceRead {
         if (!guard()) throw new Error("Orderbook fetch claim expired");
-        const market = db.writeTransaction(() => this.bind(binding))();
-        if (!market)
+        const read = db.writeTransaction(() => {
+            const market = this.bind(binding);
+            if (!market) return;
+            this.promoteConfirmations(binding.venue, binding.chainId);
+            return { market, freshness: this.advance(market.marketId) };
+        })();
+        if (!read)
             return {
                 observe() {},
                 async complete() {
@@ -313,15 +365,24 @@ export class SqliteOrderbook implements SourceIntake {
                 },
                 close() {},
             };
-        const id = market.marketId;
+        const { market, freshness } = read;
         const startedAt = this.now();
-        this.promoteConfirmations(binding.venue, binding.chainId);
-        const freshness = this.conn
-            .prepare(
-                "SELECT confirmed_at,polled_at FROM orderbook_markets WHERE market_id=?",
-            )
-            .get(id) as { confirmed_at: number; polled_at: number };
-        const position = this.advance(id);
+        const id = market.marketId;
+        const { position } = freshness;
+        // A clock correction can put an older build's completion before its
+        // read start. Both recorded instants bound the original source time.
+        const stored = isReceivedSnapshotSecond(
+            freshness.listing_baseline_at,
+            Math.max(freshness.polled_at, freshness.successful_at),
+        )
+            ? freshness.listing_baseline_at
+            : undefined;
+        // Pre-085 markets lack a source horizon. Use their last poll once.
+        const horizon = stored ?? Math.floor(freshness.polled_at / 1000);
+        const baseline =
+            freshness.cutoff > 0 && isSnapshotSecond(horizon)
+                ? horizon
+                : undefined;
         const table = `source_read_${++nextRead}`;
         this.conn
             .exec(`CREATE TEMP TABLE ${table}(native_id TEXT PRIMARY KEY, change_id INTEGER, seller_target TEXT) WITHOUT ROWID;
@@ -401,12 +462,13 @@ export class SqliteOrderbook implements SourceIntake {
                               undefined,
                               false,
                               needsConfirmation,
+                              baseline,
                           )
                         : null,
                 )();
                 seen.run(nativeId, changeId, description.sellerTarget);
             },
-            complete: async () => {
+            complete: async (sourceTime) => {
                 let after = "",
                     withdrawn = 0;
                 while (check()) {
@@ -463,15 +525,29 @@ export class SqliteOrderbook implements SourceIntake {
                         WHERE native_id NOT IN (SELECT native_id FROM ${table}) LIMIT 1`,
                         )
                         .get(id, position, id, position);
+                    // A bad optional build clock cannot veto an otherwise complete
+                    // book. Fall back only when establishing or repairing history.
+                    const completedAt = Math.max(startedAt, this.now());
+                    const historyStart =
+                        stored ??
+                        (isReceivedSnapshotSecond(sourceTime, completedAt)
+                            ? sourceTime
+                            : Math.floor(startedAt / 1000));
+                    // Keep a horizon established by a concurrent complete read.
                     this.conn
                         .prepare(
-                            "UPDATE orderbook_markets SET cutoff=?,polled_at=?,successful_at=?,next_fetch_at=?+refresh_ms,confirmed_at=CASE WHEN ? THEN confirmed_at ELSE ? END WHERE market_id=? AND cutoff<?",
+                            `UPDATE orderbook_markets SET cutoff=?,
+                                listing_baseline_at=CASE WHEN listing_baseline_at IS ? THEN ? ELSE listing_baseline_at END,
+                                polled_at=?,successful_at=?,next_fetch_at=?+refresh_ms,
+                                confirmed_at=CASE WHEN ? THEN confirmed_at ELSE ? END WHERE market_id=? AND cutoff<?`,
                         )
                         .run(
                             position,
+                            freshness.listing_baseline_at,
+                            historyStart,
                             startedAt,
-                            this.now(),
-                            this.now(),
+                            completedAt,
+                            completedAt,
                             Number(!!unconfirmed),
                             startedAt,
                             id,
@@ -495,6 +571,7 @@ export class SqliteOrderbook implements SourceIntake {
         replacement?: number,
         withdrawal = false,
         forceConfirmation = false,
+        baseline?: number,
     ) {
         const previous = this.latest.get({
             marketId: market.marketId,
@@ -588,6 +665,29 @@ export class SqliteOrderbook implements SourceIntake {
             }
             throw new MarketIntakePaused(market.marketId, !full);
         }
+        // Only snapshots can start an introduction. Any winning positive
+        // revision can carry it, including a stream price without an event job.
+        let introduction: OffchainOrderRawPayload["snapshotListing"];
+        if (raw && present) {
+            if (!previous && !stream && baseline !== undefined)
+                introduction = snapshotListing(raw, baseline);
+            else if (previous?.pending && previous.present) {
+                const prior = this.change(
+                    previous.change_id,
+                    market.collectionId,
+                );
+                if (prior?.raw_json)
+                    introduction = (
+                        JSON.parse(prior.raw_json) as OffchainOrderRawPayload
+                    ).snapshotListing;
+                if (
+                    stream &&
+                    introduction !== undefined &&
+                    !canReviseSnapshotListing(raw, market.contract)
+                )
+                    return previous.change_id;
+            }
+        }
         const result = this.insert.run({
             marketId: market.marketId,
             nativeId,
@@ -596,7 +696,9 @@ export class SqliteOrderbook implements SourceIntake {
             present,
             time,
             confirmation,
-            raw: raw ? JSON.stringify(raw) : null,
+            raw: raw
+                ? JSON.stringify({ ...raw, snapshotListing: introduction })
+                : null,
             sellerTarget:
                 description.sellerTarget ?? previous?.seller_target ?? null,
             replacement: replacement ?? null,

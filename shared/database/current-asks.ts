@@ -7,9 +7,15 @@ import {
     ORDER_SIDE,
 } from "../market-data/orders.js";
 
-function eligibleAskSql(alias: string): string {
+function eligibleAskSql(alias: string, currencyCount: number): string {
+    if (!Number.isSafeInteger(currencyCount) || currencyCount < 1)
+        throw new Error("Current asks require supported listing currencies");
     const p = alias ? `${alias}.` : "";
-    return `${p}source_scope_kind='${ORDER_SOURCE_SCOPE_KIND.Token}' AND ${p}side='${ORDER_SIDE.Sell}' AND ${p}source_status='${ORDER_SOURCE_STATUS.Active}' AND ${p}fillability_status='${ORDER_STATUS.Fillable}' AND ${p}token_id IS NOT NULL AND ${p}price IS NOT NULL AND ${p}price<>'' AND ${p}price NOT GLOB '*[^0-9]*'`;
+    return (
+        `${p}source_scope_kind='${ORDER_SOURCE_SCOPE_KIND.Token}' AND ${p}side='${ORDER_SIDE.Sell}' AND ${p}source_status='${ORDER_SOURCE_STATUS.Active}' AND ${p}fillability_status='${ORDER_STATUS.Fillable}' AND ${p}token_id IS NOT NULL AND ${p}price IS NOT NULL AND ${p}price<>'' AND ${p}price NOT GLOB '*[^0-9]*' ` +
+        `AND ${p}currency IN (${Array(currencyCount).fill("?").join(",")}) ` +
+        `AND (${p}valid_from IS NULL OR ${p}valid_from<=?) AND (COALESCE(${p}valid_until,${p}confirmed_at/1000+${POLICY.unknownOrderLifetimeSeconds})>?)`
+    );
 }
 
 /** Scope expressions are adapter-owned SQL, not request input. Bindings after
@@ -21,13 +27,10 @@ export function currentAskRouteSql(scope: {
     maker?: string;
     currencyCount: number;
 }): string {
-    if (!Number.isSafeInteger(scope.currencyCount) || scope.currencyCount < 1)
-        throw new Error("Current asks require supported listing currencies");
     return (
         `SELECT ask.route_id FROM orderbook_routes ask WHERE ask.chain_id=${scope.chain} AND ask.route_collection_id=${scope.collection} AND ask.target_token=${scope.token} ` +
         (scope.maker ? `AND ask.target_seller=${scope.maker} ` : "") +
-        `AND ${eligibleAskSql("ask")} AND ask.currency IN (${Array(scope.currencyCount).fill("?").join(",")}) ` +
-        `AND (ask.valid_from IS NULL OR ask.valid_from<=?) AND (COALESCE(ask.valid_until,ask.confirmed_at/1000+${POLICY.unknownOrderLifetimeSeconds})>?) ` +
+        `AND ${eligibleAskSql("ask", scope.currencyCount)} ` +
         `ORDER BY LENGTH(ask.price_norm),ask.price_norm,ask.market_id,ask.native_id LIMIT 1`
     );
 }
@@ -42,10 +45,14 @@ export type CurrentAsk = {
 /** Shared best-ask selection for stored daily prices and collection cards. */
 export class SqliteCurrentAsks {
     private readonly select: Database.Statement;
+    private readonly placement: Database.Statement;
     constructor(
         conn: Database.Database,
         private readonly currencies: readonly string[],
     ) {
+        this.placement = conn.prepare(
+            `SELECT ask.id,ask.token_id AS tokenId,ask.maker,ask.price,ask.currency,ask.quantity FROM orderbook_routes ask WHERE ask.market_id=? AND ask.native_id=? AND ${eligibleAskSql("ask", currencies.length)}`,
+        );
         this.select = conn.prepare(
             "SELECT id,price,currency,quantity FROM orderbook_routes WHERE route_id=(" +
                 currentAskRouteSql({
@@ -57,6 +64,17 @@ export class SqliteCurrentAsks {
                 }) +
                 ")",
         );
+    }
+
+    /** A supported ask can create history even when a different route wins. */
+    forPlacement(marketId: number, nativeId: string, now: number) {
+        return this.placement.get(
+            marketId,
+            nativeId,
+            ...this.currencies,
+            now,
+            now,
+        ) as (CurrentAsk & { tokenId: string; maker: string }) | undefined;
     }
 
     forSeller(

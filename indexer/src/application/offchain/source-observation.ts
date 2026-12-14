@@ -3,14 +3,19 @@ import { asRecord } from "@artgod/shared/offchain/normalizer-utils";
 import {
     getOpenSeaPayload,
     getOpenSeaProtocolData,
+    getOpenSeaProtocolParameters,
     OPENSEA_STREAM_EVENT_TYPE as STREAM,
 } from "@artgod/shared/opensea/payload";
 import {
     OFFCHAIN_OBSERVATION_CHANNEL,
+    isReceivedSnapshotSecond,
+    LISTING_DATE_ISSUE,
+    type SnapshotListing,
     OPENSEA_REST_EVENT_TYPE,
     type OffchainOrderRawPayload,
     VVV_ORDER_SIDE,
 } from "../../domain/offchain-jobs.js";
+import { normalizeAdmittedOrder } from "./normalize.js";
 import { ORDERBOOK_VENUE } from "../../domain/orderbook.js";
 
 const positiveStreamEvents = new Set<string>([
@@ -47,6 +52,72 @@ export function isPlacementRevalidation(raw: OffchainOrderRawPayload) {
         (raw.eventType === STREAM.OrderRevalidate ||
             raw.eventType === STREAM.OrderRevalidation)
     );
+}
+
+export function hasOpenSeaCashTerms(raw: OffchainOrderRawPayload) {
+    const body = getOpenSeaPayload(raw.payload),
+        params = getOpenSeaProtocolParameters(body);
+    const sell =
+        raw.eventType === OPENSEA_REST_EVENT_TYPE.Listing ||
+        raw.eventType === STREAM.ItemListed;
+    const pay = sell ? params.consideration : params.offer;
+    if (Array.isArray(pay) && pay.length) {
+        // A signed NFT leg on the payment side makes this barter even when
+        // the venue supplies a convenient numeric display value.
+        if (
+            pay.some(
+                (item) => ![0, 1].includes(Number(asRecord(item).itemType)),
+            )
+        )
+            return false;
+        if (pay.some((item) => asRecord(item).startAmount != null)) return true;
+    }
+    const price = asRecord(body.price);
+    return (
+        body.base_price != null ||
+        body.current_price != null ||
+        price.value != null ||
+        asRecord(price.current).value != null
+    );
+}
+
+/** Only a pending snapshot introduction needs this check. A rejected
+ * price would otherwise supersede the ask with an unpriced placement. */
+export function canReviseSnapshotListing(
+    raw: OffchainOrderRawPayload,
+    contract: string,
+) {
+    if (raw.eventType !== STREAM.ItemListed || !hasOpenSeaCashTerms(raw))
+        return false;
+    const admitted = normalizeAdmittedOrder(raw, raw.receivedAt);
+    return admitted?.normalized.contract.toLowerCase() === contract;
+}
+
+/** Called only for a new identity after its market has completed a read.
+ * Seaport startTime controls validity, not when the listing was posted. */
+export function snapshotListing(
+    raw: OffchainOrderRawPayload,
+    baseline: number,
+): SnapshotListing | undefined {
+    const body = asRecord(raw.payload);
+    let posted: unknown;
+    if (
+        raw.source === ORDERBOOK_VENUE.OpenSea &&
+        raw.eventType === OPENSEA_REST_EVENT_TYPE.Listing
+    )
+        posted = body.order_created_at;
+    else if (
+        raw.source === ORDERBOOK_VENUE.Vvv &&
+        raw.eventType === VVV_ORDER_SIDE.Listing &&
+        body.orderHash
+    )
+        posted = body.listedAt;
+    else return;
+    if (posted == null) return LISTING_DATE_ISSUE.Missing;
+    if (!isReceivedSnapshotSecond(posted, raw.receivedAt))
+        return LISTING_DATE_ISSUE.Invalid;
+    // Returning baseline identities can outlive both receipts and placements.
+    return posted <= baseline ? undefined : posted;
 }
 
 // Compare source terms before allocating a durable job. Transport times and debug fields

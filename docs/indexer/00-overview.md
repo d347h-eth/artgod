@@ -53,7 +53,9 @@ OpenSea runtimes are optional in desktop composition. `OPENSEA_INTEGRATION_MODE=
 
 - Domain worker runtime (`indexer/src/runtime/domain-worker.ts`)
     - Consumes domain jobs plus order upsert/update jobs.
-    - Persists canonical orders, metadata, and activities.
+    - Persists canonical orders, metadata, and activities. Settles local market
+      changes and eligible snapshot listings together, even while waiting for
+      JetStream. Consumes stream listing activity separately.
     - Polls the [permanent pending metadata backlog](20-metadata-pending-backlog.md)
       directly from SQLite, with extension-defined readiness and bounded background pace.
     - Publishes retained sync follow-ups without reacquiring RPC data.
@@ -70,12 +72,14 @@ OpenSea runtimes are optional in desktop composition. `OPENSEA_INTEGRATION_MODE=
     - Skips queued OpenSea stream payloads when the collection stream ingestion
       gate is paused.
     - Optionally stores raw observations for accepted payloads.
-    - Normalizes accepted OpenSea stream and REST records into canonical order jobs.
+    - Prepares accepted OpenSea and VVV price observations in SQLite for Orders.
+      Older inline orders still use the queue path.
 
 - OpenSea stream runtime (`indexer/src/runtime/opensea-stream-worker.ts`)
     - Maintains per-collection stream subscriptions using persisted OpenSea slug
       and the operator-controlled stream ingestion gate.
-    - Publishes raw OpenSea stream events into the offchain queue.
+    - Commits price observations and applicable listing or seller jobs together.
+      Other raw events still use the offchain queue.
     - Tracks collection-level stream health timestamps.
 
 - OpenSea bootstrap runtime (`indexer/src/runtime/opensea-bootstrap-worker.ts`)
@@ -158,20 +162,15 @@ These assumptions are relied on by the implementation and should be preserved in
 
 1. Bootstrap completes local metadata + ownership capture for a collection.
 2. Bootstrap schedules short onchain backfill and, when OpenSea is enabled, an OpenSea bootstrap job in parallel.
-3. OpenSea bootstrap worker resolves OpenSea slug, marks offchain snapshot running, and streams the full orderbook through the offchain raw queue.
+3. The OpenSea bootstrap worker reads the initial book. The reconciler handles
+   subsequent OpenSea reads and the independent VVV market, including its first read.
+   Each first complete book establishes a baseline for [snapshot listing history](21-market-order-ingestion-and-prices.md#snapshot-listing-history).
 4. If OpenSea was skipped during bootstrap, the backend can enqueue the same OpenSea bootstrap job later for a live collection with a persisted slug.
-5. OpenSea stream worker maintains live subscriptions for collections with known
-   OpenSea slug while their stream ingestion gate is enabled, and publishes raw
-   events into the same offchain raw queue.
-6. Offchain ingest worker skips queued OpenSea stream payloads for collections
-   whose stream ingestion gate has since been paused, records raw observations
-   for accepted payloads, and normalizes:
-    - canonical order upserts
-    - source-status updates by order id
-    - maker revalidation hints
-    - metadata refresh hints
-7. Domain worker persists canonical orders, then validates Seaport orders asynchronously from canonical `seaport_data_json`.
-8. OpenSea reconcile worker periodically re-fetches the full orderbook and marks locally active-but-missing orders `source_status = inactive`.
+5. The stream worker subscribes while the collection gate is enabled.
+   A captured listing has its own durable activity job even if price intake pauses.
+6. The ingest worker prepares positive market changes. The domain worker settles
+   them and confirmed withdrawals locally, including the daily Listings merge.
+   Validation proceeds asynchronously from canonical Seaport data.
 
 ### Collection extension flow
 
@@ -193,14 +192,11 @@ Current embedded extension:
 
 ## Eventual Consistency Notes
 
-OpenSea snapshot/reconcile completion currently means:
-
-- the REST fetch completed
-- raw records were published to the offchain queue
-- source-active/inactive reconciliation for the run was applied
-
-It does **not** mean every published order has completed downstream upsert and
-validation. Convergence also depends on pending SQLite validation demand and
+OpenSea snapshot completion means that both REST cursors finished and the
+market cutoff committed. Positive changes can settle earlier, including
+before an offers-page failure. Outstanding prices, daily listing projections
+and validation demand can still be waiting in SQLite after a successful
+fetch. Convergence also depends on stream deliveries and
 unfinished maker scans after queue admission. A maker scan may finish after
 durably handing a failed order to demand. Neither an empty broker queue nor a
 completed source run proves that validation is caught up; use the

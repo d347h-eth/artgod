@@ -174,6 +174,12 @@ async function main() {
         );
         // Local settlement only admits validation demand. RPC consumers are attached
         // below, once their actual validator and budget are available.
+        const listingCurrencies = [zeroAddress, config.tokens.wethAddress];
+        const listingPrices = new SqliteDailyListingPrices(
+            db,
+            listingCurrencies,
+        );
+        const activityDomain = new SqliteActivityDomain(listingPrices);
         const ordersDomain = new SqliteOrdersDomain(
             config.tokens.wethAddress,
             async (order) => (await rpcReady).validateOrder(order),
@@ -181,6 +187,8 @@ async function main() {
             undefined,
             async (input) => (await rpcReady).createValidationBatch(input),
             new OrderMutationProgress(config.chainId),
+            listingPrices,
+            activityDomain,
         );
         const stopSettlement = startOrderbookWork(
             MARKET_WORK_STAGE.Settle,
@@ -189,11 +197,6 @@ async function main() {
             (work) =>
                 ordersDomain.settlePreparedPlacement(work, book, bookTelemetry),
             bookTelemetry,
-        );
-        const listingCurrencies = [zeroAddress, config.tokens.wethAddress];
-        const listingPrices = new SqliteDailyListingPrices(
-            db,
-            listingCurrencies,
         );
         const marketDataMaintenance = new SqliteMarketDataMaintenance(db);
         const storageObservability = new MarketDataObservability(
@@ -312,7 +315,6 @@ async function main() {
             config.debugPayloads,
         );
         const metadataStatsDomain = new SqliteMetadataStatsDomain();
-        const activityDomain = new SqliteActivityDomain(listingCurrencies);
         const collectionExtensions = new SqliteCollectionExtensions(
             config.debugPayloads,
         );

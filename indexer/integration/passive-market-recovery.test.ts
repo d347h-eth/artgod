@@ -65,8 +65,12 @@ it(
             unavailable.listen(0, "127.0.0.1", ready);
         });
         const port = (unavailable.address() as { port: number }).port;
-        const fixture = await createBlockspaceFixture(),
-            registry = new SqliteOrderbook();
+        const fixture = await createBlockspaceFixture();
+        // Keep both receipts recent for the real worker processes, while the
+        // fixture advances exactly one source second beyond the empty book.
+        const posted = Math.floor(Date.now() / 1000);
+        let intakeMs = (posted - 1) * 1000;
+        const registry = new SqliteOrderbook(() => intakeMs);
         const id = fixture.collectionId,
             contract = "0x" + "1".repeat(40),
             slug = BLOCKSPACE_FIXTURE_SLUG;
@@ -136,7 +140,7 @@ it(
                     "INSERT INTO tokens(chain_id,collection_id,contract_address,token_id) VALUES(1,?,?,'1')",
                 )
                 .run(id, contract);
-            const capture = (n: number) => {
+            const capture = (n: number, postedAt?: number) => {
                 const hash = "0x" + n.toString(16).padStart(64, "0");
                 const read = registry.beginRead(market);
                 read.observe({
@@ -144,12 +148,13 @@ it(
                     collectionId: id,
                     source: market.venue,
                     channel: OFFCHAIN_OBSERVATION_CHANNEL.Reconcile,
-                    receivedAt: Date.now(),
+                    receivedAt: intakeMs,
                     orderId: hash,
                     dedupeKey: hash,
                     eventType: OPENSEA_REST_EVENT_TYPE.Listing,
                     payload: {
                         order_hash: hash,
+                        order_created_at: postedAt,
                         price: { current: { value: "800" } },
                         protocol_data: {
                             parameters: {
@@ -203,7 +208,17 @@ it(
                 )
                 .run(expiredAt);
             assert.equal(aged.changes, 40);
-            capture(129);
+            assert.equal(
+                db.raw
+                    .prepare(
+                        "SELECT listing_baseline_at FROM orderbook_markets WHERE collection_id=? AND venue=?",
+                    )
+                    .pluck()
+                    .get(id, market.venue),
+                posted - 1,
+            );
+            intakeMs = posted * 1000;
+            capture(129, posted);
             const ingest = start("offchain-ingest-worker");
             await waitForFixture(
                 () =>
@@ -225,6 +240,20 @@ it(
                 "independent settlement after domain restart",
             );
             assert.equal(await price(), "800");
+            assert.deepEqual(
+                db.raw
+                    .prepare(
+                        "SELECT occurred_at,price,source_name FROM activities WHERE collection_id=? AND listing_day IS NOT NULL",
+                    )
+                    .all(id),
+                [
+                    {
+                        occurred_at: posted,
+                        price: "800",
+                        source_name: market.venue,
+                    },
+                ],
+            );
             await waitForFixture(
                 () =>
                     !db.raw

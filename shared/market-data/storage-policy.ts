@@ -57,6 +57,10 @@ export function admitsListingObservation(
     );
 }
 
+export function listingDay(seconds: number): number {
+    return Math.floor(seconds / MARKET_DATA_STORAGE_POLICY.utcDaySeconds);
+}
+
 /** A daily feed identity is independent of orders, currencies and transport aliases. */
 export function listingDayIdentity(
     collectionId: number,
@@ -64,5 +68,5 @@ export function listingDayIdentity(
     maker: string,
     occurredAt: number,
 ): string {
-    return `${ACTIVITY_SOURCE_KIND.Offchain}:${ACTIVITY_KIND.ListingCreated}:${collectionId}:${tokenId}:${maker.toLowerCase()}:${Math.floor(occurredAt / MARKET_DATA_STORAGE_POLICY.utcDaySeconds)}`;
+    return `${ACTIVITY_SOURCE_KIND.Offchain}:${ACTIVITY_KIND.ListingCreated}:${collectionId}:${tokenId}:${maker.toLowerCase()}:${listingDay(occurredAt)}`;
 }
