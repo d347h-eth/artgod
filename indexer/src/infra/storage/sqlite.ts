@@ -34,6 +34,7 @@ import { ORDER_SOURCE_STATUS, ORDER_STATUS } from "../../domain/orders.js";
 import { SqliteOrderRetirements } from "./sqlite-order-retirements.js";
 import {
     ChainSyncConflict,
+    automaticGapUpperBound,
     StoredBlockHashConflict,
     type ChainSyncCheckpoint,
     type SyncBlockHeader,
@@ -258,6 +259,9 @@ export class SqliteStorage
     private deleteTokenBalances = db.prepare<[number, number, string]>(
         "DELETE FROM nft_balances WHERE chain_id = ? AND collection_id = ? AND token_id = ?",
     );
+    private selectTip = db.prepare<[number]>(
+        "SELECT block_number,block_hash FROM blocks WHERE chain_id=? ORDER BY block_number DESC LIMIT 1",
+    );
     private selectBlockHash = db.prepare<[number, number]>(
         "SELECT block_hash FROM blocks WHERE chain_id = ? AND block_number = ?",
     );
@@ -381,6 +385,29 @@ export class SqliteStorage
         const run = db.writeTransaction(() => {
             this.assertSyncCheckpoint(checkpoint);
             assertSyncResultMatchesBlocks({ blocks, data });
+            // An internally linked new suffix may still start on another fork.
+            // Preserve sparse historical repairs used to prove ancestry.
+            const tip = this.selectTip.get(chainId) as
+                | { block_number: number; block_hash: string }
+                | undefined;
+            const next =
+                tip &&
+                tip.block_number + 1 >
+                    automaticGapUpperBound(
+                        canonicalCheck.observedHeadBlock,
+                        canonicalCheck.reorgDepth,
+                    ) &&
+                blocks.find((block) => block.number === tip.block_number + 1);
+            if (tip && next && next.parentHash !== tip.block_hash)
+                throw new StoredBlockHashConflict(
+                    {
+                        chainId,
+                        blockNumber: tip.block_number,
+                        blockHash: tip.block_hash,
+                        checkpoint,
+                    },
+                    next.parentHash,
+                );
             for (const block of blocks) {
                 const storedHash = this.getBlockHash(chainId, block.number);
                 if (storedHash && storedHash !== block.hash) {

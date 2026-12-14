@@ -47,9 +47,27 @@ function fixture({
         pendingDemand: [],
         unfinishedMaker: [],
         pendingOutbox: [],
+        orders: [
+            {
+                id: ledger.orders.listing.orderHash,
+                block_number: 104,
+                fillability_status: "filled",
+            },
+            { id: ledger.orders.bid.orderHash },
+        ],
         owners: [
-            { token_id: "1", owner: ledger.addresses.buyer, amount: "1" },
-            { token_id: "2", owner: ledger.addresses.seller, amount: "1" },
+            {
+                token_id: "1",
+                owner: ledger.addresses.buyer,
+                amount: "1",
+                last_block_number: 104,
+            },
+            {
+                token_id: "2",
+                owner: ledger.addresses.seller,
+                amount: "1",
+                last_block_number: 102,
+            },
         ],
         transfers: [
             transfer(101, "1", ZERO_ADDRESS, ledger.addresses.seller),
@@ -68,6 +86,11 @@ function fixture({
     if (headerFault === "hash") after.headers[1].block_hash = "B:102";
     if (headerFault === "parent") after.headers[1].parent_hash = "B:101";
     if (headerFault === "delete") after.headers.splice(1, 1);
+    if (headerFault === "splice")
+        after.headers.push({
+            ...header(109),
+            parent_hash: ledger.blockAt("B", 108).hash,
+        });
     if (deleteHistory) after.activities = [];
     // This reproduces the observed framework counterexample: independently
     // queued legitimate A projection commits after acquisition/proof settles.
@@ -75,6 +98,8 @@ function fixture({
     after.recovery.push({
         phase: REORG_RECOVERY_PHASE.AwaitingAncestor,
         checked_block: 107,
+        stored_hash: ledger.blockAt("A", 107).hash,
+        observed_hash: ledger.blockAt("B", 107).hash,
         last_error: "No verified common ancestor",
         retry_at: Date.now() + 60_000,
     });
@@ -150,4 +175,11 @@ test("unproved ancestry cannot delete retained fill executions, items or collect
         await assert.rejects(verifyRefusedProof(fixture({ fillFault })), {
             property,
         });
+});
+
+test("a new disconnected suffix cannot pass retained ancestry", async () => {
+    await assert.rejects(
+        verifyRefusedProof(fixture({ headerFault: "splice" })),
+        /cannot splice/,
+    );
 });
