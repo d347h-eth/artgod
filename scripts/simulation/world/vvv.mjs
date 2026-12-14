@@ -39,13 +39,15 @@ export function vvvSnapshot(ledger, { undercut = false, empty = false } = {}) {
         seller: ledger.addresses.seller,
         priceWei: undercut ? "950000000000000000" : "995000000000000000",
         buyerPaysWei: undercut ? "969000000000000000" : "1014900000000000000",
-        listedAt: time - 3600,
+        // The next cached build introduces an ask posted after the VVV
+        // baseline but earlier than the already observed OpenSea stream event.
+        listedAt: undercut ? time + 1 : time - 3600,
         expiresAt: time + 86400,
     };
     return {
         chainId: ledger.chainId,
         contract: ledger.addresses.nft,
-        updatedAt: time,
+        updatedAt: undercut ? time + (empty ? 3 : 2) : time,
         count: empty ? 0 : 1,
         listings: empty ? [] : [listing],
     };

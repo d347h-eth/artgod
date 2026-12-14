@@ -266,6 +266,8 @@ export function prepareMarketOrder({
         raw: {
             status: "ACTIVE",
             order_hash: orderHash,
+            // Posting time is separate from the validity start in the signed components.
+            ...(side === "sell" ? { order_created_at: nowSeconds - 1 } : {}),
             chain: "ethereum",
             protocol_address: addresses.seaport,
             protocol_data: {

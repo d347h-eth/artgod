@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { OFFCHAIN_OBSERVATION_CHANNEL } from "../../../indexer/src/domain/offchain-jobs.ts";
 import { ORDER_SEAPORT_DATA_SOURCE_KIND } from "../../../indexer/src/domain/orders.ts";
 import {
+    ORDERBOOK_VENUE,
     ORDER_SOURCE_STATUS,
     ORDER_STATUS,
 } from "../../../shared/market-data/orders.ts";
@@ -15,6 +16,7 @@ import {
     RPC_RESPONSE_EVENT,
 } from "../world/contract.mjs";
 
+import { assertDailyListing } from "./listing-history.mjs";
 import { placementFor } from "./market-state.mjs";
 
 export const NEWER_SOURCE_RACE_PROPERTY = Object.freeze({
@@ -192,6 +194,27 @@ export async function executeNewerSourceRace({
             "actual initial header and coverage before the source race",
             PRELUDE_WAIT_MS,
         );
+        // Finish a real empty listings poll before introducing the order.
+        // Otherwise a slow first poll would classify this order as baseline.
+        const book = () =>
+            observe().markets.find((m) => m.venue === ORDERBOOK_VENUE.OpenSea);
+        await eventually(
+            () => {
+                const market = book();
+                return market?.cutoff > 0 && market.successful_at > 0;
+            },
+            "OpenSea establishes the empty listings baseline",
+            PRELUDE_WAIT_MS,
+        );
+        const baseline = book().listing_baseline_at;
+        assert.ok(Number.isSafeInteger(baseline) && baseline > 0);
+        assertDailyListing({ state: observe(), ledger });
+        const postedAt = baseline + 1;
+        await eventually(
+            () => Math.floor(now() / 1000) > postedAt,
+            "posting precedes the next REST receipt",
+            PRELUDE_WAIT_MS,
+        );
         const before = target();
         chainRevision = before.chainRevision;
         sameChain(before);
@@ -204,7 +227,10 @@ export async function executeNewerSourceRace({
         // An identical poll advances only the book cutoff. Supply two
         // provisional REST sightings of the same Seaport terms. The second
         // adds a venue price summary without changing the canonical price.
-        const complete = structuredClone(listing.raw);
+        const complete = {
+            ...structuredClone(listing.raw),
+            order_created_at: postedAt,
+        };
         const { price, ...initial } = complete;
         assert.ok(price);
         world.setMarket({ listings: [initial] });
@@ -251,6 +277,10 @@ export async function executeNewerSourceRace({
             heldAt,
             releaseBefore,
         };
+        assert.equal(original.placement.listing_posted_at, postedAt);
+        assert.equal(book().listing_baseline_at, baseline);
+        assert.ok(postedAt * 1000 < firstRest.received_at);
+        evidence.listing = { baseline, postedAt };
         evidence.reached.oldReplyHeld = true;
         const assertOriginalLive = () => {
             assertAlive();
@@ -388,6 +418,8 @@ export async function executeNewerSourceRace({
         assert.ok(Number.isSafeInteger(settled.proof.proof_at));
         assert.ok(settled.proof.proof_at >= settled.proof.required_at);
         assert.ok(settled.proof.proof_at > cut.proof.proof_at);
+        assert.equal(settled.placement.listing_posted_at, postedAt);
+        assert.equal(book().listing_baseline_at, baseline);
         evidence.reached.newerProofSettled = true;
         evidence.outcome = QUALIFICATION_STATUS.Passed;
         return evidence;

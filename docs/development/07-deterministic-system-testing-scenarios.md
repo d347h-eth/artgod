@@ -203,18 +203,28 @@ differ. The following named cases use the actual readers and workers.
   An empty VVV response restores OpenSea. Check each transition in collection,
   card and detail HTTP responses. The test selects a five-second VVV interval
   through the production reader. Its default remains fifteen minutes.
-  A separate WETH bid exercises
-  gross price and lower seller proceeds.
+  Neither first snapshot may create a daily Listings row. The OpenSea stream
+  then introduces the listing. The replacement VVV snapshot carries an
+  earlier posting after its own baseline. Require a single daily row in
+  SQLite and the token activity feed. Its price and canonical order follow
+  the winning route. Its earliest time and VVV attribution survive withdrawal.
+  A separate WETH bid exercises gross price and lower seller proceeds.
 - The restart cases pause ingestion and deliver a listing, a bid withdrawal
   and a metadata update. Domain can withdraw the bid while the new listing
   waits in SQLite and the inline notification waits in JetStream. Require the
   exact stored work to survive and reach the final projections. On a full
   reopen, observe the original listing before periodic REST can replace it.
-- `newer-source-race` holds a real validation while the next REST response
+- `newer-source-race` first completes an empty OpenSea listings poll.
+  A new listing posted one second after the baseline must produce daily
+  history from `order_created_at` before any stream event arrives. The later
+  stream entry must preserve its ID and occurrence. The case holds a real
+  validation while the next REST response
   adds a venue price summary to the same provisional listing. Signed terms,
   order revision and chain stay fixed. An identical response would only
   advance the book confirmation. The test requires a distinct admitted change
   and a newer pending requirement before releasing the old response.
+- The fork journeys preserve the original offchain daily listing through the
+  A sale, its rollback and readmission on B. The sale must disappear.
 - OpenSea REST omits the signature for every order. The first signed stream
   event must upgrade the corresponding provisional order. A later unsigned
   confirmation must preserve the verified execution link.
