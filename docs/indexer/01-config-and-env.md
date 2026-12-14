@@ -169,6 +169,8 @@ Backend exposes the resolved capability at `GET /api/runtime/config` so userland
 
 ### OpenSea Offchain (.env)
 
+The VVV listings reader accepts a positive `VVV_RECONCILE_INTERVAL_MS` between successful reads (default `900000`). Its independent HTTP rate limit remains in effect.
+
 The OpenSea workers use a separate config loader (`indexer/src/config/opensea.ts`) and require enabled OpenSea integration:
 
 - `WETH_ADDRESS` (required): returned as `tokens.wethAddress`, matching the core
