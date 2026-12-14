@@ -1369,7 +1369,7 @@ export class SqliteOrdersDomain
         let listing: SnapshotListing | undefined;
         const existing = db.raw
             .prepare(
-                `SELECT p.present,p.position,p.change_id,p.order_id,p.price,p.restricted,p.seller_target,o.execution_hash,o.protocol_address,o.fillability_status FROM orderbook_placements p
+                `SELECT p.position,p.change_id,p.order_id,p.price,p.restricted,p.seller_target,o.execution_hash,o.protocol_address,o.fillability_status FROM orderbook_placements p
                     LEFT JOIN orders o ON o.id=p.order_id WHERE p.market_id=? AND p.native_id=?`,
             )
             .get(part.market_id, part.native_id) as
@@ -1380,7 +1380,6 @@ export class SqliteOrdersDomain
                   price: string | null;
                   restricted: number;
                   seller_target: string | null;
-                  present: number;
                   protocol_address: string | null;
                   execution_hash: string | null;
                   fillability_status: OrderStatus | null;
@@ -1442,13 +1441,11 @@ export class SqliteOrdersDomain
                         existing.fillability_status === ORDER_STATUS.Filled ||
                         existing.fillability_status === ORDER_STATUS.Cancelled)
                 ) {
-                    // A weaker venue report can confirm presence. A new execution needs
-                    // proof before replacing a verified link or an observed terminal outcome.
-                    // A complete omission clears the venue quote. An unsigned
-                    // reappearance can restore those same signed terms, but
-                    // cannot replace the linked order or its terminal state.
+                    // A weak sighting may restore presence before price.
+                    // Only the same verified execution can restore a lost quote.
                     const restoreQuote =
-                        !existing.present &&
+                        existing.price === null &&
+                        !terms.unavailable &&
                         part.venue === ORDERBOOK_VENUE.OpenSea &&
                         existing.execution_hash !== null &&
                         terms.componentHash === existing.execution_hash &&
