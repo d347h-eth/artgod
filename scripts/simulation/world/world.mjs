@@ -22,6 +22,7 @@ import {
     marketStreamEvent,
     marketCancellationEvent,
     signMarketOrder,
+    prepareMarketOrder,
     DEPLOYLESS_MULTICALL3,
     decodeDeploylessMulticall,
     encodeDeploylessMulticallResult,
@@ -70,6 +71,14 @@ export function createSimulationWorld(scenario = {}) {
             },
         ).map(([id, view]) => [id, { ...view }]),
     );
+    if (scenario.expiringOffer)
+        ledger.expiringOrder = prepareMarketOrder({
+            addresses: ledger.addresses,
+            nowSeconds: ledger.epochSeconds,
+            side: "buy",
+            tokenId: "1",
+            lifetimeSeconds: 65,
+        });
     const signatures = new Map();
     const trace = [];
     const barriers = new Map();
@@ -98,7 +107,10 @@ export function createSimulationWorld(scenario = {}) {
     const occurrences = new Map();
     const market = {
         listings: [ledger.orders.listing.raw],
-        offers: [ledger.orders.bid.raw],
+        offers: [
+            ledger.orders.bid.raw,
+            ...(ledger.expiringOrder ? [ledger.expiringOrder.raw] : []),
+        ],
     };
     const metadataDocuments = new Map(
         ["1", "2"].map((tokenId) => [
@@ -555,6 +567,7 @@ export function createSimulationWorld(scenario = {}) {
             case "getOrderStatus":
                 requireContract(a.seaport);
                 if (
+                    ledger.expiringOrder?.orderHash !== lower(args[0]) &&
                     !Object.values(ledger.orders).some(
                         (o) => o.orderHash === lower(args[0]),
                     )
