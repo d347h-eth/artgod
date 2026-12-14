@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { mkdir, open, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { RUNTIME_PROCESS } from "./runtime-manifest.mjs";
-import { launchRuntime } from "./runtime-process.mjs";
+import { launchRuntime, retainRuntimeLogs } from "./runtime-process.mjs";
 import {
     createHeadProgress,
     publishedBusinessWorkDrained,
@@ -213,13 +213,9 @@ function observeDeclarations(database, collectionId) {
 async function runOneShot(spec, { root, output, env, stopProcess }) {
     const stdoutPath = path.join(output, `${spec.id}.stdout.log`);
     const stderrPath = path.join(output, `${spec.id}.stderr.log`);
-    const stdout = await open(stdoutPath, "wx");
-    const stderr = await open(stderrPath, "wx");
     let timedOut = false;
     let outputLimit = false;
     let bytes = 0;
-    let failure;
-    const writes = [];
     const child = spawn(process.execPath, [spec.filename], {
         cwd: root,
         env,
@@ -233,25 +229,20 @@ async function runOneShot(spec, { root, output, env, stopProcess }) {
         timedOut = true;
         child.kill("SIGKILL");
     }, 120_000);
-    const retain = (file) => (chunk) => {
+    const count = (chunk) => {
         bytes += chunk.length;
         if (bytes > 16 * 1024 * 1024) {
             outputLimit = true;
             child.kill("SIGKILL");
             return;
         }
-        writes.push(
-            file.write(chunk).catch((error) => {
-                failure = error;
-            }),
-        );
     };
-    child.stdout.on("data", retain(stdout));
-    child.stderr.on("data", retain(stderr));
+    child.stdout.on("data", count);
+    child.stderr.on("data", count);
+    retainRuntimeLogs(child, stdoutPath, stderrPath);
     try {
         const result = await completion;
-        await Promise.all(writes);
-        if (failure) throw failure;
+        await child.drainLogs();
         return {
             artifact: spec.artifact,
             filename: spec.filename,
@@ -264,8 +255,6 @@ async function runOneShot(spec, { root, output, env, stopProcess }) {
     } finally {
         clearTimeout(timeout);
         await stopProcess(child, "SIGKILL");
-        await stdout.close();
-        await stderr.close();
     }
 }
 
@@ -424,6 +413,7 @@ export async function runDataPlane(
     {
         root,
         layout,
+        epochSeconds,
         state,
         output,
         eventually,
@@ -448,8 +438,8 @@ export async function runDataPlane(
             cert: await readFile(path.join(root, "certs/server.pem")),
         },
         scenario: {
-            epochSeconds: Math.floor(Date.now() / 1000),
             ...(multiVenue ? multiVenueWorld(scenario.world) : scenario.world),
+            epochSeconds,
             ...(scenario.eventHeight
                 ? eventHeightWorldOptions({ maintenance: maintenanceJourney })
                 : {}),

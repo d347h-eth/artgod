@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { writeFile } from "node:fs/promises";
+import { writeFile, readFile } from "node:fs/promises";
 import { once } from "node:events";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,7 @@ import {
     findRuntimeProcessExit,
     RUNTIME_PROCESS_PROPERTY,
     launchRuntime,
+    retainRuntimeLogs,
 } from "./runtime-process.mjs";
 
 test("runtime exit identity survives wrappers and cycle-safe cause traversal without classifying ordinary errors", () => {
@@ -78,4 +79,33 @@ test("the real launch lifecycle observes readiness then types a harmless owned N
             error.exitCode === 17 &&
             error.signal === null,
     );
+});
+
+test("both output streams drain in order on exit and a writer error is surfaced", async () => {
+    const { PassThrough } = await import("node:stream");
+    const dir = await createArtifactRunDirectory(
+        path.resolve("tmp/simulation-runtime-process-tests"),
+        "streams-",
+    );
+    const stdout = path.join(dir, "out"),
+        stderr = path.join(dir, "err");
+    for (const fail of [false, true]) {
+        const child = { stdout: new PassThrough(), stderr: new PassThrough() };
+        retainRuntimeLogs(child, stdout, stderr);
+        const chunks = Array.from({ length: 100 }, (_, i) =>
+            String(i).repeat(4000),
+        );
+        for (const chunk of chunks) {
+            child.stdout.write(chunk);
+            child.stderr.write(chunk);
+        }
+        child.stdout.end();
+        child.stderr.end();
+        if (fail) await assert.rejects(child.drainLogs(), /EEXIST/);
+        else {
+            await child.drainLogs();
+            for (const file of [stdout, stderr])
+                assert.equal(await readFile(file, "utf8"), chunks.join(""));
+        }
+    }
 });

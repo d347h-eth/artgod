@@ -18,12 +18,20 @@ import {
     QUALIFICATION_EVENT,
     QUALIFICATION_STATUS,
     QUALIFICATION_CHECKS,
+    QUALIFICATION_CHECK,
+    DATA_PLANE_CHECK,
+    assertGuestProbe,
+    CLEAN_SHUTDOWN,
 } from "./qualification-protocol.mjs";
 
 import { compareGuestDisks } from "./image-artifacts.mjs";
 import { storageProfile, SCENARIO_DEVICE_ENV } from "./storage-profile.mjs";
 import { cpuModel, CPU_MODEL } from "./cpu-model.mjs";
-import { captureArtifactJson } from "./run-evidence.mjs";
+import {
+    captureArtifactJson,
+    readGuestEvidence,
+    assertCompleteGuestEvidence,
+} from "./run-evidence.mjs";
 
 export const QUALIFICATION_PROTOCOL = QUALIFICATION_PROTOCOL_PREFIX;
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -400,6 +408,7 @@ export function qemuArguments(manifest, overlay, replayLog, mode) {
 
 export async function assertGuestProtocol(serialPath, manifest) {
     let phase = "initial";
+    let cleanShutdown = false;
     let completion;
     const lines = createInterface({
         input: createReadStream(serialPath),
@@ -407,6 +416,8 @@ export async function assertGuestProtocol(serialPath, manifest) {
     });
     try {
         for await (const line of lines) {
+            if (line === CLEAN_SHUTDOWN && phase === "complete")
+                cleanShutdown = true;
             if (!line.startsWith(QUALIFICATION_PROTOCOL)) continue;
             const message = JSON.parse(
                 line.slice(QUALIFICATION_PROTOCOL.length),
@@ -466,6 +477,19 @@ export async function assertGuestProtocol(serialPath, manifest) {
     }
     if (phase !== "complete")
         throw new Error("Guest did not complete the qualification protocol");
+    if (
+        manifest.expectedChecks.includes(
+            QUALIFICATION_CHECK.GuestEntropyClock,
+        ) ||
+        manifest.expectedChecks.includes(DATA_PLANE_CHECK.RuntimeEntrypoints)
+    ) {
+        if (!cleanShutdown)
+            throw new Error("Guest root was not cleanly remounted read-only");
+        const parsed = await readGuestEvidence(serialPath);
+        assertCompleteGuestEvidence(parsed, completion);
+        if (completion.status === QUALIFICATION_STATUS.Passed)
+            assertGuestProbe(parsed.events.probe, manifest.epoch);
+    }
     return completion;
 }
 

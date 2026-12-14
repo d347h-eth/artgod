@@ -20,6 +20,8 @@ export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 /bin/busybox mount -t sysfs sysfs /sys
 /bin/busybox mount -t devtmpfs devtmpfs /dev
 /bin/busybox mount -t debugfs debugfs /sys/kernel/debug
+# Reserve the console for evidence once the kernel has booted.
+echo "0 0 0 0" > /proc/sys/kernel/printk || exit 1
 exec </dev/console >/dev/console 2>&1
 /bin/busybox mkdir -p /dev/pts /run /scenario /workbench/state/tmp /workbench/output
 /bin/busybox mount -t devpts devpts /dev/pts
@@ -38,5 +40,8 @@ if [ "$guest_status" -ne 0 ]; then
     printf 'ArtGod simulation guest exited with status %s\n' "$guest_status"
 fi
 /bin/busybox sync
+if /bin/busybox umount /scenario && /bin/busybox mount -o remount,ro /dev/root /; then
+    printf 'ARTGOD_GUEST_ROOT_READ_ONLY\n'
+fi
 /bin/busybox poweroff -f
 exec /bin/busybox sleep 3600

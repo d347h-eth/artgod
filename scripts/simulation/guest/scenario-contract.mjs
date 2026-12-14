@@ -160,7 +160,6 @@ export function validateScenario(value) {
         )
             throw new Error("Scenario world must be an object");
         const worldFields = [
-            "epochSeconds",
             "maximumBlock",
             "addresses",
             "providers",
