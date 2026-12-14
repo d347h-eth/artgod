@@ -1,6 +1,6 @@
 # Production Simulation: Properties and Scenario Catalog
 
-Updated 2026-11-08. This catalog defines intended coverage for the authorized
+Updated 2026-12-14. This catalog defines intended coverage for the authorized
 [workbench](06-deterministic-system-testing-strategy.md), not a claim that the
 scenarios have passed. Initial source inspection used `24cff044`;
 [discovery](05-deterministic-system-testing-discovery.md) records existing

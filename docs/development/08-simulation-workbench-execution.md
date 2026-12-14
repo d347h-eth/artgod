@@ -11,7 +11,7 @@ source commands and retained reports own execution evidence. Read the
 workloads.
 
 The [current scenarios](07-deterministic-system-testing-scenarios.md#passive-orderbook-scenarios)
-and [December results](10-simulation-baseline-follow-up.md#december-rebase) describe the move to
+and [December results](10-simulation-baseline-follow-up.md#december-baseline-review) describe the move to
 multi-venue settlement. Historical results below apply only to their recorded
 sources and guest images.
 
