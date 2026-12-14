@@ -294,6 +294,13 @@ export function validateScenario(value) {
             throw new Error(
                 "Split-provider fork must explicitly declare both external provider views",
             );
+        if (
+            value.schedule &&
+            value.schedule[0] !== EXTERNAL_ACTION.ReleaseValidation
+        )
+            throw new Error(
+                "Split-provider fork releases the held request when divergence begins",
+            );
         if (value.validationRelease === VALIDATION_RELEASE.BeforeRollback)
             throw new Error(
                 "A split-provider prologue heals before release and cannot claim A validation committed before rollback",

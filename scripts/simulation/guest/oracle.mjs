@@ -1,11 +1,12 @@
+import { ACTIVITY_KIND } from "../../../shared/types/activity-feed.ts";
 import assert from "node:assert/strict";
 import { decodeEventLog, encodeEventTopics } from "viem";
 import { COLLECTION_STANDARD } from "../../../shared/types/browse.ts";
 import { TRANSFER_ABI } from "../world/wire.mjs";
 import { assertSimulationProperty as property } from "./oracle-assertions.mjs";
 import { assertCanonicalFillFacts } from "./fill-oracle.mjs";
-import { completedCounterValidationRead } from "./committed-cancellation.mjs";
 import {
+    ORDERBOOK_VENUE,
     ORDER_STATUS,
     ORDER_SOURCE_STATUS,
     ORDER_SIDE,
@@ -19,7 +20,6 @@ export const SIMULATION_PROPERTY = Object.freeze({
     SellValidation: "current-sell-validation",
     BuyValidation: "current-buy-validation",
     RetainedUnattributedCancellation: "retained-unattributed-cancellation",
-    PermittedUnattributedCancellation: "permitted-unattributed-cancellation",
 });
 
 const TRANSFER_TOPIC = encodeEventTopics({
@@ -75,7 +75,13 @@ function canonicalTransferFacts(ledger, branch, head) {
 }
 
 /** Expected coverage and headers come from the independent external chain ledger. */
-export function assertCanonicalAcquisition({ snapshot, ledger, branch, head }) {
+export function assertCanonicalAcquisition({
+    snapshot,
+    ledger,
+    branch,
+    head,
+    rolledBack = false,
+}) {
     const heights = Array.from(
         { length: head - ledger.anchorBlock },
         (_, index) => ledger.anchorBlock + index + 1,
@@ -118,11 +124,24 @@ export function assertCanonicalAcquisition({ snapshot, ledger, branch, head }) {
                 token_id: tokenId,
                 owner: owner.toLowerCase(),
                 amount: "1",
+                // Bootstrap writes ownership at its snapshot anchor. Only the
+                // token moved on the orphan branch gets a rollback checkpoint.
+                last_block_number: Math.max(
+                    ledger.anchorBlock,
+                    ledger.firstBlock + 100 + Number(tokenId),
+                    tokenId === "1" &&
+                        branch === "A" &&
+                        head >= ledger.firstBlock + 104
+                        ? ledger.firstBlock + 104
+                        : 0,
+                    tokenId === "1" && rolledBack ? ledger.forkBlock : 0,
+                ),
             }),
         );
         assert.deepEqual(
             snapshot.owners
-                .map(({ token_id, owner, amount }) => ({
+                .map(({ token_id, owner, amount, last_block_number }) => ({
+                    last_block_number,
                     token_id,
                     owner,
                     amount,
@@ -232,79 +251,6 @@ function retainedCancellation({ before, snapshot, orderId }) {
     };
 }
 
-/** An actual counter-one read can explain the documented conservative terminal
- * endpoint without establishing when the application received or committed it.
- * Provider computation precedes healing; transport handoff may occur later. */
-function permittedCancellation({
-    initial,
-    snapshot,
-    ledger,
-    orderId,
-    counterRead,
-    afterSequence,
-    readBeforeSequence,
-}) {
-    assertObservedRevision(initial, "initial");
-    assertObservedRevision(snapshot, "current");
-    assert.ok(
-        snapshot.revision > initial.revision,
-        "The case must actually commit rollback after its initial state",
-    );
-    const previous = observedBid(
-        initial,
-        orderId,
-        "initial",
-        ORDER_STATUS.Fillable,
-    );
-    const current = observedBid(
-        snapshot,
-        orderId,
-        "current",
-        ORDER_STATUS.Cancelled,
-    );
-    assert.ok(
-        Number.isSafeInteger(previous.validated_at) &&
-            previous.validated_at > 0,
-        "The initial bid must have an actual full validation checkpoint",
-    );
-    assert.ok(
-        counterRead &&
-            [
-                counterRead.request,
-                counterRead.read,
-                counterRead.completion,
-            ].every((entry) => entry && typeof entry === "object"),
-        "An actual counter request/read/handoff triplet is required",
-    );
-    // Deliberately pass an explicit bound: an omitted/undefined healing cut must
-    // not fall back to the matcher's otherwise valid all-observed behavior.
-    const exposure = completedCounterValidationRead(
-        [counterRead.request, counterRead.read, counterRead.completion],
-        {
-            ledger,
-            afterSequence,
-            blockNumber: ledger.counterBlock,
-            readBeforeSequence,
-        },
-    );
-    assert.ok(
-        exposure,
-        "The authored counter-one computation must precede provider healing",
-    );
-    return {
-        property: SIMULATION_PROPERTY.PermittedUnattributedCancellation,
-        orderId,
-        initial: bidDiagnostics(initial, previous),
-        current: bidDiagnostics(snapshot, current),
-        counterRead: exposure,
-        afterSequence,
-        readBeforeSequence,
-        retentionProven: false,
-        staleRejectionProven: false,
-        currentExecutableProofProven: false,
-    };
-}
-
 /** Assert the fixture's declared market endpoints and executable proof coverage.
  * Optimistic intermediate visibility has its own production contract.
  * Non-active source evidence remains independent of protocol fillability.
@@ -312,8 +258,6 @@ function permittedCancellation({
  * fixture-witnessed new request is checked separately by its freshness owner.
  * A retained cancellation requires its actual committed pre-rollback witness;
  * it earns a separate terminal endpoint, not executable-order proof coverage.
- * Ordinary forks may separately admit an actual counter-one exposure: that
- * permits conservative cancellation without claiming its unobserved commit cut.
  */
 export function assertMarketConvergence({
     snapshot,
@@ -321,7 +265,9 @@ export function assertMarketConvergence({
     expectedSourceStatuses = {},
     expectedListingFillability = ORDER_STATUS.Fillable,
     retainedCancellationWitnesses = [],
-    counterCancellationExposures = [],
+    signedOrders = new Set([ledger.orders.listing.orderHash]),
+    proofFloors = {},
+    readmittedListing = false,
 }) {
     property(SIMULATION_PROPERTY.SellValidation, () => {
         assert.ok(
@@ -339,7 +285,6 @@ export function assertMarketConvergence({
             );
     });
     const retainedCancellations = [];
-    const permittedCancellations = [];
     property(SIMULATION_PROPERTY.RetainedUnattributedCancellation, () => {
         assert.ok(
             Array.isArray(retainedCancellationWitnesses) &&
@@ -360,36 +305,10 @@ export function assertMarketConvergence({
                 retainedCancellation({ ...witness, snapshot }),
             );
     });
-    property(SIMULATION_PROPERTY.PermittedUnattributedCancellation, () => {
-        assert.ok(
-            Array.isArray(counterCancellationExposures) &&
-                counterCancellationExposures.length <= 1 &&
-                Array.from(counterCancellationExposures).every(
-                    (exposure) =>
-                        exposure &&
-                        exposure.orderId === ledger.orders.bid.orderHash &&
-                        exposure.initial &&
-                        !retainedCancellations.some(
-                            (entry) => entry.orderId === exposure.orderId,
-                        ) &&
-                        (expectedSourceStatuses[exposure.orderId] ??
-                            ORDER_SOURCE_STATUS.Active) ===
-                            ORDER_SOURCE_STATUS.Active,
-                ),
-            "Only a distinct exposure for the known active fixture bid is supported",
-        );
-        for (const exposure of counterCancellationExposures)
-            permittedCancellations.push(
-                permittedCancellation({ ...exposure, snapshot, ledger }),
-            );
-    });
     for (const [name, order] of Object.entries(ledger.orders)) {
-        if (
-            [...retainedCancellations, ...permittedCancellations].some(
-                (entry) => entry.orderId === order.orderHash,
-            )
-        )
-            continue;
+        const retained = retainedCancellations.some(
+            (entry) => entry.orderId === order.orderHash,
+        );
         property(
             name === "bid"
                 ? SIMULATION_PROPERTY.BuyValidation
@@ -402,6 +321,22 @@ export function assertMarketConvergence({
                     actual,
                     `Current ${name} observation must be admitted`,
                 );
+                assert.equal(actual.source, ORDERBOOK_VENUE.OpenSea);
+                assert.equal(actual.side, order.side);
+                assert.equal(
+                    actual.price,
+                    String(
+                        (name === "bid"
+                            ? order.components.offer
+                            : order.components.consideration)[0].startAmount,
+                    ),
+                );
+                assert.equal(actual.currency, ledger.addresses.weth);
+                assert.equal(
+                    actual.execution_hash,
+                    signedOrders.has(order.orderHash) ? order.orderHash : null,
+                );
+                assert.equal(actual.block_number, null);
                 const expectedSource =
                     expectedSourceStatuses[order.orderHash] ??
                     ORDER_SOURCE_STATUS.Active;
@@ -413,12 +348,14 @@ export function assertMarketConvergence({
                 // Source cancellation makes an order non-actionable without
                 // changing its independent onchain fillability or requiring a
                 // new RPC proof for that cancelled source observation.
-                if (expectedSource !== ORDER_SOURCE_STATUS.Active) return;
+
                 assert.equal(
                     actual.fillability_status,
-                    name === "listing"
-                        ? expectedListingFillability
-                        : ORDER_STATUS.Fillable,
+                    retained
+                        ? ORDER_STATUS.Cancelled
+                        : name === "listing"
+                          ? expectedListingFillability
+                          : ORDER_STATUS.Fillable,
                     `Current ${name} must match the independently declared protocol state`,
                 );
                 assert.ok(
@@ -437,6 +374,18 @@ export function assertMarketConvergence({
                     0,
                     `Current ${name} demand must be settled`,
                 );
+                assert.equal(proof.lease_owner, null);
+                assert.equal(proof.lease_until, 0);
+                assert.equal(proof.failures, 0);
+                assert.equal(proof.last_error, null);
+                if (expectedSource !== ORDER_SOURCE_STATUS.Active) return;
+                const floor = proofFloors[order.orderHash];
+                if (floor) {
+                    assert.ok(proof.proof_block >= floor.block);
+                    assert.ok(proof.proof_at >= floor.time);
+                }
+                if (name === "listing" && readmittedListing)
+                    assert.equal(proof.proof_chain_revision, snapshot.revision);
                 // These are deliberately read-only SQLite boundary fields.
                 // Missing requirements are unknown evidence, not zero/null
                 // defaults. The owning contract combines source identity,
@@ -489,5 +438,42 @@ export function assertMarketConvergence({
             },
         );
     }
-    return { retainedCancellations, permittedCancellations };
+    return { retainedCancellations };
+}
+
+export function assertStoredHistory(snapshot, ledger, branch, head) {
+    const transfers = canonicalTransferFacts(ledger, branch, head);
+    const activity = (row) => [row.block_number, row.token_id];
+    const expected = transfers.map(activity);
+    const observed = snapshot.activities
+        .filter(
+            (row) =>
+                row.kind === ACTIVITY_KIND.Transfer &&
+                row.block_number > ledger.anchorBlock,
+        )
+        .map(activity);
+    assert.deepEqual(
+        observed.sort(),
+        expected.sort(),
+        "Transfer activities must match canonical transfers",
+    );
+    if (branch === "B")
+        assert.ok(
+            !snapshot.activities.some((row) => row.kind === ACTIVITY_KIND.Sale),
+            "Orphan sale remained in SQLite",
+        );
+    for (const tx of snapshot.transactions) {
+        const block = ledger.blockAt(branch, tx.block_number);
+        assert.ok(
+            tx.block_number <= head &&
+                tx.block_hash === block.hash &&
+                block.transactions.includes(tx.tx_hash),
+            "Orphan or fabricated transaction",
+        );
+    }
+    for (const item of transfers)
+        assert.ok(
+            snapshot.transactions.some((tx) => tx.tx_hash === item.tx_hash),
+            "Missing transaction",
+        );
 }

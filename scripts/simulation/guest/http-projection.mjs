@@ -7,7 +7,6 @@ import {
 import {
     ORDERBOOK_VENUE,
     ORDER_SOURCE_STATUS,
-    ORDER_STATUS,
 } from "../../../shared/market-data/orders.ts";
 import { createOperatorHttp } from "./operator-http.mjs";
 import { assertPassiveMarketBidBook } from "./passive-bid-book.mjs";
@@ -16,6 +15,7 @@ export const HTTP_PROJECTION_PROPERTY = Object.freeze({
     Input: "http-projection-validated-input",
     Collection: "http-projection-collection-token-membership",
     Owner: "http-projection-canonical-token-holder",
+    Metadata: "http-token-metadata",
     Ask: "http-projection-current-ask",
     BidBook: "http-projection-passive-market-membership",
 });
@@ -57,24 +57,6 @@ const summary = (token) => ({
     listingPrice: bounded(token.listingPrice),
     listingCurrency: bounded(token.listingCurrency),
 });
-
-function visibleOrder(snapshot, orderId) {
-    const rows = snapshot.orders.filter((row) => row.id === orderId);
-    assert.equal(
-        rows.length,
-        1,
-        "The validated snapshot must retain each fixture order exactly once",
-    );
-    const row = rows[0];
-    assert.ok(Object.values(ORDER_SOURCE_STATUS).includes(row.source_status));
-    assert.ok(Object.values(ORDER_STATUS).includes(row.fillability_status));
-    // This is the public projection contract, not a new proof-reuse/freshness
-    // policy. The caller has already checked canonical order correctness.
-    return (
-        row.source_status === ORDER_SOURCE_STATUS.Active &&
-        row.fillability_status === ORDER_STATUS.Fillable
-    );
-}
 
 function assertIdentity(response, ledger) {
     assert.equal(response.chain.publicChainId, ledger.chainId);
@@ -124,7 +106,9 @@ export async function assertHttpProjection({
     ledger,
     branch,
     head,
-    snapshot,
+    expectedSourceStatuses = {},
+    retainedCancellation = false,
+    metadataDocuments,
     collectionHttp,
     fetchFn = fetch,
 }) {
@@ -138,11 +122,17 @@ export async function assertHttpProjection({
             2,
             "This fixture must expose both canonical ERC721 tokens",
         );
-        const askVisible = visibleOrder(
-            snapshot,
-            ledger.orders.listing.orderHash,
-        );
-        const bidVisible = visibleOrder(snapshot, ledger.orders.bid.orderHash);
+        const { listing, bid } = ledger.orders;
+        const active = (order) =>
+            (expectedSourceStatuses[order.orderHash] ??
+                ORDER_SOURCE_STATUS.Active) === ORDER_SOURCE_STATUS.Active;
+        const askVisible =
+            active(listing) &&
+            state.owners.get(listing.tokenId) === listing.maker;
+        const bidVisible =
+            active(bid) &&
+            !retainedCancellation &&
+            (state.counters.get(bid.maker) ?? 0n) === bid.components.counter;
         evidence.expectedAskVisible = askVisible;
         evidence.expectedBidVisible = bidVisible;
         const expectedAsk = askVisible ? openSeaAsk(ledger) : null;
@@ -179,6 +169,20 @@ export async function assertHttpProjection({
                 detail.token.currentHolder?.toLowerCase(),
                 state.owners.get(tokenId),
             );
+            property = HTTP_PROJECTION_PROPERTY.Metadata;
+            const expected = JSON.parse(metadataDocuments[tokenId]);
+            for (const actual of [card, detail.token]) {
+                assert.equal(actual.name, expected.name);
+                assert.equal(actual.hasMetadata, true);
+                assert.deepEqual(
+                    actual.attributes.map(({ key, value }) => ({ key, value })),
+                    expected.attributes.map(({ trait_type, value }) => ({
+                        key: trait_type,
+                        value,
+                    })),
+                );
+            }
+            evidence.tokens.at(-1).metadata = expected;
             property = HTTP_PROJECTION_PROPERTY.Ask;
             const ask =
                 tokenId === ledger.orders.listing.tokenId ? expectedAsk : null;

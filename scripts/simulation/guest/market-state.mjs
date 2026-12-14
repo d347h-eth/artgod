@@ -12,17 +12,16 @@ export function observeMarkets(database, chainId, collectionId) {
     return {
         markets: database
             .prepare(
-                `SELECT market_id,venue,contract,slug,position,cutoff,confirmed_at,polled_at,successful_at,next_fetch_at,refresh_ms
+                `SELECT market_id,venue,contract,slug,position,cutoff,reset_at,confirmed_at,polled_at,successful_at,next_fetch_at,refresh_ms
              FROM orderbook_markets WHERE chain_id=? AND collection_id=? ORDER BY market_id`,
             )
             .all(...scope),
         pendingFetches: database
             .prepare(
                 `SELECT r.run_id,r.market_id,r.status,r.attempt,r.retry_at,r.error_message
-             FROM opensea_orderbook_runs r WHERE r.chain_id=? AND r.collection_id=?
-             AND r.status<>? ORDER BY r.run_id LIMIT 32`,
+             FROM opensea_orderbook_runs r WHERE r.status<>? ORDER BY r.run_id LIMIT 32`,
             )
-            .all(...scope, FETCH_STATUS.Completed),
+            .all(FETCH_STATUS.Completed),
         pendingChanges: database
             .prepare(
                 `SELECT m.venue,c.market_id,c.change_id,c.native_id,c.position,c.present,c.generation,
@@ -30,22 +29,28 @@ export function observeMarkets(database, chainId, collectionId) {
                     c.terms_json IS NOT NULL AS prepared,
                     CASE WHEN json_valid(c.raw_json) THEN json_extract(c.raw_json,'$.channel') END AS channel,
                     CASE WHEN json_valid(c.raw_json) THEN json_extract(c.raw_json,'$.sourceEventAt') END AS source_event_at
-             FROM orderbook_changes c JOIN orderbook_markets m USING(market_id)
-             WHERE m.chain_id=? AND m.collection_id=? AND c.settled_at IS NULL ORDER BY c.change_id LIMIT 32`,
+             FROM orderbook_changes c LEFT JOIN orderbook_markets m USING(market_id)
+             WHERE c.settled_at IS NULL ORDER BY c.change_id LIMIT 32`,
             )
-            .all(...scope),
+            .all(),
+        dirtyReceipts: database
+            .prepare(
+                `SELECT change_id FROM orderbook_changes WHERE settled_at IS NOT NULL AND
+           (raw_json IS NOT NULL OR terms_json IS NOT NULL OR quarantined_at IS NOT NULL OR parked<>0)
+           ORDER BY change_id LIMIT 10`,
+            )
+            .all(),
         placements: database
             .prepare(
                 `SELECT m.venue,p.market_id,p.native_id,p.order_id,p.position,p.change_id,p.present,
-                    p.price,p.confirmed_at,p.observed_at,p.material_position,
+                    p.collection_id,p.restricted,p.seller_target,p.price,p.confirmed_at,p.observed_at,p.material_position,
                     c.settled_at,c.raw_json IS NOT NULL AS raw_retained,c.terms_json IS NOT NULL AS terms_retained
-             FROM orderbook_placements p JOIN orderbook_markets m USING(market_id)
+             FROM orderbook_placements p LEFT JOIN orderbook_markets m USING(market_id)
              LEFT JOIN orderbook_changes c ON c.change_id=p.change_id AND c.market_id=p.market_id
                   AND c.native_id=p.native_id AND c.position=p.position AND c.present=p.present
-             WHERE m.chain_id=? AND m.collection_id=? AND p.collection_id=m.collection_id
              ORDER BY m.market_id,p.native_id`,
             )
-            .all(...scope),
+            .all(),
     };
 }
 
@@ -106,6 +111,18 @@ export function assertOpenSeaPlacements(state, ledger, expectedSourceStatuses) {
     assert.equal(book.contract, ledger.addresses.nft);
     assert.equal(book.slug, ledger.collectionSlug);
     assert.ok(book.successful_at > 0 && book.cutoff > 0);
+    assert.deepEqual(state.dirtyReceipts, []);
+    for (const market of state.markets) {
+        assert.ok(market.confirmed_at > 0);
+        assert.equal(market.reset_at, 0);
+    }
+    for (const placement of state.placements) {
+        assert.equal(placement.collection_id, state.collectionId);
+        assert.ok(
+            state.markets.some((m) => m.market_id === placement.market_id),
+        );
+        assert.equal(placement.restricted, 0);
+    }
     assert.equal(
         state.placements.filter((row) => row.venue === book.venue).length,
         Object.keys(ledger.orders).length,
@@ -118,6 +135,12 @@ export function assertOpenSeaPlacements(state, ledger, expectedSourceStatuses) {
             (expectedSourceStatuses[order.orderHash] ??
                 ORDER_SOURCE_STATUS.Active) === ORDER_SOURCE_STATUS.Active;
         assert.equal(row.present, Number(present));
+        assert.equal(
+            row.seller_target,
+            present && name === "listing"
+                ? JSON.stringify([order.maker, order.tokenId])
+                : null,
+        );
         const price =
             name === "bid"
                 ? expectedBidProceeds(order)
