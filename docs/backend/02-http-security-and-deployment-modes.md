@@ -33,6 +33,20 @@ backend port comes from bootstrap; the configured public desktop port belongs
 to native HTTPS. The [request diagram](../diagrams/04-desktop-userland-request-path.md)
 and [runtime trust contract](../desktop/07-local-runtime-trust.md) describe that path.
 
+Installed Userland sends each write with a stable operation ID. After an
+ambiguous response it can ask the same endpoint for the stored result, using the
+same method, input, ID and normal admission checks. That lookup cannot start
+work. An authenticated CSRF exchange confirms lookup support through the native
+gateway before use. A backend without installed receipt support rejects requests
+marked as recovery. The [shared contract](../../shared/security/runtime-contract.json)
+owns the headers and outcome values. Streamed bootstrap commands carry their
+outcome in the terminal record.
+
+Userland reads a compact bidding status with an optional job-specific pending
+count. Only the private supervisor and bidding service can traverse enabled jobs
+and outstanding submissions. Collection review pages require the supervisor.
+The bidding role alone can read a specific signing job and change signing leases.
+
 ## Standard API and Non-Installed Local Transport
 
 Standard mode registers the full local read surface, the CSRF issuer, and Admin
@@ -148,8 +162,7 @@ not browser HTTP responses.
 
 Acceptance, database commit, publication and external settlement are distinct.
 Revocation blocks later admissions and does not retract earlier accepted work.
-Policy-size, uncertain browser recovery, untrusted resource fetches and consumer
-payload authority retain the review limitations in
+Untrusted resource fetches and consumer delivery authority retain the review limitations in
 [Local Runtime Trust](../desktop/07-local-runtime-trust.md#current-limits-and-future-direction).
 `BKL-052` remains partial in the [backlog](../planning/01-unified-backlog.md).
 
