@@ -490,6 +490,10 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         return this.jobs.get(jobId);
     }
 
+    public get jobCount(): number {
+        return this.jobs.size;
+    }
+
     // Stream the current schedule at the health-sampling cadence; never allocate per-job time series.
     public readPositionHealth(): BidderPositionHealth {
         const positions = Object.fromEntries(

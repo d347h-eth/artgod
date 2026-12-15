@@ -252,14 +252,20 @@ describe("SqliteBiddingJobSource", () => {
             unresolvedLeases: [],
         };
         let unavailable = false;
+        const readWorkload = vi.fn(async () => {
+            if (unavailable) throw new Error("authority unavailable");
+            return {
+                ...policy,
+                jobs: new Map(policy.jobs.map((job) => [job.jobId, job])),
+            };
+        });
+        const readJob = vi.fn(async (jobId: string) => ({
+            ...policy,
+            job: policy.jobs.find((job) => job.jobId === jobId) ?? null,
+        }));
         const source = new SqliteBiddingJobSource(
             createMandate([marketCollectionId]),
-            {
-                read: async () => {
-                    if (unavailable) throw new Error("authority unavailable");
-                    return structuredClone(policy);
-                },
-            },
+            { readWorkload, readJob },
         );
         assert.deepEqual(
             (await source.loadEnabledJobs()).map((job) => job.id),
@@ -280,6 +286,8 @@ describe("SqliteBiddingJobSource", () => {
             (await source.loadEnabledJobById("new-grails"))?.revision,
             2,
         );
+        assert.equal(readWorkload.mock.calls.length, 1);
+        assert.equal(readJob.mock.calls.length, 4);
         unavailable = true;
         await assert.rejects(
             () => source.loadEnabledJobs(),

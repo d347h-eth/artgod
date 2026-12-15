@@ -1,10 +1,17 @@
 import type { BidderJob } from "../../../domain/market/strategy/job.js";
 import type { TradingJobStatus } from "@artgod/shared/types";
-import type { CanonicalBiddingPolicy } from "@artgod/shared/security/bidding-policy";
+import type {
+    BiddingPolicyJob,
+    BiddingPolicySummary,
+} from "@artgod/shared/security/bidding-policy";
+import type { CanonicalBiddingWorkload } from "../../../domain/canonical-bidding-policy.js";
 
 /** Installed workload reads the same accepted policy used by final signing. */
 export interface BiddingJobPolicyReadPort {
-    read(): Promise<CanonicalBiddingPolicy>;
+    readWorkload(
+        summary?: BiddingPolicySummary,
+    ): Promise<CanonicalBiddingWorkload>;
+    readJob(jobId: string): Promise<BiddingPolicyJob>;
 }
 
 export type BiddingJobSourceRecord = {

@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
+import Database from "better-sqlite3";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
+import type { CanonicalBiddingJob } from "@artgod/shared/security/bidding-policy";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import type { ApplicationAuthorityPort } from "@artgod/shared/security/application-authority";
 import {
@@ -136,7 +139,368 @@ function tierInput(
     };
 }
 
+// Small fixtures exercise the same summary and pinned reads used by native review.
+function currentPolicy(policy: SqliteBiddingPolicy, epoch = "epoch") {
+    const summary = policy.summary(1, epoch);
+    const jobs = policy.jobs(1, epoch, summary);
+    const collections = policy.collections(1, epoch, summary);
+    const leases = policy.leases(1, epoch, {});
+    expect([
+        jobs.nextCursor,
+        collections.nextCursor,
+        leases.nextCursor,
+    ]).toEqual([null, null, null]);
+    return {
+        ...summary,
+        jobs: jobs.items,
+        collections: collections.items,
+        unresolvedLeases: leases.items,
+    };
+}
+
 describe("canonical accepted policy and signing fence", () => {
+    it("pages an oversized accepted workload, retains archive identity and recovers unsettled leases after reopen", async () => {
+        const policy = new SqliteBiddingPolicy();
+        const repository = protect(new SqliteBiddingJobsRepository());
+        const initial = await call(() =>
+            repository.upsertTokenJobs(
+                Array.from({ length: 2501 }, (_, index) => ({
+                    ...jobInput(),
+                    tokenId: String(index + 1),
+                })),
+            ),
+        );
+        const initialPin = policy.summary(1, "epoch");
+        const archived = await call(() =>
+            repository.archiveTokenJob({
+                chainId: 1,
+                collectionId: collection.collectionId,
+                tokenId: "1",
+            }),
+        );
+        const pin = policy.summary(1, "epoch");
+        expect(pin.enabledJobCount).toBe(2500);
+        expect(pin.collectionCount).toBe(1);
+        expect(() => policy.jobs(1, "epoch", initialPin)).toThrow("changed");
+        const all: CanonicalBiddingJob[] = [];
+        let cursor: string | undefined;
+        do {
+            const page = policy.jobs(1, "epoch", { ...pin, cursor });
+            expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(
+                RUNTIME_SECURITY.limits.requestBodyBytes,
+            );
+            expect(page.items.length).toBeLessThanOrEqual(
+                RUNTIME_SECURITY.limits.biddingPageItems,
+            );
+            if (page.nextCursor)
+                expect(page.nextCursor).toBe(page.items.at(-1)?.jobId);
+            all.push(...page.items);
+            cursor = page.nextCursor ?? undefined;
+        } while (cursor && all.length <= pin.enabledJobCount);
+        expect(all.map((item) => item.jobId)).toEqual(
+            initial.jobs
+                .slice(1)
+                .map((item) => item.jobId)
+                .sort(),
+        );
+        expect(Buffer.byteLength(JSON.stringify(all))).toBeGreaterThan(
+            RUNTIME_SECURITY.limits.requestBodyBytes,
+        );
+
+        // Match the pre-pagination wire digest for existing leases, including
+        // the archived declaration omitted from the enabled-job pages.
+        const removed = policy.job(1, "epoch", archived!.job.jobId).job!;
+        expect(removed.status).toBe(TRADING_JOB_STATUS.Archived);
+        const desired = {
+            chain: pin.chain,
+            requestedRevision: pin.requestedRevision,
+            collections: policy.collections(1, "epoch", pin).items,
+            jobs: [...all, removed].sort((a, b) =>
+                a.jobId < b.jobId ? -1 : 1,
+            ),
+            legacyJobCount: 0,
+            invalidatedJobCount: 0,
+        };
+        expect(pin.contentDigest).toBe(
+            createHash("sha256").update(JSON.stringify(desired)).digest("hex"),
+        );
+        expect(policy.job(1, "epoch", all[15].jobId).job).toEqual(all[15]);
+
+        const input = {
+            ...order,
+            policyRevision: pin.requestedRevision,
+            contentDigest: pin.contentDigest,
+            orderDigest: "a".repeat(64),
+        };
+        const firstBatch = RUNTIME_SECURITY.limits.biddingLeasePageItems;
+        for (let i = 0; i < firstBatch + 2; i++) {
+            policy.acquire(1, "epoch", {
+                ...input,
+                leaseId: "lease-" + String(i).padStart(3, "0"),
+                jobId: all[i].jobId,
+                jobRevision: all[i].revision,
+                makerAddress:
+                    i === firstBatch + 1
+                        ? "0x" + "c".repeat(40)
+                        : order.makerAddress,
+            });
+        }
+        expect(
+            policy.summary(1, "epoch", all[0].jobId).unresolvedLeaseCount,
+        ).toBe(1);
+        expect(
+            policy.summary(1, "epoch", removed.jobId).unresolvedLeaseCount,
+        ).toBe(0);
+        const first = policy.leases(1, "epoch", {
+            makerAddress: order.makerAddress,
+        });
+        expect(first.items).toHaveLength(firstBatch);
+        expect(first.nextCursor).toBe(first.items.at(-1)?.leaseId);
+        policy.complete("epoch", {
+            leaseId: first.nextCursor!,
+            outcome: RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
+        });
+        setDbPath(db.raw.name);
+        const resumed = policy.leases(1, "restart", {
+            makerAddress: order.makerAddress,
+            cursor: first.nextCursor!,
+        });
+        expect(resumed.items.map((item) => item.jobId)).toEqual([
+            all[firstBatch].jobId,
+        ]);
+        expect(resumed.nextCursor).toBeNull();
+        const reopened = policy.summary(1, "restart");
+        expect(reopened.contentDigest).toBe(pin.contentDigest);
+        expect(reopened.unresolvedLeaseCount).toBe(firstBatch + 1);
+        expect(reopened.effectiveRevision).toBeNull();
+        expect(() =>
+            policy.acquire(1, "restart", {
+                ...input,
+                leaseId: "duplicate",
+                jobId: all[0].jobId,
+                jobRevision: all[0].revision,
+            }),
+        ).toThrow("unresolved");
+    }, 20_000);
+
+    it("rejects stale job and collection pages across rollback and cross-connection changes without a revision increment", async () => {
+        const policy = new SqliteBiddingPolicy();
+        const { job } = await call(() =>
+            protect(new SqliteBiddingJobsRepository()).upsertTokenJob(
+                jobInput(),
+            ),
+        );
+        const pin = policy.summary(1, "epoch");
+        expect(
+            policy.collectionAuthorization(1, "epoch", collection.collectionId)
+                .collection?.maxUnitBidWei,
+        ).toBe("200");
+        let abortedDigest: string | undefined;
+        expect(() =>
+            db.writeTransaction(() => {
+                db.prepare(
+                    "UPDATE trading_bidding_job_specs SET ceiling_wei='300' WHERE job_id=?",
+                ).run(job.jobId);
+                abortedDigest = policy.summary(1, "epoch").contentDigest;
+                expect(abortedDigest).not.toBe(pin.contentDigest);
+                throw new Error("abort change");
+            })(),
+        ).toThrow("abort change");
+        const other = new Database(db.raw.name);
+        try {
+            other
+                .prepare(
+                    "UPDATE trading_bidding_job_specs SET ceiling_wei='400' WHERE job_id=?",
+                )
+                .run(job.jobId);
+            const changed = policy.job(1, "epoch", job.jobId);
+            expect(changed.requestedRevision).toBe(pin.requestedRevision);
+            expect(changed.contentDigest).not.toBe(abortedDigest);
+            expect(changed.contentDigest).not.toBe(pin.contentDigest);
+            expect(changed.job?.config.ceilingWei).toBe("400");
+            expect(() => policy.jobs(1, "epoch", pin)).toThrow("changed");
+            expect(() => policy.collections(1, "epoch", pin)).toThrow(
+                "changed",
+            );
+            expect(() =>
+                policy.acquire(1, "epoch", {
+                    ...order,
+                    leaseId: "stale",
+                    jobId: job.jobId,
+                    jobRevision: job.revision,
+                    contentDigest: pin.contentDigest,
+                    policyRevision: pin.requestedRevision,
+                    orderDigest: "b".repeat(64),
+                }),
+            ).toThrow("Reload");
+            other
+                .prepare(
+                    "UPDATE collections SET address=? WHERE collection_id=?",
+                )
+                .run("0x" + "d".repeat(40), collection.collectionId);
+            expect(policy.job(1, "epoch", job.jobId).job).toBeNull();
+            expect(policy.summary(1, "epoch").invalidatedJobCount).toBe(1);
+            expect(
+                policy.collectionAuthorization(
+                    1,
+                    "epoch",
+                    collection.collectionId,
+                ).collection,
+            ).toBeUndefined();
+        } finally {
+            other.close();
+        }
+    });
+
+    it("splits pages by encoded byte length and excludes individually oversized legacy jobs", async () => {
+        const policy = new SqliteBiddingPolicy();
+        const { jobs } = await call(() =>
+            protect(new SqliteBiddingJobsRepository()).upsertTokenJobs([
+                jobInput(),
+                { ...jobInput(), tokenId: "2" },
+            ]),
+        );
+        const largeValue = "€".repeat(
+            Math.ceil(RUNTIME_SECURITY.limits.requestBodyBytes / 5),
+        );
+        const traits = (value: string) =>
+            JSON.stringify([{ type: "visual", value }]);
+        const update = db.prepare(
+            "UPDATE trading_bidding_job_specs SET target_traits_json=? WHERE job_id=?",
+        );
+        for (const job of jobs) update.run(traits(largeValue), job.jobId);
+        const pin = policy.summary(1, "epoch");
+        const first = policy.jobs(1, "epoch", pin);
+        expect(first.items).toHaveLength(1);
+        expect(first.nextCursor).toEqual(first.items[0].jobId);
+        expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(
+            RUNTIME_SECURITY.limits.requestBodyBytes,
+        );
+        const last = policy.jobs(1, "epoch", {
+            ...pin,
+            cursor: first.nextCursor!,
+        });
+        expect(last.items).toHaveLength(1);
+        expect(last.nextCursor).toBeNull();
+        const oversized = first.items[0];
+        update.run(traits(largeValue.repeat(2)), oversized.jobId);
+        db.prepare(
+            "UPDATE trading_bidding_job_specs SET ceiling_wei='999' WHERE job_id=?",
+        ).run(oversized.jobId);
+        const changed = currentPolicy(policy);
+        expect(changed.invalidatedJobCount).toBe(1);
+        expect(changed.enabledJobCount).toBe(1);
+        expect(changed.jobs).toEqual(last.items);
+        expect(changed.collections[0].maxUnitBidWei).toBe("200");
+        expect(policy.job(1, "epoch", oversized.jobId).job).toBeNull();
+        expect(() =>
+            policy.acquire(1, "epoch", {
+                ...order,
+                leaseId: "old-oversized",
+                jobId: oversized.jobId,
+                jobRevision: oversized.revision,
+                policyRevision: changed.requestedRevision,
+                contentDigest: changed.contentDigest,
+                orderDigest: "a".repeat(64),
+            }),
+        ).toThrow("Reload");
+        const archived = await call(() =>
+            protect(new SqliteBiddingJobsRepository()).archiveJobById({
+                chainId: 1,
+                collectionId: collection.collectionId,
+                jobId: oversized.jobId,
+            }),
+        );
+        expect(archived?.job.status).toBe(TRADING_JOB_STATUS.Archived);
+        expect(currentPolicy(policy).invalidatedJobCount).toBe(0);
+    });
+
+    it("rolls back activation when an expanded preset cannot fit, preserving the paused job and its original receipt", async () => {
+        const policy = new SqliteBiddingPolicy();
+        const repository = protect(new SqliteBiddingJobsRepository());
+        // Each wire input fits; the stored version and the job both contain
+        // the target so the expanded signing DTO crosses the reader limit.
+        const targetTraits = [
+            {
+                type: "Source",
+                value: "x".repeat(
+                    Math.ceil(RUNTIME_SECURITY.limits.requestBodyBytes * 0.55),
+                ),
+            },
+        ];
+        const definition = {
+            chainId: 1,
+            collectionId: collection.collectionId,
+            targetTraits,
+            extraCompetitionTraits: [{ type: "Extra" }],
+        };
+        const saved = await call(() =>
+            protect(
+                new SqliteBiddingCompetitionPresetsRepository(),
+                true,
+            ).savePreset(definition),
+        );
+        const draft = {
+            chainId: 1,
+            collectionId: collection.collectionId,
+            floorWei: "1",
+            ceilingWei: "200",
+            deltaWei: "1",
+            quantity: 1,
+            targetTraits,
+            competitionPresetVersionId: saved.versionId,
+        };
+        expect(Buffer.byteLength(JSON.stringify(definition))).toBeLessThan(
+            RUNTIME_SECURITY.limits.requestBodyBytes,
+        );
+        expect(Buffer.byteLength(JSON.stringify(draft))).toBeLessThan(
+            RUNTIME_SECURITY.limits.requestBodyBytes,
+        );
+        const paused = await call(() =>
+            repository.upsertCollectionJob({
+                ...draft,
+                status: TRADING_JOB_STATUS.Paused,
+            }),
+        );
+        const before = policy.summary(1, "epoch");
+        expect(policy.job(1, "epoch", paused.job.jobId).job).toBeNull();
+        await expect(
+            call(
+                () =>
+                    repository.upsertCollectionJob({
+                        ...draft,
+                        status: TRADING_JOB_STATUS.Enabled,
+                    }),
+                "oversize-activation",
+            ),
+        ).rejects.toThrow("Reduce its trait selections");
+        expect(policy.summary(1, "epoch")).toEqual(before);
+        expect(
+            db
+                .prepare(
+                    "SELECT 1 FROM runtime_accepted_operations WHERE client_operation_id='oversize-activation'",
+                )
+                .get(),
+        ).toBeUndefined();
+        expect(
+            db
+                .prepare(
+                    "SELECT status,revision FROM trading_jobs WHERE job_id=?",
+                )
+                .get(paused.job.jobId),
+        ).toEqual({
+            status: TRADING_JOB_STATUS.Paused,
+            revision: paused.job.revision,
+        });
+        expect(
+            db
+                .prepare(
+                    "SELECT COUNT(*) AS count FROM trading_job_commands WHERE job_id=?",
+                )
+                .get(paused.job.jobId),
+        ).toEqual({ count: paused.commands.length });
+    });
+
     it("retains the collection owner's token scope in native canonical review", async () => {
         await call(() =>
             protect(new SqliteBiddingJobsRepository()).upsertTokenJob(
@@ -144,14 +508,14 @@ describe("canonical accepted policy and signing fence", () => {
             ),
         );
         const policy = new SqliteBiddingPolicy();
-        expect(policy.snapshot(1, "epoch").collections[0].tokenScope).toEqual({
+        expect(currentPolicy(policy).collections[0].tokenScope).toEqual({
             label: "all contract tokens",
             items: [{ label: "scope", value: "all contract tokens" }],
         });
         db.prepare(
             "UPDATE collections SET token_scope_kind=?,scope_start_token_id='100',scope_total_supply=25 WHERE collection_id=?",
         ).run(COLLECTION_TOKEN_SCOPE_KIND.TokenRange, collection.collectionId);
-        expect(policy.snapshot(1, "epoch").collections[0].tokenScope).toEqual({
+        expect(currentPolicy(policy).collections[0].tokenScope).toEqual({
             label: "token range",
             items: [
                 { label: "scope", value: "token range" },
@@ -226,7 +590,7 @@ describe("canonical accepted policy and signing fence", () => {
             }),
         );
         const policy = new SqliteBiddingPolicy();
-        const before = policy.snapshot(1, "epoch");
+        const before = currentPolicy(policy);
         expect(before.jobs[0].competitionPreset).toMatchObject({
             versionId: first.versionId,
             extraCompetitionTraits: [{ type: "Biome" }],
@@ -239,10 +603,8 @@ describe("canonical accepted policy and signing fence", () => {
                 extraCompetitionTraits: [{ type: "Zone", value: "Gold" }],
             }),
         );
-        expect(policy.snapshot(1, "epoch").contentDigest).toBe(
-            before.contentDigest,
-        );
-        expect(policy.snapshot(1, "epoch").requestedRevision).toBe(
+        expect(currentPolicy(policy).contentDigest).toBe(before.contentDigest);
+        expect(currentPolicy(policy).requestedRevision).toBe(
             before.requestedRevision,
         );
         const signals = { publishBiddingJobCommandsChanged: vi.fn() };
@@ -282,7 +644,7 @@ describe("canonical accepted policy and signing fence", () => {
             ),
         ).toEqual(reapplied);
         expect(signals.publishBiddingJobCommandsChanged).toHaveBeenCalledOnce();
-        const after = policy.snapshot(1, "epoch");
+        const after = currentPolicy(policy);
         expect(after.requestedRevision).toBeGreaterThan(
             before.requestedRevision,
         );
@@ -309,9 +671,7 @@ describe("canonical accepted policy and signing fence", () => {
                 "preset-archive",
             ),
         ).toEqual(archived);
-        expect(policy.snapshot(1, "epoch").contentDigest).toBe(
-            after.contentDigest,
-        );
+        expect(currentPolicy(policy).contentDigest).toBe(after.contentDigest);
         expect(() =>
             repository.savePreset({
                 chainId: 1,
@@ -333,12 +693,12 @@ describe("canonical accepted policy and signing fence", () => {
             RUNTIME_SECURITY.modes.installed,
         );
         const policy = new SqliteBiddingPolicy();
-        expect(policy.snapshot(1, "epoch")).toMatchObject({
+        expect(currentPolicy(policy)).toMatchObject({
             legacyJobCount: 1,
             jobs: [],
         });
         await call(() => protect(raw).upsertTokenJob(jobInput()));
-        const snapshot = policy.snapshot(1, "epoch");
+        const snapshot = currentPolicy(policy);
         expect(snapshot.legacyJobCount).toBe(0);
         expect(snapshot.jobs).toHaveLength(1);
         expect(snapshot.collections[0].maxUnitBidWei).toBe("200");
@@ -347,7 +707,7 @@ describe("canonical accepted policy and signing fence", () => {
         const jobs = protect(new SqliteBiddingJobsRepository());
         await call(() => jobs.upsertTokenJob(jobInput()));
         const policy = new SqliteBiddingPolicy();
-        const first = policy.snapshot(1, "epoch");
+        const first = currentPolicy(policy);
         policy.acknowledge(1, "epoch", {
             policyRevision: first.requestedRevision,
             contentDigest: first.contentDigest,
@@ -365,12 +725,12 @@ describe("canonical accepted policy and signing fence", () => {
             policy.acquire(1, "epoch", input),
         );
         await call(() => jobs.upsertTokenJob(jobInput("100")));
-        const second = policy.snapshot(1, "epoch");
+        const second = currentPolicy(policy);
         policy.acknowledge(1, "epoch", {
             policyRevision: second.requestedRevision,
             contentDigest: second.contentDigest,
         });
-        expect(policy.snapshot(1, "epoch").effectiveRevision).toBe(
+        expect(currentPolicy(policy).effectiveRevision).toBe(
             first.requestedRevision,
         );
         expect(() =>
@@ -380,7 +740,7 @@ describe("canonical accepted policy and signing fence", () => {
             leaseId: input.leaseId,
             outcome: RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
         });
-        expect(policy.snapshot(1, "epoch").effectiveRevision).toBe(
+        expect(currentPolicy(policy).effectiveRevision).toBe(
             second.requestedRevision,
         );
         expect(() =>
@@ -398,7 +758,7 @@ describe("canonical accepted policy and signing fence", () => {
             ),
         );
         const policy = new SqliteBiddingPolicy();
-        const prior = policy.snapshot(1, "epoch");
+        const prior = currentPolicy(policy);
         policy.acknowledge(1, "epoch", {
             policyRevision: prior.requestedRevision,
             contentDigest: prior.contentDigest,
@@ -415,7 +775,7 @@ describe("canonical accepted policy and signing fence", () => {
         db.prepare<[number]>(
             "UPDATE collections SET opensea_slug='changed-identity' WHERE collection_id=?",
         ).run(collection.collectionId);
-        const changed = policy.snapshot(1, "epoch");
+        const changed = currentPolicy(policy);
         expect(changed.requestedRevision).toBe(prior.requestedRevision);
         expect(changed.effectiveRevision).toBeNull();
         expect(changed.invalidatedJobCount).toBe(1);
@@ -435,12 +795,12 @@ describe("canonical accepted policy and signing fence", () => {
             policyRevision: changed.requestedRevision,
             contentDigest: changed.contentDigest,
         });
-        expect(policy.snapshot(1, "epoch").effectiveRevision).toBeNull();
+        expect(currentPolicy(policy).effectiveRevision).toBeNull();
         policy.complete("epoch", {
             leaseId: active.leaseId,
             outcome: RUNTIME_SECURITY.signingLeaseOutcomes.rejectedBeforeSign,
         });
-        expect(policy.snapshot(1, "epoch").effectiveRevision).toBe(
+        expect(currentPolicy(policy).effectiveRevision).toBe(
             changed.requestedRevision,
         );
     });
@@ -451,7 +811,7 @@ describe("canonical accepted policy and signing fence", () => {
             ),
         );
         const policy = new SqliteBiddingPolicy();
-        const snapshot = policy.snapshot(1, "epoch");
+        const snapshot = currentPolicy(policy);
         const lease = policy.acquire(1, "epoch", {
             ...order,
             leaseId: "uncertain-lease",
@@ -465,12 +825,14 @@ describe("canonical accepted policy and signing fence", () => {
             leaseId: lease.leaseId,
             outcome: RUNTIME_SECURITY.signingLeaseOutcomes.uncertain,
         });
-        const restarted = policy.snapshot(1, "next-epoch");
+        const restarted = currentPolicy(policy, "next-epoch");
         policy.acknowledge(1, "next-epoch", {
             policyRevision: restarted.requestedRevision,
             contentDigest: restarted.contentDigest,
         });
-        expect(policy.snapshot(1, "next-epoch").effectiveRevision).toBeNull();
+        expect(
+            currentPolicy(policy, "next-epoch").effectiveRevision,
+        ).toBeNull();
         expect(restarted.unresolvedLeases).toHaveLength(1);
         expect(() =>
             policy.complete("next-epoch", {
@@ -482,7 +844,9 @@ describe("canonical accepted policy and signing fence", () => {
             leaseId: lease.leaseId,
             outcome: RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
         });
-        expect(policy.snapshot(1, "next-epoch").unresolvedLeases).toEqual([]);
+        expect(currentPolicy(policy, "next-epoch").unresolvedLeases).toEqual(
+            [],
+        );
     });
     it("reconciles prior-epoch uncertainty only with matching finalized order evidence", async () => {
         await call(() =>
@@ -491,7 +855,7 @@ describe("canonical accepted policy and signing fence", () => {
             ),
         );
         const policy = new SqliteBiddingPolicy();
-        const snapshot = policy.snapshot(1, "epoch");
+        const snapshot = currentPolicy(policy);
         const lease = policy.acquire(1, "epoch", {
             ...order,
             leaseId: "recover-lease",
@@ -535,7 +899,9 @@ describe("canonical accepted policy and signing fence", () => {
         expect(resolved.outcome).toBe(
             RUNTIME_SECURITY.signingLeaseOutcomes.expired,
         );
-        expect(policy.snapshot(1, "next-epoch").unresolvedLeases).toEqual([]);
+        expect(currentPolicy(policy, "next-epoch").unresolvedLeases).toEqual(
+            [],
+        );
         expect(
             policy.complete("epoch", {
                 leaseId: lease.leaseId,
