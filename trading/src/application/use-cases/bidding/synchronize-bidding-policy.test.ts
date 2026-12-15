@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import type {
-    CanonicalBiddingPolicy,
-    SigningLeaseChainEvidence,
+import {
+    BiddingPolicyConflictError,
+    type BiddingPolicySummary,
+    type SigningLeaseChainEvidence,
+    type UnresolvedSigningLease,
 } from "@artgod/shared/security/bidding-policy";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import type { BiddingSigningPolicyPort } from "./bidding-signing-authority.js";
@@ -10,30 +12,29 @@ import { SynchronizeBiddingPolicy } from "./synchronize-bidding-policy.js";
 function fixture() {
     const makerAddress = `0x${"12".repeat(20)}`;
     const orderHash = `0x${"34".repeat(32)}`;
-    const snapshot: CanonicalBiddingPolicy = {
+    const summary: BiddingPolicySummary = {
         chain: { chainId: 1, name: "Ethereum" },
         requestedRevision: 8,
         effectiveRevision: 7,
         contentDigest: "digest",
-        jobs: [],
-        collections: [],
+        enabledJobCount: 0,
+        collectionCount: 0,
         legacyJobCount: 0,
         invalidatedJobCount: 0,
-        unresolvedLeases: [
-            {
-                leaseId: "old-lease",
-                epoch: "old-epoch",
-                jobId: "job",
-                jobRevision: 1,
-                policyRevision: 7,
-                contentDigest: "older-digest",
-                makerAddress,
-                orderHash,
-                orderDigest: `0x${"56".repeat(32)}`,
-                expiresAt: 2_000_000_000,
-                outcome: RUNTIME_SECURITY.signingLeaseOutcomes.uncertain,
-            },
-        ],
+        unresolvedLeaseCount: 1,
+    };
+    const lease: UnresolvedSigningLease = {
+        leaseId: "old-lease",
+        epoch: "old-epoch",
+        jobId: "job",
+        jobRevision: 1,
+        policyRevision: 7,
+        contentDigest: "older-digest",
+        makerAddress,
+        orderHash,
+        orderDigest: `0x${"56".repeat(32)}`,
+        expiresAt: 2_000_000_000,
+        outcome: RUNTIME_SECURITY.signingLeaseOutcomes.uncertain,
     };
     const evidence: SigningLeaseChainEvidence = {
         chainId: 1,
@@ -45,7 +46,14 @@ function fixture() {
         totalSize: "0",
     };
     const port: BiddingSigningPolicyPort = {
-        read: vi.fn(async () => structuredClone(snapshot)),
+        readSummary: vi.fn(async () => structuredClone(summary)),
+        readJob: vi.fn(),
+        readLeases: vi.fn(async () => ({
+            ...summary,
+            items: [lease],
+            nextCursor: null,
+        })),
+        readWorkload: vi.fn(async () => ({ ...summary, jobs: new Map() })),
         acquire: vi.fn(async (input) => ({ ...input, epoch: "new-epoch" })),
         complete: vi.fn(async () => undefined),
         acknowledge: vi.fn(async () => undefined),
@@ -53,7 +61,8 @@ function fixture() {
     };
     const finality = { read: vi.fn(async () => structuredClone(evidence)) };
     return {
-        snapshot,
+        summary,
+        lease,
         evidence,
         port,
         finality,
@@ -69,14 +78,14 @@ function fixture() {
 
 describe("bidding policy synchronization", () => {
     it("still reconciles interrupted submissions without acknowledging an unapplied workload", async () => {
-        const { port, finality, evidence, snapshot } = fixture();
+        const { port, finality, evidence, lease } = fixture();
         evidence.isCancelled = true;
         let applied = false;
         const useCase = new SynchronizeBiddingPolicy(
             port,
             finality,
             1,
-            snapshot.unresolvedLeases[0].makerAddress,
+            lease.makerAddress,
             () => applied,
         );
         await useCase.execute();
@@ -100,7 +109,7 @@ describe("bidding policy synchronization", () => {
     it.each(["expiry", "cancelled", "filled"])(
         "reconciles an old lease only with finalized %s evidence",
         async (kind) => {
-            const { useCase, port, evidence, snapshot } = fixture();
+            const { useCase, port, evidence, lease } = fixture();
             if (kind === "expiry") evidence.blockTimestamp = 2_000_000_000;
             if (kind === "cancelled") evidence.isCancelled = true;
             if (kind === "filled") {
@@ -110,20 +119,20 @@ describe("bidding policy synchronization", () => {
             await useCase.execute();
             expect(port.reconcile).toHaveBeenCalledWith({
                 leaseId: "old-lease",
-                makerAddress: snapshot.unresolvedLeases[0].makerAddress,
-                orderHash: snapshot.unresolvedLeases[0].orderHash,
+                makerAddress: lease.makerAddress,
+                orderHash: lease.orderHash,
                 evidence,
             });
         },
     );
 
     it("keeps partial fills unresolved and does not reconcile another wallet's leases", async () => {
-        const { useCase, port, evidence, snapshot, finality } = fixture();
+        const { useCase, port, evidence, lease, finality } = fixture();
         evidence.totalFilled = "1";
         evidence.totalSize = "2";
         await useCase.execute();
         expect(port.reconcile).not.toHaveBeenCalled();
-        snapshot.unresolvedLeases[0].makerAddress = `0x${"99".repeat(20)}`;
+        lease.makerAddress = `0x${"99".repeat(20)}`;
         finality.read.mockClear();
         await useCase.execute();
         expect(finality.read).not.toHaveBeenCalled();
@@ -135,5 +144,70 @@ describe("bidding policy synchronization", () => {
         await expect(useCase.execute()).rejects.toThrow(/another chain/);
         expect(port.reconcile).not.toHaveBeenCalled();
         expect(port.acknowledge).not.toHaveBeenCalled();
+    });
+
+    it("checks the summary chain before recovering or acknowledging", async () => {
+        const { useCase, port, summary } = fixture();
+        summary.chain.chainId = 2;
+        await expect(useCase.execute()).rejects.toThrow(/chain changed/);
+        expect(port.readLeases).not.toHaveBeenCalled();
+        expect(port.readWorkload).not.toHaveBeenCalled();
+        expect(port.acknowledge).not.toHaveBeenCalled();
+    });
+
+    it("continues from the last lease through changing pages and job conflicts, then wraps", async () => {
+        const { useCase, port, summary, evidence, lease, finality } = fixture();
+        const next = {
+            ...lease,
+            leaseId: "second",
+            orderHash: `0x${"AB".repeat(32)}`,
+        };
+        const page = vi.mocked(port.readLeases);
+        page.mockResolvedValueOnce({
+            ...summary,
+            items: [lease],
+            nextCursor: lease.leaseId,
+        });
+        page.mockResolvedValueOnce({
+            ...summary,
+            items: [next],
+            nextCursor: null,
+        });
+        evidence.isCancelled = true;
+        vi.mocked(port.readWorkload).mockRejectedValueOnce(
+            new BiddingPolicyConflictError("changed"),
+        );
+        await expect(useCase.execute()).rejects.toThrow("changed");
+        expect(port.reconcile).toHaveBeenCalledOnce();
+        expect(port.acknowledge).not.toHaveBeenCalled();
+        evidence.isCancelled = false;
+        await useCase.execute();
+        await useCase.execute();
+        expect(page.mock.calls.map(([input]) => input)).toEqual([
+            { makerAddress: lease.makerAddress, cursor: undefined },
+            { makerAddress: lease.makerAddress, cursor: lease.leaseId },
+            { makerAddress: lease.makerAddress, cursor: undefined },
+        ]);
+        expect(finality.read).toHaveBeenNthCalledWith(2, next.orderHash);
+    });
+
+    it("lets later leases progress after finality lookup failure and skips an empty queue", async () => {
+        const { useCase, port, lease, summary, finality } = fixture();
+        finality.read.mockRejectedValueOnce(new Error("RPC unavailable"));
+        await expect(useCase.execute()).rejects.toThrow("RPC unavailable");
+        expect(port.acknowledge).not.toHaveBeenCalled();
+        vi.mocked(port.readLeases).mockResolvedValueOnce({
+            ...summary,
+            items: [],
+            nextCursor: null,
+        });
+        await useCase.execute();
+        expect(port.readLeases).toHaveBeenLastCalledWith({
+            makerAddress: lease.makerAddress,
+            cursor: lease.leaseId,
+        });
+        summary.unresolvedLeaseCount = 0;
+        await useCase.execute();
+        expect(port.readLeases).toHaveBeenCalledTimes(2);
     });
 });

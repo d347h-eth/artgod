@@ -1,23 +1,15 @@
-import { createHash } from "node:crypto";
 import { db } from "@artgod/shared/database";
-import { mapCollectionTokenScope } from "@artgod/shared/read-models/collections";
-import {
-    BIDDING_COMPETITION_PRESET_SQL,
-    mapBiddingCompetitionPresetRow,
-    type BiddingCompetitionPresetRow,
-} from "@artgod/shared/database/bidding-competition-presets";
-import {
-    TRADING_BOT_KIND,
-    TRADING_JOB_STATUS,
-    type TradingJobStatus,
-    type TradingJobTargetKind,
-    type TradingTraitCriterion,
-} from "@artgod/shared/types";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { TRADING_JOB_STATUS } from "@artgod/shared/types";
 import {
     BiddingPolicyConflictError,
     signingLeaseResolution,
-    type CanonicalBiddingPolicy,
+    type BiddingPolicySummary,
+    type BiddingPolicyJob,
+    type BiddingPolicyPageInput,
+    type BiddingLeasePageInput,
+    type BiddingPolicyPage,
+    type UnresolvedSigningLease,
     type CanonicalBiddingJob,
     type CanonicalBiddingCollection,
     type AcquireSigningLeaseInput,
@@ -28,32 +20,24 @@ import {
     type ReconcileSigningLeaseInput,
 } from "@artgod/shared/security/bidding-policy";
 import type { CanonicalBiddingPolicyPort } from "../../application/use-cases/trading/canonical-bidding-policy.js";
+import {
+    biddingDeclaration,
+    readCanonicalJob,
+    readEnabledJobs,
+    readEnabledCollections,
+    boundedPage,
+    checkPolicyResponseSize,
+    type PolicyDeclaration,
+} from "./sqlite-bidding-policy-reads.js";
 
 const outcome = RUNTIME_SECURITY.signingLeaseOutcomes;
-type JobRow = BiddingCompetitionPresetRow & {
-    job_id: string;
-    revision: number;
-    status: TradingJobStatus;
-    collection_id: number;
-    address: string;
-    slug: string;
-    opensea_slug: string | null;
-    token_scope_kind: string;
-    scope_start_token_id: string | null;
-    scope_total_supply: number | null;
-    scope_token_count: number | null;
-    target_kind: TradingJobTargetKind;
-    token_id: string | null;
-    quantity: number | null;
-    target_traits_json: string | null;
-    competitor_traits_json: string | null;
-    floor_wei: string;
-    ceiling_wei: string;
-    delta_wei: string;
-    accepted_operation_id: string | null;
-    accepted_contract_address: string | null;
-    accepted_opensea_slug: string | null;
-};
+// Match the partial cursor indexes in migration 077, including after the lease at
+// the cursor has already been reconciled and dropped from the pending set.
+const UNRESOLVED = `chain_id=? AND outcome IN ('${outcome.active}','${outcome.uncertain}')`;
+// Bind the two outcomes for exact-job reads so SQLite can seek the existing
+// (outcome, job_id) index even before the first ANALYZE on an upgraded store.
+const UNRESOLVED_JOB = "chain_id=? AND outcome IN (?,?) AND job_id=?";
+
 type LeaseRow = {
     lease_id: string;
     epoch: string;
@@ -69,22 +53,6 @@ type LeaseRow = {
     order_hash: string;
     expires_at: number;
 };
-
-const CANONICAL_JOBS_SELECT =
-    "SELECT " +
-    BIDDING_COMPETITION_PRESET_SQL.fields +
-    "j.job_id,j.revision,j.status,j.collection_id,j.target_kind,j.token_id," +
-    "c.address,c.slug,c.opensea_slug,c.token_scope_kind,c.scope_start_token_id,c.scope_total_supply,scope_counts.scope_token_count," +
-    "s.quantity,s.target_traits_json,s.competitor_traits_json,s.floor_wei,s.ceiling_wei,s.delta_wei," +
-    "a.accepted_operation_id,a.contract_address AS accepted_contract_address,a.opensea_slug AS accepted_opensea_slug " +
-    "FROM trading_jobs j JOIN trading_bidding_job_specs s ON s.job_id=j.job_id " +
-    BIDDING_COMPETITION_PRESET_SQL.joins +
-    "JOIN collections c ON c.collection_id=j.collection_id " +
-    "LEFT JOIN (SELECT chain_id,collection_id,COUNT(*) AS scope_token_count " +
-    "FROM collection_scope_tokens GROUP BY chain_id,collection_id) scope_counts " +
-    "ON scope_counts.chain_id=c.chain_id AND scope_counts.collection_id=c.collection_id " +
-    "LEFT JOIN bidding_job_authorizations a ON a.job_id=j.job_id AND a.job_revision=j.revision " +
-    "WHERE j.chain_id=? AND j.bot_kind=? ORDER BY j.job_id";
 
 /** Called inside the same transaction as each accepted desired revision and outbox row. */
 export function bindJobToAcceptedPolicy(
@@ -108,8 +76,13 @@ export function bindJobToAcceptedPolicy(
     const identity = db
         .prepare<
             [string]
-        >("SELECT c.address,c.opensea_slug FROM trading_jobs j JOIN collections c ON c.collection_id=j.collection_id WHERE j.job_id=?")
-        .get(jobId) as { address: string; opensea_slug: string | null };
+        >("SELECT j.chain_id,j.status,c.address,c.opensea_slug FROM trading_jobs j JOIN collections c ON c.collection_id=j.collection_id WHERE j.job_id=?")
+        .get(jobId) as {
+        chain_id: number;
+        status: string;
+        address: string;
+        opensea_slug: string | null;
+    };
     if (!identity?.opensea_slug)
         throw new BiddingPolicyConflictError(
             "Bidding requires a canonical marketplace collection identity",
@@ -133,13 +106,135 @@ export function bindJobToAcceptedPolicy(
         throw new BiddingPolicyConflictError(
             "Job revision already belongs to another accepted operation",
         );
+    if (
+        identity.status === TRADING_JOB_STATUS.Enabled &&
+        readCanonicalJob(identity.chain_id, jobId, true)?.revision !==
+            jobRevision
+    )
+        throw new BiddingPolicyConflictError(
+            "Cannot authorize an incomplete bidding job",
+        );
 }
 
 export class SqliteBiddingPolicy implements CanonicalBiddingPolicyPort {
-    snapshot(chainId: number, epoch: string): CanonicalBiddingPolicy {
+    summary(
+        chainId: number,
+        epoch: string,
+        jobId?: string,
+    ): BiddingPolicySummary {
+        return db.raw.transaction(() => {
+            const declaration = biddingDeclaration(chainId);
+            const countQuery =
+                "SELECT COUNT(*) AS count FROM bidding_signature_leases WHERE ";
+            const { count } = (
+                jobId === undefined
+                    ? db.prepare<[number]>(countQuery + UNRESOLVED).get(chainId)
+                    : db
+                          .prepare<
+                              [number, string, string, string]
+                          >(countQuery + UNRESOLVED_JOB)
+                          .get(
+                              chainId,
+                              outcome.active,
+                              outcome.uncertain,
+                              jobId,
+                          )
+            ) as { count: number };
+            return checkPolicyResponseSize({
+                ...declaration,
+                chain: { ...declaration.chain },
+                effectiveRevision: effectiveRevision(declaration, epoch),
+                unresolvedLeaseCount: count,
+            });
+        })();
+    }
+
+    job(chainId: number, _epoch: string, jobId: string): BiddingPolicyJob {
+        return db.raw.transaction(() => {
+            const { chain, requestedRevision, contentDigest } =
+                biddingDeclaration(chainId);
+            return checkPolicyResponseSize({
+                chain: { ...chain },
+                requestedRevision,
+                contentDigest,
+                job: readCanonicalJob(chainId, jobId),
+            });
+        })();
+    }
+
+    jobs(
+        chainId: number,
+        _epoch: string,
+        input: BiddingPolicyPageInput,
+    ): BiddingPolicyPage<CanonicalBiddingJob> {
         return db.raw.transaction(() =>
-            this.snapshotInTransaction(chainId, epoch),
+            boundedPage(
+                biddingDeclaration(chainId, input),
+                readEnabledJobs(chainId, input.cursor),
+                (job) => job.jobId,
+            ),
         )();
+    }
+
+    collections(
+        chainId: number,
+        _epoch: string,
+        input: BiddingPolicyPageInput,
+    ): BiddingPolicyPage<CanonicalBiddingCollection> {
+        return db.raw.transaction(() =>
+            boundedPage(
+                biddingDeclaration(chainId, input),
+                readEnabledCollections(chainId, Number(input.cursor ?? 0)),
+                (collection) => String(collection.collectionId),
+            ),
+        )();
+    }
+
+    /** Read the selected collection and its effective status in one snapshot for bid-book display. */
+    collectionAuthorization(
+        chainId: number,
+        epoch: string,
+        collectionId: number,
+    ) {
+        return db.raw.transaction(() => {
+            const declaration = biddingDeclaration(chainId);
+            const [collection] = readEnabledCollections(
+                chainId,
+                collectionId - 1,
+                collectionId,
+            );
+            return {
+                collection,
+                requestedRevision: declaration.requestedRevision,
+                effectiveRevision: effectiveRevision(declaration, epoch),
+            };
+        })();
+    }
+
+    leases(
+        chainId: number,
+        _epoch: string,
+        input: BiddingLeasePageInput,
+    ): BiddingPolicyPage<UnresolvedSigningLease> {
+        return db.raw.transaction(() => {
+            const policy = biddingDeclaration(chainId);
+            const maker = input.makerAddress?.toLowerCase();
+            const rows = db
+                .prepare<
+                    [number, string, ...string[]]
+                >("SELECT * FROM bidding_signature_leases WHERE " + UNRESOLVED + " AND lease_id>?" + (maker === undefined ? "" : " AND maker_address=?") + " ORDER BY lease_id")
+                .iterate(
+                    chainId,
+                    input.cursor ?? "",
+                    ...(maker === undefined ? [] : [maker]),
+                ) as IterableIterator<LeaseRow>;
+            return boundedPage(
+                policy,
+                unresolvedLeases(rows),
+                (lease) => lease.leaseId,
+                RUNTIME_SECURITY.limits.biddingLeasePageItems,
+            );
+        })();
     }
 
     acquire(
@@ -151,6 +246,7 @@ export class SqliteBiddingPolicy implements CanonicalBiddingPolicyPort {
             const previous = this.lease(input.leaseId);
             if (previous) {
                 if (
+                    previous.chain_id !== chainId ||
                     previous.epoch !== epoch ||
                     previous.job_id !== input.jobId ||
                     previous.job_revision !== input.jobRevision ||
@@ -168,10 +264,8 @@ export class SqliteBiddingPolicy implements CanonicalBiddingPolicyPort {
                     );
                 return toLease(previous);
             }
-            const policy = this.snapshotInTransaction(chainId, epoch);
-            const job = policy.jobs.find(
-                (candidate) => candidate.jobId === input.jobId,
-            );
+            const policy = biddingDeclaration(chainId);
+            const job = readCanonicalJob(chainId, input.jobId);
             if (
                 policy.requestedRevision !== input.policyRevision ||
                 policy.contentDigest !== input.contentDigest ||
@@ -183,9 +277,16 @@ export class SqliteBiddingPolicy implements CanonicalBiddingPolicyPort {
                     "Reload the requested bidding policy before signing",
                 );
             if (
-                policy.unresolvedLeases.some(
-                    (lease) => lease.jobId === input.jobId,
-                )
+                db
+                    .prepare<
+                        [number, string, string, string]
+                    >("SELECT 1 FROM bidding_signature_leases WHERE " + UNRESOLVED_JOB + " LIMIT 1")
+                    .get(
+                        chainId,
+                        outcome.active,
+                        outcome.uncertain,
+                        input.jobId,
+                    )
             )
                 throw new BiddingPolicyConflictError(
                     "Previous signing work for this job is unresolved",
@@ -254,7 +355,7 @@ export class SqliteBiddingPolicy implements CanonicalBiddingPolicyPort {
         input: AcknowledgeBiddingPolicyInput,
     ): void {
         db.writeTransaction(() => {
-            const policy = this.snapshotInTransaction(chainId, epoch);
+            const policy = biddingDeclaration(chainId);
             if (
                 policy.requestedRevision !== input.policyRevision ||
                 policy.contentDigest !== input.contentDigest
@@ -262,15 +363,12 @@ export class SqliteBiddingPolicy implements CanonicalBiddingPolicyPort {
                 throw new BiddingPolicyConflictError(
                     "Bidding policy changed before acknowledgement",
                 );
-            const blocked = policy.unresolvedLeases.some(
-                (lease) =>
-                    lease.outcome === outcome.uncertain ||
-                    lease.epoch !== epoch ||
-                    lease.policyRevision < input.policyRevision ||
-                    lease.contentDigest !== input.contentDigest,
-            );
-            const effective = blocked
-                ? policy.effectiveRevision
+            const effective = hasBlockingLease(
+                policy,
+                epoch,
+                input.policyRevision,
+            )
+                ? effectiveRevision(policy, epoch)
                 : input.policyRevision;
             db.prepare<[string, number, number | null, string]>(
                 "INSERT INTO bidding_policy_runtime_ack(epoch,revision,effective_revision,content_digest) VALUES (?,?,?,?) ON CONFLICT(epoch) DO UPDATE SET revision=excluded.revision,effective_revision=excluded.effective_revision,content_digest=excluded.content_digest,acknowledged_at=CURRENT_TIMESTAMP",
@@ -336,167 +434,64 @@ export class SqliteBiddingPolicy implements CanonicalBiddingPolicyPort {
             >("SELECT * FROM bidding_signature_leases WHERE lease_id=?")
             .get(id) as LeaseRow | undefined;
     }
+}
 
-    private snapshotInTransaction(
-        chainId: number,
-        epoch: string,
-    ): CanonicalBiddingPolicy {
-        const chain = db
-            .prepare<
-                [number]
-            >("SELECT name FROM chains WHERE type='evm' AND public_chain_id=?")
-            .get(chainId) as { name: string } | undefined;
-        if (!chain)
+function* unresolvedLeases(
+    rows: Iterable<LeaseRow>,
+): Generator<UnresolvedSigningLease> {
+    for (const row of rows) {
+        if (row.outcome !== outcome.active && row.outcome !== outcome.uncertain)
             throw new BiddingPolicyConflictError(
-                "Configured bidding chain is unavailable",
+                "Unexpected signing lease outcome",
             );
-        const requestedRevision = (
-            db
-                .prepare<
-                    []
-                >("SELECT COALESCE(MAX(revision),0) AS revision FROM bidding_policy_revisions")
-                .get() as { revision: number }
-        ).revision;
-        const ack = db
-            .prepare<
-                [string]
-            >("SELECT revision,effective_revision,content_digest FROM bidding_policy_runtime_ack WHERE epoch=?")
-            .get(epoch) as
-            | {
-                  revision: number;
-                  effective_revision: number | null;
-                  content_digest: string;
-              }
-            | undefined;
-        const jobs: CanonicalBiddingJob[] = [];
-        const collections = new Map<number, CanonicalBiddingCollection>();
-        let legacyJobCount = 0;
-        let invalidatedJobCount = 0;
-        const rows = db
-            .prepare<[number, string]>(CANONICAL_JOBS_SELECT)
-            .iterate(
-                chainId,
-                TRADING_BOT_KIND.Bidding,
-            ) as IterableIterator<JobRow>;
-        for (const row of rows) {
-            if (!row.accepted_operation_id) {
-                if (row.status === TRADING_JOB_STATUS.Enabled) legacyJobCount++;
-                continue;
-            }
-            if (
-                row.accepted_contract_address !== row.address.toLowerCase() ||
-                row.accepted_opensea_slug !== row.opensea_slug
-            ) {
-                if (row.status === TRADING_JOB_STATUS.Enabled)
-                    invalidatedJobCount++;
-                continue;
-            }
-            if (!row.opensea_slug || !/^0x[a-fA-F0-9]{40}$/.test(row.address))
-                throw new BiddingPolicyConflictError(
-                    "Accepted bidding job has incomplete canonical collection identity",
-                );
-            const job: CanonicalBiddingJob = {
-                jobId: row.job_id,
-                revision: row.revision,
-                acceptedOperationId: row.accepted_operation_id,
-                status: row.status,
-                collectionId: row.collection_id,
-                contractAddress: row.address.toLowerCase(),
-                openseaSlug: row.opensea_slug,
-                competitionPreset: mapBiddingCompetitionPresetRow(
-                    row,
-                    { chainId, collectionId: row.collection_id },
-                    parseTraits(row.target_traits_json),
-                ),
-                target: {
-                    targetKind: row.target_kind,
-                    tokenId: row.token_id,
-                    quantity: row.quantity ?? 1,
-                    targetTraits: parseTraits(row.target_traits_json),
-                    competitorTraits: parseTraits(row.competitor_traits_json),
-                },
-                config: {
-                    floorWei: row.floor_wei,
-                    ceilingWei: row.ceiling_wei,
-                    deltaWei: row.delta_wei,
-                },
-            };
-            jobs.push(job);
-            if (row.status !== TRADING_JOB_STATUS.Enabled) continue;
-            const existing = collections.get(row.collection_id);
-            if (existing) {
-                if (
-                    BigInt(job.config.ceilingWei) >
-                    BigInt(existing.maxUnitBidWei)
-                )
-                    existing.maxUnitBidWei = job.config.ceilingWei;
-                existing.maxQuantity = Math.max(
-                    existing.maxQuantity,
-                    job.target.quantity,
-                );
-            } else
-                collections.set(row.collection_id, {
-                    collectionId: row.collection_id,
-                    name: row.slug,
-                    slug: row.slug,
-                    contractAddress: job.contractAddress,
-                    openseaSlug: job.openseaSlug,
-                    tokenScope: mapCollectionTokenScope(row),
-                    maxUnitBidWei: job.config.ceilingWei,
-                    maxQuantity: job.target.quantity,
-                });
-        }
-        const desired = {
-            chain: { chainId, name: chain.name },
-            requestedRevision,
-            collections: [...collections.values()].sort(
-                (a, b) => a.collectionId - b.collectionId,
-            ),
-            jobs,
-            legacyJobCount,
-            invalidatedJobCount,
-        };
-        const unresolved = db
-            .prepare<
-                [string, string]
-            >("SELECT * FROM bidding_signature_leases WHERE outcome IN (?,?) ORDER BY created_at,lease_id")
-            .iterate(
-                outcome.active,
-                outcome.uncertain,
-            ) as IterableIterator<LeaseRow>;
-        const unresolvedLeases: CanonicalBiddingPolicy["unresolvedLeases"] = [];
-        for (const row of unresolved)
-            unresolvedLeases.push({
-                ...toLease(row),
-                outcome: row.outcome as
-                    | typeof outcome.active
-                    | typeof outcome.uncertain,
-            });
-        const contentDigest = createHash("sha256")
-            .update(JSON.stringify(desired))
-            .digest("hex");
-        const blocked = unresolvedLeases.some(
-            (lease) =>
-                lease.outcome === outcome.uncertain ||
-                lease.epoch !== epoch ||
-                lease.policyRevision < (ack?.revision ?? 0) ||
-                lease.contentDigest !== contentDigest,
-        );
-        const effectiveRevision = ack
-            ? ack.revision === requestedRevision &&
-              ack.content_digest !== contentDigest
-                ? null
-                : blocked
-                  ? ack.effective_revision
-                  : ack.revision
-            : null;
-        return {
-            ...desired,
-            effectiveRevision,
-            contentDigest,
-            unresolvedLeases,
-        };
+        yield { ...toLease(row), outcome: row.outcome };
     }
+}
+
+function effectiveRevision(
+    policy: PolicyDeclaration,
+    epoch: string,
+): number | null {
+    const ack = db
+        .prepare<
+            [string]
+        >("SELECT revision,effective_revision,content_digest FROM bidding_policy_runtime_ack WHERE epoch=?")
+        .get(epoch) as
+        | {
+              revision: number;
+              effective_revision: number | null;
+              content_digest: string;
+          }
+        | undefined;
+    if (
+        !ack ||
+        (ack.revision === policy.requestedRevision &&
+            ack.content_digest !== policy.contentDigest)
+    )
+        return null;
+    return hasBlockingLease(policy, epoch, ack.revision)
+        ? ack.effective_revision
+        : ack.revision;
+}
+
+function hasBlockingLease(
+    policy: PolicyDeclaration,
+    epoch: string,
+    revision: number,
+): boolean {
+    return Boolean(
+        db
+            .prepare<
+                [number, string, string, number, string]
+            >("SELECT 1 FROM bidding_signature_leases WHERE " + UNRESOLVED + " AND (outcome=? OR epoch<>? OR policy_revision<? OR content_digest<>?) LIMIT 1")
+            .get(
+                policy.chain.chainId,
+                outcome.uncertain,
+                epoch,
+                revision,
+                policy.contentDigest,
+            ),
+    );
 }
 
 function toLease(row: LeaseRow): SigningLease {
@@ -512,7 +507,4 @@ function toLease(row: LeaseRow): SigningLease {
         orderHash: row.order_hash,
         expiresAt: row.expires_at,
     };
-}
-function parseTraits(value: string | null): TradingTraitCriterion[] {
-    return value ? (JSON.parse(value) as TradingTraitCriterion[]) : [];
 }

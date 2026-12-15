@@ -14,11 +14,11 @@ use zeroize::Zeroizing;
 use crate::desktop_log::append_desktop_log;
 use crate::runtime::{
     BiddingCollectionMandate, BiddingCollectionTokenScopeSummary, BiddingMandate,
-    BiddingPolicyRevision, BiddingStartPolicy, BotCriticalDependencyStatus, BotRuntimeLaunchConfig,
-    BotRuntimeSnapshot, BotRuntimeState, BotStartReservation, CanonicalBiddingPolicy,
-    DesktopRuntimeConfig, DesktopWalletConfig, RuntimeManager, bot_runtime_spec,
-    build_trading_secret_envelope_with_runtime, format_wei_as_eth, format_wei_as_gwei,
-    load_bidding_policy,
+    BiddingPolicyReader, BiddingPolicyRevision, BiddingStartPolicy, BotCriticalDependencyStatus,
+    BotRuntimeLaunchConfig, BotRuntimeSnapshot, BotRuntimeState, BotStartReservation,
+    CanonicalBiddingPolicy, DesktopRuntimeConfig, DesktopWalletConfig, RuntimeManager,
+    bot_runtime_spec, build_trading_secret_envelope_with_runtime, format_wei_as_eth,
+    format_wei_as_gwei,
 };
 use crate::wallet::application::use_cases::{
     AssignWalletToBot, AssignWalletToBotError, AssignWalletToBotInput, UnlockWalletForBotStart,
@@ -139,7 +139,10 @@ impl BotCommandState {
         app: &AppHandle,
     ) -> Result<CanonicalBiddingPolicy, String> {
         let runtime_config = DesktopRuntimeConfig::load_or_create(app)?;
-        load_canonical_bidding_policy(app, &runtime_config).await
+        bidding_policy_reader(app, &runtime_config)?
+            .catalog()
+            .await
+            .map_err(|error| report_bidding_policy_failure(app, error))
     }
 
     fn assign_wallet(
@@ -679,37 +682,39 @@ async fn resolve_bidding_start_mandate(
     match bot_kind {
         BotKind::Bidding => {
             let start_policy = BiddingStartPolicy::from_process_env(frozen_process_env)?;
-            let policy = load_canonical_bidding_policy(app, runtime_config).await?;
+            let policy = bidding_policy_reader(app, runtime_config)?
+                .review()
+                .await
+                .map_err(|error| report_bidding_policy_failure(app, error))?;
             let mandate = policy.startup_mandate(start_policy)?;
-            let prompt_summary =
-                build_prompt_mandate_summary(&mandate, policy.chain.name.as_str())?;
+            let prompt_summary = build_prompt_mandate_summary(&mandate, policy.chain_name())?;
             Ok((Some(mandate), Some(prompt_summary), Some(policy.revision())))
         }
         BotKind::Sniping => Ok((None, None, None)),
     }
 }
 
-async fn load_canonical_bidding_policy(
+fn bidding_policy_reader(
     app: &AppHandle,
     runtime_config: &DesktopRuntimeConfig,
-) -> Result<CanonicalBiddingPolicy, String> {
+) -> Result<BiddingPolicyReader, String> {
     let security = app
         .state::<crate::DesktopState>()
         .runtime
         .userland
         .current()?;
     let (client, origin) = security.backend_client()?;
-    load_bidding_policy(
+    Ok(BiddingPolicyReader::new(
         client,
-        &origin,
+        origin,
         &runtime_config.http_fetch_resilience,
         runtime_config.chain_id,
-    )
-    .await
-    .map_err(|error| {
-        append_desktop_log(app, BOT_LOG_LEVEL_ERROR, &error);
-        "Bidding policy could not be loaded. Start infra and refresh Bots.".to_owned()
-    })
+    ))
+}
+
+fn report_bidding_policy_failure(app: &AppHandle, error: String) -> String {
+    append_desktop_log(app, BOT_LOG_LEVEL_ERROR, &error);
+    "Bidding policy could not be loaded. Start infra and refresh Bots.".to_owned()
 }
 
 fn build_prompt_mandate_summary(

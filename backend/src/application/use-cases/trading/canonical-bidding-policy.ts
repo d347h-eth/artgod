@@ -1,6 +1,13 @@
 import {
     BiddingPolicyConflictError,
-    type CanonicalBiddingPolicy,
+    type BiddingPolicySummary,
+    type BiddingPolicyJob,
+    type BiddingPolicyPage,
+    type BiddingPolicyPageInput,
+    type BiddingLeasePageInput,
+    type CanonicalBiddingJob,
+    type CanonicalBiddingCollection,
+    type UnresolvedSigningLease,
     type AcquireSigningLeaseInput,
     type SigningLease,
     type CompletedSigningLease,
@@ -11,7 +18,28 @@ import {
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 
 export interface CanonicalBiddingPolicyPort {
-    snapshot(chainId: number, epoch: string): CanonicalBiddingPolicy;
+    summary(
+        chainId: number,
+        epoch: string,
+        jobId?: string,
+    ): BiddingPolicySummary;
+    job(chainId: number, epoch: string, jobId: string): BiddingPolicyJob;
+    /** Check the pin and read the page in the same database snapshot. */
+    jobs(
+        chainId: number,
+        epoch: string,
+        input: BiddingPolicyPageInput,
+    ): BiddingPolicyPage<CanonicalBiddingJob>;
+    collections(
+        chainId: number,
+        epoch: string,
+        input: BiddingPolicyPageInput,
+    ): BiddingPolicyPage<CanonicalBiddingCollection>;
+    leases(
+        chainId: number,
+        epoch: string,
+        input: BiddingLeasePageInput,
+    ): BiddingPolicyPage<UnresolvedSigningLease>;
     acquire(
         chainId: number,
         epoch: string,
@@ -39,8 +67,48 @@ export class CanonicalBiddingPolicyUseCase {
         private readonly chainId: number,
         private readonly epoch: string,
     ) {}
-    snapshot(): CanonicalBiddingPolicy {
-        return this.policy.snapshot(this.chainId, this.epoch);
+    summary(jobId?: string): BiddingPolicySummary {
+        if (jobId !== undefined && !validId(jobId))
+            throw new BiddingPolicyConflictError(
+                "Invalid bidding job identifier",
+            );
+        return this.policy.summary(this.chainId, this.epoch, jobId);
+    }
+    job(jobId: string): BiddingPolicyJob {
+        if (!validId(jobId))
+            throw new BiddingPolicyConflictError(
+                "Invalid bidding job identifier",
+            );
+        return this.policy.job(this.chainId, this.epoch, jobId);
+    }
+    jobs(
+        input: BiddingPolicyPageInput,
+    ): BiddingPolicyPage<CanonicalBiddingJob> {
+        validatePolicyPage(input);
+        return this.policy.jobs(this.chainId, this.epoch, input);
+    }
+    collections(
+        input: BiddingPolicyPageInput,
+    ): BiddingPolicyPage<CanonicalBiddingCollection> {
+        validatePolicyPage(input);
+        if (
+            input.cursor !== undefined &&
+            (!positive(Number(input.cursor)) ||
+                String(Number(input.cursor)) !== input.cursor)
+        )
+            throw new BiddingPolicyConflictError("Invalid collection cursor");
+        return this.policy.collections(this.chainId, this.epoch, input);
+    }
+    leases(
+        input: BiddingLeasePageInput,
+    ): BiddingPolicyPage<UnresolvedSigningLease> {
+        if (
+            (input.cursor !== undefined && !validId(input.cursor)) ||
+            (input.makerAddress !== undefined &&
+                !/^0x[a-fA-F0-9]{40}$/.test(input.makerAddress))
+        )
+            throw new BiddingPolicyConflictError("Invalid signing lease query");
+        return this.policy.leases(this.chainId, this.epoch, input);
     }
     acquire(input: AcquireSigningLeaseInput): SigningLease {
         if (
@@ -107,6 +175,16 @@ export class CanonicalBiddingPolicyUseCase {
             );
         return this.policy.reconcile(this.chainId, input);
     }
+}
+
+function validatePolicyPage(input: BiddingPolicyPageInput): void {
+    if (
+        !Number.isSafeInteger(input.requestedRevision) ||
+        input.requestedRevision < 0 ||
+        !/^[a-f0-9]{64}$/.test(input.contentDigest) ||
+        (input.cursor !== undefined && !validId(input.cursor))
+    )
+        throw new BiddingPolicyConflictError("Invalid bidding policy page");
 }
 
 function validId(value: unknown): value is string {

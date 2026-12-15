@@ -32,9 +32,19 @@ export function registerRuntimeSecurity(
         }
         const identity = socket.getPeerCertificate().subjectaltname;
         const pathname = request.url.split("?")[0];
+        const { routes } = RUNTIME_SECURITY;
+        const sharedPolicyRead =
+            pathname === routes.biddingPolicy ||
+            pathname === routes.biddingPolicyJobs ||
+            pathname === routes.biddingPolicyLeases;
         const internalRead =
-            pathname === RUNTIME_SECURITY.routes.biddingPolicy &&
-            request.method === "GET";
+            request.method === "GET" &&
+            ((identity === supervisor &&
+                (sharedPolicyRead ||
+                    pathname === routes.biddingPolicyCollections)) ||
+                (identity === bidder &&
+                    (sharedPolicyRead ||
+                        pathname === routes.biddingPolicyJob)));
         const internalWrite =
             [
                 RUNTIME_SECURITY.routes.biddingLeaseAcquire,
@@ -44,11 +54,7 @@ export function registerRuntimeSecurity(
             ].includes(
                 pathname as typeof RUNTIME_SECURITY.routes.biddingLeaseAcquire,
             ) && request.method === "POST";
-        if (
-            (internalRead &&
-                (identity === supervisor || identity === bidder)) ||
-            (internalWrite && identity === bidder)
-        ) {
+        if (internalRead || (internalWrite && identity === bidder)) {
             done();
             return;
         }

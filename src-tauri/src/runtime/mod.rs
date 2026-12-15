@@ -2,7 +2,7 @@ mod app_config;
 mod app_config_manifest;
 mod backend_bidding_policy;
 pub(crate) use backend_bidding_policy::{
-    BiddingPolicyRevision, CanonicalBiddingPolicy, load_bidding_policy,
+    BiddingPolicyReader, BiddingPolicyRevision, CanonicalBiddingPolicy,
 };
 mod bidding_mandate;
 mod bot_lifecycle;

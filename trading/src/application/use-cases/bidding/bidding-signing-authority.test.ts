@@ -79,7 +79,15 @@ function fixture() {
         ],
     };
     const port: BiddingSigningPolicyPort = {
-        read: vi.fn(async () => structuredClone(policy)),
+        readSummary: vi.fn(),
+        readLeases: vi.fn(),
+        readWorkload: vi.fn(),
+        readJob: vi.fn(async (jobId: string) => ({
+            chain: policy.chain,
+            requestedRevision: policy.requestedRevision,
+            contentDigest: policy.contentDigest,
+            job: policy.jobs.find((item) => item.jobId === jobId) ?? null,
+        })),
         acknowledge: vi.fn(async () => undefined),
         acquire: vi.fn(async (input) => ({ ...input, epoch: "epoch" })),
         complete: vi.fn(async () => undefined),
@@ -106,24 +114,34 @@ describe("canonical bidding signing authority", () => {
             jobId: job.id,
             jobRevision: 3,
             policyRevision: 7,
+            contentDigest: "policy-digest",
             orderDigest: "order-digest",
         });
+        expect(port.readJob).toHaveBeenCalledWith(job.id);
+        expect(port.readWorkload).not.toHaveBeenCalled();
+        expect(port.readSummary).not.toHaveBeenCalled();
         expect(port.acknowledge).not.toHaveBeenCalled();
     });
 
-    it("requires enabled jobs to be applied and paused jobs removed before whole-policy acknowledgement", () => {
+    it("requires exactly the enabled schedule, including removals, before acknowledgement", () => {
         const { policy, job } = fixture();
-        let applied: BidderJob | undefined;
-        const readJob = () => applied;
-        expect(canonicalBiddingWorkloadMatches(policy, readJob)).toBe(false);
-        applied = { ...job, revision: job.revision - 1 };
-        expect(canonicalBiddingWorkloadMatches(policy, readJob)).toBe(false);
-        applied = job;
-        expect(canonicalBiddingWorkloadMatches(policy, readJob)).toBe(true);
-        policy.jobs[0].status = TRADING_JOB_STATUS.Paused;
-        expect(canonicalBiddingWorkloadMatches(policy, readJob)).toBe(false);
-        applied = undefined;
-        expect(canonicalBiddingWorkloadMatches(policy, readJob)).toBe(true);
+        const jobs = new Map([[job.id, policy.jobs[0]]]);
+        const workload = { ...policy, jobs };
+        const applied = new Map<string, BidderJob>();
+        const matches = () =>
+            canonicalBiddingWorkloadMatches(workload, {
+                jobCount: applied.size,
+                getJob: (id) => applied.get(id),
+            });
+        expect(matches()).toBe(false);
+        applied.set(job.id, { ...job, revision: job.revision - 1 });
+        expect(matches()).toBe(false);
+        applied.set(job.id, job);
+        expect(matches()).toBe(true);
+        jobs.clear();
+        expect(matches()).toBe(false);
+        applied.clear();
+        expect(matches()).toBe(true);
     });
 
     it("binds strategy extras to the pinned preset while preserving the signed target", async () => {
@@ -202,10 +220,16 @@ describe("canonical bidding signing authority", () => {
             ).rejects.toThrow();
             expect(port.acquire).not.toHaveBeenCalled();
         }
-        const { policy, startPolicy, job } = fixture();
+        const { policy, startPolicy, job, port } = fixture();
+        const current = await port.readJob(job.id);
         expect(() =>
-            assertCanonicalBiddingOffer(policy, 1, startPolicy, job, 21n),
+            assertCanonicalBiddingOffer(current, 1, startPolicy, job, 21n),
         ).toThrow(/unit cap/);
+        policy.jobs.length = 0;
+        const missing = await port.readJob(job.id);
+        expect(() =>
+            assertCanonicalBiddingOffer(missing, 1, startPolicy, job, 10n),
+        ).toThrow(/enabled job/);
     });
 
     it("cleans up an ambiguously acquired lease when the final admission response is lost", async () => {

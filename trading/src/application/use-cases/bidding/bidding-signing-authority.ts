@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import type {
     AcknowledgeBiddingPolicyInput,
     AcquireSigningLeaseInput,
+    BiddingLeasePageInput,
+    BiddingPolicySummary,
+    BiddingPolicyPage,
+    UnresolvedSigningLease,
     CompleteSigningLeaseInput,
     SigningLease,
     ReconcileSigningLeaseInput,
@@ -14,6 +18,10 @@ import type { BiddingJobPolicyReadPort } from "./bidding-job-source.js";
 
 /** Current configuration and durable admission share the backend transaction owner. */
 export interface BiddingSigningPolicyPort extends BiddingJobPolicyReadPort {
+    readSummary(): Promise<BiddingPolicySummary>;
+    readLeases(
+        input: BiddingLeasePageInput,
+    ): Promise<BiddingPolicyPage<UnresolvedSigningLease>>;
     acquire(input: AcquireSigningLeaseInput): Promise<SigningLease>;
     complete(input: CompleteSigningLeaseInput): Promise<void>;
     acknowledge(input: AcknowledgeBiddingPolicyInput): Promise<void>;
@@ -62,7 +70,7 @@ export class AuthorizeBiddingSignature implements BiddingSigningAuthority {
             throw new Error(
                 "Resolve pending signature receipts before signing again",
             );
-        const policy = await this.port.read();
+        const policy = await this.port.readJob(input.job.id);
         assertCanonicalBiddingOffer(
             policy,
             this.chainId,

@@ -1,8 +1,8 @@
 import {
     signingLeaseResolution,
-    type CanonicalBiddingPolicy,
     type SigningLeaseChainEvidence,
 } from "@artgod/shared/security/bidding-policy";
+import type { CanonicalBiddingWorkload } from "../../../domain/canonical-bidding-policy.js";
 import type { BiddingSigningPolicyPort } from "./bidding-signing-authority.js";
 
 /** Chain evidence must refer to a finalized block on the configured signing chain. */
@@ -10,33 +10,50 @@ export interface BiddingOrderFinalityPort {
     read(orderHash: string): Promise<SigningLeaseChainEvidence>;
 }
 
-const MAX_RECONCILIATIONS_PER_PASS = 32;
-
 /** Recovers interrupted submissions and acknowledges configuration even when no jobs are bidding. */
 export class SynchronizeBiddingPolicy {
-    private nextLeaseOffset = 0;
+    private leaseCursor?: string;
 
     constructor(
         private readonly policy: BiddingSigningPolicyPort,
         private readonly finality: BiddingOrderFinalityPort,
         private readonly chainId: number,
         private readonly makerAddress: string,
-        private readonly isApplied: (policy: CanonicalBiddingPolicy) => boolean,
+        private readonly isApplied: (
+            policy: CanonicalBiddingWorkload,
+        ) => boolean,
     ) {}
 
     async execute(): Promise<void> {
-        const snapshot = await this.policy.read();
-        if (snapshot.chain.chainId !== this.chainId)
+        const summary = await this.policy.readSummary();
+        if (summary.chain.chainId !== this.chainId)
             throw new Error("Bidding policy chain changed");
-        const leases = snapshot.unresolvedLeases.filter(
-            (lease) =>
-                lease.makerAddress.toLowerCase() ===
-                this.makerAddress.toLowerCase(),
-        );
-        const count = Math.min(leases.length, MAX_RECONCILIATIONS_PER_PASS);
-        for (let index = 0; index < count; index++) {
-            const lease =
-                leases[(this.nextLeaseOffset + index) % leases.length];
+        // Recovery advances independently, even if edits invalidate a job page.
+        if (summary.unresolvedLeaseCount > 0) await this.recoverLeasePage();
+        else this.leaseCursor = undefined;
+        const workload = await this.policy.readWorkload(summary);
+        if (!this.isApplied(workload)) return;
+        // The backend compares this version again in the acknowledgement transaction.
+        await this.policy.acknowledge({
+            policyRevision: workload.requestedRevision,
+            contentDigest: workload.contentDigest,
+        });
+    }
+
+    private async recoverLeasePage(): Promise<void> {
+        const page = await this.policy.readLeases({
+            makerAddress: this.makerAddress,
+            cursor: this.leaseCursor,
+        });
+        for (const lease of page.items) {
+            // A failed finality read should not permanently starve later leases.
+            // Active or uncertain items are revisited when the cursor wraps.
+            this.leaseCursor = lease.leaseId;
+            if (
+                lease.makerAddress.toLowerCase() !==
+                this.makerAddress.toLowerCase()
+            )
+                continue;
             const evidence = await this.finality.read(lease.orderHash);
             if (evidence.chainId !== this.chainId)
                 throw new Error("Order evidence belongs to another chain");
@@ -48,15 +65,6 @@ export class SynchronizeBiddingPolicy {
                 evidence,
             });
         }
-        this.nextLeaseOffset = leases.length
-            ? (this.nextLeaseOffset + count) % leases.length
-            : 0;
-        // Compare-and-set acknowledgement handles configuration changes during network reads.
-        // Admission authority alone does not prove the workload has applied it.
-        if (!this.isApplied(snapshot)) return;
-        await this.policy.acknowledge({
-            policyRevision: snapshot.requestedRevision,
-            contentDigest: snapshot.contentDigest,
-        });
+        this.leaseCursor = page.nextCursor ?? undefined;
     }
 }

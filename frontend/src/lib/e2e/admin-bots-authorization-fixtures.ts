@@ -161,6 +161,7 @@ export function createAdminBotsAuthorizationFixture(scenario: AdminBotsAuthoriza
 			if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.RecoveryOnly) {
 				return {
 					...POLICY,
+					invalidatedJobCount: 1,
 					requestedRevision: 5,
 					effectiveRevision: 4,
 					collections: [],
@@ -188,7 +189,7 @@ export function createAdminBotsAuthorizationFixture(scenario: AdminBotsAuthoriza
 			record = { ...record, assignedWallet: walletId ? assignedWallet() : null };
 			return record;
 		},
-		async startBot(_botKind: AdminBotKind) {
+		async startBot() {
 			record = { ...record, state: ADMIN_BOT_STATE.Starting, biddingMandate: ACTIVE_MANDATE };
 			return record;
 		},

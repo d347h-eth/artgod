@@ -26,7 +26,7 @@
 		<p role="status">Save {policy.legacyJobCount} existing job(s) again in connected Userland to authorize them.</p>
 	{/if}
 	{#if policy.invalidatedJobCount}
-		<p role="status">Collection identity changed for {policy.invalidatedJobCount} job(s). Review and save them again in connected Userland.</p>
+		<p role="status">{policy.invalidatedJobCount === 1 ? '1 job needs review. Save it again in Userland.' : `${policy.invalidatedJobCount} jobs need review. Save them again in Userland.`}</p>
 	{/if}
 	{#if policy.collections.length === 0}
 		{#if policy.unresolvedLeases.length}

@@ -1007,13 +1007,12 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
             return emptyBiddingAuthorization(
                 TRADING_BIDDING_AUTHORIZATION_STATUS.Inactive,
             );
-        const policy = new SqliteBiddingPolicy().snapshot(
+        const policy = new SqliteBiddingPolicy().collectionAuthorization(
             params.chainId,
             getRuntimeBootstrap()!.epoch,
+            params.collectionId,
         );
-        const collection = policy.collections.find(
-            (item) => item.collectionId === params.collectionId,
-        );
+        const { collection } = policy;
         if (!collection)
             return emptyBiddingAuthorization(
                 TRADING_BIDDING_AUTHORIZATION_STATUS.NotIncluded,

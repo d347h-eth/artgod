@@ -115,22 +115,52 @@ export type AcknowledgeBiddingPolicyInput = {
     contentDigest: string;
 };
 
-export type CanonicalBiddingPolicy = {
-    chain: { chainId: number; name: string };
+export type BiddingPolicyVersion = {
     requestedRevision: number;
-    effectiveRevision: number | null;
     contentDigest: string;
-    collections: CanonicalBiddingCollection[];
-    jobs: CanonicalBiddingJob[];
+};
+
+export type UnresolvedSigningLease = SigningLease & {
+    outcome:
+        | typeof RUNTIME_SECURITY.signingLeaseOutcomes.active
+        | typeof RUNTIME_SECURITY.signingLeaseOutcomes.uncertain;
+};
+
+type BiddingPolicyStatus = BiddingPolicyVersion & {
+    chain: { chainId: number; name: string };
+    effectiveRevision: number | null;
     legacyJobCount: number;
     invalidatedJobCount: number;
-    unresolvedLeases: Array<
-        SigningLease & {
-            outcome:
-                | typeof RUNTIME_SECURITY.signingLeaseOutcomes.active
-                | typeof RUNTIME_SECURITY.signingLeaseOutcomes.uncertain;
-        }
-    >;
+};
+
+/** Native display model, assembled from bounded reads of a single policy version. */
+export type CanonicalBiddingPolicy = BiddingPolicyStatus & {
+    collections: CanonicalBiddingCollection[];
+    jobs: CanonicalBiddingJob[];
+    unresolvedLeases: UnresolvedSigningLease[];
+};
+
+/** Browser status may scope the outstanding count to the selected job. */
+export type BiddingPolicySummary = BiddingPolicyStatus & {
+    enabledJobCount: number;
+    collectionCount: number;
+    unresolvedLeaseCount: number;
+};
+
+export type BiddingPolicyJob = BiddingPolicyVersion & {
+    chain: BiddingPolicyStatus["chain"];
+    job: CanonicalBiddingJob | null;
+};
+
+/** Job and collection traversal must restart if any policy input changes. */
+export type BiddingPolicyPageInput = BiddingPolicyVersion & { cursor?: string };
+
+/** Pending submissions change independently while the bot reconciles them. */
+export type BiddingLeasePageInput = { cursor?: string; makerAddress?: string };
+
+export type BiddingPolicyPage<T> = BiddingPolicyVersion & {
+    items: T[];
+    nextCursor: string | null;
 };
 
 export class BiddingPolicyConflictError extends Error {
@@ -138,14 +168,4 @@ export class BiddingPolicyConflictError extends Error {
         super(message);
         this.name = "BiddingPolicyConflictError";
     }
-}
-
-export interface BiddingPolicyRuntimePort {
-    snapshot(): Promise<CanonicalBiddingPolicy>;
-    acquire(input: AcquireSigningLeaseInput): Promise<SigningLease>;
-    complete(input: CompleteSigningLeaseInput): Promise<CompletedSigningLease>;
-    reconcile(
-        input: ReconcileSigningLeaseInput,
-    ): Promise<CompletedSigningLease>;
-    acknowledge(input: AcknowledgeBiddingPolicyInput): Promise<void>;
 }

@@ -468,10 +468,16 @@ try {
         contract.routes.biddingPolicyStatus,
     );
     check(
-        "Canonical policy exposes accepted revision and paused job",
+        "Browser policy summary reflects the paused job without transferring job history",
         canonical.body?.requestedRevision === 1 &&
-            canonical.body?.jobs?.length === 1 &&
-            canonical.body?.collections?.length === 0,
+            canonical.body.enabledJobCount === 0 &&
+            canonical.body.collectionCount === 0 &&
+            canonical.body.unresolvedLeaseCount === 0 &&
+            !(
+                "jobs" in canonical.body ||
+                "collections" in canonical.body ||
+                "unresolvedLeases" in canonical.body
+            ),
     );
     // Exercise the public wire route with no domain worker running. The publisher
     // must receive a real broker acknowledgment before completing this outbox row.
