@@ -1,6 +1,10 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
 import type { Hex } from "viem";
+import {
+    extractSeaportOrderComponentsFromRawOrder,
+    hashSeaportOrderComponents,
+} from "@artgod/shared/evm/seaport-order-components";
 import type { BiddingSigningAuthority } from "../../application/use-cases/bidding/bidding-signing-authority.js";
 import type { CompleteSigningLeaseInput } from "@artgod/shared/security/bidding-policy";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
@@ -31,55 +35,80 @@ const COLLECTION_ID = 1;
 const COLLECTION_SLUG = "policy-test-collection";
 
 describe("OpenSeaPolicyWallet", () => {
-    it("holds the signing lease through submission and records an uncertain post failure", async () => {
-        const completions: CompleteSigningLeaseInput[] = [];
-        const signingAuthority: BiddingSigningAuthority = {
-            async acquire(input, orderDigest) {
-                assert.match(orderDigest, /^0x[a-f0-9]{64}$/);
-                return {
+    it.each([
+        ["lost reply", /post result lost/],
+        ["null order", /missing order hash/],
+        ["incomplete order", /missing protocol address/],
+        ["different order", /submitted order hash/],
+        ["different protocol", /submitted protocol address/],
+    ] as const)(
+        "keeps the signed offer uncertain on %s",
+        async (scenario, expected) => {
+            const completions: CompleteSigningLeaseInput[] = [];
+            let signedHash: string;
+            const signingAuthority: BiddingSigningAuthority = {
+                async acquire(input, orderDigest) {
+                    assert.match(orderDigest, /^0x[a-f0-9]{64}$/);
+                    signedHash = input.orderHash;
+                    return {
+                        leaseId: "lease",
+                        epoch: "test",
+                        jobId: input.job.id,
+                        jobRevision: input.job.revision,
+                        policyRevision: 7,
+                        contentDigest: "test-digest",
+                        makerAddress: input.makerAddress,
+                        orderHash: input.orderHash,
+                        expiresAt: input.expiresAt,
+                        orderDigest,
+                    };
+                },
+                async complete(input) {
+                    completions.push(input);
+                },
+            };
+            const wallet = createPolicyWallet({
+                allowanceCapWei: 100n,
+                signingAuthority,
+            });
+            const authorization = tokenAuthorization(100n);
+            await assert.rejects(
+                wallet.authorizeOffer(authorization, async () => {
+                    await requestSignature(
+                        wallet,
+                        tokenOfferTypedData(authorization),
+                    );
+                    assert.equal(
+                        completions.length,
+                        0,
+                        "a returned signature does not finish submission",
+                    );
+                    if (scenario === "lost reply")
+                        throw new Error("post result lost");
+                    if (scenario === "null order") return null;
+                    if (scenario === "incomplete order")
+                        return { orderHash: signedHash };
+                    return {
+                        orderHash:
+                            scenario === "different order"
+                                ? ORDER_HASH
+                                : signedHash,
+                        protocolAddress:
+                            scenario === "different protocol"
+                                ? OTHER_COLLECTION
+                                : OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+                    };
+                }),
+                expected,
+            );
+            assert.deepEqual(completions, [
+                {
                     leaseId: "lease",
-                    epoch: "test",
-                    jobId: input.job.id,
-                    jobRevision: input.job.revision,
-                    policyRevision: 7,
-                    contentDigest: "test-digest",
-                    makerAddress: input.makerAddress,
-                    orderHash: input.orderHash,
-                    expiresAt: input.expiresAt,
-                    orderDigest,
-                };
-            },
-            async complete(input) {
-                completions.push(input);
-            },
-        };
-        const wallet = createPolicyWallet({
-            allowanceCapWei: 100n,
-            signingAuthority,
-        });
-        const authorization = tokenAuthorization(100n);
-        await assert.rejects(
-            wallet.authorizeOffer(authorization, async () => {
-                await requestSignature(
-                    wallet,
-                    tokenOfferTypedData(authorization),
-                );
-                assert.equal(
-                    completions.length,
-                    0,
-                    "a returned signature does not finish submission",
-                );
-                throw new Error("post result lost");
-            }),
-            /post result lost/,
-        );
-        assert.deepEqual(completions, [
-            {
-                leaseId: "lease",
-                outcome: RUNTIME_SECURITY.signingLeaseOutcomes.uncertain,
-            },
-        ]);
-    });
+                    outcome: RUNTIME_SECURITY.signingLeaseOutcomes.uncertain,
+                },
+            ]);
+        },
+    );
 
     it("denies a stale final lease before invoking the signer", async () => {
         const signedInputs: unknown[] = [];
@@ -139,6 +168,16 @@ describe("OpenSeaPolicyWallet", () => {
                 },
             });
             const authorization = tokenAuthorization(100n);
+            const typedData = tokenOfferTypedData(authorization);
+            const components = extractSeaportOrderComponentsFromRawOrder(
+                typedData.message,
+            );
+            assert.ok(components);
+            const response = {
+                order_hash: hashSeaportOrderComponents(components),
+                protocol_address:
+                    OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress.toLowerCase(),
+            };
             const operation = wallet.authorizeOffer(authorization, async () => {
                 if (signError) {
                     await assert.rejects(
@@ -157,15 +196,12 @@ describe("OpenSeaPolicyWallet", () => {
                     );
                     throw signError;
                 }
-                await requestSignature(
-                    wallet,
-                    tokenOfferTypedData(authorization),
-                );
+                await requestSignature(wallet, typedData);
                 assert.equal(completions.length, 0);
-                return "external-order";
+                return response;
             });
             if (signError) await assert.rejects(operation, /signer failed/);
-            else assert.equal(await operation, "external-order");
+            else assert.equal(await operation, response);
             assert.equal(acquisitions, 1);
             assert.deepEqual(completions, [
                 {
@@ -193,6 +229,10 @@ describe("OpenSeaPolicyWallet", () => {
         );
 
         assert.equal(signature, SIGNATURE);
+        assert.equal(
+            await policyWallet.walletClient.getChainId(),
+            OPENSEA_MAINNET_SECURITY_POLICY.chainId,
+        );
         assert.equal(signedInputs.length, 1);
         const signedInput = signedInputs[0] as {
             message: { offer: Array<{ startAmount: string }> };

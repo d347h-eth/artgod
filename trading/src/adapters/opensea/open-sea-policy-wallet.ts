@@ -14,6 +14,7 @@ import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea
 import type { SigningLease } from "@artgod/shared/security/bidding-policy";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import type { BiddingSigningAuthority } from "../../application/use-cases/bidding/bidding-signing-authority.js";
+import { requirePlacedOrderIdentity } from "./open-sea-client.js";
 import {
     BiddingMandate,
     BiddingMandateViolationError,
@@ -254,6 +255,23 @@ export class OpenSeaPolicyWallet {
                 ) {
                     throw new OpenSeaPolicyViolationError(
                         `authorized ${session.intent} completed with 0 signatures`,
+                    );
+                }
+                if (
+                    session.intent === OPEN_SEA_SIGNING_INTENT.Offer &&
+                    session.lease
+                ) {
+                    // An empty or unrelated SDK result leaves this signed order unresolved.
+                    const identity = requirePlacedOrderIdentity(result);
+                    assertBytes32Equals(
+                        identity.orderHash,
+                        session.lease.orderHash,
+                        "submitted order hash",
+                    );
+                    assertAddressEquals(
+                        identity.protocolAddress,
+                        OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+                        "submitted protocol address",
                     );
                 }
                 submitted = true;
