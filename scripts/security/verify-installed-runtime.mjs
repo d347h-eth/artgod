@@ -23,6 +23,7 @@ import {
     API_CSRF_HEADER_NAME,
 } from "../../shared/http/api-security.ts";
 import { BLOCKSPACE_CONTEXT_ANY } from "../../shared/config/blockspace.ts";
+import { verifyInstalledBiddingPolicy } from "../../backend/scripts/verify-installed-bidding-policy.ts";
 import { DEFAULT_DESKTOP_NATS_VERSION } from "../build/native-runtime-dependencies.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -108,7 +109,7 @@ const child = spawn(
     { cwd: root, stdio: ["pipe", "pipe", "pipe"] },
 );
 child.stderr.on("data", (data) => diagnostics.push(data.toString()));
-// Stdout is a private protocol, never a diagnostic stream: ticket URLs stay in memory.
+// Stdout is a private protocol. Ticket URLs and test bidder credentials stay in memory.
 const pending = [];
 const queued = [];
 let exited = false;
@@ -211,7 +212,7 @@ function browserWrapper(nss) {
 }
 async function browserFetch(page, path, options = {}) {
     return page.evaluate(
-        async ({ path, options }) => {
+        async ({ path, options, headers }) => {
             const response = await fetch(path, {
                 credentials: "same-origin",
                 cache: "no-store",
@@ -223,9 +224,14 @@ async function browserFetch(page, path, options = {}) {
             } catch {
                 body = null;
             }
-            return { status: response.status, body };
+            return {
+                status: response.status,
+                body,
+                outcome: response.headers.get(headers.operationOutcome),
+                recovery: response.headers.get(headers.operationRecovery),
+            };
         },
-        { path, options },
+        { path, options, headers: contract.headers },
     );
 }
 async function mutate(
@@ -233,6 +239,7 @@ async function mutate(
     id,
     body = fixture.mutation.body,
     mutation = fixture.mutation,
+    recovery,
 ) {
     const csrf = await browserFetch(page, API_CSRF_ROUTE_PATH);
     return browserFetch(page, mutation.path, {
@@ -241,6 +248,9 @@ async function mutate(
             "content-type": "application/json",
             [API_CSRF_HEADER_NAME]: csrf.body?.token ?? "",
             [fixture.mutation.operationHeader]: id,
+            ...(recovery
+                ? { [contract.headers.operationRecovery]: recovery }
+                : {}),
         },
         body: JSON.stringify(body),
     });
@@ -283,7 +293,7 @@ const evidence = {
     broker: { version: brokerVersion, sha256: brokerSha256 },
     checks,
     boundaries: [
-        "Synthetic SQLite, paused bidding and one queued backfill; no domain worker, wallet or external RPC",
+        "Synthetic SQLite and queued backfill. Large policy setup uses repository writes with fixture admission. Trading uses mTLS and synthetic finality, without a running bot, domain worker, wallet, signature, submission or external RPC.",
         "Linux Chromium; packaged native/macOS and real extensions require separate QA",
         "Receipt replay models retry after response loss by reusing the original operation ID; this gate does not interrupt a response stream",
     ],
@@ -383,11 +393,34 @@ try {
         (await browserFetch(page, contract.routes.biddingPolicyStatus))
             .status === 200,
     );
+    const denied = await mutate(page, randomUUID());
     check(
-        "Scope-limited session cannot configure bidding",
-        (await mutate(page, randomUUID())).status === 403 &&
+        "Scope-limited session receives a definitive rejection without a write",
+        denied.status === 403 &&
+            denied.outcome === contract.operationOutcomes.rejected &&
             receipts().length === 0,
     );
+    const recoveryHeaders = {
+        [contract.headers.operationRecovery]: contract.operationRecovery.lookup,
+    };
+    const capability = await browserFetch(page, API_CSRF_ROUTE_PATH, {
+        headers: recoveryHeaders,
+    });
+    check(
+        "Authenticated CSRF exchange confirms receipt lookup through the gateway",
+        capability.status === 200 &&
+            capability.recovery === contract.operationRecovery.lookup,
+    );
+    for (const route of [
+        contract.routes.biddingPolicy,
+        contract.routes.biddingPolicyJob,
+        contract.routes.biddingPolicyJobs,
+        contract.routes.biddingPolicyCollections,
+        contract.routes.biddingPolicyLeases,
+    ]) {
+        assert.equal((await browserFetch(page, route)).status, 403);
+    }
+    check("The browser cannot call private job, policy or signing lease reads");
     await command("revoke", { sessionId: readOnlyId });
     const sessionId = await admit(page, status, [
         contract.scopes.biddingRead,
@@ -441,13 +474,74 @@ try {
     await page
         .locator("#installed-cached-svg")
         .screenshot({ path: join(run, "cached-original-svg.png") });
+    const absent = await mutate(
+        page,
+        randomUUID(),
+        undefined,
+        undefined,
+        contract.operationRecovery.lookup,
+    );
+    check(
+        "Looking up a missing receipt cannot issue a fresh command",
+        absent.status >= 400 &&
+            absent.outcome === contract.operationOutcomes.unknown &&
+            receipts().length === 0,
+    );
+    const invalidLookup = await mutate(
+        page,
+        randomUUID(),
+        undefined,
+        undefined,
+        "invalid",
+    );
+    check(
+        "An invalid recovery mode fails before execution",
+        invalidLookup.status === 400 && receipts().length === 0,
+    );
+    const oversized = await mutate(page, randomUUID(), {
+        ...fixture.mutation.body,
+        padding: "x".repeat(contract.limits.requestBodyBytes),
+    });
+    check(
+        "A gateway body refusal is definitive before Backend receives the command",
+        oversized.status === 413 &&
+            oversized.outcome === contract.operationOutcomes.rejected &&
+            receipts().length === 0,
+    );
+    const invalid = await mutate(page, randomUUID(), {
+        ...fixture.mutation.body,
+        quantity: 0,
+    });
+    check(
+        "Backend certifies a first-attempt validation rejection",
+        invalid.status === 400 &&
+            invalid.outcome === contract.operationOutcomes.rejected &&
+            receipts().length === 0,
+    );
     const operationId = randomUUID();
     const first = await mutate(page, operationId);
     check(
         "Authorized browser mutation commits desired state and durable command",
-        first.status >= 200 && first.status < 300 && receipts().length === 1,
+        first.status >= 200 &&
+            first.status < 300 &&
+            first.outcome === contract.operationOutcomes.committed &&
+            receipts().length === 1,
     );
     const initialReceipt = receipts()[0];
+    const recovered = await mutate(
+        page,
+        operationId,
+        undefined,
+        undefined,
+        contract.operationRecovery.lookup,
+    );
+    check(
+        "A receipt-only lookup returns the committed result without repeating its effect",
+        recovered.status === first.status &&
+            recovered.outcome === contract.operationOutcomes.committed &&
+            JSON.stringify(recovered.body) === JSON.stringify(first.body) &&
+            JSON.stringify(receipts()) === JSON.stringify([initialReceipt]),
+    );
     const retry = await mutate(page, operationId);
     check(
         "Retry of a committed operation returns the same result without another command or revision",
@@ -611,6 +705,19 @@ try {
         anonymousStatus === 401,
     );
     await command("revoke", { sessionId });
+    const expiredLookup = await mutate(
+        page,
+        operationId,
+        undefined,
+        undefined,
+        contract.operationRecovery.lookup,
+    );
+    check(
+        "Revocation also denies reading a prior command receipt",
+        expiredLookup.status === 401 &&
+            !expiredLookup.body?.job &&
+            receipts().length === 1,
+    );
     check(
         "Native revocation denies subsequent browser mutation without deleting accepted work",
         (await mutate(page, randomUUID())).status === 401 &&
@@ -637,7 +744,13 @@ try {
         contract.scopes.biddingConfigure,
         contract.scopes.catalogConfigure,
     ]);
-    const afterRestart = await mutate(page, operationId);
+    const afterRestart = await mutate(
+        page,
+        operationId,
+        undefined,
+        undefined,
+        contract.operationRecovery.lookup,
+    );
     check(
         "Re-admission recovers the same committed operation across runtime restart",
         afterRestart.status === first.status &&
@@ -656,6 +769,67 @@ try {
             JSON.stringify(catalogRestart.body) ===
                 JSON.stringify(catalogReply.body) &&
             JSON.stringify(catalogRows()) === JSON.stringify(publishedRows),
+    );
+    // Token commands validate a canonical token and return the public job view.
+    // Ensure neither the async call boundary nor a retry can outlive its receipt.
+    const tokenCommand = {
+        method: "PUT",
+        path: `/api/ethereum/${fixture.collectionSlug}/1/bidding/job`,
+    };
+    const tokenBody = {
+        status: fixture.mutation.body.status,
+        floorEth: fixture.mutation.body.floorEth,
+        ceilingEth: fixture.mutation.body.ceilingEth,
+        deltaEth: fixture.mutation.body.deltaEth,
+    };
+    for (const [method, input] of [
+        ["PUT", tokenBody],
+        ["DELETE", {}],
+    ]) {
+        const tokenOperationId = randomUUID();
+        const command = { ...tokenCommand, method };
+        const saved = await mutate(page, tokenOperationId, input, command);
+        const committed = receipts();
+        const replay = await mutate(
+            page,
+            tokenOperationId,
+            input,
+            command,
+            contract.operationRecovery.lookup,
+        );
+        check(
+            `Token job ${method} returns its final public result and replays exactly one committed operation`,
+            saved.status === 200 &&
+                saved.outcome === contract.operationOutcomes.committed &&
+                saved.body?.tokenId === "1" &&
+                saved.body?.job?.jobId &&
+                replay.status === saved.status &&
+                replay.outcome === contract.operationOutcomes.committed &&
+                JSON.stringify(replay.body) === JSON.stringify(saved.body) &&
+                committed.some(
+                    (row) => row.client_operation_id === tokenOperationId,
+                ) &&
+                JSON.stringify(receipts()) === JSON.stringify(committed),
+        );
+    }
+    evidence.biddingPolicy = await verifyInstalledBiddingPolicy({
+        database: fixture.database,
+        epoch: status.epoch,
+        bidderBootstrap: () => command("biddingBootstrap"),
+        browserFetch: (path) => browserFetch(page, path),
+        restart: async () => {
+            status = await command("restart");
+            checkBackendTempEnvironment(status, "Policy recovery");
+            return status.epoch;
+        },
+        check,
+    });
+    const session = await browserFetch(page, contract.routes.session);
+    check(
+        "The restarted gateway responds to the browser and denies the old session before shutdown",
+        session.status === 200 &&
+            session.body?.authenticated === false &&
+            session.body.epoch === status.epoch,
     );
     const children = [
         ...status.children,
@@ -710,11 +884,20 @@ try {
         "scripts/security/verify-installed-runtime.mjs",
         "scripts/build/native-runtime-dependencies.mjs",
         "backend/scripts/prepare-installed-runtime-fixture.ts",
+        "backend/scripts/verify-installed-bidding-policy.ts",
+        "backend/src/infra/trading/sqlite-bidding-jobs-repository.ts",
+        "trading/src/adapters/runtime/mtls-bidding-signing-policy.ts",
+        "trading/src/application/use-cases/bidding/synchronize-bidding-policy.ts",
         "src-tauri/crates/artgod-runtime-authority/examples/installed_fixture.rs",
         "shared/security/runtime-contract.json",
         "shared/security/runtime-bootstrap.ts",
         "backend/src/http-app.ts",
         "backend/src/http/common/runtime-security.ts",
+        "backend/src/http/handlers/trading/canonical-bidding-policy.ts",
+        "backend/src/application/use-cases/trading/canonical-bidding-policy.ts",
+        "backend/src/application/security/installed-command-executor.ts",
+        "backend/src/application/security/command-targets.ts",
+        "shared/security/bidding-policy.ts",
         "backend/src/http/common/token-image-cache-static.ts",
         "backend/src/http/common/userland-content-security.ts",
         "indexer/src/infra/media/sharp-token-image-cache.ts",
@@ -722,9 +905,11 @@ try {
         "backend/src/application/security/authorized-application.ts",
         "backend/src/infra/security/sqlite-accepted-operation.ts",
         "backend/src/infra/security/sqlite-bidding-policy.ts",
+        "backend/src/infra/security/sqlite-bidding-policy-reads.ts",
         "backend/src/infra/queue/sqlite-backend-command-outbox.ts",
         "backend/src/infra/queue/backend-command-publisher.ts",
         "database/migrations/076_backend_command_outbox.sql",
+        "database/migrations/077_bidding_policy_generation.sql",
         "frontend/src/routes/connect/+page.svelte",
         "frontend/src/lib/backend-api.ts",
         "frontend/src/lib/session/browser-operation-recovery.ts",

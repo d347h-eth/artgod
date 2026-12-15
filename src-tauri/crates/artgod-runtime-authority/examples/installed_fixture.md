@@ -22,9 +22,17 @@ Control uses bounded, newline-delimited JSON on private stdin/stdout pipes. The
 first response is `{event:"ready",status:{...}}`. Commands are `status`, `admit`
 with `challenge` and `scopes`, `revoke` with `sessionId`, `revokeAll`, `restart`, and
 `stop`. Each reply is `{ok:true,result:...}` or `{ok:false,error:...}`. Admission
-returns `result.ticketUrl` **only over this private pipe**; the parent browser
-runner must never print or persist that reply. Status contains only public origin,
+returns `result.ticketUrl` **only over this private pipe**. The additional
+`biddingBootstrap` command issues a synthetic credential for the fixed bidding
+service role. The runner must never print or persist either reply, expose bidder
+credentials to the browser or include them in test diagnostics. Status contains only public origin,
 issuer metadata, session handles/scopes, and managed child PIDs.
+
+The bidding policy check seeds synthetic jobs through the repository with a
+fixture admission double, then uses the trading mTLS adapter against the running
+backend. It exercises oversized history, archival, stale reads, lease recovery
+across restart and compact browser status. Finality evidence is synthetic.
+The fixture starts no bidding bot and never signs or submits orders.
 
 The browser runner may enroll `browser-root.pem` only in isolated test NSS/profile
 stores, using the maintained identity browser-test namespace pattern. It must not
