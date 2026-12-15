@@ -15,7 +15,8 @@ const CONSUMER_NAMES: Partial<Record<QueueName, string>> = {
     [QUEUE_NAMES.CollectionBootstrapImageCache]:
         "collection-bootstrap-image-cache",
     [QUEUE_NAMES.OpenSeaBootstrap]: "opensea-bootstrap",
-    [QUEUE_NAMES.OpenSeaReconcile]: "opensea-reconcile",
+    [QUEUE_NAMES.OpenSeaReconcile]: QUEUE_NAMES.OpenSeaReconcile,
+    [QUEUE_NAMES.VvvReconcile]: QUEUE_NAMES.VvvReconcile,
     [QUEUE_NAMES.OffchainOrdersRaw]: "offchain-ingest",
     [QUEUE_NAMES.OrdersDomain]: "orders-domain",
     [QUEUE_NAMES.OrdersUpsert]: "orders-upsert",
