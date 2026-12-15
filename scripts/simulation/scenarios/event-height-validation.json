@@ -1,0 +1,30 @@
+{
+    "version": 1,
+    "kind": "data-plane",
+    "qualificationId": "artgod-event-height-validation-v1",
+    "journey": "baseline",
+    "expectedChecks": [
+        "runtime-entrypoints",
+        "chain-acquisition",
+        "source-ingestion",
+        "order-validation",
+        "http-projection",
+        "event-height-validation"
+    ],
+    "headProgress": {
+        "maximumHead": 140
+    },
+    "world": {
+        "maximumBlock": 140,
+        "tailBlockIntervalSeconds": 12,
+        "providers": {
+            "default": {
+                "branch": "B",
+                "head": 103
+            }
+        }
+    },
+    "runtimeProfile": "default",
+    "rpcProviders": ["default"],
+    "eventHeight": true
+}

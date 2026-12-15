@@ -407,6 +407,87 @@ describe("canonical sync persistence", () => {
         expect(snapshot()).toEqual(before);
     });
 
+    it.each([true, false])(
+        "refuses a suffix disconnected from its stored parent (later header already present=%s)",
+        (sparse) => {
+            const f = harness();
+            // A historical import can legally leave a missing predecessor.
+            // The subsequent realtime write must still check the stored 101.
+            if (sparse)
+                f.storage.persistSyncResult({
+                    ...f,
+                    canonicalCheck: FINALIZED_SYNC_CHECK_POLICY,
+                    blocks: [block(103)],
+                    data: emptyOnChainData(),
+                });
+            const before = snapshot();
+            expect(() =>
+                f.storage.persistSyncResult({
+                    ...f,
+                    canonicalCheck: { observedHeadBlock: 103, reorgDepth: 3 },
+                    blocks: [
+                        { ...block(102), parentHash: ORPHAN_HASH },
+                        block(103),
+                    ],
+                    data: emptyOnChainData(),
+                }),
+            ).toThrow("conflicts with stored block 101");
+            expect(snapshot()).toEqual(before);
+        },
+    );
+
+    it("rejects the B110 transfer after the B109 parent conflict even before recovery is retained", () => {
+        const f = harness();
+        const canonicalCheck = { observedHeadBlock: 110, reorgDepth: 3 };
+        const write = (
+            blocks: ReturnType<typeof block>[],
+            data = emptyOnChainData(),
+        ) =>
+            f.storage.persistSyncResult({ ...f, canonicalCheck, blocks, data });
+        write([block(108)]);
+        const before = snapshot();
+        const b109 = {
+            ...block(109),
+            hash: block(2109).hash,
+            parentHash: block(2108).hash,
+        };
+        const b110 = {
+            ...block(110),
+            hash: block(2110).hash,
+            parentHash: b109.hash,
+        };
+        expect(() => write([b109])).toThrow("conflicts with stored block 108");
+        const data = emptyOnChainData();
+        data.collectionScoped.nftTransferEvents.push({
+            ...f.transfer(110, 1, B, C),
+            blockHash: b110.hash,
+        });
+        expect(() => write([b110], data)).toThrow(ChainSyncConflict);
+        expect(snapshot()).toEqual(before);
+        // A single atomic range can supply the missing link, in either order.
+        write([block(110), block(109)]);
+        expect(f.storage.getBlockHash(1, 110)).toBe(block(110).hash);
+    });
+
+    it("admits an empty database, the depth boundary, and a new tail after an outage", () => {
+        const f = transferFixture();
+        const persist = (number: number, head: number) =>
+            f.storage.persistSyncResult({
+                canonicalCheck: { observedHeadBlock: head, reorgDepth: 3 },
+                checkpoint: f.storage.captureSyncCheckpoint(1),
+                collections: [loadCollection(1, f.collectionId)],
+                blocks: [block(number)],
+                data: emptyOnChainData(),
+            });
+        persist(108, 108);
+        persist(111, 111);
+        persist(198, 200);
+        persist(199, 200);
+        persist(200, 200);
+        persist(135, 200);
+        expect(f.storage.countBlocksInRange(1, 108, 200)).toBe(6);
+    });
+
     it("rejects a mixed parent chain even when there are no events", () => {
         const f = harness();
         const before = snapshot();

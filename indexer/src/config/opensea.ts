@@ -1,8 +1,10 @@
+import { ORDERBOOK_POLICY } from "../domain/orderbook.js";
 import dotenv from "dotenv";
 import { resolveRuntimeEnvPath } from "@artgod/shared/utils/runtime-env";
 import {
     parseAddress,
     parseNumber,
+    parsePositiveInteger,
     parseRequiredString,
 } from "@artgod/shared/utils/env";
 import {
@@ -102,6 +104,7 @@ function loadOpenSeaPollingConfig(env: Record<string, string | undefined>) {
 
 /** Scheduler and reconciler can start with just shared process settings. A bad
  * venue configuration disables that venue independently of all other readers. */
+export const VVV_POLL_INTERVAL_KEY = "VVV_RECONCILE_INTERVAL_MS";
 export function loadOrderbookConfig(
     env: Record<string, string | undefined> = process.env,
 ) {
@@ -126,6 +129,11 @@ export function loadOrderbookConfig(
         apm: parseIndexerApmConfig(env),
         openSea,
         openSeaError,
+        vvvReconcileIntervalMs: parsePositiveInteger(
+            env[VVV_POLL_INTERVAL_KEY],
+            VVV_POLL_INTERVAL_KEY,
+            ORDERBOOK_POLICY.refreshMs,
+        ),
     };
 }
 

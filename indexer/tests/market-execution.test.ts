@@ -119,8 +119,12 @@ async function signed(
                       { ...item("1", weth, "819000000000000"), recipient: fee },
                   ],
     };
+    return signComponents(data);
+}
+
+async function signComponents(data: SeaportOrderData) {
     data.signature = await account.signTypedData({
-        domain: buildSeaportTypedDataDomain(1, exchange),
+        domain: buildSeaportTypedDataDomain(1, data.protocolAddress),
         types: EIP_712_ORDER_TYPE,
         primaryType: "OrderComponents",
         message: buildSeaportOrderComponents(data),
@@ -144,6 +148,7 @@ async function settle(
     side: "buy" | "sell",
     weak = false,
     available = true,
+    outerPrice = "950000000000000000",
 ) {
     const { hash, data } = order,
         protocol = {
@@ -194,11 +199,15 @@ async function settle(
                   price: {
                       currency: "WETH",
                       decimals: 18,
-                      value: "950000000000000000",
+                      value: outerPrice,
+                      current: { value: outerPrice },
                   },
               },
     });
     read.close();
+    await settleLatestChange();
+}
+async function settleLatestChange() {
     const id = Number(
         db.raw
             .prepare("SELECT MAX(change_id) FROM orderbook_changes")
@@ -215,6 +224,22 @@ async function settle(
     await preparePlacement(work, book, sets, weth);
     domain.settlePreparedPlacement(work, book);
 }
+async function withdrawOpenSea() {
+    const empty = book.beginRead({
+        chainId: 1,
+        collectionId,
+        venue: ORDERBOOK_VENUE.OpenSea,
+        slug: "project",
+        contract,
+    });
+    try {
+        await empty.complete();
+    } finally {
+        empty.close();
+    }
+    await settleLatestChange();
+}
+
 it.each(["same day", "historical"])(
     "keeps the native hash and linked VVV price reference distinct (%s)",
     async (timing) => {
@@ -269,6 +294,102 @@ it.each(["same day", "historical"])(
         ]);
     },
 );
+
+it.each(["sell", "buy"] as const)(
+    "restores a withdrawn verified %s price only for matching unsigned components and exchange",
+    async (side) => {
+        const venue = ORDERBOOK_VENUE.OpenSea;
+        const order = await signed(side);
+        await settle(venue, order, side);
+        const placement = () =>
+            db.raw
+                .prepare(
+                    "SELECT p.present,p.price,p.restricted,o.execution_hash FROM orderbook_placements p JOIN orders o ON o.id=p.order_id",
+                )
+                .get();
+        const before = placement();
+        expect(before).toMatchObject({
+            present: 1,
+            execution_hash: order.hash,
+            price: expect.any(String),
+        });
+        await withdrawOpenSea();
+        expect(placement()).toMatchObject({ present: 0, price: null });
+        await settle(venue, order, side, true);
+        expect(placement()).toMatchObject({ present: 1, price: null });
+        const unsigned = { ...order, data: { ...order.data, signature: null } };
+        await settle(
+            venue,
+            { ...unsigned, data: { ...unsigned.data, salt: "101" } },
+            side,
+        );
+        expect(placement()).toMatchObject({ present: 1, price: null });
+        // No second omission. The last sighting already marked the source present.
+        await settle(venue, unsigned, side, false, true, "17");
+        expect(placement()).toEqual(before);
+        const changed = structuredClone(unsigned);
+        const payment =
+            side === "sell"
+                ? changed.data.consideration[0]!
+                : changed.data.offer[0]!;
+        payment.startAmount = payment.endAmount = "1500000000000000000";
+        await settle(venue, changed, side);
+        expect(placement()).toEqual(before);
+        await settle(venue, unsigned, side, false, true, "42");
+        expect(placement()).toEqual(before);
+    },
+);
+
+it("never prices a zero-consideration sale from the outer REST price, even after withdrawal", async () => {
+    const { data } = await signed("sell");
+    data.consideration = [];
+    data.totalOriginalConsiderationItems = "0";
+    const order = await signComponents(data);
+    const quote = () =>
+        db.raw
+            .prepare(
+                "SELECT p.present,p.price,o.price AS gross,o.execution_hash FROM orderbook_placements p JOIN orders o ON o.id=p.order_id",
+            )
+            .get();
+    await settle(ORDERBOOK_VENUE.OpenSea, order, "sell");
+    const first = quote();
+    await withdrawOpenSea();
+    await settle(
+        ORDERBOOK_VENUE.OpenSea,
+        { ...order, data: { ...data, signature: null } },
+        "sell",
+        false,
+        true,
+        "123",
+    );
+    expect(quote()).toEqual({
+        present: 1,
+        price: null,
+        gross: null,
+        execution_hash: order.hash,
+    });
+    expect(first).toEqual(quote());
+    expect(
+        db.raw.prepare("SELECT count(*) FROM orderbook_routes").pluck().get(),
+    ).toBe(0);
+});
+
+it("does not publish an unsigned offer in a different currency as a WETH bid via its outer price", async () => {
+    const { data } = await signed("buy");
+    data.offer[0]!.token = fee;
+    data.consideration = data.consideration.slice(0, 1);
+    data.totalOriginalConsiderationItems = "1";
+    data.signature = null;
+    const order = { data, hash: computeSeaportOrderHash(data) };
+    await settle(ORDERBOOK_VENUE.OpenSea, order, "buy", false, true, "123");
+    expect(
+        db.raw.prepare("SELECT present,price FROM orderbook_placements").get(),
+    ).toEqual({ present: 1, price: null });
+    expect(
+        db.raw.prepare("SELECT count(*) FROM orderbook_routes").pluck().get(),
+    ).toBe(0);
+});
+
 it("links verified copies, keeps exchanges separate and preserves a fill under weaker later evidence", async () => {
     const first = await signed("sell");
     await settle(ORDERBOOK_VENUE.OpenSea, first, "sell");

@@ -8,6 +8,7 @@ import {
 } from "../domain/orderbook.js";
 import { SqliteOrderbook } from "../infra/offchain/sqlite-orderbook.js";
 import { warnStreamOutboxFailure } from "../infra/observability/opensea-stream-publications.js";
+import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
 import { OrderMutationProgress } from "../infra/domain/orders-reporting.js";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import {
@@ -395,7 +396,9 @@ async function main() {
                             queueName,
                             config.chainId,
                         ),
-                        maxInFlight: 1,
+                        // A provider behind an event height needs time to catch up.
+                        // Release the slot while retaining this queue's finite budget.
+                        ...ORDER_UPDATE_WORKER_POLICY,
                         extendLeaseMs: ORDER_UPDATE_BY_MAKER_LEASE_EXTENSION_MS,
                         maxAttempts: 5,
                         deadLetterQueue: QUEUE_NAMES.DeadLetter,
@@ -785,7 +788,7 @@ async function main() {
             },
         );
 
-        logger.info("Domain worker ready", {
+        logger.info(RUNTIME_READY_MESSAGE.DomainWorker, {
             component: "IndexerDomainWorker",
             action: "main",
         });

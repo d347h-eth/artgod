@@ -8,7 +8,10 @@ import {
     isCurrentSyncGapRepair,
     remainingSyncGapRepairRange,
 } from "../../domain/sync-gap-repair.js";
-import { isCurrentReorgRange } from "../../domain/reorg-recovery.js";
+import {
+    isCurrentReorgRange,
+    REORG_RECOVERY_PHASE,
+} from "../../domain/reorg-recovery.js";
 import { SYNC_WORK_COMPLETION } from "../../domain/sync-work.js";
 import type {
     SyncRangeCommit,
@@ -90,9 +93,21 @@ export class SqliteSyncRangeCommit implements SyncRangeCommitPort {
         })();
     }
 
-    private assertCurrent({ result, completion }: SyncRangeCommit): void {
+    private assertCurrent({ result, completion, mode }: SyncRangeCommit): void {
         const chainId = result.checkpoint.chainId;
-        if (completion.kind === SYNC_WORK_COMPLETION.Unmanaged) return;
+        if (completion.kind === SYNC_WORK_COMPLETION.Unmanaged) {
+            // Retaining a mismatch does not advance the revision. Check the
+            // recovery under the same writer lock as facts and publication.
+            if (
+                mode === "realtime" &&
+                this.ports.recoveries.getRecovery(chainId)?.phase ===
+                    REORG_RECOVERY_PHASE.AwaitingAncestor
+            )
+                throw new ChainSyncConflict(
+                    "Realtime sync awaits a verified reorg ancestor",
+                );
+            return;
+        }
         const range =
             completion.kind === SYNC_WORK_COMPLETION.GapRepair
                 ? completion.batch

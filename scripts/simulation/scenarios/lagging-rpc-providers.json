@@ -1,0 +1,36 @@
+{
+    "version": 1,
+    "kind": "data-plane",
+    "qualificationId": "artgod-lagging-rpc-providers-v1",
+    "journey": "baseline",
+    "runtimeProfile": "default",
+    "rpcProviders": [
+        "a",
+        "b"
+    ],
+    "expectedChecks": [
+        "runtime-entrypoints",
+        "chain-acquisition",
+        "source-ingestion",
+        "order-validation",
+        "http-projection"
+    ],
+    "world": {
+        "providers": {
+            "a": {
+                "branch": "B",
+                "head": 103
+            },
+            "b": {
+                "branch": "B",
+                "head": 102
+            }
+        },
+        "tailBlockIntervalSeconds": 12,
+        "maximumBlock": 140
+    },
+    "laggingProvider": "b",
+    "headProgress": {
+        "maximumHead": 140
+    }
+}

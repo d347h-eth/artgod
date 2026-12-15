@@ -1,0 +1,52 @@
+{
+    "version": 1,
+    "kind": "data-plane",
+    "qualificationId": "artgod-weighted-provider-disagreement-v1",
+    "journey": "provider-disagreement",
+    "runtimeProfile": "default",
+    "rpcProviders": [
+        "a",
+        "b"
+    ],
+    "expectedChecks": [
+        "runtime-entrypoints",
+        "chain-acquisition",
+        "source-ingestion",
+        "order-validation",
+        "http-projection",
+        "provider-disagreement-detected"
+    ],
+    "world": {
+        "transferOnly": true,
+        "providers": {
+            "a": {
+                "branch": "A",
+                "head": 103
+            },
+            "b": {
+                "branch": "A",
+                "head": 103
+            }
+        },
+        "scripts": [
+            {
+                "when": {
+                    "phase": "provider-disagreement",
+                    "method": "eth_call",
+                    "functionName": "ownerOf",
+                    "provider": "a"
+                },
+                "before": {
+                    "view": {
+                        "branch": "B",
+                        "head": 104
+                    }
+                }
+            }
+        ]
+    },
+    "rpcWeights": [
+        2,
+        1
+    ]
+}

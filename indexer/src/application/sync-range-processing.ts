@@ -138,6 +138,7 @@ export async function processSyncRange(
     }));
     try {
         input.commit.commitSyncRange({
+            mode: input.mode,
             result,
             followUps,
             completion: input.completion,

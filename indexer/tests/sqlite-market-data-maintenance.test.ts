@@ -1,3 +1,4 @@
+import { ORDERBOOK_VENUE } from "@artgod/shared/market-data/orders";
 import { commitRollbackFixture } from "./helpers/rollback-fixture.js";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
@@ -80,6 +81,195 @@ describe("in-place SQLite market-data recovery", () => {
     }
     const recover = () =>
         new MaintainMarketData(storage, { nowSeconds: () => NOW }).recover();
+
+    function validationDemand(id: string, pending: boolean) {
+        db.prepare(
+            "UPDATE orders SET state_revision=7,validated_at=? WHERE id=?",
+        ).run(NOW - 1, id);
+        db.raw
+            .prepare(
+                `INSERT INTO order_validation_demand(
+                    order_id,chain_id,generation,revision,required_at,minimum_block,
+                    anchor_independent,pending,proof_revision,proof_at,proof_block,
+                    proof_chain_revision,lease_owner,lease_version,lease_until,
+                    failures,next_attempt_at,last_error,updated_at
+                ) VALUES (
+                    @id,1,9,7,@requiredAt,123456,1,@pending,@proofRevision,@proofAt,
+                    @proofBlock,2,@leaseOwner,4,@leaseUntil,@failures,@nextAttemptAt,
+                    @lastError,@updatedAt
+                )`,
+            )
+            .run({
+                id,
+                pending: pending ? 1 : 0,
+                requiredAt: NOW * 1_000 - 5_000,
+                proofRevision: pending ? 6 : 7,
+                proofAt: NOW * 1_000 - (pending ? 10_000 : 1_000),
+                proofBlock: pending ? 123455 : 123456,
+                leaseOwner: pending ? "fixture-executor" : null,
+                leaseUntil: pending ? NOW * 1_000 + 60_000 : 0,
+                failures: pending ? 3 : 0,
+                nextAttemptAt: pending ? NOW * 1_000 + 5_000 : 0,
+                lastError: pending ? "fixture provider unavailable" : null,
+                updatedAt: NOW * 1_000,
+            });
+    }
+
+    function copyOrdersBeforeCutover() {
+        while (storage.inspect().stage !== STAGE.Orders) {
+            storage.recoverBatch(NOW);
+            expect(db.raw.pragma("foreign_keys", { simple: true })).toBe(1);
+        }
+        storage.recoverBatch(NOW);
+        expect(storage.inspect().stage).toBe(STAGE.Orders);
+        expect(db.raw.pragma("foreign_keys", { simple: true })).toBe(1);
+    }
+
+    const validationDemands = () =>
+        db
+            .prepare("SELECT * FROM order_validation_demand ORDER BY order_id")
+            .all();
+
+    it("preserves complete demand and coverage rows across offline cutover and reopen, retiring only removed orders", async () => {
+        order("completed", NOW + 3600);
+        order("pending", NOW + 3600);
+        order("retired", NOW - 1);
+        validationDemand("completed", false);
+        validationDemand("pending", true);
+        validationDemand("retired", true);
+        const before = validationDemands();
+        const retained = before.filter(
+            (row) => (row as { order_id: string }).order_id !== "retired",
+        );
+        copyOrdersBeforeCutover();
+        setDbPath(path);
+        storage = new SqliteMarketDataMaintenance(db);
+        await recover();
+        expect(validationDemands()).toEqual(retained);
+        expect(db.prepare("SELECT id FROM orders ORDER BY id").all()).toEqual([
+            { id: "completed" },
+            { id: "pending" },
+        ]);
+        expect(db.raw.pragma("foreign_keys", { simple: true })).toBe(1);
+        expect(db.raw.pragma("foreign_key_check")).toEqual([]);
+        setDbPath(path);
+        storage = new SqliteMarketDataMaintenance(db);
+        await recover();
+        expect(validationDemands()).toEqual(retained);
+        // Ordinary order deletion must still own the dependency lifetime.
+        db.prepare("DELETE FROM orders WHERE id='pending'").run();
+        expect(validationDemands()).toEqual(
+            retained.filter(
+                (row) => (row as { order_id: string }).order_id === "completed",
+            ),
+        );
+    });
+
+    it("retains live venue links and unlinks retired orders across recovery", async () => {
+        order("live", NOW + 3600);
+        order("retired", NOW - 1);
+        validationDemand("live", true);
+        validationDemand("retired", false);
+        const market = db.raw.prepare(
+            "INSERT INTO orderbook_markets(collection_id,chain_id,venue,slug,contract) VALUES(99,1,?,'fixture','0xcollection')",
+        );
+        const placement = db.raw.prepare(
+            "INSERT INTO orderbook_placements(market_id,collection_id,native_id,position,present,fingerprint,confirmed_at,order_id,price) VALUES(?,99,?,1,1,'fixture',?,?,?)",
+        );
+        for (const venue of [ORDERBOOK_VENUE.OpenSea, ORDERBOOK_VENUE.Vvv]) {
+            const id = market.run(venue).lastInsertRowid;
+            placement.run(id, "active", NOW * 1000, "live", "900");
+            placement.run(id, "expired", NOW * 1000, "retired", "800");
+        }
+        const links = () =>
+            db.raw
+                .prepare(
+                    "SELECT market_id,native_id,order_id,price FROM orderbook_placements ORDER BY market_id,native_id",
+                )
+                .all() as { native_id: string; order_id: string | null }[];
+        const before = links();
+        copyOrdersBeforeCutover();
+        setDbPath(path);
+        storage = new SqliteMarketDataMaintenance(db);
+        await recover();
+        expect(links()).toEqual(
+            before.map((row) =>
+                row.native_id === "expired" ? { ...row, order_id: null } : row,
+            ),
+        );
+        expect(
+            db.raw
+                .prepare("SELECT id FROM orderbook_routes ORDER BY market_id")
+                .pluck()
+                .all(),
+        ).toEqual(["live", "live"]);
+        expect(validationDemands()).toMatchObject([
+            { order_id: "live", pending: 1 },
+        ]);
+        expect(db.raw.pragma("foreign_key_check")).toEqual([]);
+    });
+
+    it("rolls back order cutover and dependent cleanup on failure, restores foreign keys and resumes after reopen", async () => {
+        order("pending", NOW + 3600);
+        order("retired", NOW - 1);
+        validationDemand("pending", true);
+        validationDemand("retired", false);
+        copyOrdersBeforeCutover();
+        const before = {
+            orders: db.prepare("SELECT * FROM orders ORDER BY id").all(),
+            demands: validationDemands(),
+            progress: storage.inspect(),
+        };
+        db.raw.exec(
+            `CREATE TRIGGER fail_order_cutover BEFORE UPDATE ON market_data_recovery
+             WHEN NEW.stage='${STAGE.Receipts}' BEGIN
+                 SELECT RAISE(ABORT,'injected order cutover failure');
+             END`,
+        );
+        expect(() => storage.recoverBatch(NOW)).toThrow(
+            "injected order cutover failure",
+        );
+        expect(db.prepare("SELECT * FROM orders ORDER BY id").all()).toEqual(
+            before.orders,
+        );
+        expect(validationDemands()).toEqual(before.demands);
+        expect(storage.inspect()).toEqual(before.progress);
+        expect(db.raw.pragma("foreign_keys", { simple: true })).toBe(1);
+        expect(db.raw.pragma("foreign_key_check")).toEqual([]);
+        db.raw.exec("DROP TRIGGER fail_order_cutover");
+        setDbPath(path);
+        storage = new SqliteMarketDataMaintenance(db);
+        await recover();
+        expect(validationDemands()).toEqual(
+            before.demands.filter(
+                (row) => (row as { order_id: string }).order_id === "pending",
+            ),
+        );
+    });
+
+    it("rejects a foreign key violation before committing the order cutover", async () => {
+        order("pending", NOW + 3600);
+        validationDemand("pending", true);
+        copyOrdersBeforeCutover();
+        const before = validationDemands();
+        const progress = storage.inspect();
+        db.raw.exec(
+            `CREATE TRIGGER corrupt_order_cutover AFTER UPDATE ON market_data_recovery
+             WHEN NEW.stage='${STAGE.Receipts}' BEGIN
+                 UPDATE order_validation_demand SET order_id='missing-order';
+             END`,
+        );
+        expect(() => storage.recoverBatch(NOW)).toThrow(
+            "FOREIGN KEY constraint failed",
+        );
+        expect(validationDemands()).toEqual(before);
+        expect(storage.inspect()).toEqual(progress);
+        expect(db.raw.pragma("foreign_keys", { simple: true })).toBe(1);
+        expect(db.raw.pragma("foreign_key_check")).toEqual([]);
+        db.raw.exec("DROP TRIGGER corrupt_order_cutover");
+        await recover();
+        expect(validationDemands()).toEqual(before);
+    });
 
     it("observes the real WAL when the DB configuration is workspace-relative", async () => {
         setDbPath(relative(getProjectRoot(), path));

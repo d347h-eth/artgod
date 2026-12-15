@@ -34,7 +34,7 @@ import {
     SEAPORT_V16_ADDRESS,
 } from "./seaport-protocol.js";
 import {
-    extractSeaportSellTerms,
+    sumFixedCurrencyItems,
     normalizeSeaportOrderData,
 } from "./seaport-order-data.js";
 
@@ -62,6 +62,35 @@ export async function preparePlacement(
     }
     changes.saveTerms(change, terms);
 }
+
+function fixedPayment(
+    data: SeaportOrderData,
+    sell: boolean,
+    quantity?: string | null,
+) {
+    if (
+        sell &&
+        (data.offer.length !== 1 ||
+            !["2", "3"].includes(data.offer[0]!.itemType))
+    )
+        return null;
+    const payment = sumFixedCurrencyItems(
+        sell ? data.consideration : data.offer,
+    );
+    if (!payment) return null;
+    const units = BigInt(quantity ?? "1");
+    if (
+        !sell &&
+        units > 1n &&
+        (data.orderType === "1" || data.orderType === "3")
+    )
+        return {
+            ...payment,
+            amount: ceilWeiPerUnit(BigInt(payment.amount), units).toString(),
+        };
+    return payment;
+}
+
 function vvvOrder(
     raw: OffchainOrderRawPayload,
     contract: string,
@@ -98,31 +127,8 @@ function vvvOrder(
         nft[0]!.startAmount !== nft[0]!.endAmount
     )
         return null;
-    const pay = sell ? data.consideration : data.offer;
-    if (
-        !pay.length ||
-        pay.some(
-            (item) =>
-                !["0", "1"].includes(item.itemType) ||
-                item.startAmount !== item.endAmount ||
-                item.token !== pay[0]!.token,
-        )
-    )
-        return null;
-    if (sell && data.offer.length !== 1) return null;
-    let price = sell
-        ? extractSeaportSellTerms(data)?.price
-        : pay
-              .reduce((sum, item) => sum + BigInt(item.startAmount), 0n)
-              .toString();
-    if (!price) return null;
-    const quantity = BigInt(nft[0]!.startAmount);
-    if (
-        !sell &&
-        quantity > 1n &&
-        (data.orderType === "1" || data.orderType === "3")
-    )
-        price = ceilWeiPerUnit(BigInt(price), quantity).toString();
+    const payment = fixedPayment(data, sell, nft[0]!.startAmount);
+    if (!payment) return null;
     return {
         chainId: raw.chainId,
         collectionId: raw.collectionId,
@@ -135,8 +141,8 @@ function vvvOrder(
         tokenId: nft[0]!.identifierOrCriteria,
         quantity: nft[0]!.startAmount,
         sourceScopeKind: ORDER_SOURCE_SCOPE_KIND.Token,
-        price,
-        currency: pay[0]!.token,
+        price: payment.amount,
+        currency: payment.currency,
         validFrom: Number(data.startTime),
         validUntil: Number(data.endTime),
         seaportData: data,
@@ -260,21 +266,20 @@ export async function placementTerms(
     const componentHash = matchingSeaportOrderHash(data, change.native_id);
     const hash = await verifiedHash(data, componentHash, change.chain_id);
     const currency = order.currency?.toLowerCase();
+    // Venue display fields may be useful to a normalizer with partial input.
+    // With Seaport components the quote and gross price must both be
+    // supported by the actual payment leg, even on an unsigned reappearance.
+    if (data && !vvv) {
+        const payment = fixedPayment(
+            data,
+            order.side === "sell",
+            order.quantity,
+        );
+        order.price =
+            payment && payment.currency === currency ? payment.amount : null;
+    }
     let price = listingsApiOrder?.buyerPaysWei ?? order.price ?? null;
     if (!currency || ![zeroAddress, weth.toLowerCase()].includes(currency))
-        price = null;
-    if (
-        data &&
-        order.side === "sell" &&
-        (data.offer.length !== 1 ||
-            !["2", "3"].includes(data.offer[0]!.itemType) ||
-            data.consideration.some(
-                (item) =>
-                    !["0", "1"].includes(item.itemType) ||
-                    item.startAmount !== item.endAmount ||
-                    item.token.toLowerCase() !== currency,
-            ))
-    )
         price = null;
     if (
         vvv &&

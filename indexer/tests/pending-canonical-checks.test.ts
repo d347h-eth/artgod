@@ -200,6 +200,7 @@ describe("DB-owned canonical hash checks", () => {
         );
         expect(() =>
             s.commit.commitSyncRange({
+                mode: "realtime",
                 result,
                 followUps,
                 completion: { kind: SYNC_WORK_COMPLETION.Unmanaged },
@@ -217,6 +218,7 @@ describe("DB-owned canonical hash checks", () => {
         ).toBe(0);
         db.exec("DROP TRIGGER fail_recent_followup;");
         s.commit.commitSyncRange({
+            mode: "realtime",
             result,
             followUps,
             completion: { kind: SYNC_WORK_COMPLETION.Unmanaged },

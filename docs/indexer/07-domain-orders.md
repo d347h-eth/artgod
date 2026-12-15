@@ -541,6 +541,13 @@ delivery with a one-second delay, bypassing the attempt-based dead-letter path.
 The original message still owns the obligation until the run transaction commits.
 Malformed requests and conflicting source-job identities remain unsupported work.
 
+For ordinary failures after admission, maker and token consumers delay
+redelivery by one second within their five-attempt budget. Validation with
+a minimum trigger block asks the selected endpoint for a fresh head each
+time. This gives a lagging provider time to recover without spending the
+whole attempt budget on one cached response. A provider can still remain
+behind for the full budget.
+
 Each bounded context commits its order effects and cursor in one SQLite write
 transaction. Removed, expired, source-terminal and anchor-ineligible candidates
 are intentionally resolved. A still-actionable changed revision rejects the

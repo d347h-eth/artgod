@@ -1,0 +1,29 @@
+{
+    "version": 1,
+    "kind": "data-plane",
+    "qualificationId": "artgod-newer-source-race-v1",
+    "journey": "newer-source-race",
+    "expectedChecks": [
+        "runtime-entrypoints",
+        "chain-acquisition",
+        "source-ingestion",
+        "order-validation",
+        "http-projection",
+        "newer-source-requirement"
+    ],
+    "headProgress": {
+        "maximumHead": 140
+    },
+    "world": {
+        "maximumBlock": 140,
+        "tailBlockIntervalSeconds": 12,
+        "providers": {
+            "default": {
+                "branch": "B",
+                "head": 103
+            }
+        }
+    },
+    "runtimeProfile": "default",
+    "rpcProviders": ["default"]
+}

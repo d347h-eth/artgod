@@ -1,6 +1,7 @@
 import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
 import { QUEUE_NAMES } from "../domain/queues.js";
 import { embeddedPassiveMarkets } from "@artgod/shared/extensions/built-ins";
+import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -85,7 +86,7 @@ async function main() {
                     ORDERBOOK_VENUE.Vvv,
                     runs,
                     vvv.read,
-                    ORDERBOOK_POLICY.refreshMs,
+                    config.vvvReconcileIntervalMs,
                     undefined,
                     bookTelemetry,
                 ),
@@ -210,6 +211,10 @@ async function main() {
             ORDERBOOK_POLICY.idleMs,
             (venue) => book.promoteConfirmations(venue, config.chainId),
         );
+        logger.info(RUNTIME_READY_MESSAGE.OpenSeaReconcileWorker, {
+            component: "OpenSeaReconcileWorker",
+            action: "main",
+        });
         const shutdown = async () => {
             await stopReaders();
             await runtimeApm.stop();
