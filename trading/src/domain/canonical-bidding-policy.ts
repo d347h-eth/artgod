@@ -1,5 +1,6 @@
 import type {
-    CanonicalBiddingPolicy,
+    BiddingPolicyJob,
+    BiddingPolicyVersion,
     CanonicalBiddingJob,
 } from "@artgod/shared/security/bidding-policy";
 import {
@@ -14,9 +15,27 @@ import {
 import { BIDDER_TARGET_TYPE, type BidderJob } from "./market/strategy/job.js";
 import { normalizeExtraCompetitionTraits } from "@artgod/shared/trading/trait-competition";
 
+/** Startup and synchronization need only the identity of each enabled job.
+ * The signer separately retrieves the full current job, including its limits. */
+export type CanonicalBiddingJobIdentity = Pick<
+    CanonicalBiddingJob,
+    | "jobId"
+    | "revision"
+    | "acceptedOperationId"
+    | "status"
+    | "collectionId"
+    | "contractAddress"
+    | "openseaSlug"
+>;
+
+export type CanonicalBiddingWorkload = BiddingPolicyVersion & {
+    chain: BiddingPolicyJob["chain"];
+    jobs: ReadonlyMap<string, CanonicalBiddingJobIdentity>;
+};
+
 /** Admit work by accepted revision and identity before decoding or fetching market data. */
 export function canonicalBiddingJobIdentityMatches(
-    canonical: CanonicalBiddingJob | undefined,
+    canonical: CanonicalBiddingJobIdentity | null | undefined,
     proposed: Pick<
         BidderJob,
         "id" | "revision" | "collectionId" | "collectionAddress"
@@ -35,28 +54,32 @@ export function canonicalBiddingJobIdentityMatches(
     );
 }
 
-/** A whole-policy acknowledgement waits for each declared workload transition. */
+/** Count and identity equality also catch paused or archived jobs still scheduled. */
 export function canonicalBiddingWorkloadMatches(
-    policy: CanonicalBiddingPolicy,
-    readJob: (jobId: string) => BidderJob | undefined,
+    policy: CanonicalBiddingWorkload,
+    schedule: {
+        readonly jobCount: number;
+        getJob(jobId: string): BidderJob | undefined;
+    },
 ): boolean {
-    return policy.jobs.every((job) => {
-        const applied = readJob(job.jobId);
-        return job.status === TRADING_JOB_STATUS.Enabled
-            ? !!applied && canonicalBiddingJobIdentityMatches(job, applied)
-            : applied === undefined;
-    });
+    if (schedule.jobCount !== policy.jobs.size) return false;
+    for (const job of policy.jobs.values()) {
+        const applied = schedule.getJob(job.jobId);
+        if (!applied || !canonicalBiddingJobIdentityMatches(job, applied))
+            return false;
+    }
+    return true;
 }
 
 /** The accepted job, including target and strategy, owns the final offer's authority. */
 export function assertCanonicalBiddingOffer(
-    policy: CanonicalBiddingPolicy,
+    policy: BiddingPolicyJob,
     chainId: number,
     startPolicy: BiddingStartPolicy,
     proposed: BidderJob,
     totalAmountWei: bigint,
 ): void {
-    const job = policy.jobs.find((value) => value.jobId === proposed.id);
+    const job = policy.job;
     if (
         policy.chain.chainId !== chainId ||
         !job ||

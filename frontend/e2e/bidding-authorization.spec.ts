@@ -42,6 +42,7 @@ test('allows recovery with no enabled jobs and shows the unresolved order identi
 	await openScenario(page, ADMIN_BOTS_AUTHORIZATION_SCENARIO.RecoveryOnly);
 	const policy = page.getByRole('region', { name: 'Userland bidding policy' });
 	await expect(policy.getByText('Requested revision 5 · effective revision 4')).toBeVisible();
+	await expect(policy.getByText(/1 job needs review/)).toBeVisible();
 	await expect(
 		policy.getByText('No new offers are authorized. Start the bot to check the pending results.')
 	).toBeVisible();

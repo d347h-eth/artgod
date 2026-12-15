@@ -1,7 +1,9 @@
 import { setDbPath } from "@artgod/shared/database";
 import { getRuntimeBootstrap } from "@artgod/shared/security/runtime-bootstrap";
-import type { CanonicalBiddingPolicy } from "@artgod/shared/security/bidding-policy";
-import { canonicalBiddingWorkloadMatches } from "../domain/canonical-bidding-policy.js";
+import {
+    canonicalBiddingWorkloadMatches,
+    type CanonicalBiddingWorkload,
+} from "../domain/canonical-bidding-policy.js";
 import { NATS_BIDDING_SIGNAL_CONSUMER } from "@artgod/shared/queue/nats-trading-signals";
 import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import { OPEN_SEA_REPOST_COOLDOWN_MS } from "@artgod/shared/trading/open-sea-offer-price";
@@ -18,7 +20,6 @@ import {
 import {
     TRADING_BOT_KIND,
     TRADING_BOT_RUNTIME_STATE,
-    TRADING_JOB_STATUS,
 } from "@artgod/shared/types";
 import {
     LogLevel,
@@ -526,9 +527,8 @@ export async function startBiddingRuntime(
         : undefined;
     // Recovery may run before the offer runtime exists. Only a runtime with its
     // workload applied can acknowledge an enabled policy as effective.
-    let policyIsApplied = (policy: CanonicalBiddingPolicy): boolean =>
-        !params.biddingMandate.hasOfferAuthority() &&
-        policy.jobs.every((job) => job.status !== TRADING_JOB_STATUS.Enabled);
+    let policyIsApplied = (policy: CanonicalBiddingWorkload): boolean =>
+        !params.biddingMandate.hasOfferAuthority() && policy.jobs.size === 0;
     const synchronizePolicy = signingPolicy
         ? new SynchronizeBiddingPolicy(
               signingPolicy,
@@ -545,21 +545,10 @@ export async function startBiddingRuntime(
         await signingAuthority?.flushCompletions();
         await synchronizePolicy?.execute();
     };
-    await refreshPolicy();
     if (runtimeBootstrap && !params.biddingMandate.hasOfferAuthority()) {
         // No transaction-capable client, allowance change, SDK, cancellation or
         // command consumer exists in recovery-only mode. A new native start is
         // required to activate bidding after the user enables a canonical job.
-        const recovery = startBiddingPolicyRefreshLoop(
-            refreshPolicy,
-            params.biddingConfig.commandPollMs,
-            (error) =>
-                log.warn(
-                    "policyRefreshFailed",
-                    "Bidding policy recovery remains pending",
-                    toErrorLogFields(error),
-                ),
-        );
         params.lifecycle.bootstrapping({
             phase: BIDDING_RUNTIME_BOOTSTRAP_PHASE.CommandReconciliation,
             completed: 1,
@@ -572,6 +561,19 @@ export async function startBiddingRuntime(
         );
         observability.observeTimeToReady(Date.now() - runtimeStartedAt);
         observability.setRuntimeState(BIDDING_RUNTIME_METRIC_STATE.Running);
+        // Startup already checked the authenticated workload and chain. Let
+        // the joined loop own even the first finality read so a slow or failing
+        // RPC cannot block readiness and reset the recovery cursor on every boot.
+        const recovery = startBiddingPolicyRefreshLoop(
+            refreshPolicy,
+            params.biddingConfig.commandPollMs,
+            (error) =>
+                log.warn(
+                    "policyRefreshFailed",
+                    "Bidding policy recovery remains pending",
+                    toErrorLogFields(error),
+                ),
+        );
         return {
             async shutdown() {
                 observability.setRuntimeState(
@@ -589,6 +591,9 @@ export async function startBiddingRuntime(
             },
         };
     }
+    // An offer-capable start must settle its initial policy check before
+    // constructing any transaction-capable clients.
+    await refreshPolicy();
     const openSeaPolicyWallet = new OpenSeaPolicyWallet(
         openSeaSigningCapability,
         {
@@ -1261,8 +1266,7 @@ export async function startBiddingRuntime(
         observability.setRuntimeState(BIDDING_RUNTIME_METRIC_STATE.Running);
         ready = true;
         policyIsApplied = (policy) =>
-            ready &&
-            canonicalBiddingWorkloadMatches(policy, (id) => bidder.getJob(id));
+            ready && canonicalBiddingWorkloadMatches(policy, bidder);
 
         return {
             async shutdown(): Promise<void> {

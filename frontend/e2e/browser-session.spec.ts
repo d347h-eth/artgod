@@ -19,12 +19,11 @@ test('shows pending policy effects and recovers from a status failure', async ({
 				requestedRevision: 4,
 				effectiveRevision: phase === 'effective' ? 4 : 3,
 				contentDigest: 'fixture',
-				jobs: [],
-				collections: [],
+				enabledJobCount: 1,
+				collectionCount: 1,
 				legacyJobCount: 0,
-				invalidatedJobCount: 0,
-				unresolvedLeases:
-					phase === 'effective' ? [] : [{ leaseId: 'pending', jobId: 'fixture-job' }]
+				invalidatedJobCount: phase === 'pending' ? 1 : 0,
+				unresolvedLeaseCount: phase === 'effective' ? 0 : 1
 			})
 		});
 	});

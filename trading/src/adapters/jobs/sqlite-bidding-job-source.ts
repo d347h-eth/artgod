@@ -146,7 +146,7 @@ export class SqliteBiddingJobSource implements BiddingJobSource {
     }
 
     async loadEnabledJobById(jobId: string): Promise<BidderJob | null> {
-        const admitted = await this.workloadAdmission();
+        const admitted = await this.workloadAdmission(jobId);
         const row = this.selectJobById.get({
             botKind: TRADING_BOT_KIND.Bidding,
             chainId: this.chainId,
@@ -157,9 +157,9 @@ export class SqliteBiddingJobSource implements BiddingJobSource {
             : null;
     }
 
-    private async workloadAdmission(): Promise<
-        (row: BiddingJobRow) => boolean
-    > {
+    private async workloadAdmission(
+        jobId?: string,
+    ): Promise<(row: BiddingJobRow) => boolean> {
         if (!this.canonicalPolicy && runtimeSecurityRequired())
             throw new Error(
                 "Installed bidding workload requires current canonical policy",
@@ -171,18 +171,23 @@ export class SqliteBiddingJobSource implements BiddingJobSource {
                     collectionAddress: row.collection_address,
                     collectionSlug: row.collection_opensea_slug,
                 });
-        const policy = await this.canonicalPolicy.read();
+        const policy =
+            jobId === undefined
+                ? await this.canonicalPolicy.readWorkload()
+                : await this.canonicalPolicy.readJob(jobId);
         if (policy.chain.chainId !== this.chainId)
             throw new Error("Bidding workload policy chain changed");
-        const jobs = new Map(policy.jobs.map((job) => [job.jobId, job]));
         return (row) =>
-            canonicalBiddingJobIdentityMatches(jobs.get(row.job_id), {
-                id: row.job_id,
-                revision: row.revision,
-                collectionId: row.collection_id,
-                collectionAddress: row.collection_address,
-                collectionSlug: row.collection_opensea_slug,
-            });
+            canonicalBiddingJobIdentityMatches(
+                "job" in policy ? policy.job : policy.jobs.get(row.job_id),
+                {
+                    id: row.job_id,
+                    revision: row.revision,
+                    collectionId: row.collection_id,
+                    collectionAddress: row.collection_address,
+                    collectionSlug: row.collection_opensea_slug,
+                },
+            );
     }
 
     private mapJobRecord(row: BiddingJobRow): BiddingJobSourceRecord {
