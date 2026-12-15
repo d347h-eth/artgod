@@ -1,5 +1,5 @@
 //! Maintained synthetic installed-runtime driver. See examples/installed_fixture.md.
-//! Stdout is a PRIVATE parent RPC pipe; admission replies contain a one-time URL.
+//! Stdout is a PRIVATE parent RPC pipe for one-time URLs and test bidder credentials.
 use artgod_runtime_authority::{AdmissionInput, NativeRuntime, contract, nats_configuration};
 use artgod_runtime_identity::BrowserIdentity;
 use artgod_sensitive_process::{ChildProcessContainment, prepare_process_containment};
@@ -47,6 +47,7 @@ struct Config {
 )]
 enum Request {
     Status,
+    BiddingBootstrap,
     Admit {
         challenge: String,
         scopes: Vec<String>,
@@ -485,6 +486,15 @@ fn run() -> Result<(), String> {
         let current = fixture.as_mut().unwrap();
         let result = match request {
             Request::Status => Ok(current.status(&browser)),
+            Request::BiddingBootstrap => {
+                let role = contract()["roles"]["tradingBidding"]
+                    .as_str()
+                    .ok_or("Bidding role missing")?;
+                current.runtime.bootstrap(role).and_then(|bootstrap| {
+                    serde_json::to_value(bootstrap)
+                        .map_err(|_| "Bidding bootstrap serialization failed".to_owned())
+                })
+            }
             Request::Admit { challenge, scopes } => current.runtime.authority.lock().map_err(|_| "Authority unavailable".to_owned())
                 .and_then(|mut authority| authority.admit(AdmissionInput { challenge, scopes }))
                 .map(|ticket| json!({"ticketUrl":format!("{}{connect}#{parameter}={ticket}",current.runtime.origin(),connect=contract()["browser"]["connectPath"].as_str().unwrap(),parameter=contract()["browser"]["ticketParameter"].as_str().unwrap())})),
