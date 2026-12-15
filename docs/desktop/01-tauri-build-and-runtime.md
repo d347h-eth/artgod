@@ -450,10 +450,10 @@ Responsibilities:
 
 Responsibilities:
 
-- cleans old runtime outputs
+- cleans old full or desktop outputs, and requires fresh scratch for simulation
 - builds backend/indexer/trading runtime entrypoints with `esbuild`
-- writes a versioned full/desktop profile marker into every artifact directory
-- validates the desktop metafile before artifacts can be staged
+- writes a versioned `full`, `desktop` or `simulation` profile marker into every artifact directory
+- validates the pruned profiles' dependency and security policies before marking artifacts
 - writes:
     - `backend/dist-desktop/server.mjs`
     - `indexer/dist-desktop/*.mjs` (startup maintenance and all worker entrypoints)
@@ -462,8 +462,11 @@ Responsibilities:
 Current build strategy details:
 
 - `bundle: true`, `format: "esm"`, `platform: "node"`
-- native packages declared by `scripts/build/native-runtime-dependencies.mjs` are externalized (`better-sqlite3`, `sharp`)
+- packages declared by `scripts/build/native-runtime-dependencies.mjs` are externalized (`better-sqlite3`, `sharp`, `playwright-core`)
 - the default full profile retains optional metrics/tracing/profiling exporters for local and deploy runtimes
+- the desktop profile requires native admission. The simulation guest uses
+  the same exporter limits with standalone development transport and builds
+  under its own scratch directory. Desktop staging rejects simulation markers
 - the explicit desktop profile resolves backend/indexer metrics and all APM to
   no-op adapters. The trading artifact alone may include `prom-client` and its
   exact OpenTelemetry API dependency when they are reachable through
