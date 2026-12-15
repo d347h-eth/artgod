@@ -19,6 +19,11 @@ import {
     BOOTSTRAP_TEST_CHAIN,
 } from "@artgod/shared/testing/bootstrap-probe";
 import { BootstrapValidationError } from "../../../application/use-cases/bootstrap/types.js";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import {
+    recordOperationOutcome,
+    withApplicationCaller,
+} from "../../../application/security/authorized-application.js";
 import { registerApiErrorHandlers } from "../../common/error-handlers.js";
 import { bootstrapOperationResponse } from "./operation-response.js";
 
@@ -163,6 +168,59 @@ describe("bootstrap operation response", () => {
         } finally {
             complete();
             await reader.cancel();
+        }
+    });
+    it("reports the actual queue outcome on the terminal stream record after headers", async () => {
+        const app = Fastify();
+        apps.push(app);
+        const { rejected, committed, unknown } =
+            RUNTIME_SECURITY.operationOutcomes;
+        const route = "/api/queue";
+        const results = [rejected, committed, unknown];
+        app.post(route, (request, reply) =>
+            withApplicationCaller(
+                "browser",
+                () =>
+                    bootstrapOperationResponse(
+                        request,
+                        reply,
+                        Operation.Queue,
+                        async () => {
+                            await Promise.resolve();
+                            const result = results.shift()!;
+                            recordOperationOutcome(result);
+                            if (result !== committed)
+                                throw new BootstrapValidationError(
+                                    "Check the address.",
+                                );
+                            return { runId: 1 };
+                        },
+                    ),
+                "operation",
+            ),
+        );
+        for (const outcome of [rejected, committed, unknown]) {
+            const response = await app.inject({
+                url: route,
+                method: "POST",
+                headers: { accept: BOOTSTRAP_STREAM_CONTENT_TYPE },
+            });
+            const records = response.body
+                .trim()
+                .split("\n")
+                .map((line) => JSON.parse(line));
+            expect(records.at(-1)).toMatchObject({
+                type:
+                    outcome === committed
+                        ? RecordType.Result
+                        : RecordType.Error,
+                operationOutcome: outcome,
+            });
+            expect(
+                records
+                    .slice(0, -1)
+                    .every((record) => record.operationOutcome === undefined),
+            ).toBe(true);
         }
     });
     it("keeps an unknown queue outcome distinct from a rejected definition", async () => {

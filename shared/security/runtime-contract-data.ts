@@ -57,7 +57,18 @@ export const runtimeContract = {
     "headers": {
         "session": "x-artgod-session",
         "operationId": "x-artgod-operation-id",
+        "operationRecovery": "x-artgod-operation-recovery",
+        "operationOutcome": "x-artgod-operation-outcome",
         "csrf": "x-artgod-csrf"
+    },
+    "operationRecovery": {
+        "lookup": "lookup"
+    },
+    "operationOutcomes": {
+        "committed": "committed",
+        "rejected": "rejected",
+        "pending": "pending",
+        "unknown": "unknown"
     },
     "cookies": {
         "pairing": "__Host-artgod-pair",
