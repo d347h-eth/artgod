@@ -5795,7 +5795,7 @@ describe("backend api routes", () => {
         expect(milady.payload.customization.imageCachePolicy).toMatchObject({
             selectedSource: "user",
             userConfig: {
-                imageCacheMode: IMAGE_CACHE_MODE.CacheOnce,
+                imageCacheMode: IMAGE_CACHE_MODE.RefreshOnMetadata,
                 maxDimension: BOOTSTRAP_IMAGE_CACHE_DEFAULT_DIMENSION,
             },
             extensionConfig: null,
