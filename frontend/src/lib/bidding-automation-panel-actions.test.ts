@@ -114,11 +114,23 @@ describe('bidding automation panel actions', () => {
 				{ selection }
 			);
 			backendApiMocks.upsertBatchTokenBiddingJobs.mockResolvedValueOnce({ jobs: [] });
+			const observedJob =
+				tokenIds.length === 1
+					? testTokenJob({
+							jobId: 'observed',
+							tokenId: tokenIds[0],
+							floorEth: '0.1',
+							ceilingEth: '0.2',
+							deltaEth: '0.01',
+							pricingSource: null
+						})
+					: null;
 			await saveBiddingAutomationDraftJobs({
 				fetchFn: testFetch,
 				chainRef: chain.slug,
 				collectionRef: collection.slug,
 				draft,
+				observedJob,
 				targetTokenId: null,
 				nextStatus: TRADING_JOB_STATUS.Paused,
 				pricing: { floorEth: '0.1', ceilingEth: '0.2', deltaEth: '0.01', priceTierId: null }
@@ -127,7 +139,8 @@ describe('bidding automation panel actions', () => {
 				testFetch,
 				chain.slug,
 				collection.slug,
-				expect.objectContaining({ selection })
+				expect.objectContaining({ selection }),
+				observedJob
 			);
 		}
 	);

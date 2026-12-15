@@ -2848,7 +2848,7 @@ test.describe('bidding automation fixture harness', () => {
 		await expect(panel).toContainText('job-token-101');
 		await expect(panel).toContainText('authorization required');
 		await expect(panel).toContainText(
-			'Stop and start the bidding bot in Admin, then include e2e-bidding in the new bidding authorization.'
+			`Save and enable a bidding job for ${BIDDING_E2E_COLLECTION.slug} in this connected workspace.`
 		);
 		await expect(panel.getByText('queued', { exact: true })).toHaveCount(0);
 

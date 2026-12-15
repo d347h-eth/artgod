@@ -144,6 +144,11 @@ async function hash(value: unknown): Promise<string> {
 	).join('');
 }
 
+/** Compare submitted settings independent of the key order in a stored receipt. */
+export function sameCommandInput(left: unknown, right: unknown): boolean {
+	return JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
+}
+
 function canonical(value: unknown): unknown {
 	if (Array.isArray(value)) return value.map(canonical);
 	if (value && typeof value === 'object') {
