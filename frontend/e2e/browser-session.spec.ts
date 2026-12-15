@@ -1,21 +1,138 @@
 import { expect, test, type Page } from 'playwright/test';
+import { fileURLToPath } from 'node:url';
 import { API_CSRF_ROUTE_PATH } from '@artgod/shared/http/api-security';
+import { buildCollectionViewsPath } from '@artgod/shared/http/collection-routes';
+import { buildTokenImageCachePublicPath } from '@artgod/shared/media/token-image-cache-paths';
 import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
 import { TRADING_JOB_STATUS } from '@artgod/shared/types';
 import { fixtureBrowserSession, SESSION_HARNESS } from '../src/lib/e2e/browser-session-fixtures';
-import { buildBiddingE2eTokenDetailData } from '../src/lib/e2e/bidding-automation-fixtures';
+import {
+	BIDDING_AUTOMATION_E2E_COLLECTION_BASE_PATH,
+	BIDDING_E2E_CHAIN,
+	BIDDING_E2E_COLLECTION,
+	buildBiddingE2eCollectionDetailData,
+	buildBiddingE2eTokenDetailData,
+	resolveBiddingE2eTokenMedia
+} from '../src/lib/e2e/bidding-automation-fixtures';
 import { LOCAL_STORAGE_KEYS } from '../src/lib/local-storage-keys';
 import { TEST_IDS } from '../src/lib/test-ids';
 import { installBiddingAutomationApiMock } from './helpers/bidding-automation-api';
+import { installBrowserSessionMock } from './helpers/browser-session';
 
 const { routes, headers, operationOutcomes, operationRecovery } = RUNTIME_SECURITY;
 
 test.beforeEach(async ({ page }) => {
 	// Keep unmapped calls away from the development proxy and any local application.
 	await page.route('**/api/**', (route) => route.abort());
-	for (const path of [routes.session, routes.activity]) {
-		await page.route(`**${path}`, (route) => route.fulfill({ json: fixtureBrowserSession(true) }));
+	await installBrowserSessionMock(page);
+});
+
+test('shows cached artwork until the next opaque document finishes loading', async ({
+	page
+}, info) => {
+	const api = `/api/${BIDDING_E2E_CHAIN.slug}/${BIDDING_E2E_COLLECTION.slug}`;
+	const cache = buildTokenImageCachePublicPath('1/1/101/fixture.bin');
+	const nextArtwork = 'https://artwork.invalid/next.html';
+	const pending = Promise.withResolvers<void>();
+	const permit = Promise.withResolvers<void>();
+	const image = fileURLToPath(new URL('../static/favicon.png', import.meta.url));
+	let failCache = true;
+	let cacheRequests = 0;
+	await page.route(`**${cache}`, (route) => {
+		cacheRequests++;
+		// The installed gateway refuses opaque-frame requests for private media.
+		if (route.request().frame() !== page.mainFrame()) return route.fulfill({ status: 403 });
+		if (failCache) return route.fulfill({ status: 404 });
+		return route.fulfill({ contentType: 'application/octet-stream', path: image });
+	});
+	await page.route(nextArtwork, async (route) => {
+		pending.resolve();
+		await permit.promise;
+		return route.fulfill({ contentType: 'text/html', body: '<strong>Next artwork</strong>' });
+	});
+	await page.route(`**${api}/*/preview?*`, (route) => {
+		const url = new URL(route.request().url());
+		const tokenId = url.pathname.split('/').at(-2);
+		return route.fulfill({
+			json: {
+				media: resolveBiddingE2eTokenMedia(url.searchParams),
+				token: {
+					tokenId,
+					image: tokenId === '101' ? cache : null,
+					animationUrl: tokenId === '101' ? null : nextArtwork,
+					attributes: [],
+					traitSummary: null
+				}
+			}
+		});
+	});
+	await page.goto(BIDDING_AUTOMATION_E2E_COLLECTION_BASE_PATH);
+	await page.getByRole('button', { name: 'preview token 101', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Token Preview' });
+	await expect(dialog.getByText('Unable to load preview')).toBeVisible();
+	failCache = false;
+	await dialog.getByRole('button', { name: 'retry' }).click();
+	const first = dialog.getByTitle('token 101', { exact: true });
+	await expect(first).toBeVisible();
+	await expect(first.contentFrame().getByRole('img')).toHaveJSProperty('naturalWidth', 32);
+	expect(cacheRequests).toBe(2); // One failure, one retry, no duplicate aspect-ratio probe.
+	await page.keyboard.press('ArrowRight');
+	try {
+		await pending.promise;
+		await expect(first).toBeVisible();
+		await expect(dialog.getByTitle('token 102', { exact: true })).toBeHidden();
+		await page.screenshot({ path: info.outputPath('previous-artwork.png') });
+	} finally {
+		permit.resolve();
 	}
+	const next = dialog.getByTitle('token 102', { exact: true });
+	await expect(next).toBeVisible();
+	await expect(next.contentFrame().frameLocator('iframe').getByText('Next artwork')).toBeVisible();
+	await expect(first).toHaveCount(0);
+});
+
+test('retries collection discovery when the session expired after the document loaded', async ({
+	page
+}) => {
+	const data = buildBiddingE2eCollectionDetailData(new URLSearchParams());
+	const path = '/' + data.chain.slug + '/' + data.collection.slug;
+	const views = buildCollectionViewsPath(data.chain.slug, data.collection.slug);
+	let active = false;
+	await installBiddingAutomationApiMock(page);
+	await page.route(`**${routes.session}`, (route) =>
+		route.fulfill({ json: fixtureBrowserSession(active) })
+	);
+	await page.route(
+		(url) => url.pathname === views,
+		(route) =>
+			active
+				? route.fulfill({
+						json: { required: true, collection: data.collection, selectedViewId: null, views: [] }
+					})
+				: route.fulfill({ status: 401, json: {} })
+	);
+	await page.route('**/api/runtime/config', (route) =>
+		route.fulfill({ json: { bidding: { trustOpenSeaSignedZoneTraitOffers: true } } })
+	);
+	await page.route(
+		(url) => url.pathname === '/api' + path,
+		(route) =>
+			active
+				? route.fulfill({
+						json: { ...data, traits: { facets: data.facets, selected: [], selectedRanges: [] } }
+					})
+				: route.fulfill({ status: 401, json: {} })
+	);
+	await page.goto(path);
+	const connecting = page.getByRole('heading', { name: 'Connect to ArtGod' });
+	const kinds = page.getByRole('group', { name: 'Token kind' });
+	await expect(connecting).toBeVisible();
+	await expect(kinds).toHaveCount(0);
+	active = true;
+	await page.getByRole('button', { name: 'retry', exact: true }).click();
+	await expect(kinds).toBeVisible();
+	await expect(connecting).toHaveCount(0);
+	await expect(page).toHaveURL((url) => url.pathname === path);
 });
 
 test('shows pending policy effects and recovers from a status failure', async ({ page }, info) => {

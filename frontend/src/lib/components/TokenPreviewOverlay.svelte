@@ -608,7 +608,8 @@
 						: 'token-preview-frame'}
 					iframeSource={frame.source}
 					title={`token ${frame.tokenId}`}
-					onload={() => tokenPreview.frameLoaded(frame.id)}
+					onload={(ratio) => tokenPreview.frameLoaded(frame.id, true, ratio)}
+					onerror={() => tokenPreview.frameLoaded(frame.id, false)}
 				/>
 			{/each}
 			{#if $tokenPreviewState.status === TOKEN_PREVIEW_STATUS.Error}

@@ -141,7 +141,7 @@ type OpenTokenPreviewInput = {
 export type TokenPreviewController = {
 	state: Readable<TokenPreviewState>;
 	openTokenPreview(params: OpenTokenPreviewInput): Promise<void>;
-	frameLoaded(id: number): void;
+	frameLoaded(id: number, succeeded?: boolean, ratio?: number): void;
 	setTokenPreviewMediaMode(nextMode: string): Promise<void>;
 	setTokenPreviewMediaVariant(nextVariant: string): Promise<void>;
 	cycleTokenPreviewMediaMode(): Promise<void>;
@@ -187,7 +187,7 @@ export function createTokenPreviewController(
 	});
 	let requestId = 0;
 	let requestedTokenId: string | null = null;
-	let finishFrameLoad: ((loaded: boolean) => void) | undefined;
+	let finishFrameLoad: ((loaded: boolean, ratio?: number) => void) | undefined;
 	let stopImageMeasurement: (() => void) | undefined;
 	let adjacentTokenResolver: TokenPreviewAdjacentResolver | null = null;
 	let resolveLinks: TokenPreviewLinksResolver | undefined;
@@ -299,14 +299,18 @@ export function createTokenPreviewController(
 					? displayed
 					: { id: activeRequestId, tokenId: token.tokenId, source: preview.iframeSource };
 			let measuredRatio = ratioHint;
-			stopImageMeasurement = observeTokenImageAspectRatio(token.image, (ratio) => {
-				if (activeRequestId !== requestId) return;
-				measuredRatio = ratio;
-				const current = get(state);
-				if (current.frame === frame && current.status === TOKEN_PREVIEW_STATUS.Ready) {
-					state.update((current) => ({ ...current, aspectRatio: ratio }));
-				}
-			});
+			stopImageMeasurement = observeTokenImageAspectRatio(
+				token.image,
+				(ratio) => {
+					if (activeRequestId !== requestId) return;
+					measuredRatio = ratio;
+					const current = get(state);
+					if (current.frame === frame && current.status === TOKEN_PREVIEW_STATUS.Ready) {
+						state.update((current) => ({ ...current, aspectRatio: ratio }));
+					}
+				},
+				frame.source
+			);
 			prefetchAdjacentNeighbors({
 				...request,
 				tokenId: token.tokenId,
@@ -316,11 +320,15 @@ export function createTokenPreviewController(
 			if (frame !== displayed) {
 				// Keep the previous frame mounted until the actual sandboxed document and its resources load.
 				const loaded = await new Promise<boolean>((resolve) => {
-					finishFrameLoad = resolve;
+					finishFrameLoad = (ok, ratio) => {
+						if (ratio !== undefined) measuredRatio = ratio;
+						resolve(ok);
+					};
 					state.update((current) => ({ ...current, pendingFrame: frame }));
 				});
-				if (!loaded || activeRequestId !== requestId) return;
+				if (activeRequestId !== requestId) return;
 				finishFrameLoad = undefined;
+				if (!loaded) throw new Error('Preview frame unavailable');
 			}
 			requestedTokenId = token.tokenId;
 			state.update((current) => {
@@ -687,8 +695,8 @@ export function createTokenPreviewController(
 	return {
 		state: { subscribe: state.subscribe },
 		openTokenPreview,
-		frameLoaded(id) {
-			if (id === requestId) finishFrameLoad?.(true);
+		frameLoaded(id, succeeded = true, ratio) {
+			if (id === requestId) finishFrameLoad?.(succeeded, ratio);
 		},
 		setTokenPreviewMediaMode,
 		setTokenPreviewMediaVariant,
