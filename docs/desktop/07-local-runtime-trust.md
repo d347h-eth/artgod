@@ -134,13 +134,8 @@ Broader decisions remain unresolved:
 - **SL-004:** definite browser failures can exhaust retained recovery slots.
   Outcome classification must preserve earlier uncertain/accepted work; HTTP
   status alone cannot safely discard its operation identity.
-- **SL-005:** hostile HTTP(S) resource URLs/redirects can reach local/private
-  destinations, and bodies/metadata decoding lack complete lifetime/size bounds.
-  Policy must distinguish untrusted resources from configured local RPC/private
-  gateways, rather than banning private addresses across all networking.
-- **SL-007:** allowed consumer APIs can accept a foreign delivery destination in
-  their payload. Client validation cannot constrain a stolen role credential;
-  enforceable provisioning authority remains needed.
+- **SL-005** tracks [untrusted resource fetching](#untrusted-resource-fetching).
+- **SL-007** tracks [NATS consumer provisioning](#nats-consumer-provisioning).
 
 Installed purge remains hidden/rejected until producer/effect quiescence is
 proven. BKL-064/065 remain partial. Credential theft, same-origin script and
@@ -152,6 +147,36 @@ existing SQLite/JetStream upgrades, exact-commit CI or packaged trust/Admin/brow
 journeys. macOS adapters need qualification on both architectures. Windows/Safari
 and real wallet extensions retain their support/evidence limits. Text-chat
 fixtures are an adapter proof, not a shipped namespace-chat product.
+
+### Untrusted resource fetching
+
+[BKL-083](../planning/01-unified-backlog.md#correctness-and-safety) tracks SL-005.
+Backend collection inspection and indexer metadata and image fetching accept
+collection-supplied URLs. Direct requests and redirects can reach local or
+private services. The current timeout ends at response headers, and metadata
+JSON decoding lacks a byte limit.
+
+Use a shared policy for untrusted resources in desktop and hosted deployments.
+Validate the connected address on every attempt and redirect, including IPv6
+and DNS changes. Bound redirects, streamed and decoded bytes, total time and
+idle time, and cancel stalled reads. Cover oversized data URIs and JSON as well
+as normal artwork. Preserve local RPC and private gateway access through
+explicit operator configuration. Collection input must never grant that access.
+
+### NATS consumer provisioning
+
+[BKL-084](../planning/01-unified-backlog.md#correctness-and-safety) tracks SL-007.
+An installed worker's current credential can use an allowed JetStream consumer
+API with a delivery destination outside its role. The review demonstrated
+delivery to a different role's inbox. The broker checks the API subject and
+filter, while the client chooses the delivery destination inside the payload.
+
+Enforce the destination even when a caller uses the credential directly.
+Consider having native-supervised maintenance provision consumers and letting
+workers attach to their assigned consumers. Verify denied cross-role, management
+and job destinations alongside successful delivery and acknowledgement. Preserve
+main and gap consumers, bidding signals, pending work and acknowledgement
+progress across reconnects, runtime epoch changes and existing-store upgrades.
 
 ## Verification
 
