@@ -1,7 +1,7 @@
 // Maintained Linux production-composition gate; use only fresh synthetic state.
 // Run after build:userland and build:desktop-runtime with yarn node --import tsx.
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
     mkdirSync,
@@ -9,12 +9,10 @@ import {
     readFileSync,
     readdirSync,
     writeFileSync,
-    existsSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import https from "node:https";
 import http from "node:http";
@@ -24,7 +22,11 @@ import {
 } from "../../shared/http/api-security.ts";
 import { BLOCKSPACE_CONTEXT_ANY } from "../../shared/config/blockspace.ts";
 import { verifyInstalledBiddingPolicy } from "../../backend/scripts/verify-installed-bidding-policy.ts";
-import { DEFAULT_DESKTOP_NATS_VERSION } from "../build/native-runtime-dependencies.mjs";
+import {
+    startInstalledFixture,
+    fixtureGatewayOptions,
+    fixtureBrokerVersion,
+} from "./installed-fixture.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const require = createRequire(join(root, "package.json"));
@@ -37,14 +39,7 @@ const contract = JSON.parse(
 if (process.platform !== "linux")
     throw new Error("This maintained gate requires Linux browser namespaces");
 const natsBinary = process.argv[2];
-if (!natsBinary || !existsSync(resolve(natsBinary)))
-    throw new Error(
-        `Supply the verified NATS ${DEFAULT_DESKTOP_NATS_VERSION} binary path as the first argument`,
-    );
-const brokerVersion = execFileSync(resolve(natsBinary), ["--version"], {
-    encoding: "utf8",
-}).trim();
-assert.equal(brokerVersion, `nats-server: v${DEFAULT_DESKTOP_NATS_VERSION}`);
+const brokerVersion = fixtureBrokerVersion(natsBinary);
 const brokerSha256 = createHash("sha256")
     .update(readFileSync(resolve(natsBinary)))
     .digest("hex");
@@ -67,22 +62,6 @@ execFileSync(
 const fixture = JSON.parse(
     readFileSync(join(directory, "backend-fixture.json"), "utf8"),
 );
-const target = join(base, "target");
-execFileSync(
-    "cargo",
-    [
-        "build",
-        "--locked",
-        "--offline",
-        "--manifest-path",
-        join(root, "src-tauri/crates/artgod-runtime-authority/Cargo.toml"),
-        "--target-dir",
-        target,
-        "--example",
-        "installed_fixture",
-    ],
-    { cwd: root, stdio: "pipe" },
-);
 const config = {
     directory,
     nodeBinary: process.execPath,
@@ -100,67 +79,10 @@ const config = {
         NODE_OPTIONS: `--require ${JSON.stringify(join(root, ".pnp.cjs"))} --experimental-loader ${JSON.stringify(join(root, ".pnp.loader.mjs"))}`,
     },
 };
-const configPath = join(run, "config.json");
-writeFileSync(configPath, JSON.stringify(config));
-const diagnostics = [];
-const child = spawn(
-    join(target, "debug/examples/installed_fixture"),
-    [configPath],
-    { cwd: root, stdio: ["pipe", "pipe", "pipe"] },
+const { child, next, command, diagnostics, executable } = startInstalledFixture(
+    run,
+    config,
 );
-child.stderr.on("data", (data) => diagnostics.push(data.toString()));
-// Stdout is a private protocol. Ticket URLs and test bidder credentials stay in memory.
-const pending = [];
-const queued = [];
-let exited = false;
-createInterface({ input: child.stdout }).on("line", (line) => {
-    let message;
-    try {
-        message = JSON.parse(line);
-    } catch {
-        pending
-            .shift()
-            ?.reject(new Error("Malformed private fixture response"));
-        return;
-    }
-    const waiter = pending.shift();
-    if (waiter) {
-        clearTimeout(waiter.timer);
-        waiter.resolve(message);
-    } else queued.push(message);
-});
-child.on("exit", () => {
-    exited = true;
-    for (const waiter of pending.splice(0)) {
-        clearTimeout(waiter.timer);
-        waiter.reject(
-            new Error("Installed fixture exited; inspect redacted diagnostics"),
-        );
-    }
-});
-function next() {
-    if (queued.length) return Promise.resolve(queued.shift());
-    if (exited) return Promise.reject(new Error("Installed fixture exited"));
-    return new Promise((resolve, reject) => {
-        const waiter = {
-            resolve,
-            reject,
-            timer: setTimeout(
-                () => reject(new Error("Private fixture reply timed out")),
-                150_000,
-            ),
-        };
-        pending.push(waiter);
-    });
-}
-async function command(command, args = {}) {
-    const result = next();
-    child.stdin.write(JSON.stringify({ command, ...args }) + "\n");
-    const message = await result;
-    if (!message.ok)
-        throw new Error(message.error ?? "Native fixture command failed");
-    return message.result;
-}
 const checks = [];
 function check(name, value = true) {
     assert.ok(value, name);
@@ -685,11 +607,7 @@ try {
     const anonymousStatus = await new Promise((resolve, reject) => {
         const request = https.get(
             `${status.origin}${contract.routes.biddingPolicyStatus}`,
-            {
-                ca: readFileSync(status.rootCertificate),
-                lookup: (_hostname, _options, callback) =>
-                    callback(null, [{ address: "127.0.0.1", family: 4 }]),
-            },
+            fixtureGatewayOptions(status),
             (response) => {
                 response.resume();
                 resolve(response.statusCode);
@@ -876,12 +794,16 @@ try {
     if (hostile) await new Promise((resolve) => hostile.close(resolve));
     database?.close();
     child.stdin.end();
-    if (!exited) {
+    if (child.exitCode === null && child.signalCode === null) {
         await delay(300);
-        if (!exited) child.kill("SIGTERM");
+        if (child.exitCode === null && child.signalCode === null)
+            child.kill("SIGTERM");
     }
     const sources = [
         "scripts/security/verify-installed-runtime.mjs",
+        "scripts/security/installed-fixture.mjs",
+        "scripts/build/runtime-authority-fixture.mjs",
+        "scripts/build/cargo-projects.mjs",
         "scripts/build/native-runtime-dependencies.mjs",
         "backend/scripts/prepare-installed-runtime-fixture.ts",
         "backend/scripts/verify-installed-bidding-policy.ts",
@@ -939,7 +861,7 @@ try {
         ]),
     );
     evidence.nativeFixtureBinarySha256 = createHash("sha256")
-        .update(readFileSync(join(target, "debug/examples/installed_fixture")))
+        .update(readFileSync(executable))
         .digest("hex");
     const userland = join(root, "frontend/dist-userland");
     const userlandHash = createHash("sha256");

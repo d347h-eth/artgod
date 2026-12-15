@@ -1225,13 +1225,13 @@ yarn test:sqlite:recovery-runtime \
 # Explicit disposable COPY only; originals and any WAL must first be copied
 # together while quiescent. No command here chooses a real app-data path.
 yarn node --import tsx indexer/scripts/verify-sqlite-market-data-recovery.ts \
-  tmp/sqlite-storage-qa/copied-db --mutate-copy --skip-read-baseline --compact \
+  tmp/sqlite-storage-qa/copy/db --mutate-copy --skip-read-baseline --compact \
   --chain-id 1 --weth-address 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2 \
   --runtime-root src-tauri/resources/runtime
 
 # EXPLAIN the actual current collection read-model statements without running them.
 yarn node --import tsx indexer/scripts/profile-collection-storage.ts \
-  tmp/sqlite-storage-qa/copied-db 1 --copied-db --plan-only \
+  tmp/sqlite-storage-qa/copy/db 1 --copied-db --plan-only \
   --chain-id 1 --weth-address 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2
 
 # Listing-history UI coverage is separate from runtime lifecycle coverage.
@@ -1243,6 +1243,12 @@ Supply the chain, WETH address and collection appropriate to your copy. These
 inputs are required; neither script derives market configuration from environment
 settings or database contents. The verifier's chain selects read measurements,
 not the scope of recovery: recovery and preservation checks still cover the whole copy.
+
+For `--runtime-root`, place each copied database and its WAL in a dedicated
+directory below `tmp/sqlite-storage-qa/`. Use independent regular files.
+Both bundled checks build the native SQLite guard with locked, offline Cargo.
+The guard supplies a private startup frame and holds the maintenance process
+open while the verifier runs. No wallet or trust enrollment is involved.
 
 The runtime harness creates only synthetic data under `tmp/sqlite-storage-qa/`.
 It kills its own fixture writer to leave a committed WAL, interrupts bundled
