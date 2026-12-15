@@ -10,6 +10,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
     initializeRuntimeSecurity,
+    releaseRuntimeParentChannel,
     runtimeSecurityRequired,
 } from "@artgod/shared/security/runtime-bootstrap";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
@@ -78,16 +79,16 @@ async function main(): Promise<void> {
         conn.close();
         process.removeListener("SIGTERM", stop);
         process.removeListener("SIGINT", stop);
-        if (installed) process.stdin.pause();
     }
 }
 
-main().catch((error) => {
-    logger.error("SQLite market-data maintenance failed", {
-        component: runtime.logComponent,
-        action: runtime.logActions.failed,
-        error: String(error),
+main()
+    .finally(releaseRuntimeParentChannel)
+    .catch((error) => {
+        logger.error("SQLite market-data maintenance failed", {
+            component: runtime.logComponent,
+            action: runtime.logActions.failed,
+            error: String(error),
+        });
+        process.exitCode = 1;
     });
-    process.exitCode = 1;
-    process.stdin.pause();
-});

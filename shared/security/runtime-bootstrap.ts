@@ -86,6 +86,12 @@ export function initializeRuntimeSecurity(
     return initialization;
 }
 
+/** Keep parent death observable through cleanup, then let a finished child exit
+ * while the supervisor is still waiting with its end of the pipe open. */
+export function releaseRuntimeParentChannel(): void {
+    if (runtimeSecurityRequired()) process.stdin.pause();
+}
+
 /** One bounded frame; EOF remains a lifetime fence after successful handoff. */
 export function readRuntimeBootstrapFrame(
     input: Readable,
