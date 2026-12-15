@@ -3,6 +3,7 @@ import { COLLECTION_MEDIA_MODES, COLLECTION_MEDIA_QUERY_PARAMS } from '@artgod/s
 import { logger } from '@artgod/shared/utils/logger';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_CSRF_ROUTE_PATH } from '@artgod/shared/http/api-security';
+import { TRAIT_CATALOG, TRAIT_CATALOG_QUERY } from '@artgod/shared/types/trait-catalog';
 import { RUNTIME_SECURITY, type OperationOutcome } from '@artgod/shared/security/runtime-contract';
 import {
 	BOOTSTRAP_ENUMERATION_MODE,
@@ -14,7 +15,14 @@ import {
 	BOOTSTRAP_STREAM_CONTENT_TYPE,
 	BOOTSTRAP_STREAM_RECORD
 } from '@artgod/shared/bootstrap/operation-output';
-import { TRADING_BATCH_TOKEN_BIDDING_JOB_SELECTION_KIND } from '@artgod/shared/types';
+import {
+	COLLECTION_CUSTOMIZATION_SOURCE_KIND,
+	defaultImageCachePolicyFeatureConfig,
+	defaultMediaPurposePolicyConfig,
+	defaultTraitFilterPresentationConfig,
+	defaultTraitSummaryTemplateConfig,
+	TRADING_BATCH_TOKEN_BIDDING_JOB_SELECTION_KIND
+} from '@artgod/shared/types';
 
 const { headers, operationOutcomes, operationRecovery } = RUNTIME_SECURITY;
 
@@ -42,6 +50,20 @@ function csrfResponse(lookup = true) {
 
 function result(body: unknown, outcome: OperationOutcome, status = 200) {
 	return Response.json(body, { status, headers: { [headers.operationOutcome]: outcome } });
+}
+
+function customizationBody() {
+	const setting = <T>(userConfig: T) => ({
+		selectedSource: COLLECTION_CUSTOMIZATION_SOURCE_KIND.User,
+		userConfig
+	});
+	return {
+		traitFilterPresentation: setting(defaultTraitFilterPresentationConfig()),
+		tokenCardTraitSummaryTemplate: setting(defaultTraitSummaryTemplateConfig()),
+		activityRowTraitSummaryTemplate: setting(defaultTraitSummaryTemplateConfig()),
+		imageCachePolicy: setting(defaultImageCachePolicyFeatureConfig()),
+		mediaPurposePolicy: setting(defaultMediaPurposePolicyConfig())
+	};
 }
 
 const TEST_EXTENSION_MEDIA_SOURCE = {
@@ -431,6 +453,133 @@ describe('backend api browser mode', () => {
 		expect(calls).toHaveLength(2);
 		await api.archiveTokenBiddingJob(fetchMock, 'ethereum', 'art', '123');
 		expect(calls).toHaveLength(3);
+	});
+
+	it('locks rebuilds per view and customization across views while preserving each query', async () => {
+		const pending = installedTab();
+		const api = await import('./backend-api');
+		const csrf = Promise.withResolvers<Response>();
+		const calls: string[] = [];
+		const fetchMock: typeof fetch = async (input) => {
+			if (String(input) === API_CSRF_ROUTE_PATH) return csrf.promise;
+			calls.push(String(input));
+			return result({}, operationOutcomes.committed);
+		};
+		const start = (view: string) =>
+			api.startTraitCatalogRebuild(fetchMock, 'ethereum', 'art', view, 'v1');
+		const save = (view: string) =>
+			api.updateCollectionCustomization(
+				fetchMock,
+				'ethereum',
+				'art',
+				customizationBody(),
+				new URLSearchParams({ [TRAIT_CATALOG_QUERY.View]: view })
+			);
+		const first = start('a');
+		const other = start('b');
+		const settings = save('a');
+		await expect(start('a')).rejects.toThrow('already in progress');
+		await expect(save('b')).rejects.toThrow('already in progress');
+		expect(calls).toHaveLength(0);
+		csrf.resolve(csrfResponse());
+		await Promise.all([first, other, settings]);
+		expect(calls.sort()).toEqual([
+			'/api/ethereum/art/customization?view=a',
+			'/api/ethereum/art/trait-catalog/rebuilds?view=a',
+			'/api/ethereum/art/trait-catalog/rebuilds?view=b'
+		]);
+		expect(pending()).toEqual([]);
+	});
+
+	it('does not restore an earlier view’s shared media settings from a recovered receipt', async () => {
+		const pending = installedTab();
+		const api = await import('./backend-api');
+		const original = customizationBody();
+		const changed = customizationBody();
+		changed.imageCachePolicy.userConfig.maxDimension = 900;
+		const ids: string[] = [];
+		const reads: string[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (String(input) === API_CSRF_ROUTE_PATH) return csrfResponse();
+			if (init?.method !== 'PUT') {
+				reads.push(String(input));
+				return Response.json({ customization: changed });
+			}
+			const h = new Headers(init.headers);
+			if (h.has(headers.operationRecovery)) return result({}, operationOutcomes.pending, 409);
+			ids.push(h.get(headers.operationId)!);
+			if (ids.length === 1) throw new TypeError('Lost reply');
+			return result(
+				{ customization: ids.length === 2 ? changed : original },
+				operationOutcomes.committed
+			);
+		};
+		const save = (view: string, body: ReturnType<typeof customizationBody>) =>
+			api.updateCollectionCustomization(
+				fetchMock,
+				'ethereum',
+				'art',
+				body,
+				new URLSearchParams({ [TRAIT_CATALOG_QUERY.View]: view })
+			);
+		await expect(save('a', original)).rejects.toMatchObject({
+			operationOutcome: operationOutcomes.unknown
+		});
+		await save('b', changed);
+		expect(pending()).toHaveLength(1);
+		await expect(save('a', original)).rejects.toMatchObject({ status: 409 });
+		expect(ids[2]).toBe(ids[0]);
+		expect(reads).toEqual(['/api/ethereum/art/customization?view=a']);
+		expect(pending()).toEqual([]);
+	});
+
+	it('preserves scoped single-token selection and revision when recovering a batch receipt', async () => {
+		const pending = installedTab();
+		const api = await import('./backend-api');
+		const ids: string[] = [];
+		const urls: string[] = [];
+		const selections: unknown[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (String(input) === API_CSRF_ROUTE_PATH) return csrfResponse();
+			const h = new Headers(init?.headers);
+			urls.push(String(input));
+			selections.push(JSON.parse(String(init?.body)).selection);
+			ids.push(h.get(headers.operationId)!);
+			if (ids.length === 1) throw new TypeError('Reply lost');
+			if (h.has(headers.operationRecovery)) return result({}, operationOutcomes.pending, 409);
+			return result({ jobs: [{ jobId: 'job', revision: 2 }] }, operationOutcomes.committed);
+		};
+		const selection = {
+			type: TRADING_BATCH_TOKEN_BIDDING_JOB_SELECTION_KIND.TokenIds,
+			tokenIds: ['123']
+		};
+		const save = (revision: number) =>
+			api.upsertBatchTokenBiddingJobs(
+				fetchMock,
+				'ethereum',
+				'art',
+				{
+					status: 'paused',
+					deltaEth: '0.001',
+					selection: { ...selection, catalogScope: { id: 'block-a', generation: 4 } }
+				},
+				{ jobId: 'job', revision }
+			);
+		await expect(save(1)).rejects.toMatchObject({ operationOutcome: operationOutcomes.unknown });
+		await expect(save(1)).resolves.toMatchObject({ jobs: [{ revision: 2 }] });
+		await save(3);
+		expect(ids.slice(0, 3)).toEqual([ids[0], ids[0], ids[0]]);
+		expect(ids[3]).not.toBe(ids[0]);
+		const query = new URLSearchParams({
+			[TRAIT_CATALOG_QUERY.View]: 'block-a',
+			[TRAIT_CATALOG_QUERY.Catalog]: TRAIT_CATALOG.Derived,
+			[TRAIT_CATALOG_QUERY.Generation]: '4'
+		});
+		expect(new Set(urls)).toEqual(
+			new Set(['/api/ethereum/art/bidding/jobs/tokens/batch?' + query])
+		);
+		expect(selections).toEqual(Array(4).fill(selection));
+		expect(pending()).toEqual([]);
 	});
 
 	it('does not replay an old pause after a newer activation or job replacement', async () => {

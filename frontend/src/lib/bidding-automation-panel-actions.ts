@@ -124,11 +124,13 @@ export async function saveBiddingAutomationDraftJobs(
 
 	const batchSelection = batchTokenSelectionRequestFromDraft(draft);
 	if (batchSelection) {
-		const response = await upsertBatchTokenBiddingJobs(fetchFn, chainRef, collectionRef, {
-			status: nextStatus,
-			...pricing,
-			selection: batchSelection
-		});
+		const response = await upsertBatchTokenBiddingJobs(
+			fetchFn,
+			chainRef,
+			collectionRef,
+			{ status: nextStatus, ...pricing, selection: batchSelection },
+			observedJob
+		);
 		return response.jobs;
 	}
 

@@ -226,13 +226,15 @@ describe('bidding automation panel state', () => {
 				nextJob: deferredJob
 			})
 		).toBe(true);
-		// Never step backward to an older revision while a mutation is propagating.
-		expect(
-			shouldSyncBiddingAutomationPanelRuntime({
-				currentJob: deferredJob,
-				nextJob: staleOlderRevisionJob
-			})
-		).toBe(false);
+		// Runtime-only updates may neither replace a new save nor revive an archive.
+		for (const nextJob of [staleOlderRevisionJob, { ...baseJob, jobId: 'previous' }, null]) {
+			expect(shouldSyncBiddingAutomationPanelRuntime({ currentJob: deferredJob, nextJob })).toBe(
+				false
+			);
+		}
+		expect(shouldSyncBiddingAutomationPanelRuntime({ currentJob: null, nextJob: baseJob })).toBe(
+			false
+		);
 	});
 });
 
