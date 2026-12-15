@@ -1,6 +1,9 @@
+import path from "node:path";
+
 export const RUNTIME_BUILD_PROFILE = Object.freeze({
     FULL: "full",
     DESKTOP: "desktop",
+    SIMULATION: "simulation",
 });
 
 // Names each runtime artifact group validated by the desktop release build.
@@ -136,22 +139,35 @@ export function resolveRuntimeBuildProfile(args) {
     return profile;
 }
 
-// Selects package export conditions only for the release-pruned desktop graph.
-export function runtimeBuildConditions(profile) {
-    const resolvedProfile = requireRuntimeBuildProfile(profile);
-    return resolvedProfile === RUNTIME_BUILD_PROFILE.DESKTOP
-        ? [
-              INSTALLED_RUNTIME_EXPORT_CONDITION,
-              DESKTOP_RUNTIME_EXPORT_CONDITION,
-              ESBUILD_MODULE_EXPORT_CONDITION,
-          ]
-        : undefined;
+// The guest builder supplies a fresh per-run scratch directory to its Yarn child.
+export function simulationRuntimeRoot(buildTmp) {
+    if (!buildTmp || !path.isAbsolute(buildTmp)) {
+        throw new Error(
+            "Simulation runtime builds require an absolute TMPDIR.",
+        );
+    }
+    return path.join(buildTmp, "simulation-runtime");
 }
 
-// Installed artifacts must contain immutable native admission, alongside the
-// reviewed observability graph. Environment configuration cannot select this policy.
+// The isolated guest needs the same exporter pruning as the desktop but has
+// no native supervisor to issue identities or keep a bootstrap channel open.
+export function runtimeBuildConditions(profile) {
+    if (requireRuntimeBuildProfile(profile) === RUNTIME_BUILD_PROFILE.FULL) {
+        return undefined;
+    }
+    const conditions = [
+        DESKTOP_RUNTIME_EXPORT_CONDITION,
+        ESBUILD_MODULE_EXPORT_CONDITION,
+    ];
+    if (profile === RUNTIME_BUILD_PROFILE.DESKTOP) {
+        conditions.unshift(INSTALLED_RUNTIME_EXPORT_CONDITION);
+    }
+    return conditions;
+}
+
+// Validate each pruned graph before its marker can be written.
 export function validateRuntimeBuildMetafile(profile, artifact, metafile) {
-    if (requireRuntimeBuildProfile(profile) !== RUNTIME_BUILD_PROFILE.DESKTOP) {
+    if (requireRuntimeBuildProfile(profile) === RUNTIME_BUILD_PROFILE.FULL) {
         return;
     }
 
@@ -226,25 +242,38 @@ export function validateRuntimeBuildMetafile(profile, artifact, metafile) {
                 `${packageName} (${match.inputCount} inputs; first: ${match.firstInputPath})`,
         );
         throw new Error(
-            `Desktop runtime artifact ${artifact} contains excluded observability packages or implementation inputs:\n- ${details.join("\n- ")}`,
+            `${profile} runtime artifact ${artifact} contains excluded observability packages or implementation inputs:\n- ${details.join("\n- ")}`,
         );
     }
 
-    validateInstalledRuntimeSecurityMetafile(artifact, metafile);
+    validateRuntimeSecurityMetafile(profile, artifact, metafile);
 }
 
 export function validateInstalledRuntimeSecurityMetafile(artifact, metafile) {
+    validateRuntimeSecurityMetafile(
+        RUNTIME_BUILD_PROFILE.DESKTOP,
+        artifact,
+        metafile,
+    );
+}
+
+function validateRuntimeSecurityMetafile(profile, artifact, metafile) {
     const inputPaths = Object.keys(metafile.inputs ?? {}).map(
         normalizeMetafileInputPath,
     );
-    if (
-        !inputPaths.some((input) =>
-            input.endsWith(DESKTOP_RUNTIME_SECURITY_POLICY_INPUT),
-        ) ||
-        inputPaths.some((input) =>
-            input.endsWith(DEFAULT_RUNTIME_SECURITY_POLICY_INPUT),
-        )
-    ) {
+    const installed = inputPaths.some((input) =>
+        input.endsWith(DESKTOP_RUNTIME_SECURITY_POLICY_INPUT),
+    );
+    const standalone = inputPaths.some((input) =>
+        input.endsWith(DEFAULT_RUNTIME_SECURITY_POLICY_INPUT),
+    );
+    if (profile === RUNTIME_BUILD_PROFILE.SIMULATION) {
+        if (!standalone || installed) {
+            throw new Error(
+                `Simulation runtime artifact ${artifact} must include only the default environment-selectable security policy.`,
+            );
+        }
+    } else if (!installed || standalone) {
         throw new Error(
             `Desktop runtime artifact ${artifact} must include the immutable desktop security policy and exclude the default environment-selectable policy.`,
         );
@@ -403,12 +432,10 @@ function requireRuntimeBuildProfile(
     profile,
     description = "runtime build profile",
 ) {
-    if (
-        profile !== RUNTIME_BUILD_PROFILE.FULL &&
-        profile !== RUNTIME_BUILD_PROFILE.DESKTOP
-    ) {
+    const profiles = Object.values(RUNTIME_BUILD_PROFILE);
+    if (!profiles.includes(profile)) {
         throw new Error(
-            `Invalid ${description}: expected ${RUNTIME_BUILD_PROFILE.FULL} or ${RUNTIME_BUILD_PROFILE.DESKTOP}, got ${String(profile)}.`,
+            `Invalid ${description}: expected one of ${profiles.join(", ")}, got ${String(profile)}.`,
         );
     }
     return profile;

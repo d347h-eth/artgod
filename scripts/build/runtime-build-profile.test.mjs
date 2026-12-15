@@ -21,6 +21,7 @@ import {
     resolveRuntimeBuildProfile,
     runtimeBuildConditions,
     runtimeBuildProfileMarkerSource,
+    simulationRuntimeRoot,
     validateInstalledRuntimeSecurityMetafile,
     validateRuntimeBuildMetafile,
 } from "./runtime-build-profile.mjs";
@@ -44,6 +45,44 @@ test("selects the conditional desktop runtime graph explicitly", () => {
         DESKTOP_RUNTIME_EXPORT_CONDITION,
         "module",
     ]);
+});
+
+test("simulation prunes exporters without opting into installed admission", () => {
+    const profile = resolveRuntimeBuildProfile([
+        "--profile",
+        RUNTIME_BUILD_PROFILE.SIMULATION,
+    ]);
+    assert.deepEqual(runtimeBuildConditions(profile), [
+        DESKTOP_RUNTIME_EXPORT_CONDITION,
+        "module",
+    ]);
+    assert.throws(() => simulationRuntimeRoot(undefined), /absolute TMPDIR/);
+    assert.throws(() => simulationRuntimeRoot("."), /absolute TMPDIR/);
+    const standalone = {
+        [DEFAULT_RUNTIME_SECURITY_POLICY_INPUT]: { imports: [] },
+    };
+    const installed = {
+        [DESKTOP_RUNTIME_SECURITY_POLICY_INPUT]: { imports: [] },
+    };
+    for (const artifact of Object.values(RUNTIME_ARTIFACT)) {
+        for (const inputs of [{}, installed, { ...standalone, ...installed }]) {
+            assert.throws(
+                () =>
+                    validateRuntimeBuildMetafile(profile, artifact, { inputs }),
+                /default environment-selectable security policy/,
+            );
+        }
+        assert.throws(
+            () =>
+                validateRuntimeBuildMetafile(profile, artifact, {
+                    inputs: {
+                        ...standalone,
+                        "shared/observability/apm.ts": { imports: [] },
+                    },
+                }),
+            /excluded observability/,
+        );
+    }
 });
 
 test("rejects ambiguous and unsupported runtime build profiles", () => {
@@ -177,6 +216,13 @@ test("real bundled policy resolution prevents environment downgrade in installed
                     ),
                 );
             } else {
+                assert.doesNotThrow(() =>
+                    validateRuntimeBuildMetafile(
+                        RUNTIME_BUILD_PROFILE.SIMULATION,
+                        artifact,
+                        result.metafile,
+                    ),
+                );
                 assert.throws(
                     () =>
                         validateRuntimeBuildMetafile(
