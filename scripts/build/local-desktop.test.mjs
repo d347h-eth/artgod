@@ -298,22 +298,27 @@ test("stagers reject the other target before copying any dependency", async () =
     await assertLocalRuntimeProfiles(root);
     await assert.rejects(
         assertDesktopRuntimeBuildProfileMarkers(root),
-        /expected full or desktop/,
+        /Invalid backend runtime build profile marker/,
     );
-    await writeFile(
-        path.join(root, "indexer", "dist-desktop", LOCAL_PROFILE_MARKER),
-        runtimeBuildProfileMarkerSource(RUNTIME_BUILD_PROFILE.DESKTOP),
-    );
-    await assert.rejects(
-        stageLocalDesktopDependencies({
-            rootDir: root,
-            destinationRootDir: root,
-            nodeTarget: "linux-x64",
-            nodeAbi: "137",
-            pnpApi: {},
-        }),
-        /expected desktop-local-observability/,
-    );
+    for (const profile of [
+        RUNTIME_BUILD_PROFILE.DESKTOP,
+        RUNTIME_BUILD_PROFILE.SIMULATION,
+    ]) {
+        await writeFile(
+            path.join(root, "indexer", "dist-desktop", LOCAL_PROFILE_MARKER),
+            runtimeBuildProfileMarkerSource(profile),
+        );
+        await assert.rejects(
+            stageLocalDesktopDependencies({
+                rootDir: root,
+                destinationRootDir: root,
+                nodeTarget: "linux-x64",
+                nodeAbi: "137",
+                pnpApi: {},
+            }),
+            /expected desktop-local-observability/,
+        );
+    }
 });
 
 test("profiler staging selects only the target and exact Node ABI", () => {

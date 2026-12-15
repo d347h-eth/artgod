@@ -7,10 +7,12 @@ import { generateRuntimeContract } from "../security/generate-runtime-contract.m
 import { NATIVE_RUNTIME_EXTERNAL_PACKAGES } from "./native-runtime-dependencies.mjs";
 import {
     RUNTIME_ARTIFACT,
+    RUNTIME_BUILD_PROFILE,
     RUNTIME_BUILD_PROFILE_MARKER_FILE_NAME,
     resolveRuntimeBuildProfile,
     runtimeBuildConditions,
     runtimeBuildProfileMarkerSource,
+    simulationRuntimeRoot,
     validateRuntimeBuildMetafile,
 } from "./runtime-build-profile.mjs";
 
@@ -18,17 +20,30 @@ const __filename = fileURLToPath(import.meta.url);
 await generateRuntimeContract({ check: true });
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, "../..");
-const legacyOutDir = path.join(rootDir, "dist-desktop", "runtime");
-const backendOutDir = path.join(rootDir, "backend", "dist-desktop");
-const indexerOutDir = path.join(rootDir, "indexer", "dist-desktop");
-const tradingOutDir = path.join(rootDir, "trading", "dist-desktop");
 const runtimeBuildProfile = resolveRuntimeBuildProfile(process.argv.slice(2));
 const buildConditions = runtimeBuildConditions(runtimeBuildProfile);
+const simulation = runtimeBuildProfile === RUNTIME_BUILD_PROFILE.SIMULATION;
+const outputRoot = simulation
+    ? simulationRuntimeRoot(process.env.TMPDIR)
+    : rootDir;
+const backendOutDir = path.join(outputRoot, "backend", "dist-desktop");
+const indexerOutDir = path.join(outputRoot, "indexer", "dist-desktop");
+const tradingOutDir = path.join(outputRoot, "trading", "dist-desktop");
 
-await rm(legacyOutDir, { recursive: true, force: true });
-await rm(backendOutDir, { recursive: true, force: true });
-await rm(indexerOutDir, { recursive: true, force: true });
-await rm(tradingOutDir, { recursive: true, force: true });
+if (simulation) {
+    // Require fresh scratch. Never clean or overwrite a caller-supplied tree.
+    await mkdir(outputRoot);
+} else {
+    const legacyOutDir = path.join(rootDir, "dist-desktop", "runtime");
+    for (const directory of [
+        legacyOutDir,
+        backendOutDir,
+        indexerOutDir,
+        tradingOutDir,
+    ]) {
+        await rm(directory, { recursive: true, force: true });
+    }
+}
 await mkdir(backendOutDir, { recursive: true });
 await mkdir(indexerOutDir, { recursive: true });
 await mkdir(tradingOutDir, { recursive: true });

@@ -16,12 +16,20 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { buildSqliteNativeBinding } from "../build/build-sqlite-native-binding.mjs";
-import { NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES } from "../build/native-runtime-dependencies.mjs";
+import {
+    DESKTOP_NODE_DIST_TARGET,
+    NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES,
+} from "../build/native-runtime-dependencies.mjs";
 import {
     loadPnpApi,
     resolveDesktopRuntimePackageSource,
-    stageDesktopRuntimeDependencies,
+    stageSimulationRuntimeDependencies,
 } from "../build/desktop-runtime-dependency-staging.mjs";
+import {
+    RUNTIME_ARTIFACT,
+    RUNTIME_BUILD_PROFILE,
+    simulationRuntimeRoot,
+} from "../build/runtime-build-profile.mjs";
 import { projectYarnCommand } from "../build/project-yarn-command.mjs";
 import { readDesktopRuntimeInputs } from "../build/desktop-runtime-inputs.mjs";
 import { executeCommand, QEMU_ENVIRONMENT } from "./qemu-replay.mjs";
@@ -304,7 +312,11 @@ export async function buildGuest(configurationPath) {
         directory: path.join(run, "scenario-input"),
     });
     console.log(`Preparing guest in ${path.relative(ROOT, run)}`);
-    const runtimeBuild = projectYarnCommand(["build:desktop-runtime"]);
+    const runtimeBuild = projectYarnCommand([
+        "build:runtime",
+        "--profile",
+        RUNTIME_BUILD_PROFILE.SIMULATION,
+    ]);
     const runtimeSource = await snapshotSource(ROOT);
     await command(runtimeBuild.command, runtimeBuild.args, {
         log: path.join(logs, "runtime-build.log"),
@@ -379,9 +391,10 @@ export async function buildGuest(configurationPath) {
         directory: certificates,
     });
     containerArtifacts.push(...certificateEvidence.dockerArtifacts);
-    for (const name of ["backend", "indexer", "trading"])
+    const runtimeSourceRoot = simulationRuntimeRoot(buildTmp);
+    for (const name of Object.values(RUNTIME_ARTIFACT))
         await cp(
-            path.join(ROOT, name, "dist-desktop"),
+            path.join(runtimeSourceRoot, name, "dist-desktop"),
             path.join(runtime, name, "dist-desktop"),
             { recursive: true },
         );
@@ -395,10 +408,10 @@ export async function buildGuest(configurationPath) {
         path.join(workbench, "database/migrations"),
         { recursive: true },
     );
-    await stageDesktopRuntimeDependencies({
+    await stageSimulationRuntimeDependencies({
         rootDir: ROOT,
         destinationRootDir: runtime,
-        nodeTarget: "linux-x64",
+        nodeTarget: DESKTOP_NODE_DIST_TARGET.LinuxX64,
         pnpApi,
     });
     await mkdir(path.join(runtime, "nats"));

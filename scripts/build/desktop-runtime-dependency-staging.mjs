@@ -57,14 +57,21 @@ export async function resolveDesktopRuntimePackageSource({
     return sourceRoot;
 }
 
+// Keep each caller bound to one marker. The guest has no native supervisor.
+export function stageDesktopRuntimeDependencies(options) {
+    return stageRuntimeDependencies(options, RUNTIME_BUILD_PROFILE.DESKTOP);
+}
+
+export function stageSimulationRuntimeDependencies(options) {
+    return stageRuntimeDependencies(options, RUNTIME_BUILD_PROFILE.SIMULATION);
+}
+
 // Materializes only reviewed native package runtime files beside each artifact group.
-export async function stageDesktopRuntimeDependencies({
-    rootDir,
-    destinationRootDir,
-    nodeTarget,
-    pnpApi = loadPnpApi(),
-}) {
-    await assertDesktopRuntimeBuildProfileMarkers(destinationRootDir);
+async function stageRuntimeDependencies(
+    { rootDir, destinationRootDir, nodeTarget, pnpApi = loadPnpApi() },
+    expectedProfile,
+) {
+    await assertRuntimeBuildProfileMarkers(destinationRootDir, expectedProfile);
 
     const packageSources = new Map();
     const resolvingPackageNames = new Set();
@@ -157,8 +164,17 @@ export async function stageDesktopRuntimeDependencies({
     }
 }
 
-// Refuses to stage full runtime artifacts that can contain desktop-excluded modules.
-export async function assertDesktopRuntimeBuildProfileMarkers(runtimeRootDir) {
+export function assertDesktopRuntimeBuildProfileMarkers(runtimeRootDir) {
+    return assertRuntimeBuildProfileMarkers(
+        runtimeRootDir,
+        RUNTIME_BUILD_PROFILE.DESKTOP,
+    );
+}
+
+async function assertRuntimeBuildProfileMarkers(
+    runtimeRootDir,
+    expectedProfile,
+) {
     for (const runtime of Object.values(DESKTOP_RUNTIME_DEPENDENCY_ROOTS)) {
         const markerPath = path.join(
             runtimeRootDir,
@@ -172,9 +188,9 @@ export async function assertDesktopRuntimeBuildProfileMarkers(runtimeRootDir) {
             await readFile(markerPath, "utf8"),
             description,
         );
-        if (profile !== RUNTIME_BUILD_PROFILE.DESKTOP) {
+        if (profile !== expectedProfile) {
             throw new Error(
-                `Refusing to stage ${runtime.directoryName} runtime artifacts built with the ${profile} profile; expected ${RUNTIME_BUILD_PROFILE.DESKTOP}.`,
+                `Refusing to stage ${runtime.directoryName} runtime artifacts built with the ${profile} profile; expected ${expectedProfile}.`,
             );
         }
     }
