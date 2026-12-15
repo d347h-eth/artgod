@@ -119,7 +119,7 @@
         "observability:config": "node ./scripts/observability/compose.mjs config",
         "observability:test": "node --test ./scripts/observability/compose.test.mjs",
         "observability:test:logs": "node --test ./scripts/observability/log-ingestion.test.mjs",
-        "check:runtime-registry": "node ./scripts/build/check-runtime-registry.mjs",
+        "check:runtime-registry": "node ./scripts/build/check-runtime-registry.mjs && yarn check:runtime-security",
         "check:version": "node ./scripts/build/sync-version.mjs --check",
         "debug:ethereum-node": "node ./scripts/debug/ethereum-node-probe.mjs",
         "debug:bootstrap": "tsx ./scripts/debug/bootstrap-live-check.ts",
