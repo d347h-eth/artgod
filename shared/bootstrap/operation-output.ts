@@ -1,3 +1,5 @@
+import type { OperationOutcome } from "../security/runtime-contract.js";
+
 /** Ephemeral setup output. It describes checks, never authorizes bootstrap. */
 export const BOOTSTRAP_OPERATION = {
     Probe: "probe",
@@ -70,17 +72,20 @@ export type BootstrapProgressRecord = BootstrapOutput & {
     sequence: number;
     timestamp: string;
 };
+// Stream headers precede execution. Only the terminal record can attest the outcome.
 export type BootstrapStreamRecord<T> =
     | BootstrapProgressRecord
     | {
           type: typeof BOOTSTRAP_STREAM_RECORD.Result;
           result: T;
+          operationOutcome?: OperationOutcome;
       }
     | {
           type: typeof BOOTSTRAP_STREAM_RECORD.Error;
           statusCode: number;
           error: string;
           message: string;
+          operationOutcome?: OperationOutcome;
       };
 
 // Results may carry a bounded metadata response or a source-image data URI.

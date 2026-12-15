@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
+import { SqliteChainsReadModel } from "@artgod/shared/read-models";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import type { ApplicationAuthorityPort } from "@artgod/shared/security/application-authority";
 import {
@@ -12,6 +13,7 @@ import {
 import { COLLECTION_STANDARD, type ChainRecord } from "@artgod/shared/types";
 import {
     authorizeApplicationPort,
+    currentOperationOutcome,
     withApplicationCaller,
 } from "../../application/security/authorized-application.js";
 import { CreateBootstrapRunUseCase } from "../../application/use-cases/bootstrap/create-bootstrap-run.js";
@@ -27,8 +29,14 @@ import {
 } from "../queue/sqlite-backend-command-outbox.js";
 import {
     ACCEPTED_MUTATION_UNIT,
-    replayAcceptedOperation,
+    readAcceptedResult,
 } from "./sqlite-accepted-operation.js";
+import {
+    CommandInProgressError,
+    CommandResultUnavailableError,
+    InstalledCommandExecutor,
+} from "../../application/security/installed-command-executor.js";
+import { CommandTargetResolver } from "../../application/security/command-targets.js";
 import { CATALOG_MUTATION_RESOURCE } from "../../application/security/catalog-mutation-resources.js";
 
 const chain: ChainRecord = {
@@ -61,12 +69,22 @@ function authorized<T extends object>(
     port: T,
     resource: string = CATALOG_MUTATION_RESOURCE.createBootstrap,
 ) {
+    const commands = new InstalledCommandExecutor(
+        new CommandTargetResolver(
+            1,
+            { resolveChainRef: () => chain },
+            { getJobById: () => null },
+        ),
+        readAcceptedResult,
+        ACCEPTED_MUTATION_UNIT,
+    );
     return authorizeApplicationPort(
         port,
         RUNTIME_SECURITY.scopes.catalogConfigure,
         authority,
         resource,
-        replayAcceptedOperation,
+        (operation, input) =>
+            commands.execute(operation, resource, input, false),
     );
 }
 function invoke<T>(operation: () => T, id = "catalog-operation-one"): T {
@@ -129,6 +147,125 @@ function bootstrap() {
 }
 
 describe("accepted catalog transactions and durable queue ownership", () => {
+    it("never submits a lookup and distinguishes an overlapping probe from a different operation", async () => {
+        let release!: () => void;
+        let enter!: () => void;
+        const pending = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const entered = new Promise<void>((resolve) => {
+            enter = resolve;
+        });
+        const resource = CATALOG_MUTATION_RESOURCE.openSeaSync;
+        const commands = new InstalledCommandExecutor(
+            new CommandTargetResolver(1, new SqliteChainsReadModel(), {
+                getJobById: () => null,
+            }),
+            readAcceptedResult,
+            ACCEPTED_MUTATION_UNIT,
+        );
+        const probe = vi.fn(
+            async (definition: { chainRef: string; collectionRef: string }) => {
+                if (definition.collectionRef === input.slug) {
+                    enter();
+                    await pending;
+                }
+                return ACCEPTED_MUTATION_UNIT.run(() => ({
+                    confirmed: definition.collectionRef,
+                }));
+            },
+        );
+        const port = authorizeApplicationPort(
+            { startSync: probe },
+            RUNTIME_SECURITY.scopes.catalogConfigure,
+            authority,
+            resource,
+            (operation, dto) =>
+                commands.execute(operation, resource, dto, false),
+        );
+        const outcomes = RUNTIME_SECURITY.operationOutcomes;
+        const run = (
+            id: string,
+            lookup = false,
+            collectionRef = input.slug,
+            chainRef = chain.slug,
+        ) =>
+            withApplicationCaller(
+                epoch,
+                async () => {
+                    try {
+                        const result = await port.startSync({
+                            chainRef,
+                            collectionRef,
+                        });
+                        return { result, outcome: currentOperationOutcome() };
+                    } catch (error) {
+                        return { error, outcome: currentOperationOutcome() };
+                    }
+                },
+                id,
+                lookup,
+            );
+        expect(await run("missing", true)).toEqual({
+            error: expect.any(CommandResultUnavailableError),
+            outcome: outcomes.unknown,
+        });
+        expect(probe).not.toHaveBeenCalled();
+        const first = run("first");
+        await entered;
+        try {
+            expect(await run("first", true)).toEqual({
+                error: expect.any(CommandInProgressError),
+                outcome: outcomes.pending,
+            });
+            expect(await run("first")).toEqual({
+                error: expect.any(CommandInProgressError),
+                outcome: outcomes.pending,
+            });
+            expect(
+                await run("second", false, input.slug.toUpperCase(), "1"),
+            ).toEqual({
+                error: expect.any(CommandInProgressError),
+                outcome: outcomes.rejected,
+            });
+            expect((await run("other", false, "other")).outcome).toBe(
+                outcomes.committed,
+            );
+            expect(probe).toHaveBeenCalledTimes(2);
+        } finally {
+            release();
+        }
+        const saved = await first;
+        expect(saved).toEqual({
+            result: { confirmed: input.slug },
+            outcome: outcomes.committed,
+        });
+        expect(await run("first", true)).toEqual(saved);
+        expect(probe).toHaveBeenCalledTimes(2);
+        expect((await run("after")).outcome).toBe(outcomes.committed);
+        expect(count("runtime_accepted_operations")).toBe(3);
+    });
+    it("recovers the original receipt when a failure follows the database commit", async () => {
+        const port = authorized(
+            {
+                scheduleBackfill: (definition: { chainRef: string }) => {
+                    ACCEPTED_MUTATION_UNIT.run(() => ({
+                        chainRef: definition.chainRef,
+                    }));
+                    throw new Error("lost wake-up");
+                },
+            },
+            CATALOG_MUTATION_RESOURCE.backfill,
+        );
+        const command = { chainRef: chain.slug };
+        await invoke(async () => {
+            expect(await port.scheduleBackfill(command)).toEqual(command);
+            expect(currentOperationOutcome()).toBe(
+                RUNTIME_SECURITY.operationOutcomes.committed,
+            );
+        });
+        expect(count("runtime_accepted_operations")).toBe(1);
+    });
     it("replays a bootstrap result after changed state and new session/epoch without repeating effects", async () => {
         const { useCase } = bootstrap();
         const report = vi.fn();
@@ -173,9 +310,14 @@ describe("accepted catalog transactions and durable queue ownership", () => {
                 throw new Error("late persistence failure");
             },
         );
-        await expect(invoke(() => useCase.createRun(input))).rejects.toThrow(
-            "late persistence failure",
-        );
+        await invoke(async () => {
+            await expect(useCase.createRun(input)).rejects.toThrow(
+                "late persistence failure",
+            );
+            expect(currentOperationOutcome()).toBe(
+                RUNTIME_SECURITY.operationOutcomes.rejected,
+            );
+        });
         expect(tables.map(count)).toEqual(before);
     });
     it("stores all backfill commands atomically and retries their original identifiers after publisher restart", async () => {

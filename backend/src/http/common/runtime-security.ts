@@ -1,6 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { TLSSocket } from "node:tls";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { API_CSRF_ROUTE_PATH } from "@artgod/shared/http/api-security";
+import { isMutatingApiRequest } from "./security.js";
 import {
     runtimePrincipal,
     type RuntimeBootstrap,
@@ -12,6 +14,7 @@ import {
 } from "@artgod/shared/security/application-authority";
 import {
     authorizeApplicationPort,
+    currentOperationOutcome,
     withApplicationCaller,
 } from "../../application/security/authorized-application.js";
 
@@ -86,18 +89,32 @@ export function registerRuntimeSecurity(
             reply.code(400).send({ error: "invalid_operation_id" });
             return;
         }
+        const mutation = isMutatingApiRequest(request);
+        const recovery =
+            request.headers[RUNTIME_SECURITY.headers.operationRecovery];
+        const capabilityProbe =
+            request.method === "GET" && pathname === API_CSRF_ROUTE_PATH;
         if (
-            ["POST", "PUT", "PATCH", "DELETE"].includes(request.method) &&
-            pathname?.startsWith("/api/") &&
-            !operationId
+            recovery !== undefined &&
+            (recovery !== RUNTIME_SECURITY.operationRecovery.lookup ||
+                (!mutation && !capabilityProbe))
         ) {
+            reply.code(400).send({ error: "invalid_operation_recovery" });
+            return;
+        }
+        if (mutation && !operationId) {
             reply.code(400).send({ error: "operation_id_required" });
             return;
         }
+        // Echo an opt-in probe only through a gateway that forwards this header.
+        // An older installed gateway dropping it must never turn a lookup into a write.
+        if (capabilityProbe && sessionToken && recovery)
+            reply.header(RUNTIME_SECURITY.headers.operationRecovery, recovery);
         withApplicationCaller(
             sessionToken,
             done,
             operationId as string | undefined,
+            mutation && recovery === RUNTIME_SECURITY.operationRecovery.lookup,
         );
     });
     // Cached media bypasses application query ports, so protect that read explicitly.
@@ -124,7 +141,21 @@ export function registerRuntimeSecurity(
         )
             await health.read();
     });
-    app.addHook("onSend", async (request, _reply, payload) => {
+    app.addHook("onSend", async (request, reply, payload) => {
+        if (isMutatingApiRequest(request)) {
+            const outcome = currentOperationOutcome();
+            // A successful streaming response can start before the use case runs.
+            // Its terminal record owns the final outcome.
+            if (
+                outcome &&
+                (outcome !== RUNTIME_SECURITY.operationOutcomes.rejected ||
+                    reply.statusCode >= 400)
+            )
+                reply.header(
+                    RUNTIME_SECURITY.headers.operationOutcome,
+                    outcome,
+                );
+        }
         const socket = request.raw.socket;
         if (
             request.url.split("?")[0] ===

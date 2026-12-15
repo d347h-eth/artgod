@@ -1,16 +1,49 @@
 import { describe, expect, it } from "vitest";
 import {
     ApplicationAuthorizationError,
+    ApplicationOperationConflictError,
     type ApplicationAuthorityPort,
 } from "@artgod/shared/security/application-authority";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import {
     authorizeApplicationPort,
     currentAcceptedOperation,
+    currentOperationOutcome,
     withApplicationCaller,
 } from "./authorized-application.js";
 
 describe("application authority boundary", () => {
+    it("denies receipt lookup on a read-only or unregistered application port before dispatch", async () => {
+        let reads = 0;
+        const lookup = authorizeApplicationPort(
+            { read: () => ++reads },
+            RUNTIME_SECURITY.scopes.biddingRead,
+            {
+                accept: async ({ sessionToken, ...input }) => ({
+                    ...input,
+                    principalId: "operator",
+                    sessionHandle: sessionToken,
+                    epoch: "epoch",
+                    acceptedAt: new Date().toISOString(),
+                }),
+            },
+            "read-only",
+        );
+        await withApplicationCaller(
+            "browser",
+            async () => {
+                await expect(lookup.read()).rejects.toBeInstanceOf(
+                    ApplicationOperationConflictError,
+                );
+                expect(currentOperationOutcome()).toBe(
+                    RUNTIME_SECURITY.operationOutcomes.unknown,
+                );
+            },
+            "lookup",
+            true,
+        );
+        expect(reads).toBe(0);
+    });
     it("keeps optional output reporters callable but outside the accepted command digest", async () => {
         const digests: string[] = [];
         const reports: number[] = [];

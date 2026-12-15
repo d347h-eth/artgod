@@ -13,6 +13,7 @@ import {
     type BootstrapStreamRecord,
 } from "@artgod/shared/bootstrap/operation-output";
 import { mapApiError } from "../../common/error-handlers.js";
+import { currentOperationOutcome } from "../../../application/security/authorized-application.js";
 
 /** Request-scoped output; no jobs, replay service or alternate auth boundary. */
 export function bootstrapOperationResponse<T>(
@@ -74,7 +75,14 @@ export function bootstrapOperationResponse<T>(
                 status: Status.Completed,
                 message: `${operation} finished`,
             });
-            write({ type: RecordType.Result, result });
+            write({
+                type: RecordType.Result,
+                result,
+                operationOutcome:
+                    operation === BOOTSTRAP_OPERATION.Queue
+                        ? currentOperationOutcome()
+                        : undefined,
+            });
         } catch (error) {
             const failure = mapApiError(error, request.url);
             if (failure.statusCode === 500)
@@ -87,7 +95,14 @@ export function bootstrapOperationResponse<T>(
                 status: Status.Failed,
                 message: failure.message,
             });
-            write({ type: RecordType.Error, ...failure });
+            write({
+                type: RecordType.Error,
+                ...failure,
+                operationOutcome:
+                    operation === BOOTSTRAP_OPERATION.Queue
+                        ? currentOperationOutcome()
+                        : undefined,
+            });
         } finally {
             stream.end();
         }

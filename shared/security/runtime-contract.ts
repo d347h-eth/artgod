@@ -10,6 +10,8 @@ export const RUNTIME_SECURITY = {
 
 /** Values are validated at trust boundaries with isSessionScope. */
 export type SessionScope = keyof typeof contract.scopeLabels;
+export type OperationOutcome =
+    (typeof contract.operationOutcomes)[keyof typeof contract.operationOutcomes];
 
 export function isSessionScope(value: unknown): value is SessionScope {
     return (

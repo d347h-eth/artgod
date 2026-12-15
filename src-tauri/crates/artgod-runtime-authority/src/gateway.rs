@@ -95,6 +95,15 @@ impl Drop for GatewayLoop {
 fn error(status: StatusCode, code: &str) -> Response {
     (status, axum::Json(json!({"error": code}))).into_response()
 }
+
+/// Only local refusals before proxy dispatch can attest that this attempt had no effect.
+fn before_dispatch(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        text("/headers/operationOutcome"),
+        HeaderValue::from_static(text("/operationOutcomes/rejected")),
+    );
+    response
+}
 fn json_response(value: Value) -> Response {
     axum::Json(value).into_response()
 }
@@ -190,7 +199,7 @@ async fn bounded_body(body: Body) -> Result<axum::body::Bytes, Response> {
 
 async fn public_request(State(state): State<GatewayState>, request: Request) -> Response {
     if !browser_boundary(&request, &state.origin) {
-        return error(StatusCode::FORBIDDEN, "ORIGIN_REJECTED");
+        return before_dispatch(error(StatusCode::FORBIDDEN, "ORIGIN_REJECTED"));
     }
     let path = request.uri().path().to_owned();
     let method = request.method().clone();
@@ -343,7 +352,7 @@ async fn proxy(state: &GatewayState, request: Request, token: String) -> Respons
     let (parts, body) = request.into_parts();
     let bytes = match bounded_body(body).await {
         Ok(bytes) => bytes,
-        Err(response) => return response,
+        Err(response) => return before_dispatch(response),
     };
     let mut outbound = state
         .backend
@@ -444,6 +453,7 @@ fn forwarded_request_header(name: &str) -> bool {
         && !matches!(name, "host" | "cookie" | "authorization")
         && (!name.starts_with("x-artgod-")
             || name == text("/headers/operationId")
+            || name == text("/headers/operationRecovery")
             || name == text("/headers/csrf"))
 }
 fn hop_header(name: &str) -> bool {
@@ -525,6 +535,8 @@ mod tests {
     fn proxy_preserves_csrf_and_idempotency_without_forwarding_authority_credentials() {
         assert!(forwarded_request_header(text("/headers/csrf")));
         assert!(forwarded_request_header(text("/headers/operationId")));
+        assert!(forwarded_request_header(text("/headers/operationRecovery")));
+        assert!(!forwarded_request_header(text("/headers/operationOutcome")));
         assert!(forwarded_request_header("origin"));
         assert!(!forwarded_request_header(text("/headers/session")));
         assert!(!forwarded_request_header("x-artgod-principal"));

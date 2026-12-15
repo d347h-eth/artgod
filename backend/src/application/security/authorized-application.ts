@@ -2,14 +2,21 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import {
     ApplicationAuthorizationError,
+    ApplicationOperationConflictError,
     type AcceptedOperation,
     type ApplicationAuthorityPort,
 } from "@artgod/shared/security/application-authority";
-import type { SessionScope } from "@artgod/shared/security/runtime-contract";
+import {
+    RUNTIME_SECURITY,
+    type OperationOutcome,
+    type SessionScope,
+} from "@artgod/shared/security/runtime-contract";
 
 const callerContext = new AsyncLocalStorage<{
     sessionToken: string;
     operationId?: string;
+    recoveryOnly: boolean;
+    outcome: OperationOutcome;
 }>();
 const acceptedContext = new AsyncLocalStorage<AcceptedOperation>();
 
@@ -25,8 +32,35 @@ export function withApplicationCaller<T>(
     sessionToken: string,
     operation: () => T,
     operationId?: string,
+    recoveryOnly = false,
 ): T {
-    return callerContext.run({ sessionToken, operationId }, operation);
+    return callerContext.run(
+        {
+            sessionToken,
+            operationId,
+            recoveryOnly,
+            // Until an admitted write begins, a rejection has no effect. A receipt
+            // lookup must never claim that an earlier attempt had no effect.
+            outcome: recoveryOnly
+                ? RUNTIME_SECURITY.operationOutcomes.unknown
+                : RUNTIME_SECURITY.operationOutcomes.rejected,
+        },
+        operation,
+    );
+}
+
+export function currentOperationOutcome(): OperationOutcome | undefined {
+    const caller = callerContext.getStore();
+    return caller?.operationId ? caller.outcome : undefined;
+}
+
+export function recordOperationOutcome(outcome: OperationOutcome): void {
+    const caller = callerContext.getStore();
+    if (caller) caller.outcome = outcome;
+}
+
+export function isOperationRecovery(): boolean {
+    return callerContext.getStore()?.recoveryOnly === true;
 }
 
 export function currentAcceptedOperation(): AcceptedOperation | undefined {
@@ -39,7 +73,7 @@ export function authorizeApplicationPort<T extends object>(
     action: SessionScope,
     authority: ApplicationAuthorityPort,
     resource: string,
-    execute: (operation: () => unknown) => unknown = (operation) => operation(),
+    execute?: (operation: () => unknown, input: unknown) => unknown,
 ): AuthorizedApplicationPort<T> {
     return new Proxy(port, {
         get(target, property, receiver) {
@@ -72,8 +106,13 @@ export function authorizeApplicationPort<T extends object>(
                     // Optional output callbacks never change command identity.
                     payloadDigest: digestApplicationInput(commandArgs),
                 });
+                // A read-only POST must never become a fallback executor for a
+                // receipt lookup, even when the authenticated role can read it.
+                if (caller.recoveryOnly && !execute)
+                    throw new ApplicationOperationConflictError();
+                const invoke = () => Reflect.apply(value, target, admittedArgs);
                 return acceptedContext.run(operation, () =>
-                    execute(() => Reflect.apply(value, target, admittedArgs)),
+                    execute ? execute(invoke, admittedArgs[0]) : invoke(),
                 );
             };
         },

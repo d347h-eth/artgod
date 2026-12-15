@@ -32,6 +32,7 @@ import type { FastifyInstance } from "fastify";
 import type { BiddingJobView } from "./application/use-cases/trading/types.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db, setDbPath } from "@artgod/shared/database";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { ACCEPTED_MUTATION_UNIT } from "./infra/security/sqlite-accepted-operation.js";
 import {
     MARKET_DATA_STORAGE_POLICY,
@@ -3125,6 +3126,31 @@ describe("backend api routes", () => {
                 ownStatus: null,
             }),
         );
+    });
+
+    it("refuses a receipt lookup when the backend has no installed command authority", async () => {
+        clearTradingJobFixtures();
+        const response = await resolve(
+            "PUT",
+            "/api/ethereum/milady/1/bidding/job",
+            {
+                status: TRADING_JOB_STATUS.Paused,
+                floorEth: "0.1",
+                ceilingEth: "0.2",
+                deltaEth: "0.01",
+            },
+            {
+                ...(await issueAdminCsrf()),
+                [RUNTIME_SECURITY.headers.operationId]:
+                    "receipt-only-test-operation",
+                [RUNTIME_SECURITY.headers.operationRecovery]:
+                    RUNTIME_SECURITY.operationRecovery.lookup,
+            },
+        );
+        expect(response.statusCode).toBe(400);
+        expect(
+            db.prepare<[]>("SELECT 1 FROM trading_job_commands LIMIT 1").get(),
+        ).toBeUndefined();
     });
 
     it("creates and updates token bidding jobs via admin routes", async () => {

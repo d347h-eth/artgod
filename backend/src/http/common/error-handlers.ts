@@ -4,6 +4,11 @@ import {
     ApplicationOperationConflictError,
 } from "@artgod/shared/security/application-authority";
 import { BiddingPolicyConflictError } from "@artgod/shared/security/bidding-policy";
+import { OpenSeaCollectionVerificationTimeoutError } from "../../application/open-sea/open-sea-collection-identity-verifier.js";
+import {
+    CommandInProgressError,
+    CommandResultUnavailableError,
+} from "../../application/security/installed-command-executor.js";
 import {
     ReadModelBadRequestError,
     ReadModelNotFoundError,
@@ -59,6 +64,27 @@ export function mapApiError(
         return {
             statusCode: 409,
             error: "bidding_policy_conflict",
+            message: error.message,
+        };
+    }
+    if (error instanceof OpenSeaCollectionVerificationTimeoutError) {
+        return {
+            statusCode: 504,
+            error: "opensea_verification_timeout",
+            message: error.message,
+        };
+    }
+    if (error instanceof CommandInProgressError) {
+        return {
+            statusCode: 409,
+            error: "operation_in_progress",
+            message: error.message,
+        };
+    }
+    if (error instanceof CommandResultUnavailableError) {
+        return {
+            statusCode: 404,
+            error: "operation_result_unavailable",
             message: error.message,
         };
     }
