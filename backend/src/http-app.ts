@@ -884,7 +884,20 @@ export function createApiApp(
               })
             : null,
         collectionViews
-            ? new CollectionViewsHttpAdapter(collectionViews, !isPublic)
+            ? new CollectionViewsHttpAdapter(
+                  secure(
+                      collectionViews,
+                      RUNTIME_SECURITY.scopes.catalogRead,
+                      CATALOG_MUTATION_RESOURCE.collectionViews,
+                  ),
+                  secure(
+                      collectionViews,
+                      RUNTIME_SECURITY.scopes.catalogConfigure,
+                      CATALOG_MUTATION_RESOURCE.collectionViews,
+                      "atomic",
+                  ),
+                  !isPublic,
+              )
             : null,
     );
     registerTokenImageCacheStaticRoutes(

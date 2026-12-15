@@ -9,6 +9,7 @@ import {
 } from "@artgod/shared/read-models";
 import type { ApplicationAuthorityPort } from "@artgod/shared/security/application-authority";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { TOKEN_RECORD_KIND } from "@artgod/shared/types/token-records";
 import {
     TRADING_BATCH_TOKEN_BIDDING_JOB_SELECTION_KIND,
     TRADING_JOB_STATUS,
@@ -177,6 +178,19 @@ function counts() {
 }
 
 describe("installed token command transactions", () => {
+    it("rejects extension-only identities without creating a job, wake-up or receipt", async () => {
+        db.prepare("UPDATE tokens SET record_kind=? WHERE token_id=?").run(
+            TOKEN_RECORD_KIND.ExtensionSynthetic,
+            target.tokenRef,
+        );
+        const { save, wake } = fixture();
+        await expect(verify("save", save, outcomes.rejected)).rejects.toThrow(
+            "not available for marketplace bidding",
+        );
+        expect(counts()).toEqual({ receipts: 0, commands: 0, jobs: 0 });
+        expect(wake).not.toHaveBeenCalled();
+    });
+
     it("persists only the public result and replays it after save and archive", async () => {
         const { save, archive, wake } = fixture();
         const saved = await verify("save", save, outcomes.committed);

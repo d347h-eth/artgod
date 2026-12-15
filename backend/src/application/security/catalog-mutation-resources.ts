@@ -8,5 +8,6 @@ export const CATALOG_MUTATION_RESOURCE = {
     openSeaSync: "startOpenSeaCollectionSyncUseCase",
     streamIngestion: "updateOpenSeaStreamIngestionUseCase",
     customization: "updateCollectionCustomizationUseCase",
+    collectionViews: "collectionViewsUseCase",
     purge: "purgeCollectionUseCase",
 } as const;
