@@ -43,6 +43,10 @@ const inserted = db
         [string, string]
     >("INSERT INTO collections(chain_id,slug,address,standard,status,token_scope_kind,opensea_slug) VALUES (1,?,'0x1111111111111111111111111111111111111111','erc721','live','contract_all_tokens',?)")
     .run(collection, collection);
+db.prepare<[number]>(
+    "INSERT INTO tokens(chain_id, collection_id, contract_address, token_id) " +
+        "SELECT chain_id,collection_id,address,'1' FROM collections WHERE collection_id=?",
+).run(Number(inserted.lastInsertRowid));
 db.raw.close();
 const mutation = {
     method: "PUT",
