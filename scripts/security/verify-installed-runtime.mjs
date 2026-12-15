@@ -21,6 +21,7 @@ import {
     API_CSRF_HEADER_NAME,
 } from "../../shared/http/api-security.ts";
 import { BLOCKSPACE_CONTEXT_ANY } from "../../shared/config/blockspace.ts";
+import { TOKEN_MEDIA_FRAME } from "../../shared/media/token-media-frame.ts";
 import { verifyInstalledBiddingPolicy } from "../../backend/scripts/verify-installed-bidding-policy.ts";
 import {
     startInstalledFixture,
@@ -396,6 +397,44 @@ try {
     await page
         .locator("#installed-cached-svg")
         .screenshot({ path: join(run, "cached-original-svg.png") });
+    // The opaque renderer has no session. Exercise the compiled page's real
+    // handoff under the gateway's cookie, fetch metadata and CSP checks.
+    const tokenPage = await context.newPage();
+    try {
+        const cacheRequests = [];
+        tokenPage.on("response", (response) => {
+            if (response.url() === status.origin + fixture.cachedSvg.publicPath)
+                cacheRequests.push(response.status());
+        });
+        await tokenPage.goto(
+            `${status.origin}/ethereum/${fixture.collectionSlug}/1`,
+            {
+                waitUntil: "networkidle",
+            },
+        );
+        const renderer = tokenPage.frameLocator(
+            `iframe[src="${TOKEN_MEDIA_FRAME.path}"]`,
+        );
+        const image = renderer.getByRole("img");
+        await image.waitFor({ state: "visible" });
+        await tokenPage.screenshot({ path: join(run, "token-detail.png") });
+        assert.deepEqual(
+            await image.evaluate((element) => ({
+                opaque: self.origin === "null",
+                passiveBlob: element.src.startsWith("blob:"),
+                width: element.naturalWidth,
+                height: element.naturalHeight,
+            })),
+            { opaque: true, passiveBlob: true, width: 32, height: 32 },
+        );
+        assert.deepEqual(cacheRequests, [200]);
+        check(
+            "Installed token detail hands one authenticated image read to the opaque renderer",
+            receipts().length === 0,
+        );
+    } finally {
+        await tokenPage.close();
+    }
     const absent = await mutate(
         page,
         randomUUID(),
@@ -822,6 +861,9 @@ try {
         "shared/security/bidding-policy.ts",
         "backend/src/http/common/token-image-cache-static.ts",
         "backend/src/http/common/userland-content-security.ts",
+        "shared/media/token-media-frame.ts",
+        "frontend/src/lib/components/TokenMediaFrame.svelte",
+        "frontend/src/lib/token-media.ts",
         "indexer/src/infra/media/sharp-token-image-cache.ts",
         "shared/media/token-image-cache-source.ts",
         "backend/src/application/security/authorized-application.ts",

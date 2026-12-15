@@ -12,16 +12,20 @@
 	let everConnected = $state(false);
 	const active = $derived($sessionState.phase === BROWSER_SESSION_PHASE.Active);
 	onMount(() => {
-		let previousActive = false;
+		let previousPhase: typeof $sessionState.phase = BROWSER_SESSION_PHASE.Checking;
 		let lastActivity = 0;
 		let lastRejection = 0;
 		const stopState = sessionState.subscribe((next) => {
-			const connected = next.phase === BROWSER_SESSION_PHASE.Active;
-			if (connected) {
+			if (next.phase === BROWSER_SESSION_PHASE.Active) {
 				everConnected = true;
-				if (!previousActive) void invalidateAll();
+				// The initial route already loaded under the active session. Reload
+				// only after a lock (including a loader's 401) or connection loss.
+				if (
+					previousPhase === BROWSER_SESSION_PHASE.Locked ||
+					previousPhase === BROWSER_SESSION_PHASE.Unavailable
+				) void invalidateAll();
 			}
-			previousActive = connected;
+			previousPhase = next.phase;
 		});
 		const stopRejections = browserSessionRejections.subscribe((count) => {
 			if (count > lastRejection) controller.lock();

@@ -168,10 +168,14 @@ Cached originals have their own passive response sandbox and no-sniff header;
 direct SVG navigation cannot acquire application-origin scripting authority.
 Original bytes and benign image rendering are preserved. This response policy
 does not impose a blanket passive-resource egress restriction.
-Artwork uses a separate network document with a response-level opaque sandbox and
-another sandboxed child. It accepts one bounded message from the exact parent.
-Artwork cannot read application cookies, storage or DOM, open popups, navigate the
-application or register service workers.
+The opaque renderer accepts one bounded message from the exact parent. Active
+artwork runs in another sandboxed child. For cached previews and token detail,
+the admitted page fetches a same-origin cache path once and passes the bytes to
+the renderer for passive image decoding. The transfer limit is 25 MiB even if
+the operator raises the acquisition limit. The renderer reports completion and
+image dimensions through a private message port. Artwork cannot read application
+cookies, storage or DOM, open popups, navigate the application or register
+service workers.
 
 The text-chat reuse gate is an adapter boundary, not a shipped chat product. It
 uses the common native authority and bounded text-only peer transport with distinct
