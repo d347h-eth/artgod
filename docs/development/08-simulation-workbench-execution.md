@@ -840,13 +840,21 @@ yarn simulation minimize --base-manifest tmp/simulation/guest-RUN/manifest.json 
 
 The [CI workflow](../../.github/workflows/system-simulation.yml) uses the
 [lane owner](../../scripts/simulation/ci.mjs) to discover and declare its full
-job matrix before dependency installation. Every pull request and push to
-`main` runs two disjoint shards of the entire named regression corpus, currently
-18 cases split 9/9. Scheduled runs and manual dispatches with `campaign: true`
-add one independent lane for every authored fault model, each containing all
-six causal orders. The current expanded matrix has four lanes and 30 declared
-scenario cases. Case and model ownership remains in the corpus and campaign
-modules; the workflow contains no second case list.
+job matrix before dependency installation. The standard suite runs all 18
+named cases in two independent jobs of nine each.
+
+- **Pull requests** — Add the `run-dst` label to request one run. Further commits
+  leave that run alone. Remove and reapply the label to test a newer revision.
+  Check which revision the report covers before relying on it. Other labels
+  skip all jobs.
+- **Pushes to `main`** — Each push requests the standard suite. An active run
+  finishes, and only the latest pending revision waits behind it.
+- **Manual runs** — In GitHub Actions, select **System Simulation** and
+  **Run workflow**. Leave `campaign` off for the standard suite or enable it
+  to add two jobs with six event sequences each, for 30 cases in total.
+
+There is no nightly run. PRs, pushes and manual runs have separate concurrency
+groups. Case and model ownership remains in the corpus and campaign modules.
 
 The plan job passes portable JSON through a job output, following GitHub's
 [dynamic matrix pattern](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations#using-an-output-to-define-two-matrices).
@@ -879,12 +887,12 @@ every case passed.
 The [reporter](../../scripts/simulation/ci-summary.mjs) reads only compact
 per-lane results in the final job. It checks them against the declared matrix
 and prints the same Markdown in the job log. The original JSON reports stay in
-the evidence artifacts. Rerunning a lane replaces its compact result. The evidence for each attempt
-stays separate.
+the evidence artifacts. Rerunning a lane replaces its compact result. Each
+attempt keeps its own evidence.
 
 Artifacts use the lane ID to keep their scopes distinct. Each lane exports at
 most one complete counterexample bundle. A measured bundle was 510,134,028
-bytes. Four scheduled lanes therefore retain at most four complete copies,
+bytes. An expanded manual run therefore retains at most four complete copies,
 approximately 2 GiB at that measured size. This bounds the number of extra
 copies, not total artifact size. All
 original failure inputs, guest/overlay images, saved emulator inputs, raw
@@ -893,9 +901,10 @@ unqualified engine failures; the export index explains cases without a complete
 bundle. Reports and replay traces have seven-day retention, while failed guest
 images and complete bundles have three-day retention.
 
-Workflow configuration and local results do not establish hosted CI success,
-arbitrary-host replay portability or release qualification. Hosted execution of
-this matrix remains unverified.
+The [hosted run at `2f7fd5c8`](https://github.com/d347h-eth/artgod/actions/runs/49383603815)
+passed 18 named cases after a retry. The first attempt timed out replaying
+`startup-maintenance`. A new recording passed, while the original recording
+also stalled on local replay. The expanded 30-case matrix remains unverified.
 
 ## Focused Tooling Checks
 

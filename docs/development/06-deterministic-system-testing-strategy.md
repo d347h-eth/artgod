@@ -231,7 +231,7 @@ completed milestone.
 | M0: execution qualification         | Build a pinned standalone Linux guest with the real Node/NATS/native-SQLite closure; qualify arithmetic/crypto/native conversions, clocks/entropy, competing writers, reopen, broker persistence and redelivery under whole-machine record/replay.                        | Validated input pins, real guest execution, nonempty replay/serial logs, explicit guest check completion, exact serial parity and equal complete guest-visible disk capacity/bytes. Report host-environment limits. This does not prove sync/order behavior. |
 | M1: production system foundation    | Start production headless runtime entrypoints with fake external HTTP/WS. Two tokens, small collection, marketplace input, validation, actual acquisition/fork recovery/resync and backend reads. Include independently coherent provider views and a refused-proof case. | Expected effects produced through production paths; actual endpoint/request trace; safety and post-heal convergence; replay artifacts. Report which stale-result guards and causal cuts were actually reached.                                               |
 | M2: deliberate distributed failures | Divergent/lagging providers, per-request failover, A/B/A mixed reads, partial outages, WS/HTTP skew, process death, uncertain publication, restart and competing database writers.                                                                                        | Named fault histories, genuine required refusal/retry behavior, no lost/duplicate business effects, and convergence after healing. Record product failures without silently fixing or accepting them.                                                        |
-| M3: authored exploration and CI     | Enumerate bounded legal schedules over domain fault families; maintain an independent coverage ledger and minimized reproductions. Add required short campaigns plus broader scheduled/manual runs.                                                                       | Every declared schedule accounted for; no undiscovered/skipped tests; measured runtime/resource budgets; replay and artifact retention; actual hosted execution before a CI qualification claim.                                                             |
+| M3: authored exploration and CI     | Enumerate bounded legal schedules over domain fault families; maintain an independent coverage ledger and minimized reproductions. Run the named cases on `main` and on request. Keep broader campaigns manual.                                                           | Every declared schedule accounted for; no undiscovered/skipped tests; measured runtime/resource budgets; replay and artifact retention; actual hosted execution before a CI qualification claim.                                                             |
 | M4: broaden current system coverage | Cover remaining current actors, maintenance, bootstrap, trading read-authority and extension-trigger interactions using the same workbench.                                                                                                                               | New independent assertions, fixtures and reached-state evidence. Future P2P and non-EVM behavior needs its own domain contract and is not implemented by this milestone.                                                                                     |
 
 The authored startup-maintenance journey checks the backend's passive indexed
@@ -285,14 +285,14 @@ validator's freshness policy does not supply fair recovery. Preserve the failed
 run and correct the external model; do not assign an application defect from
 the failed status alone or change production policy to obtain a pass.
 
-CI partitions the complete named corpus into independent, disjoint jobs;
-scheduled/manual exploration adds a job per authored fault model. Each campaign
-job owns its six declared causal orders. Failures do not cancel other lanes or
-convert missing cases into passes. Choose limits from measured performance
-rather than invented seed counts. Hosted runtime remains unqualified until the
-workflow actually runs. Existing workspace/integration checks still run
-alongside system campaigns; [discovery](05-deterministic-system-testing-discovery.md)
-records their current runner/CI gaps.
+The [CI workflow](08-simulation-workbench-execution.md#continuous-integration)
+partitions the complete named corpus into independent, disjoint jobs.
+Manual exploration adds a job per authored fault model with six declared
+causal orders. Failures do not cancel other lanes or convert missing cases
+into passes. Use measured performance to choose limits. Existing workspace
+and integration checks run independently. The
+[discovery](05-deterministic-system-testing-discovery.md) records their
+runner and CI gaps.
 
 This remains a growing workbench: unexplained results and unmodeled interactions
 are discovery outputs. Add the missing model/fixture/observability deliberately,
