@@ -15,6 +15,7 @@ describe("OpenSeaCollectionSlugProbeAdapter", () => {
             await expect(
                 new OpenSeaCollectionSlugProbeAdapter(
                     lookup,
+                    1000,
                 ).resolveCollectionSlugByToken({
                     address: ADDRESS,
                     tokenId: SAMPLE,
@@ -26,6 +27,7 @@ describe("OpenSeaCollectionSlugProbeAdapter", () => {
                 {
                     address: ADDRESS,
                     tokenId: SAMPLE,
+                    signal: expect.any(AbortSignal),
                 },
                 undefined,
             );

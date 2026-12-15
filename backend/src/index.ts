@@ -8,7 +8,12 @@ import {
 import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import { InspectBootstrapSampleUseCase } from "./application/use-cases/bootstrap/inspect-bootstrap-sample.js";
-import { ACCEPTED_MUTATION_UNIT } from "./infra/security/sqlite-accepted-operation.js";
+import {
+    ACCEPTED_MUTATION_UNIT,
+    readAcceptedResult,
+} from "./infra/security/sqlite-accepted-operation.js";
+import { CommandTargetResolver } from "./application/security/command-targets.js";
+import { InstalledCommandExecutor } from "./application/security/installed-command-executor.js";
 import { startBackendCommandPublisher } from "./infra/queue/backend-command-publisher.js";
 import { pathToFileURL } from "node:url";
 import type { FastifyInstance } from "fastify";
@@ -347,6 +352,10 @@ export function createBackendApp(
     const openSeaCollectionSlugProbe = config.openseaApi
         ? new OpenSeaCollectionSlugProbeAdapter(
               new OpenSeaContractLookupClient(config.openseaApi),
+              Math.min(
+                  config.httpFetch.requestTimeoutMs,
+                  RUNTIME_SECURITY.limits.upstreamHeaderTimeoutSeconds * 1000,
+              ),
           )
         : null;
     const openSeaCollectionIdentityVerifier = openSeaCollectionSlugProbe
@@ -699,6 +708,7 @@ export function createBackendApp(
         biddingJobsRepository,
         biddingPriceTiersRepository,
         tradingJobCommandSignalPublisher,
+        ACCEPTED_MUTATION_UNIT,
     );
     const upsertTraitBiddingJobUseCase = new UpsertTraitBiddingJobUseCase(
         config.defaultChainId,
@@ -773,6 +783,7 @@ export function createBackendApp(
         nativeTokenRead,
         biddingJobsRepository,
         tradingJobCommandSignalPublisher,
+        ACCEPTED_MUTATION_UNIT,
     );
     const archiveBiddingJobUseCase = new ArchiveBiddingJobUseCase(
         config.defaultChainId,
@@ -813,6 +824,7 @@ export function createBackendApp(
             collectionsReadModel,
             tradingJobCommandSignalPublisher,
         );
+    const installedRuntime = getRuntimeBootstrap();
     const app = createApiApp(
         createBootstrapRunUseCase,
         startPreparedCollectionBootstrapUseCase,
@@ -889,8 +901,18 @@ export function createBackendApp(
                   collectionsReadModel,
               )
             : null,
+        installedRuntime
+            ? new InstalledCommandExecutor(
+                  new CommandTargetResolver(
+                      config.defaultChainId,
+                      chainsReadModel,
+                      biddingJobsRepository,
+                  ),
+                  readAcceptedResult,
+                  ACCEPTED_MUTATION_UNIT,
+              )
+            : undefined,
     );
-    const installedRuntime = getRuntimeBootstrap();
     if (installedRuntime) {
         const policy = new CanonicalBiddingPolicyUseCase(
             new SqliteBiddingPolicy(),

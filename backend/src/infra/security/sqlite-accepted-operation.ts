@@ -52,34 +52,33 @@ function acceptedOperationKey(receipt: AcceptedOperation): string {
         .digest("hex");
 }
 
-/** Replay before state-dependent validation (including mutations with an async probe). */
-export function replayAcceptedOperation(operation: () => unknown): unknown {
-    const receipt = currentAcceptedOperation();
-    if (receipt) {
-        const stored = db
-            .prepare<
-                [string]
-            >("SELECT payload_digest, action, resource, result_json FROM runtime_accepted_operations WHERE operation_id = ?")
-            .get(acceptedOperationKey(receipt)) as
-            | {
-                  payload_digest: string;
-                  action: string;
-                  resource: string;
-                  result_json: string | null;
-              }
-            | undefined;
-        if (stored) {
-            if (
-                stored.payload_digest !== receipt.payloadDigest ||
-                stored.action !== receipt.action ||
-                stored.resource !== receipt.resource
-            )
-                throw new ApplicationOperationConflictError();
-            if (stored.result_json !== null)
-                return JSON.parse(stored.result_json).result;
-        }
-    }
-    return operation();
+/** Only an admitted principal with the original action, resource and input can recover a result. */
+export function readAcceptedResult(
+    receipt: AcceptedOperation,
+): { result: unknown } | null {
+    const stored = db
+        .prepare<
+            [string]
+        >("SELECT payload_digest, action, resource, result_json FROM runtime_accepted_operations WHERE operation_id = ?")
+        .get(acceptedOperationKey(receipt)) as
+        | {
+              payload_digest: string;
+              action: string;
+              resource: string;
+              result_json: string | null;
+          }
+        | undefined;
+    if (!stored) return null;
+    if (
+        stored.payload_digest !== receipt.payloadDigest ||
+        stored.action !== receipt.action ||
+        stored.resource !== receipt.resource
+    )
+        throw new ApplicationOperationConflictError();
+    // A partial legacy receipt is evidence of an earlier write. Never run it again.
+    if (stored.result_json === null)
+        throw new Error("Stored command has no confirmed result");
+    return JSON.parse(stored.result_json) as { result: unknown };
 }
 
 export const ACCEPTED_MUTATION_UNIT = {

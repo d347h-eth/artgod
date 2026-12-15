@@ -1,10 +1,12 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 export type HttpTokenBucketConfig = {
     capacity: number;
     requestsPerSecond: number;
 };
 
 type Clock = () => number;
-type Sleep = (milliseconds: number) => Promise<void>;
+type Sleep = (milliseconds: number, signal?: AbortSignal) => Promise<void>;
 
 /** Serializes request permits while keeping each configured bucket atomic. */
 export class HttpTokenBucket {
@@ -34,7 +36,7 @@ export class HttpTokenBucket {
         this.lastRefillMs = buckets.map(() => this.now());
     }
 
-    wait(costs: readonly number[]): Promise<void> {
+    wait(costs: readonly number[], signal?: AbortSignal): Promise<void> {
         if (costs.length !== this.buckets.length) {
             throw new Error(
                 "HTTP rate-limit costs do not match configured buckets",
@@ -43,24 +45,36 @@ export class HttpTokenBucket {
         if (costs.some((cost) => !Number.isFinite(cost) || cost < 0)) {
             throw new Error("Invalid HTTP rate-limit cost");
         }
+        if (signal?.aborted) return Promise.reject(signal.reason);
         if (costs.every((cost) => cost <= 0)) return Promise.resolve();
 
-        const task = this.queue.then(
-            () => this.acquire(costs),
-            () => this.acquire(costs),
-        );
+        const task = this.queue.then(() => this.acquire(costs, signal));
         this.queue = task.then(
             () => undefined,
             () => undefined,
         );
-        return task;
+        if (!signal) return task;
+
+        // A queued caller can time out before the previous permit is granted.
+        // Its turn stays in the queue and skips the debit when reached.
+        return new Promise<void>((resolve, reject) => {
+            const abort = () => reject(signal.reason);
+            signal.addEventListener("abort", abort, { once: true });
+            task.then(resolve, reject).finally(() =>
+                signal.removeEventListener("abort", abort),
+            );
+        });
     }
 
-    private async acquire(costs: readonly number[]): Promise<void> {
+    private async acquire(
+        costs: readonly number[],
+        signal?: AbortSignal,
+    ): Promise<void> {
         if (costs.some((cost, index) => cost > this.buckets[index]!.capacity)) {
             throw new Error("HTTP rate-limit cost exceeds bucket capacity");
         }
         while (true) {
+            signal?.throwIfAborted();
             this.refill();
             if (costs.every((cost, index) => this.tokens[index]! >= cost)) {
                 costs.forEach((cost, index) => {
@@ -79,7 +93,7 @@ export class HttpTokenBucket {
                         : (needed / rate) * 1000;
                 }),
             );
-            await this.sleep(Math.ceil(waitMs));
+            await this.sleep(Math.ceil(waitMs), signal);
         }
     }
 
@@ -98,6 +112,6 @@ export class HttpTokenBucket {
     }
 }
 
-function sleepMs(milliseconds: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, milliseconds));
+function sleepMs(milliseconds: number, signal?: AbortSignal): Promise<void> {
+    return delay(milliseconds, undefined, { signal });
 }

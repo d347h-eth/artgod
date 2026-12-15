@@ -4,6 +4,8 @@ import type { PublicMediaAdmissionPort } from "./application/use-cases/collectio
 import type { InspectBootstrapSampleUseCase } from "./application/use-cases/bootstrap/inspect-bootstrap-sample.js";
 import { InspectBootstrapSampleHttpAdapter } from "./http/handlers/bootstrap/inspect-bootstrap-sample.js";
 import { CATALOG_MUTATION_RESOURCE } from "./application/security/catalog-mutation-resources.js";
+import { BIDDING_MUTATION_RESOURCE } from "./application/security/command-targets.js";
+import type { InstalledCommandExecutor } from "./application/security/installed-command-executor.js";
 import Fastify, { type FastifyInstance } from "fastify";
 import {
     isPublicDeployment,
@@ -20,10 +22,6 @@ import {
     type AuthorizedApplicationPort,
 } from "./application/security/authorized-application.js";
 import { registerRuntimeSecurity } from "./http/common/runtime-security.js";
-import {
-    acceptedWriteTransaction,
-    replayAcceptedOperation,
-} from "./infra/security/sqlite-accepted-operation.js";
 import type { CreateBootstrapRunUseCase } from "./application/use-cases/bootstrap/create-bootstrap-run.js";
 import type { StartPreparedCollectionBootstrapUseCase } from "./application/use-cases/bootstrap/start-prepared-collection-bootstrap.js";
 import type { ApplyBootstrapRunStepActionUseCase } from "./application/use-cases/bootstrap/apply-bootstrap-run-step-action.js";
@@ -249,6 +247,7 @@ export function createApiApp(
     competitionPresetReapplyPort: BiddingCompetitionPresetReapplyPort | null = null,
     collectionViews: CollectionViewsUseCase | null = null,
     publicMediaAdmission: PublicMediaAdmissionPort | null = null,
+    commands?: InstalledCommandExecutor,
 ): FastifyInstance {
     const isPublic = isPublicDeployment(deploymentConfig.mode);
     const includePrivateBiddingContext = !isPublic;
@@ -281,27 +280,35 @@ export function createApiApp(
               }
             : {}),
     }) as unknown as FastifyInstance;
-    if (bootstrap && authority)
+    if (bootstrap && authority) {
+        if (!commands)
+            throw new Error("Installed Backend requires command recovery");
         registerRuntimeSecurity(app, bootstrap, authority);
+    }
 
     // Every port handed to an inbound adapter receives the same authority wrapper.
     function secure<T extends object>(
         port: T,
         scope: SessionScope,
         resource: string,
-        atomic = false,
+        write?: "atomic" | "useCase",
     ): T | AuthorizedApplicationPort<T> {
-        return authority
-            ? authorizeApplicationPort(
-                  port,
-                  scope,
-                  authority,
-                  resource,
-                  atomic
-                      ? (operation) => acceptedWriteTransaction(operation)()
-                      : replayAcceptedOperation,
-              )
-            : port;
+        if (!authority) return port;
+        return authorizeApplicationPort(
+            port,
+            scope,
+            authority,
+            resource,
+            write
+                ? (operation, input) =>
+                      commands!.execute(
+                          operation,
+                          resource,
+                          input,
+                          write === "atomic",
+                      )
+                : undefined,
+        );
     }
 
     const commonHandlers = createCommonHttpHandlers();
@@ -310,6 +317,7 @@ export function createApiApp(
             createBootstrapRunUseCase,
             RUNTIME_SECURITY.scopes.catalogConfigure,
             CATALOG_MUTATION_RESOURCE.createBootstrap,
+            "useCase",
         ),
     );
     const startCollectionBootstrapAdapter =
@@ -318,6 +326,7 @@ export function createApiApp(
                 startPreparedCollectionBootstrapUseCase,
                 RUNTIME_SECURITY.scopes.catalogConfigure,
                 CATALOG_MUTATION_RESOURCE.startBootstrap,
+                "useCase",
             ),
         );
     const probeCollectionContractAdapter =
@@ -378,6 +387,7 @@ export function createApiApp(
                 retryBootstrapRunFailedTasksUseCase,
                 RUNTIME_SECURITY.scopes.catalogConfigure,
                 CATALOG_MUTATION_RESOURCE.retryBootstrap,
+                "useCase",
             ),
         );
     const applyBootstrapRunStepActionAdapter =
@@ -386,6 +396,7 @@ export function createApiApp(
                 applyBootstrapRunStepActionUseCase,
                 RUNTIME_SECURITY.scopes.catalogConfigure,
                 CATALOG_MUTATION_RESOURCE.bootstrapStep,
+                "useCase",
             ),
         );
     const getDefaultChainAdapter = new GetDefaultChainHttpAdapter(
@@ -423,6 +434,7 @@ export function createApiApp(
                 startOpenSeaCollectionSyncUseCase,
                 RUNTIME_SECURITY.scopes.catalogConfigure,
                 CATALOG_MUTATION_RESOURCE.openSeaSync,
+                "useCase",
             ),
         );
     const updateCollectionOpenSeaStreamIngestionAdapter =
@@ -430,8 +442,8 @@ export function createApiApp(
             secure(
                 updateOpenSeaStreamIngestionUseCase,
                 RUNTIME_SECURITY.scopes.catalogConfigure,
-                "updateOpenSeaStreamIngestionUseCase",
-                true,
+                CATALOG_MUTATION_RESOURCE.streamIngestion,
+                "atomic",
             ),
         );
     const getBlockspaceStateAdapter = new GetBlockspaceStateHttpAdapter(
@@ -480,6 +492,7 @@ export function createApiApp(
                 scheduleSyncBackfillUseCase,
                 RUNTIME_SECURITY.scopes.catalogConfigure,
                 CATALOG_MUTATION_RESOURCE.backfill,
+                "useCase",
             ),
         );
     const purgeCollectionAdapter = new PurgeCollectionHttpAdapter(
@@ -487,6 +500,7 @@ export function createApiApp(
             purgeCollectionUseCase,
             RUNTIME_SECURITY.scopes.catalogConfigure,
             CATALOG_MUTATION_RESOURCE.purge,
+            "useCase",
         ),
     );
     const resolveOwnerRefAdapter = new ResolveOwnerRefHttpAdapter(
@@ -596,6 +610,7 @@ export function createApiApp(
                 updateCollectionCustomizationUseCase,
                 RUNTIME_SECURITY.scopes.catalogConfigure,
                 CATALOG_MUTATION_RESOURCE.customization,
+                "useCase",
             ),
         );
     const listCollectionBiddingBidBookAdapter =
@@ -649,16 +664,16 @@ export function createApiApp(
         secure(
             upsertTokenBiddingJobUseCase,
             RUNTIME_SECURITY.scopes.biddingConfigure,
-            "upsertTokenBiddingJobUseCase",
-            true,
+            BIDDING_MUTATION_RESOURCE.token,
+            "useCase",
         ),
     );
     const upsertTraitBiddingJobAdapter = new UpsertTraitBiddingJobHttpAdapter(
         secure(
             upsertTraitBiddingJobUseCase,
             RUNTIME_SECURITY.scopes.biddingConfigure,
-            "upsertTraitBiddingJobUseCase",
-            true,
+            BIDDING_MUTATION_RESOURCE.trait,
+            "atomic",
         ),
     );
     const lookupBatchTokenBiddingJobsAdapter =
@@ -675,8 +690,8 @@ export function createApiApp(
             secure(
                 upsertBatchTokenBiddingJobsUseCase,
                 RUNTIME_SECURITY.scopes.biddingConfigure,
-                "upsertBatchTokenBiddingJobsUseCase",
-                true,
+                BIDDING_MUTATION_RESOURCE.batch,
+                "atomic",
             ),
             includePrivateBiddingContext,
         );
@@ -685,8 +700,8 @@ export function createApiApp(
             secure(
                 upsertCollectionBiddingJobUseCase,
                 RUNTIME_SECURITY.scopes.biddingConfigure,
-                "upsertCollectionBiddingJobUseCase",
-                true,
+                BIDDING_MUTATION_RESOURCE.collection,
+                "atomic",
             ),
         );
     const upsertCollectionBiddingPriceTierAdapter =
@@ -694,8 +709,8 @@ export function createApiApp(
             secure(
                 upsertCollectionBiddingPriceTierUseCase,
                 RUNTIME_SECURITY.scopes.biddingConfigure,
-                "upsertCollectionBiddingPriceTierUseCase",
-                true,
+                BIDDING_MUTATION_RESOURCE.tier,
+                "atomic",
             ),
         );
     const updateCollectionBiddingSettingsAdapter =
@@ -703,8 +718,8 @@ export function createApiApp(
             secure(
                 updateCollectionBiddingSettingsUseCase,
                 RUNTIME_SECURITY.scopes.biddingConfigure,
-                "updateCollectionBiddingSettingsUseCase",
-                true,
+                BIDDING_MUTATION_RESOURCE.settings,
+                "atomic",
             ),
         );
     const previewBiddingPriceTierReapplyAdapter =
@@ -720,24 +735,24 @@ export function createApiApp(
             secure(
                 applyBiddingPriceTierReapplyUseCase,
                 RUNTIME_SECURITY.scopes.biddingConfigure,
-                "applyBiddingPriceTierReapplyUseCase",
-                true,
+                BIDDING_MUTATION_RESOURCE.reapplyTier,
+                "atomic",
             ),
         );
     const archiveTokenBiddingJobAdapter = new ArchiveTokenBiddingJobHttpAdapter(
         secure(
             archiveTokenBiddingJobUseCase,
             RUNTIME_SECURITY.scopes.biddingConfigure,
-            "archiveTokenBiddingJobUseCase",
-            true,
+            BIDDING_MUTATION_RESOURCE.archiveToken,
+            "useCase",
         ),
     );
     const archiveBiddingJobAdapter = new ArchiveBiddingJobHttpAdapter(
         secure(
             archiveBiddingJobUseCase,
             RUNTIME_SECURITY.scopes.biddingConfigure,
-            "archiveBiddingJobUseCase",
-            true,
+            BIDDING_MUTATION_RESOURCE.archiveJob,
+            "atomic",
         ),
     );
     const archiveCollectionBiddingPriceTierAdapter =
@@ -745,8 +760,8 @@ export function createApiApp(
             secure(
                 archiveCollectionBiddingPriceTierUseCase,
                 RUNTIME_SECURITY.scopes.biddingConfigure,
-                "archiveCollectionBiddingPriceTierUseCase",
-                true,
+                BIDDING_MUTATION_RESOURCE.archiveTier,
+                "atomic",
             ),
         );
     const getRuntimeHealthAdapter = new GetRuntimeHealthHttpAdapter(
@@ -756,7 +771,7 @@ export function createApiApp(
 
     registerApiResponseHeaders(app, securityConfig);
     registerBackendHttpObservabilityHooks(app, observability);
-    registerApiSecurityHooks(app, securityConfig);
+    registerApiSecurityHooks(app, securityConfig, Boolean(bootstrap));
     registerApiRoutes(
         app,
         commonHandlers,
@@ -833,21 +848,21 @@ export function createApiApp(
                       secure(
                           competitionPresetsPort,
                           RUNTIME_SECURITY.scopes.biddingRead,
-                          "competitionPresets",
+                          BIDDING_MUTATION_RESOURCE.presets,
                       ).listCompetitionPresets(input),
                   upsertCompetitionPreset: (input) =>
                       secure(
                           competitionPresetsPort,
                           RUNTIME_SECURITY.scopes.biddingConfigure,
-                          "competitionPresets",
-                          true,
+                          BIDDING_MUTATION_RESOURCE.presets,
+                          "atomic",
                       ).upsertCompetitionPreset(input),
                   archiveCompetitionPreset: (input) =>
                       secure(
                           competitionPresetsPort,
                           RUNTIME_SECURITY.scopes.biddingConfigure,
-                          "competitionPresets",
-                          true,
+                          BIDDING_MUTATION_RESOURCE.presets,
+                          "atomic",
                       ).archiveCompetitionPreset(input),
               })
             : null,
@@ -857,14 +872,14 @@ export function createApiApp(
                       secure(
                           competitionPresetReapplyPort,
                           RUNTIME_SECURITY.scopes.biddingRead,
-                          "competitionPresetReapply",
+                          BIDDING_MUTATION_RESOURCE.reapplyPreset,
                       ).previewCompetitionPresetReapply(input),
                   applyCompetitionPresetReapply: (input) =>
                       secure(
                           competitionPresetReapplyPort,
                           RUNTIME_SECURITY.scopes.biddingConfigure,
-                          "competitionPresetReapply",
-                          true,
+                          BIDDING_MUTATION_RESOURCE.reapplyPreset,
+                          "atomic",
                       ).applyCompetitionPresetReapply(input),
               })
             : null,

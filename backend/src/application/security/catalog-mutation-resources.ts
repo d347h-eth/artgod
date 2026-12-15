@@ -6,6 +6,7 @@ export const CATALOG_MUTATION_RESOURCE = {
     bootstrapStep: "applyBootstrapRunStepActionUseCase",
     backfill: "scheduleSyncBackfillUseCase",
     openSeaSync: "startOpenSeaCollectionSyncUseCase",
+    streamIngestion: "updateOpenSeaStreamIngestionUseCase",
     customization: "updateCollectionCustomizationUseCase",
     purge: "purgeCollectionUseCase",
 } as const;
