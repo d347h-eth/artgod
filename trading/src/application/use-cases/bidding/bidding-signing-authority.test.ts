@@ -40,6 +40,7 @@ function fixture() {
     };
     const startPolicy = BiddingStartPolicy.parse({
         wethAllowanceCapWei: "100",
+        onchainCancelMaxGasFeeWei: "0",
         trustOpenSeaSignedZoneTraitOffers: true,
         wethApproval: {
             minPriorityFeePerGasWei: "1",

@@ -85,8 +85,9 @@ import {
     type TokenBucketRateLimitPriority,
 } from "../support/token-bucket-rate-limiter.js";
 import {
-    OpenSeaApiClient,
-    OpenSeaBiddingSdkClient,
+    requirePlacedOrderIdentity,
+    type OpenSeaApiClient,
+    type OpenSeaBiddingSdkClient,
 } from "./open-sea-client.js";
 import {
     OPEN_SEA_OFFER_DURATION_ORDER_TYPE,
@@ -2117,31 +2118,6 @@ function orderLogFields(order: Order): Record<string, unknown> {
 
 function stringOrUndefined(value: unknown): string | undefined {
     return typeof value === "string" ? value : undefined;
-}
-
-function nonEmptyStringOrUndefined(value: unknown): string | undefined {
-    const text = stringOrUndefined(value)?.trim();
-    return text && text.length > 0 ? text : undefined;
-}
-
-function requirePlacedOrderIdentity(rawOrder: unknown): {
-    orderHash: string;
-    protocolAddress: string;
-} {
-    const order = asRecord(rawOrder);
-    const orderHash = nonEmptyStringOrUndefined(getOpenSeaOrderHash(order));
-    const protocolAddress =
-        nonEmptyStringOrUndefined(order.protocolAddress) ??
-        nonEmptyStringOrUndefined(order.protocol_address);
-    if (!orderHash) {
-        throw new Error("OpenSea create offer response missing order hash");
-    }
-    if (!protocolAddress) {
-        throw new Error(
-            "OpenSea create offer response missing protocol address",
-        );
-    }
-    return { orderHash, protocolAddress };
 }
 
 function matchesOrderHash(rawOrder: unknown, orderHash: string): boolean {
