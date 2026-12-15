@@ -1,6 +1,22 @@
-import { expect, test } from 'playwright/test';
+import { expect, test, type Page } from 'playwright/test';
+import { API_CSRF_ROUTE_PATH } from '@artgod/shared/http/api-security';
 import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
-import { SESSION_HARNESS } from '../src/lib/e2e/browser-session-fixtures';
+import { TRADING_JOB_STATUS } from '@artgod/shared/types';
+import { fixtureBrowserSession, SESSION_HARNESS } from '../src/lib/e2e/browser-session-fixtures';
+import { buildBiddingE2eTokenDetailData } from '../src/lib/e2e/bidding-automation-fixtures';
+import { LOCAL_STORAGE_KEYS } from '../src/lib/local-storage-keys';
+import { TEST_IDS } from '../src/lib/test-ids';
+import { installBiddingAutomationApiMock } from './helpers/bidding-automation-api';
+
+const { routes, headers, operationOutcomes, operationRecovery } = RUNTIME_SECURITY;
+
+test.beforeEach(async ({ page }) => {
+	// Keep unmapped calls away from the development proxy and any local application.
+	await page.route('**/api/**', (route) => route.abort());
+	for (const path of [routes.session, routes.activity]) {
+		await page.route(`**${path}`, (route) => route.fulfill({ json: fixtureBrowserSession(true) }));
+	}
+});
 
 test('shows pending policy effects and recovers from a status failure', async ({ page }, info) => {
 	let phase: 'pending' | 'unavailable' | 'effective' = 'pending';
@@ -36,10 +52,193 @@ test('shows pending policy effects and recovers from a status failure', async ({
 	phase = 'unavailable';
 	await page.getByRole('button', { name: 'refresh policy' }).click();
 	await expect(page.getByText('Policy status could not be refreshed.')).toBeVisible();
+	await page.screenshot({ path: info.outputPath('policy-unavailable.png'), fullPage: true });
 	phase = 'effective';
 	await page.getByRole('button', { name: 'refresh policy' }).click();
 	await expect(page.getByText('Policy revision 4 · effective')).toBeVisible();
 	await expect(page.getByText(/await a confirmed result/)).toHaveCount(0);
+	await page.screenshot({ path: info.outputPath('policy-recovered.png'), fullPage: true });
+});
+
+const tokenId = '101';
+const tokenJobPath = `**/${tokenId}/bidding/job`;
+
+async function openBiddingJob(page: Page) {
+	const data = buildBiddingE2eTokenDetailData(tokenId, new URLSearchParams());
+	const job = data.tokenBiddingJob!;
+	const result = {
+		chain: data.chain,
+		collection: data.collection,
+		tokenId,
+		job: { ...job, revision: job.revision + 1 }
+	};
+	let committed = false;
+	await installBiddingAutomationApiMock(page);
+	// A successful save refreshes the panel from its parent and the token route.
+	// Only the simulated database commit changes subsequent reads.
+	await page.route(tokenJobPath, (route) =>
+		committed && route.request().method() === 'GET'
+			? route.fulfill({ json: result })
+			: route.fallback()
+	);
+	await page.route(`**${API_CSRF_ROUTE_PATH}`, async (route) => {
+		expect(route.request().headers()[headers.operationRecovery]).toBe(operationRecovery.lookup);
+		await route.fulfill({
+			headers: { [headers.operationRecovery]: operationRecovery.lookup },
+			json: { token: 'fixture-csrf' }
+		});
+	});
+	await page.route(`**${routes.biddingPolicyStatus}*`, async (route) => {
+		const query = new URL(route.request().url()).searchParams;
+		expect(query.get(RUNTIME_SECURITY.biddingPolicyQuery.jobId)).toBe(job.jobId);
+		const revision = committed ? result.job.revision : job.revision;
+		await route.fulfill({
+			json: {
+				chain: { chainId: 1, name: 'Ethereum' },
+				requestedRevision: revision,
+				effectiveRevision: revision,
+				enabledJobCount: 1,
+				collectionCount: 1,
+				contentDigest: 'a'.repeat(64),
+				unresolvedLeaseCount: 0,
+				legacyJobCount: 0,
+				invalidatedJobCount: 0
+			}
+		});
+	});
+	await page.goto(`/e2e-harness/collection/${tokenId}`);
+	await page.getByRole('button', { name: 'bid on token' }).click();
+	const panel = page.getByTestId(TEST_IDS.BiddingPanel);
+	await expect(panel).toContainText(job.jobId);
+	await expect(panel).toContainText('effective');
+	return {
+		panel,
+		commit: () => {
+			committed = true;
+		},
+		result
+	};
+}
+
+function pendingIds(page: Page) {
+	return page.evaluate((key) => {
+		const entries: { id: string }[] = JSON.parse(sessionStorage.getItem(key) ?? '[]');
+		return entries.map((entry) => entry.id);
+	}, LOCAL_STORAGE_KEYS.pendingBrowserOperations);
+}
+
+for (const loseResponse of [false, true]) {
+	test(`rejects a draft, then confirms an edit ${loseResponse ? 'after losing its response' : 'on the first reply'}`, async ({
+		page
+	}, info) => {
+		const { panel, result, commit } = await openBiddingJob(page);
+		const floor = panel.locator('#bidding-automation-floor');
+		const modify = panel.getByTestId(TEST_IDS.BiddingPanelModify);
+		const rejection = 'This price is unavailable. Choose another floor.';
+		const requests: { id: string; recovery: string | undefined; body: string | null }[] = [];
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route(tokenJobPath, async (route) => {
+			const request = route.request();
+			if (request.method() !== 'PUT') return route.fallback();
+			const id = request.headers()[headers.operationId];
+			const recovery = request.headers()[headers.operationRecovery];
+			requests.push({ id, recovery, body: request.postData() });
+			if (requests.length === 1) {
+				return route.fulfill({
+					status: 422,
+					headers: { [headers.operationOutcome]: operationOutcomes.rejected },
+					json: { message: rejection }
+				});
+			}
+			if (!recovery) {
+				await held;
+				result.job.config = { ...result.job.config, floorEth: request.postDataJSON().floorEth };
+				commit();
+				if (loseResponse) return route.abort('connectionreset');
+			}
+			return route.fulfill({
+				headers: { [headers.operationOutcome]: operationOutcomes.committed },
+				json: result
+			});
+		});
+		await floor.fill('0.704');
+		await modify.dblclick();
+		await expect(panel.getByRole('alert')).toHaveText(rejection);
+		expect(await pendingIds(page)).toEqual([]);
+		await page.screenshot({ path: info.outputPath('job-rejected.png'), fullPage: true });
+		await floor.fill('0.705');
+		await modify.dblclick();
+		try {
+			await expect(modify).toBeDisabled();
+			await expect(panel.getByTestId(TEST_IDS.BiddingPanelPause)).toBeDisabled();
+			await expect(panel.getByTestId(TEST_IDS.BiddingPanelArchive)).toBeDisabled();
+			await expect.poll(() => requests.length).toBe(2);
+			await page.screenshot({ path: info.outputPath('job-saving.png'), fullPage: true });
+		} finally {
+			release();
+		}
+		await expect(panel.getByTestId(TEST_IDS.BiddingPanelPause)).toBeEnabled();
+		await expect(floor).toHaveValue('0.705');
+		await expect(modify).toBeDisabled();
+		expect(requests).toHaveLength(loseResponse ? 3 : 2);
+		expect(requests[1].id).toBeTruthy();
+		expect(requests[1].id).not.toBe(requests[0].id);
+		expect(requests[1].recovery).toBeUndefined();
+		if (loseResponse)
+			expect(requests[2]).toEqual({ ...requests[1], recovery: operationRecovery.lookup });
+		expect(await pendingIds(page)).toEqual([]);
+		await panel.getByRole('button', { name: 'refresh policy' }).click();
+		await expect(panel).toContainText(`Policy revision ${result.job.revision} · effective`);
+		await expect(panel.getByText('modified', { exact: true })).toBeVisible();
+		await page.screenshot({
+			path: info.outputPath(loseResponse ? 'job-recovered.png' : 'job-modified.png'),
+			fullPage: true
+		});
+	});
+}
+
+test('preserves an unconfirmed pause for a safe manual retry', async ({ page }, info) => {
+	const { panel, result, commit } = await openBiddingJob(page);
+	const pause = panel.getByTestId(TEST_IDS.BiddingPanelPause);
+	const ids: string[] = [];
+	await page.route(tokenJobPath, async (route) => {
+		const request = route.request();
+		if (request.method() !== 'PUT') return route.fallback();
+		expect(request.postDataJSON().status).toBe(TRADING_JOB_STATUS.Paused);
+		ids.push(request.headers()[headers.operationId]);
+		if (ids.length === 1) return route.abort('connectionreset');
+		if (ids.length === 2) {
+			expect(request.headers()[headers.operationRecovery]).toBe(operationRecovery.lookup);
+			return route.fulfill({
+				status: 409,
+				headers: { [headers.operationOutcome]: operationOutcomes.unknown },
+				json: {}
+			});
+		}
+		result.job.status = TRADING_JOB_STATUS.Paused;
+		commit();
+		return route.fulfill({
+			headers: { [headers.operationOutcome]: operationOutcomes.committed },
+			json: result
+		});
+	});
+	await pause.dblclick();
+	await expect(panel.getByRole('alert')).toContainText('Check its status before retrying');
+	await expect(pause).toBeEnabled();
+	expect(ids).toEqual([ids[0], ids[0]]);
+	expect(await pendingIds(page)).toEqual([ids[0]]);
+	await page.screenshot({ path: info.outputPath('job-unconfirmed.png'), fullPage: true });
+	await pause.dblclick();
+	await expect(panel.getByTestId(TEST_IDS.BiddingPanelActivate)).toBeEnabled();
+	await expect(panel.getByText('paused', { exact: true }).last()).toBeVisible();
+	await panel.getByRole('button', { name: 'refresh policy' }).click();
+	await expect(panel).toContainText(`Policy revision ${result.job.revision} · effective`);
+	expect(ids).toEqual([ids[0], ids[0], ids[0]]);
+	expect(await pendingIds(page)).toEqual([]);
+	await page.screenshot({ path: info.outputPath('job-paused.png'), fullPage: true });
 });
 
 test('reviews exact trust identity, permissions and admission duration', async ({ page }, info) => {
@@ -97,16 +296,32 @@ test('reviews exact trust identity, permissions and admission duration', async (
 });
 
 test('keeps unsaved forms while a revoked browser reconnects', async ({ page }, info) => {
+	let active = true;
+	await page.route(`**${routes.session}`, (route) =>
+		route.fulfill({ json: fixtureBrowserSession(active) })
+	);
+	await page.route(`**${routes.pairing}`, (route) =>
+		route.fulfill({
+			json: {
+				challenge: SESSION_HARNESS.challenge,
+				origin: SESSION_HARNESS.origin,
+				installationId: SESSION_HARNESS.installationId,
+				expiresAt: new Date(Date.now() + 300_000).toISOString()
+			}
+		})
+	);
+	await page.clock.install();
 	await page.goto(SESSION_HARNESS.path);
 	const draft = page.getByLabel(SESSION_HARNESS.draftLabel);
 	await draft.fill('Unsubmitted collection job');
-	await page.getByRole('button', { name: SESSION_HARNESS.revokeLabel }).click();
+	active = false;
+	await page.clock.fastForward(5_000);
 	await expect(draft).toBeHidden();
 	await expect(page.getByRole('heading', { name: 'Connect to ArtGod' })).toBeVisible();
 	await page.getByRole('button', { name: 'create connection code' }).click();
 	await expect(page.getByLabel('connection code')).toHaveValue(SESSION_HARNESS.challenge);
 	await page.screenshot({ path: info.outputPath('browser-locked.png'), fullPage: true });
-	await page.getByRole('button', { name: SESSION_HARNESS.revokeLabel }).click();
+	active = true;
 	await page.getByRole('button', { name: 'check connection' }).click();
 	await expect(draft).toBeVisible();
 	await expect(draft).toHaveValue('Unsubmitted collection job');

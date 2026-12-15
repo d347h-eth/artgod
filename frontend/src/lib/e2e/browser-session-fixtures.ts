@@ -15,8 +15,7 @@ export const SESSION_HARNESS = {
 	origin: 'https://fixture.localhost:42710',
 	installationId: 'fixture-installation',
 	epoch: 'fixture-epoch',
-	draftLabel: 'unsaved job name',
-	revokeLabel: 'simulate native revocation'
+	draftLabel: 'unsaved job name'
 } as const;
 
 export function fixtureBrowserSession(active: boolean): BrowserSessionStatus {
