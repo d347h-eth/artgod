@@ -1,5 +1,8 @@
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
-import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-bootstrap";
+import {
+    initializeRuntimeSecurity,
+    releaseRuntimeParentChannel,
+} from "@artgod/shared/security/runtime-bootstrap";
 import { logger } from "@artgod/shared/utils";
 import {
     MaintainNatsJobStream,
@@ -43,7 +46,6 @@ async function main(): Promise<void> {
         await maintenance.execute();
     } finally {
         await adapter.close();
-        process.stdin.pause();
     }
 }
 
@@ -91,11 +93,13 @@ function summarizeSnapshot(
     };
 }
 
-main().catch((error) => {
-    logger.error("Jobs stream startup maintenance failed", {
-        component: NATS_JOB_STREAM_MAINTENANCE_LOG_COMPONENT,
-        action: NATS_JOB_STREAM_MAINTENANCE_EVENT.Failed,
-        error: String(error),
+main()
+    .finally(releaseRuntimeParentChannel)
+    .catch((error) => {
+        logger.error("Jobs stream startup maintenance failed", {
+            component: NATS_JOB_STREAM_MAINTENANCE_LOG_COMPONENT,
+            action: NATS_JOB_STREAM_MAINTENANCE_EVENT.Failed,
+            error: String(error),
+        });
+        process.exitCode = 1;
     });
-    process.exitCode = 1;
-});
