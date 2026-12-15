@@ -36,6 +36,8 @@ struct Config {
     environment: HashMap<String, String>,
     chain_id: u64,
     stream_prefix: String,
+    #[serde(default)]
+    orderbook_workers: bool,
 }
 
 #[derive(Deserialize)]
@@ -92,7 +94,7 @@ struct Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.runtime.close_admission();
-        // Backend first; the broker remains until backend parent EOF is handled.
+        // Optional workers stop before the backend, then the broker.
         while self.children.pop().is_some() {}
         self.runtime.stop();
     }
@@ -190,6 +192,30 @@ impl Fixture {
         let backend = fixture.node(config, role, &config.backend_artifact)?;
         fixture.children.push((role.to_owned(), backend));
         fixture.wait_until("backend", || fixture.runtime.probe_backend())?;
+        // The manual packaged orderbook probe uses the same private bootstrap
+        // and parent lifetime as the backend. Never accept arbitrary roles.
+        if config.orderbook_workers {
+            let indexer = config
+                .maintenance_artifact
+                .parent()
+                .ok_or("Indexer artifact directory missing")?;
+            for key in [
+                "indexerOpenSeaReconcile",
+                "indexerOpenSeaReconcileScheduler",
+                "indexerOffchainIngest",
+                "indexerDomain",
+                "indexerDeadLetter",
+            ] {
+                let role = contract()["roles"][key]
+                    .as_str()
+                    .ok_or("Orderbook role missing")?;
+                let name = role
+                    .strip_prefix("indexer-")
+                    .ok_or("Invalid indexer role")?;
+                let worker = fixture.node(config, role, &indexer.join(format!("{name}.mjs")))?;
+                fixture.children.push((role.to_owned(), worker));
+            }
+        }
         Ok(fixture)
     }
     fn node(&self, config: &Config, role: &str, artifact: &Path) -> Result<ManagedChild, String> {

@@ -1,7 +1,7 @@
 The `installed_fixture` example runs the production native gateway/session authority,
 installed backend, and bundled NATS against a synthetic directory inside worktree
-`tmp/`. It never invokes Tauri, opens a wallet, changes host trust, or starts indexer
-network workers. Build it with:
+`tmp/`. It never invokes Tauri, opens a wallet or changes host trust. The default
+security check starts no indexer network workers. Build it with:
 
 ```sh
 cargo build --offline --manifest-path src-tauri/crates/artgod-runtime-authority/Cargo.toml --example installed_fixture
@@ -17,6 +17,24 @@ other process-environment values. The driver forces installed security mode, iss
 epoch identities, provisions streams through the installed maintenance artifact,
 and requires authenticated NATS and backend readiness. Child logs stay in private
 epoch directories. Tests retain their temporary artifacts for diagnosis.
+
+Only the packaged orderbook check sets `orderbookWorkers` to true. After backend
+readiness, the native driver starts the reconciler, its scheduler, offchain ingest,
+domain and dead-letter workers alongside the supplied maintenance artifact.
+Each gets its own installed role and private stdin. The check admits a session
+with only catalog read access and verifies a token card through trusted HTTPS.
+Run the offline check against staged Linux resources from the repository root
+
+```sh
+runtime="$PWD/src-tauri/resources/runtime"
+yarn node --import tsx indexer/scripts/qualify-packaged-orderbook.ts \
+  "$runtime" "$runtime/node/node" "$runtime/nats/nats-server" \
+  "$PWD/tmp/packaged-orderbook" --offline
+```
+
+The offline collection has no market binding or completed bootstrap. Omitting
+`--offline` selects the manual live VVV listings check. Both use disposable
+SQLite data and an empty OpenSea key. Neither exercises a Chromium renderer.
 
 Control uses bounded, newline-delimited JSON on private stdin/stdout pipes. The
 first response is `{event:"ready",status:{...}}`. Commands are `status`, `admit`
