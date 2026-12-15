@@ -28,6 +28,19 @@ wrong-server, plaintext, and previous-generation TLS
 negatives. The production broker ACL is generated with `yarn security:generate` and
 checked with `yarn check:runtime-security`.
 
+The venue checks deliver OpenSea and VVV fetches from the scheduler and a VVV
+fetch from collection activation. Both readers use their original chain-scoped
+durable names. Raw stream events reach offchain ingest directly or through the
+domain drainer. Ingest can reread original bytes before acknowledgement. NATS
+scopes this lookup to the entire jobs stream. The gate checks that ingest cannot
+purge jobs or read trading signals.
+
+Sync, domain, bootstrap, collection-extension, OpenSea stream and offchain ingest
+can each wake the domain drainer. A sync worker cannot subscribe to those wakes,
+wake a different namespace or bypass SQLite to publish token updates. The gate
+also verifies standalone extension stats and legacy inline order delivery, and
+denies gap subjects for main-only event and failure queues.
+
 The same gate exercises main and gap-work delivery through the production worker
 adapter and authenticated RPC allocation across all six participating roles. RPC
 allocation uses a separate protocol inbox on each native role connection. Only the

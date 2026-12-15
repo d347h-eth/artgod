@@ -12,6 +12,7 @@ Queue names are defined in `indexer/src/domain/queues.ts`:
 - `collection-bootstrap-image-cache`
 - `opensea-bootstrap`
 - `opensea-reconcile`
+- `vvv-reconcile`
 - `offchain-orders-raw`
 - `orders-domain`
 - `orders-upsert`
@@ -93,7 +94,9 @@ Behavior:
 - Retention policy: `Workqueue` (each message consumed once).
 - Storage type: file-backed.
 - No age expiry (`max_age: 0`). Valid pending work survives time offline.
-- Backend publishers and indexer workers reconcile the same shared stream policy.
+- Installed workers and backend publishers check the shared stream policy.
+  The supervised startup maintenance role provisions and updates streams.
+  Development and public runtimes can still reconcile their own streams.
 
 Startup maintenance runs on every desktop runtime start/restart, before normal
 producers and consumers. It removes retained records only for an exact subject
@@ -128,6 +131,14 @@ Publishing:
   continuations record it in the outbox so recovery can distinguish pending
   broker work from a publication whose delivery has already been acknowledged.
 
+The domain worker publishes all rows from the indexer SQLite outbox.
+`indexer/src/domain/queue-outbox.ts` defines both the allowed inserts and the
+concrete publish grants generated for main and gap work. Stream activities, raw
+events, retained inline orders and failure reports use main delivery only.
+Sync, domain, bootstrap, collection-extension, OpenSea stream and offchain
+ingest can send a transient `artgod.outbox-wake.${streamPrefix}` hint after a
+write. Only domain listens for that hint. Its poll recovers missed wakes.
+
 Subscribing:
 
 - Durable consumer with explicit ack.
@@ -136,11 +147,11 @@ Subscribing:
 - Reconciles existing durable consumer `maxAckPending` / `ackWaitMs` on worker startup so runtime config changes take effect after relaunch.
 - A simple limiter controls concurrency in-process.
 
-The OpenSea reconciliation worker explicitly uses one in-flight job, a
-30-second ACK deadline and 10-second lease renewals. Its automatic refresh
-requests are rechecked for freshness at consumption, so obsolete queued hints
-are acknowledged without another REST scan. See
-[REST reconciliation freshness](07-domain-orders.md#rest-reconciliation-freshness).
+The reconciliation scheduler can publish `orderbook.fetch` to the OpenSea and
+VVV queues. Collection activation also wakes VVV. The reconciliation worker
+uses one in-flight job per venue, a 30-second ACK deadline and 10-second lease
+renewals. Readers check SQLite for eligible work at startup, after reconnect
+and when idle. See [passive market prices](21-market-order-ingestion-and-prices.md).
 
 ## Queue Backlog Inspection
 
@@ -158,23 +169,22 @@ Worker retry and DLQ behavior are handled in `indexer/src/application/worker-run
 
 - If a job's `scheduledAt` is in the future, the worker nacks with delay.
 - If a handler throws, the message is nacked.
-- By-ID/lifecycle consumers retain their original envelopes on application
-  failure with a one-second retry delay; they have no attempt-based transfer to
-  the log-only DLQ. Unsupported order jobs and malformed queue envelopes remain
-  in their original queue with a 60-second retry delay and a visible error.
+- The by-ID consumer retries application failures. For malformed envelopes and
+  selected orderbook failures, the queue adapter can transfer the original
+  into SQLite before acknowledging. Domain and offchain ingest have
+  `STREAM.MSG.GET` on the jobs stream to verify original bytes. That permission
+  covers any job sequence and excludes trading signals and stream mutation.
+  See [broker custody limits](21-market-order-ingestion-and-prices.md#outstanding-broker-custody-check).
 - The NATS adapter uses the SDK's one-based `deliveryCount` for `attempt` (the
   first delivery is attempt 1). Successful maker continuations are separate
   step messages; many successful steps do not exhaust a retry limit.
 - A deferred maker lease wait nacks with delay without entering the DLQ path.
-- Reorg checks retain their delivery through every pre-handoff failure, including
-  database reads and RPC errors after earlier journal-write deferrals. Ordinary
-  DLQ exhaustion becomes safe only after durable recovery takes ownership.
+- Reorg checks keep their own durable recovery state in SQLite.
 - Maker admission failures also retain the original delivery with a one-second
   delay, including unavailable replay metadata or SQLite persistence. Before
   admission commits there may be no run for durable recovery to find.
-- If `attempt >= maxAttempts` and a `deadLetterQueue` is configured:
-    - A dead-letter job is published with the original job and error info.
-    - The original message is acked (removed from the stream).
+- On terminal failure, a worker acknowledges the original after broker acceptance
+  of the dead-letter job or durable SQLite handoff to the domain drainer.
 
 DLQ payload:
 
@@ -339,7 +349,10 @@ Metadata stats recompute jobs use `domain.metadata.stats-recompute` on
 and extension-artifact terminality publish this job only after their owning
 state is committed.
 
-`offchain.order.raw` jobs are produced by the OpenSea stream/bootstrap/reconcile workers and consumed by the offchain ingest worker. These payloads carry:
+The OpenSea stream worker sends `offchain.order.raw` jobs to offchain ingest.
+Until NATS attaches, the domain worker can publish them from the outbox.
+Bootstrap and reconciliation now record placements directly in SQLite.
+Offchain ingest still accepts older inline deliveries with these fields.
 
 - `channel` (`stream`, `snapshot`, `reconcile`)
 - `eventType`
@@ -419,8 +432,8 @@ Collection extension job production/consumption:
 
 These jobs are produced by backend use cases and the scheduler, bootstrap, sync,
 domain, collection-extension, OpenSea, and offchain-ingest runtimes. They are
-consumed by the sync, reorg, domain, bootstrap, collection-extension,
-offchain-ingest, and OpenSea runtimes.
+consumed by the sync, domain, bootstrap, collection-extension, offchain-ingest,
+OpenSea and dead-letter runtimes.
 
 ## Current Limits and Future Direction
 

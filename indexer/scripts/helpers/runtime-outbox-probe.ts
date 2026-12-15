@@ -160,6 +160,7 @@ export async function verifyDomainOutboxPublication(input: {
                 data,
                 collections,
             };
+            const mode = "backfill";
             const followUps = buildSyncFollowUps(
                 1,
                 collections,
@@ -172,7 +173,7 @@ export async function verifyDomainOutboxPublication(input: {
                         collectionId: fixture.collectionId,
                     },
                 ],
-                "backfill",
+                mode,
                 data,
                 BACKFILL_ORDER_MAINTENANCE_POLICY.CurrentState,
             ).map((followUp) => ({
@@ -182,6 +183,7 @@ export async function verifyDomainOutboxPublication(input: {
             assert.equal(followUps.length, 5);
             commit.commitSyncRange({
                 result,
+                mode,
                 followUps,
                 completion: { kind: SYNC_WORK_COMPLETION.Unmanaged },
             });

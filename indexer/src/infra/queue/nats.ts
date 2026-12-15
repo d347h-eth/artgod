@@ -34,6 +34,7 @@ import {
     resolveNatsJobStreamName,
     resolveNatsJobStreamSubjectFilter,
     resolveNatsJobSubject,
+    resolveNatsOutboxWakeSubject,
 } from "@artgod/shared/queue/nats-job-stream";
 import { QUEUE_NAMES, type QueueName } from "../../domain/queues.js";
 import {
@@ -119,7 +120,8 @@ export class NatsJetStreamQueue implements QueuePort {
         const queue = new NatsJetStreamQueue(nc, js, jsm, config);
         await queue.ensureStream();
         queue.unregisterWake = registerPublicationWake(() => {
-            if (!nc.isClosed()) nc.publish(queue.wakeSubject());
+            if (!nc.isClosed())
+                nc.publish(resolveNatsOutboxWakeSubject(config.streamPrefix));
         });
         return queue;
     }
@@ -380,11 +382,9 @@ export class NatsJetStreamQueue implements QueuePort {
         };
     }
 
-    private wakeSubject() {
-        return `artgod.outbox-wake.${this.config.streamPrefix}`;
-    }
     onPublicationWake(wake: () => void) {
-        const sub = this.nc.subscribe(this.wakeSubject(), {
+        const subject = resolveNatsOutboxWakeSubject(this.config.streamPrefix);
+        const sub = this.nc.subscribe(subject, {
             callback: (error) => {
                 if (!error) wake();
             },

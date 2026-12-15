@@ -166,7 +166,7 @@ export class SqliteQueueOutbox {
         blockHash: string | null;
     }): number {
         const { job } = input;
-        assertQueueOutboxPublicationQueue(job.queue);
+        assertQueueOutboxPublicationQueue(job.queue, job.workClass);
         this.insertJobStmt.run({
             queueName: job.queue,
             jobId: job.jobId,
