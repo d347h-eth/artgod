@@ -23,7 +23,6 @@ import {
 import type {
 	TradingCompetitionPreset,
 	TradingCompetitionPresetReapplySelection,
-	TradingTraitCriterion,
 	TradingTraitCompetitionSelector
 } from '@artgod/shared/types';
 import type { BootstrapScope } from '@artgod/shared/bootstrap/scope';
@@ -53,6 +52,8 @@ import {
 	buildBootstrapStepActionPath
 } from '@artgod/shared/http/bootstrap-routes';
 import type {
+	ApiBiddingJobTarget,
+	ApiBiddingJob,
 	BootstrapRunDetailApiResponse,
 	BootstrapRetryFailedResponse,
 	BootstrapContractProbeApiResponse,
@@ -110,10 +111,19 @@ import type {
 	CollectionPriceChartContext
 } from '@artgod/shared/types/price-history';
 import { notifyBrowserSessionRejected } from '$lib/session/browser-session-rejection';
-import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
+import { RUNTIME_SECURITY, type OperationOutcome } from '@artgod/shared/security/runtime-contract';
 import type { BiddingPolicySummary } from '@artgod/shared/security/bidding-policy';
-import { BrowserOperationRecovery } from '$lib/session/browser-operation-recovery';
 import {
+	BrowserOperationRecovery,
+	type BrowserCommandTarget
+} from '$lib/session/browser-operation-recovery';
+import { IS_INSTALLED_USERLAND_TARGET } from '$lib/runtime/frontend-target';
+import { normalizeEvmTokenId } from '@artgod/shared/evm/token-id';
+import { normalizeSlugRef } from '@artgod/shared/utils/ref-resolver';
+import { BIDDING_AUTOMATION_JOB_QUANTITY } from '$lib/bidding-automation';
+import {
+	TRADING_JOB_TARGET_KIND,
+	tradingBiddingJobTargetKey,
 	TRADING_BATCH_TOKEN_BIDDING_JOB_SELECTION_KIND,
 	type CollectionBiddingBidBookOwnershipFilter,
 	type CollectionBiddingBidBookOwnStateFilter,
@@ -161,8 +171,13 @@ const FRONTEND_SSR_BACKEND_API_FAILURE_ACTION = 'backend_api_failure';
 const CSRF_REJECTION_MESSAGES = new Set(['Invalid CSRF token', 'Missing CSRF header']);
 // Request-time token media bypasses the browser HTTP cache for every extension-owned source.
 const NON_SNAPSHOT_TOKEN_MEDIA_GET_INIT: RequestInit = { cache: 'no-store' };
-let csrfTokenCache: string | null = null;
-let csrfTokenInflight: Promise<void> | null = null;
+type CsrfToken = { token: string; supportsRecovery: boolean };
+const INSTALLED_BROWSER = browser && IS_INSTALLED_USERLAND_TARGET;
+const RECOVERY_TIMEOUT_MS = 2000;
+const COMMAND_TIMEOUT_MS = RUNTIME_SECURITY.limits.headerTimeoutSeconds * 1000;
+const UNCONFIRMED_CHANGE = 'Couldn’t confirm the change. Check its status before retrying.';
+let csrfTokenCache: CsrfToken | null = null;
+let csrfTokenInflight: Promise<CsrfToken> | null = null;
 let browserOperationRecovery: BrowserOperationRecovery | null = null;
 
 export type BackendJsonResponse<T> = {
@@ -173,7 +188,8 @@ export type BackendJsonResponse<T> = {
 export class BackendApiError extends Error {
 	constructor(
 		message: string,
-		public status: number
+		public status: number,
+		readonly operationOutcome?: OperationOutcome
 	) {
 		super(message);
 		this.name = 'BackendApiError';
@@ -339,12 +355,16 @@ export async function scheduleBlockspaceBackfill(
 		toBlock: number;
 	}
 ): Promise<ScheduleBlockspaceBackfillApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<ScheduleBlockspaceBackfillApiResponse>(
 		fetchFn,
 		`/api/${encodeURIComponent(chainRef)}/blockspace/backfill`,
 		'POST',
-		body
+		body,
+		{
+			target: {
+				scope: JSON.stringify([chainRef, body.collectionRef, body.fromBlock, body.toBlock])
+			}
+		}
 	);
 }
 
@@ -371,7 +391,10 @@ export async function inspectBootstrapSample(
 	output?: BootstrapRequestOutput
 ): Promise<BootstrapSampleInspectionResponse> {
 	return withBootstrapOutput(Operation.Inspect, output, (output) =>
-		requestJsonWithBody(fetchFn, buildInspectBootstrapSamplePath(chainRef), 'POST', input, output)
+		requestJsonWithBody(fetchFn, buildInspectBootstrapSamplePath(chainRef), 'POST', input, {
+			readOnly: true,
+			output
+		})
 	);
 }
 
@@ -474,12 +497,17 @@ export async function purgeCollection(
 	collectionRef: string,
 	confirmation: string
 ): Promise<CollectionPurgeApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<CollectionPurgeApiResponse>(
 		fetchFn,
 		`/api/${encodeURIComponent(chainRef)}/${encodeURIComponent(collectionRef)}`,
 		'DELETE',
-		{ confirmation }
+		{ confirmation },
+		{
+			target: {
+				scope: buildCreateBootstrapRunPath(chainRef),
+				keys: [normalizeSlugRef(collectionRef)]
+			}
+		}
 	);
 }
 
@@ -488,12 +516,18 @@ export async function startCollectionBootstrap(
 	chainRef: string,
 	collectionRef: string
 ): Promise<BootstrapRunCreateResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<BootstrapRunCreateResponse>(
 		fetchFn,
 		buildStartCollectionBootstrapPath({ chainRef, collectionRef }),
 		'POST',
-		{}
+		{},
+		{
+			externalProbe: true,
+			target: {
+				scope: buildCreateBootstrapRunPath(chainRef),
+				keys: [normalizeSlugRef(collectionRef)]
+			}
+		}
 	);
 }
 
@@ -505,12 +539,15 @@ export async function startCollectionOpenSeaSync(
 		openseaSlug: string;
 	}
 ): Promise<OpenSeaCollectionSyncApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<OpenSeaCollectionSyncApiResponse>(
 		fetchFn,
 		buildStartCollectionOpenSeaSyncPath({ chainRef, collectionRef }),
 		'POST',
-		body
+		body,
+		{
+			externalProbe: true,
+			target: { scope: buildStartCollectionOpenSeaSyncPath({ chainRef, collectionRef }) }
+		}
 	);
 }
 
@@ -532,12 +569,15 @@ export async function updateCollectionOpenSeaStreamIngestion(
 	collectionRef: string,
 	status: OpenSeaStreamIngestionStatus
 ): Promise<OpenSeaStreamIngestionApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<OpenSeaStreamIngestionApiResponse>(
 		fetchFn,
 		buildUpdateCollectionOpenSeaStreamIngestionPath({ chainRef, collectionRef }),
 		'PUT',
-		{ status }
+		{ status },
+		{
+			replacesState: true,
+			target: { scope: buildStartCollectionOpenSeaSyncPath({ chainRef, collectionRef }) }
+		}
 	);
 }
 
@@ -591,6 +631,46 @@ export async function getTokenBiddingBidBook(
 	);
 }
 
+type ObservedJob = Pick<ApiBiddingJob, 'jobId' | 'revision'>;
+
+/** Saves address a bidding target, while archives address its job ID. The
+ * panel knows both and can exclude conflicting requests before either is sent. */
+function biddingJobTarget(
+	chainRef: string,
+	collectionRef: string,
+	target?: ApiBiddingJobTarget | string[]
+): BrowserCommandTarget {
+	const scope = JSON.stringify([normalizeSlugRef(chainRef), normalizeSlugRef(collectionRef)]);
+	const tokenKey = (tokenId: string) =>
+		tradingBiddingJobTargetKey({
+			targetKind: TRADING_JOB_TARGET_KIND.Token,
+			tokenId: normalizeEvmTokenId(tokenId) ?? tokenId
+		});
+	if (!target) return { scope };
+	if (Array.isArray(target)) return { scope, keys: target.map(tokenKey) };
+	if (target.type === TRADING_JOB_TARGET_KIND.Token)
+		return { scope, keys: [tokenKey(target.tokenId)] };
+	const key =
+		target.type === TRADING_JOB_TARGET_KIND.Collection
+			? tradingBiddingJobTargetKey({ ...target, targetKind: TRADING_JOB_TARGET_KIND.Collection })
+			: tradingBiddingJobTargetKey({
+					...target,
+					targetKind: TRADING_JOB_TARGET_KIND.CompetitiveTrait
+				});
+	return { scope, keys: [key] };
+}
+
+function priceTierTarget(
+	chainRef: string,
+	collectionRef: string,
+	tierId?: string
+): BrowserCommandTarget {
+	return {
+		scope: `/api/${encodeURIComponent(chainRef)}/${encodeURIComponent(collectionRef)}/bidding/price-tiers`,
+		keys: tierId === undefined ? undefined : [tierId]
+	};
+}
+
 export async function upsertTokenBiddingJob(
 	fetchFn: typeof fetch,
 	chainRef: string,
@@ -602,14 +682,19 @@ export async function upsertTokenBiddingJob(
 		ceilingEth?: string;
 		deltaEth: string;
 		priceTierId?: string | null;
-	}
+	},
+	observedJob?: ObservedJob | null
 ): Promise<TokenBiddingJobMutationApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<TokenBiddingJobMutationApiResponse>(
 		fetchFn,
 		buildTokenBiddingJobPath(chainRef, collectionRef, tokenRef),
 		'PUT',
-		body
+		body,
+		{
+			observedJob,
+			replacesState: true,
+			target: biddingJobTarget(chainRef, collectionRef, [tokenRef])
+		}
 	);
 }
 
@@ -619,12 +704,12 @@ export async function archiveTokenBiddingJob(
 	collectionRef: string,
 	tokenRef: string
 ): Promise<TokenBiddingJobMutationApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<TokenBiddingJobMutationApiResponse>(
 		fetchFn,
 		buildTokenBiddingJobPath(chainRef, collectionRef, tokenRef),
 		'DELETE',
-		{}
+		{},
+		{ replacesState: true, target: biddingJobTarget(chainRef, collectionRef, [tokenRef]) }
 	);
 }
 
@@ -649,12 +734,12 @@ export async function lookupBiddingJobTarget(
 			  };
 	}
 ): Promise<BiddingJobTargetLookupApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<BiddingJobTargetLookupApiResponse>(
 		fetchFn,
 		`/api/${encodeURIComponent(chainRef)}/${encodeURIComponent(collectionRef)}/bidding/jobs/target-lookup`,
 		'POST',
-		body
+		body,
+		{ readOnly: true }
 	);
 }
 
@@ -662,14 +747,20 @@ export async function archiveBiddingJob(
 	fetchFn: typeof fetch,
 	chainRef: string,
 	collectionRef: string,
-	jobId: string
+	jobId: string,
+	target?: ApiBiddingJobTarget,
+	observedJob?: ObservedJob
 ): Promise<BiddingJobMutationApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<BiddingJobMutationApiResponse>(
 		fetchFn,
 		`/api/${encodeURIComponent(chainRef)}/${encodeURIComponent(collectionRef)}/bidding/jobs/${encodeURIComponent(jobId)}`,
 		'DELETE',
-		{}
+		{},
+		{
+			observedJob,
+			replacesState: !!target,
+			target: biddingJobTarget(chainRef, collectionRef, target)
+		}
 	);
 }
 
@@ -686,14 +777,23 @@ export async function upsertTraitBiddingJob(
 		quantity?: number;
 		targetTraits: { type: string; value: string }[];
 		competitionPresetVersionId?: string | null;
-	}
+	},
+	observedJob?: ObservedJob | null
 ): Promise<TraitBiddingJobMutationApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<TraitBiddingJobMutationApiResponse>(
 		fetchFn,
 		`/api/${encodeURIComponent(chainRef)}/${encodeURIComponent(collectionRef)}/bidding/jobs/traits`,
 		'PUT',
-		body
+		body,
+		{
+			observedJob,
+			replacesState: true,
+			target: biddingJobTarget(chainRef, collectionRef, {
+				type: TRADING_JOB_TARGET_KIND.Collection,
+				quantity: body.quantity ?? BIDDING_AUTOMATION_JOB_QUANTITY,
+				targetTraits: body.targetTraits
+			})
+		}
 	);
 }
 
@@ -741,12 +841,12 @@ export async function lookupBatchTokenBiddingJobs(
 	}
 ): Promise<BatchTokenBiddingJobLookupApiResponse> {
 	const { query, selection } = batchSelectionRequest(body.selection);
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<BatchTokenBiddingJobLookupApiResponse>(
 		fetchFn,
 		withQuery(buildLookupBatchTokenBiddingJobsPath({ chainRef, collectionRef }), query),
 		'POST',
-		{ ...body, selection }
+		{ ...body, selection },
+		{ readOnly: true }
 	);
 }
 
@@ -764,7 +864,6 @@ export async function upsertBatchTokenBiddingJobs(
 	}
 ): Promise<BatchTokenBiddingJobMutationApiResponse> {
 	const { query, selection } = batchSelectionRequest(body.selection);
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<BatchTokenBiddingJobMutationApiResponse>(
 		fetchFn,
 		withQuery(
@@ -772,7 +871,16 @@ export async function upsertBatchTokenBiddingJobs(
 			query
 		),
 		'PUT',
-		{ ...body, selection }
+		{ ...body, selection },
+		{
+			target: biddingJobTarget(
+				chainRef,
+				collectionRef,
+				body.selection.type === TRADING_BATCH_TOKEN_BIDDING_JOB_SELECTION_KIND.TokenIds
+					? body.selection.tokenIds
+					: undefined
+			)
+		}
 	);
 }
 
@@ -787,14 +895,23 @@ export async function upsertCollectionBiddingJob(
 		deltaEth: string;
 		priceTierId?: string | null;
 		quantity?: number;
-	}
+	},
+	observedJob?: ObservedJob | null
 ): Promise<CollectionBiddingJobMutationApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<CollectionBiddingJobMutationApiResponse>(
 		fetchFn,
 		`/api/${encodeURIComponent(chainRef)}/${encodeURIComponent(collectionRef)}/bidding/jobs/collection`,
 		'PUT',
-		body
+		body,
+		{
+			observedJob,
+			replacesState: true,
+			target: biddingJobTarget(chainRef, collectionRef, {
+				type: TRADING_JOB_TARGET_KIND.Collection,
+				quantity: body.quantity ?? BIDDING_AUTOMATION_JOB_QUANTITY,
+				targetTraits: []
+			})
+		}
 	);
 }
 
@@ -827,12 +944,12 @@ export async function upsertCollectionBiddingPriceTier(
 		deltaEth: string;
 	}
 ): Promise<CollectionBiddingPriceTierMutationApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<CollectionBiddingPriceTierMutationApiResponse>(
 		fetchFn,
 		buildBiddingPriceTiersPath(chainRef, collectionRef),
 		'PUT',
-		body
+		body,
+		{ replacesState: !!body.tierId, target: priceTierTarget(chainRef, collectionRef, body.tierId) }
 	);
 }
 
@@ -845,12 +962,12 @@ export async function updateCollectionBiddingSettings(
 		defaultDeltaEth: string;
 	}
 ): Promise<CollectionBiddingSettingsMutationApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<CollectionBiddingSettingsMutationApiResponse>(
 		fetchFn,
 		`/api/${encodeURIComponent(chainRef)}/${encodeURIComponent(collectionRef)}/bidding/settings`,
 		'PUT',
-		body
+		body,
+		{ replacesState: true }
 	);
 }
 
@@ -860,12 +977,12 @@ export async function archiveCollectionBiddingPriceTier(
 	collectionRef: string,
 	tierId: string
 ): Promise<CollectionBiddingPriceTierMutationApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<CollectionBiddingPriceTierMutationApiResponse>(
 		fetchFn,
 		buildBiddingPriceTiersPath(chainRef, collectionRef, tierId),
 		'DELETE',
-		{}
+		{},
+		{ replacesState: true, target: priceTierTarget(chainRef, collectionRef, tierId) }
 	);
 }
 
@@ -894,12 +1011,12 @@ export async function applyBiddingPriceTierReapply(
 		jobIds: string[];
 	}
 ): Promise<BiddingPriceTierReapplyApplyApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<BiddingPriceTierReapplyApplyApiResponse>(
 		fetchFn,
 		buildBiddingPriceTierReapplyPath(chainRef, collectionRef, tierId),
 		'POST',
-		body
+		body,
+		{ target: biddingJobTarget(chainRef, collectionRef) }
 	);
 }
 
@@ -944,7 +1061,6 @@ export async function updateCollectionCustomization(
 	},
 	query = new URLSearchParams()
 ): Promise<CollectionCustomizationApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<CollectionCustomizationApiResponse>(
 		fetchFn,
 		withQuery(
@@ -952,7 +1068,8 @@ export async function updateCollectionCustomization(
 			query
 		),
 		'PUT',
-		body
+		body,
+		{ replacesState: true }
 	);
 }
 
@@ -1085,7 +1202,13 @@ export async function createBootstrapRun(
 			buildCreateBootstrapRunPath(chainRef),
 			'POST',
 			body,
-			output
+			{
+				output,
+				target: {
+					scope: buildCreateBootstrapRunPath(chainRef),
+					keys: [normalizeSlugRef(body.slug)]
+				}
+			}
 		)
 	);
 }
@@ -1127,7 +1250,7 @@ export async function estimateBootstrapImageCache(
 			buildEstimateBootstrapImageCachePath(chainRef),
 			'POST',
 			body,
-			output
+			{ readOnly: true, output }
 		)
 	);
 }
@@ -1137,12 +1260,12 @@ export async function retryBootstrapFailedTasks(
 	chainRef: string,
 	runId: number
 ): Promise<BootstrapRetryFailedResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<BootstrapRetryFailedResponse>(
 		fetchFn,
 		buildRetryBootstrapFailedTasksPath(chainRef, runId),
 		'POST',
-		{}
+		{},
+		{ target: { scope: `/api/${encodeURIComponent(chainRef)}/bootstrap-runs/${runId}` } }
 	);
 }
 
@@ -1153,12 +1276,12 @@ export async function applyBootstrapStepAction(
 	stepKey: BootstrapStepKey,
 	action: BootstrapStepAction
 ): Promise<BootstrapStepActionApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<BootstrapStepActionApiResponse>(
 		fetchFn,
 		buildBootstrapStepActionPath(chainRef, runId, stepKey, action),
 		'POST',
-		{}
+		{},
+		{ target: { scope: `/api/${encodeURIComponent(chainRef)}/bootstrap-runs/${runId}` } }
 	);
 }
 
@@ -1254,99 +1377,249 @@ function tokenMediaRequestInit(params?: URLSearchParams): RequestInit | undefine
 	return NON_SNAPSHOT_TOKEN_MEDIA_GET_INIT;
 }
 
-async function requestJsonWithBody<T>(
+type BodyRequestOptions = {
+	output?: BootstrapRequestOutput;
+	readOnly?: boolean;
+	target?: BrowserCommandTarget;
+	externalProbe?: boolean;
+	replacesState?: boolean;
+	observedJob?: ObservedJob | null;
+};
+
+function requestJsonWithBody<T>(
 	fetchFn: typeof fetch,
 	path: string,
 	method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
 	body: unknown,
-	output?: BootstrapRequestOutput
+	options: BodyRequestOptions = {}
 ): Promise<T> {
-	// Bind recovery identity and every network attempt to the same JSON snapshot,
-	// even if the caller edits its draft while CSRF initialization or hashing waits.
-	const serializedBody = JSON.stringify(body);
-	const inputSnapshot = serializedBody === undefined ? undefined : JSON.parse(serializedBody);
-	await ensureCsrfToken(fetchFn);
-	const backendOrigin = await resolveBackendOrigin();
-	const url = `${backendOrigin}${path}`;
-	const requestFetch = selectRequestFetch(fetchFn, backendOrigin);
-
-	// Uncertain results keep their identity across CSRF/manual retries and tab reload.
-	// SSR callers never share this browser recovery map.
-	if (browser && !browserOperationRecovery) {
+	// Capture before even CSRF preparation. All attempts refer to this exact input.
+	const serialized = JSON.stringify(body);
+	const target = options.target ?? { scope: path };
+	const observed = options.observedJob;
+	const base: [string, number] | undefined = observed
+		? [observed.jobId, observed.revision]
+		: undefined;
+	const submit = () =>
+		submitBodyRequest<T>(fetchFn, method, path, serialized, options, target, base);
+	if (!browser || options.readOnly) return submit();
+	if (!browserOperationRecovery) {
 		let storage: Storage | undefined;
 		try {
-			storage = window.sessionStorage;
+			if (INSTALLED_BROWSER) storage = window.sessionStorage;
 		} catch {
 			/* Browser policy may block storage. */
 		}
 		browserOperationRecovery = new BrowserOperationRecovery(storage);
 	}
-	const operation = await (browserOperationRecovery ?? new BrowserOperationRecovery()).begin(
+	return browserOperationRecovery.whilePending(target, submit);
+}
+
+type BodyRequest = {
+	fetch: typeof fetch;
+	method: string;
+	url: string;
+	body: string;
+	operationId: string;
+	output?: BootstrapRequestOutput;
+};
+
+async function sendBodyRequest<T>(
+	request: BodyRequest,
+	token: string,
+	lookup: boolean,
+	signal?: AbortSignal
+): Promise<T> {
+	const { method, url, body, operationId } = request;
+	const { headers, operationOutcomes, operationRecovery } = RUNTIME_SECURITY;
+	const requestLog = createSsrBackendRequestLogContext(method, url);
+	const output = lookup ? undefined : request.output;
+	const init: RequestInit = {
 		method,
-		url,
-		inputSnapshot
-	);
-	for (let attempt = 0; attempt < 2; attempt += 1) {
-		const requestLog = createSsrBackendRequestLogContext(method, url);
-		let response: Response;
-		try {
-			response = await requestFetch(
-				url,
-				buildBackendRequestInit(
-					{
-						method,
-						signal: output?.signal,
-						credentials: 'include',
-						headers: {
-							'content-type': 'application/json',
-							...(output ? { accept: BOOTSTRAP_STREAM_CONTENT_TYPE } : {}),
-							[RUNTIME_SECURITY.headers.operationId]: operation.id,
-							[API_CSRF_HEADER_NAME]: csrfTokenCache ?? ''
-						},
-						body: serializedBody
-					},
-					requestLog
-				)
-			);
-		} catch (cause) {
-			logSsrBackendApiFailure(requestLog, cause);
-			throw cause;
-		}
-		let payload: { message?: string } | null;
-		try {
-			payload = (await readApiPayload<T>(response, output)) as { message?: string } | null;
-		} catch (error) {
-			if (error instanceof BackendApiError) throw error;
-			// A successful status alone cannot confirm the result if its JSON body
-			// was lost or truncated. Keep the operation ID for receipt recovery.
-			if (response.ok) {
-				throw new BackendApiError(
-					'The command result was not received. Retry to recover it.',
-					response.status
-				);
-			}
-			payload = null;
-		}
-		logSsrBackendApiResponse(requestLog, response);
-		if (response.ok) {
-			operation.complete();
-			return payload as T;
-		}
-		if (attempt === 0 && isCsrfRejection(response.status, payload?.message)) {
-			clearCsrfTokenCache();
-			// Refresh once after the backend hook rejects a stale tab-local token.
-			await ensureCsrfToken(fetchFn);
-			continue;
-		}
-		// An earlier attempt may have committed before its response was lost.
-		// Rejection of this retry (including expired admission or changed state)
-		// cannot prove that the original operation had no effect.
+		signal,
+		credentials: 'include',
+		headers: {
+			'content-type': 'application/json',
+			...(output ? { accept: BOOTSTRAP_STREAM_CONTENT_TYPE } : {}),
+			[headers.operationId]: operationId,
+			...(lookup ? { [headers.operationRecovery]: operationRecovery.lookup } : {}),
+			[API_CSRF_HEADER_NAME]: token
+		},
+		body
+	};
+	let response: Response;
+	try {
+		response = await request.fetch(url, buildBackendRequestInit(init, requestLog));
+	} catch (cause) {
+		logSsrBackendApiFailure(requestLog, cause);
+		throw cause;
+	}
+	logSsrBackendApiResponse(requestLog, response);
+	const rawOutcome = response.headers.get(headers.operationOutcome);
+	const payload = await readApiPayload<T>(response, output);
+	if (!response.ok) {
+		const error = payload as { message?: string } | null;
+		const fallback =
+			response.status === 413
+				? 'The request is too large. Reduce the selection and retry.'
+				: 'Couldn’t complete the request. Check ArtGod and retry.';
 		throw new BackendApiError(
-			payload?.message ?? `Backend request failed with ${response.status}`,
-			response.status
+			error?.message ?? fallback,
+			response.status,
+			Object.values(operationOutcomes).find((value) => value === rawOutcome)
 		);
 	}
-	throw new BackendApiError('Backend request failed', 500);
+	if (
+		INSTALLED_BROWSER &&
+		(payload === null ||
+			((lookup || rawOutcome !== null) && rawOutcome !== operationOutcomes.committed))
+	) {
+		throw new BackendApiError(UNCONFIRMED_CHANGE, 502);
+	}
+	return payload as T;
+}
+
+async function recoverBodyRequest<T>(
+	fetchFn: typeof fetch,
+	request: BodyRequest,
+	csrf: CsrfToken,
+	error: unknown
+): Promise<T> {
+	try {
+		if (!csrf.supportsRecovery) throw error;
+		return await withCommandDeadline(
+			RECOVERY_TIMEOUT_MS,
+			request.output?.signal,
+			async (signal) => {
+				// A stale tab may now be talking to a different app version. Require a
+				// fresh end-to-end capability before using this route for lookup.
+				const current = await fetchCsrfToken(fetchFn, signal);
+				signal.throwIfAborted();
+				if (!current.supportsRecovery) throw error;
+				return sendBodyRequest<T>(request, current.token, true, signal);
+			}
+		);
+	} catch {
+		// The receipt can still be pending. Keep the original ID for retry.
+		throw new BackendApiError(
+			UNCONFIRMED_CHANGE,
+			error instanceof BackendApiError && error.status >= 400 ? error.status : 503,
+			RUNTIME_SECURITY.operationOutcomes.unknown
+		);
+	}
+}
+
+async function submitBodyRequest<T>(
+	fetchFn: typeof fetch,
+	method: string,
+	path: string,
+	body: string,
+	options: BodyRequestOptions,
+	target: BrowserCommandTarget,
+	base?: [string, number]
+): Promise<T> {
+	const { output } = options;
+	output?.signal?.throwIfAborted();
+	let csrf = await ensureCsrfToken(fetchFn);
+	const backendOrigin = await resolveBackendOrigin();
+	const url = backendOrigin + path;
+	output?.signal?.throwIfAborted();
+	// Read-only POSTs and development servers still need the transport ID.
+	// Only installed writes have a durable backend receipt to recover.
+	const operation =
+		INSTALLED_BROWSER && !options.readOnly
+			? await browserOperationRecovery!.begin(
+					method,
+					url,
+					JSON.parse(body),
+					options.replacesState ? { target, base } : undefined
+				)
+			: null;
+	const request: BodyRequest = {
+		fetch: selectRequestFetch(fetchFn, backendOrigin),
+		method,
+		url,
+		body,
+		output,
+		operationId: operation?.id ?? crypto.randomUUID()
+	};
+	const timeout = output
+		? RUNTIME_SECURITY.limits.streamIdleSeconds * 1000
+		: options.externalProbe
+			? RUNTIME_SECURITY.limits.upstreamHeaderTimeoutSeconds * 1000
+			: COMMAND_TIMEOUT_MS;
+	for (let attempt = 0; ; attempt++) {
+		// Cancellation during hashing or a refresh happened before this attempt.
+		if (output?.signal?.aborted) {
+			if (!operation?.retry) operation?.complete();
+			output.signal.throwIfAborted();
+		}
+		let result: T;
+		try {
+			const send = (signal?: AbortSignal) => sendBodyRequest<T>(request, csrf.token, false, signal);
+			result = operation
+				? await withCommandDeadline(timeout, output?.signal, send)
+				: await send(output?.signal);
+		} catch (error) {
+			const rejected =
+				error instanceof BackendApiError &&
+				error.operationOutcome === RUNTIME_SECURITY.operationOutcomes.rejected;
+			if (
+				attempt === 0 &&
+				error instanceof BackendApiError &&
+				isCsrfRejection(error.status, error.message)
+			) {
+				if (csrfTokenCache === csrf) csrfTokenCache = null;
+				try {
+					csrf = await ensureCsrfToken(fetchFn);
+				} catch (refreshError) {
+					if (rejected && !operation?.retry) operation?.complete();
+					throw refreshError;
+				}
+				continue;
+			}
+			if (!operation || output?.signal?.aborted) throw error;
+			// A rejection after an earlier uncertain attempt cannot exclude an
+			// already committed change. Only the original receipt can settle it.
+			if (rejected && !operation.retry) {
+				operation.complete();
+				throw error;
+			}
+			result = await recoverBodyRequest<T>(fetchFn, request, csrf, error);
+		}
+		operation?.complete(options.replacesState);
+		// Legacy retries lacked the observed base revision. A prior receipt must
+		// never replace a newer job already displayed in the panel.
+		if (operation?.retry && base) {
+			const job = (result as { job?: ObservedJob }).job;
+			if (!job || job.jobId !== base[0] || job.revision <= base[1]) {
+				throw new BackendApiError('This job has changed. Refresh before retrying.', 409);
+			}
+		}
+		return result;
+	}
+}
+
+async function withCommandDeadline<T>(
+	timeoutMs: number,
+	caller: AbortSignal | undefined,
+	run: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+	const controller = new AbortController();
+	const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal;
+	const deadline = setTimeout(() => controller.abort(), timeoutMs);
+	let cancelled!: () => void;
+	try {
+		signal.throwIfAborted();
+		const cancellation = new Promise<never>((_, reject) => {
+			cancelled = () => reject(signal.reason);
+			signal.addEventListener('abort', cancelled, { once: true });
+		});
+		return await Promise.race([run(signal), cancellation]);
+	} finally {
+		clearTimeout(deadline);
+		if (cancelled) signal.removeEventListener('abort', cancelled);
+	}
 }
 
 /** Retain a failed action even when the connection/validation fails before stream headers. */
@@ -1402,37 +1675,52 @@ async function readApiPayload<T>(
 			return await readBootstrapStream<T>(response, output.onOutput);
 		} catch (error) {
 			if (error instanceof BootstrapStreamError)
-				throw new BackendApiError(error.message, error.status);
+				throw new BackendApiError(error.message, error.status, error.operationOutcome);
 			throw error;
 		}
 	}
 	try {
-		return await response.json() as T;
+		return (await response.json()) as T;
 	} catch {
 		if (response.ok) {
-			throw new BackendApiError('The command result was not received. Retry to recover it.', response.status);
+			throw new BackendApiError(
+				'The command result was not received. Retry to recover it.',
+				response.status
+			);
 		}
 		return null;
 	}
 }
 
-async function ensureCsrfToken(fetchFn: typeof fetch): Promise<void> {
-	if (csrfTokenCache) return;
-	if (csrfTokenInflight) {
-		await csrfTokenInflight;
-		return;
+async function ensureCsrfToken(fetchFn: typeof fetch): Promise<CsrfToken> {
+	if (csrfTokenCache) return csrfTokenCache;
+	if (!csrfTokenInflight) {
+		const token = INSTALLED_BROWSER
+			? withCommandDeadline(COMMAND_TIMEOUT_MS, undefined, (signal) =>
+					fetchCsrfToken(fetchFn, signal)
+				)
+			: fetchCsrfToken(fetchFn);
+		csrfTokenInflight = token
+			.then((next) => {
+				// Anonymous sessions may obtain CSRF before re-admission. A missing
+				// capability must be checked again on the next authenticated action.
+				if (!INSTALLED_BROWSER || next.supportsRecovery) csrfTokenCache = next;
+				return next;
+			})
+			.finally(() => {
+				csrfTokenInflight = null;
+			});
 	}
-	csrfTokenInflight = fetchCsrfToken(fetchFn).finally(() => {
-		csrfTokenInflight = null;
-	});
-	await csrfTokenInflight;
+	return csrfTokenInflight;
 }
 
-async function fetchCsrfToken(fetchFn: typeof fetch): Promise<void> {
+async function fetchCsrfToken(fetchFn: typeof fetch, signal?: AbortSignal): Promise<CsrfToken> {
 	const backendOrigin = await resolveBackendOrigin();
 	const requestFetch = selectRequestFetch(fetchFn, backendOrigin);
-	const url = `${backendOrigin}${API_CSRF_ROUTE_PATH}`;
+	const url = backendOrigin + API_CSRF_ROUTE_PATH;
 	const requestLog = createSsrBackendRequestLogContext('GET', url);
+	const header = RUNTIME_SECURITY.headers.operationRecovery;
+	const capability = RUNTIME_SECURITY.operationRecovery.lookup;
 	let response: Response;
 	try {
 		response = await requestFetch(
@@ -1440,26 +1728,30 @@ async function fetchCsrfToken(fetchFn: typeof fetch): Promise<void> {
 			buildBackendRequestInit(
 				{
 					method: 'GET',
-					credentials: 'include'
+					credentials: 'include',
+					...(INSTALLED_BROWSER
+						? { signal, cache: 'no-store', headers: { [header]: capability } }
+						: {})
 				},
 				requestLog
 			)
 		);
 	} catch (cause) {
 		logSsrBackendApiFailure(requestLog, cause);
-		throw cause;
+		throw new BackendApiError('Couldn’t connect to ArtGod. Check the app and retry.', 503);
 	}
 	const payload = (await response.json().catch(() => null)) as { token?: string } | null;
 	logSsrBackendApiResponse(requestLog, response);
 	if (!response.ok || !payload?.token) {
-		throw new BackendApiError('Unable to initialize CSRF token', response.status);
+		throw new BackendApiError(
+			'Couldn’t prepare the request. Reconnect and retry.',
+			response.status
+		);
 	}
-	csrfTokenCache = payload.token;
-}
-
-function clearCsrfTokenCache(): void {
-	csrfTokenCache = null;
-	csrfTokenInflight = null;
+	return {
+		token: payload.token,
+		supportsRecovery: INSTALLED_BROWSER && response.headers.get(header) === capability
+	};
 }
 
 function isCsrfRejection(status: number, message: string | undefined): boolean {
@@ -1612,12 +1904,12 @@ export async function applyCompetitionPresetReapply(
 	presetId: string,
 	body: { expectedRevision: number; jobs: TradingCompetitionPresetReapplySelection[] }
 ): Promise<CompetitionPresetReapplyApplyApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<CompetitionPresetReapplyApplyApiResponse>(
 		fetchFn,
 		buildCompetitionPresetReapplyPath(chainRef, collectionRef, presetId),
 		'POST',
-		body
+		body,
+		{ target: biddingJobTarget(chainRef, collectionRef) }
 	);
 }
 export async function getCompetitionPresets(
@@ -1641,12 +1933,15 @@ export async function upsertCompetitionPreset(
 		extraCompetitionTraits: TradingTraitCompetitionSelector[];
 	}
 ): Promise<CompetitionPresetsApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<CompetitionPresetsApiResponse>(
 		fetchFn,
 		buildCompetitionPresetsPath(chainRef, collectionRef),
 		'PUT',
-		body
+		body,
+		{
+			replacesState: !!body.presetId,
+			target: { scope: buildCompetitionPresetsPath(chainRef, collectionRef, body.presetId) }
+		}
 	);
 }
 export async function archiveCompetitionPreset(
@@ -1656,11 +1951,14 @@ export async function archiveCompetitionPreset(
 	presetId: string,
 	expectedRevision: number
 ): Promise<CompetitionPresetsApiResponse> {
-	await ensureCsrfToken(fetchFn);
 	return requestJsonWithBody<CompetitionPresetsApiResponse>(
 		fetchFn,
 		buildCompetitionPresetsPath(chainRef, collectionRef, presetId),
 		'DELETE',
-		{ expectedRevision }
+		{ expectedRevision },
+		{
+			replacesState: true,
+			target: { scope: buildCompetitionPresetsPath(chainRef, collectionRef, presetId) }
+		}
 	);
 }
