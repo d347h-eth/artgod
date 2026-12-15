@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
 import { statSync, statfsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { zeroAddress } from "viem";
 import { TOKEN_BROWSER_STATUS } from "@artgod/shared/types/browse";
 import runtime from "@artgod/shared/market-data/recovery-runtime" with { type: "json" };
 import { parseStorageVerificationArgs } from "./sqlite-storage-cli.js";
-import { spawn } from "node:child_process";
+import {
+    assertSqliteFixturePath,
+    prepareSqliteRecoveryFixture,
+} from "../../scripts/build/sqlite-recovery-fixture.mjs";
 import { createRequire } from "node:module";
 import {
     db,
@@ -23,6 +26,7 @@ import { MARKET_DATA_STORAGE_POLICY as POLICY } from "@artgod/shared/market-data
 async function main() {
     const config = parseStorageVerificationArgs(process.argv.slice(2));
     const { databasePath, runtimeRoot } = config;
+    if (runtimeRoot) assertSqliteFixturePath(databasePath);
     const started = performance.now();
     setDbPath(databasePath);
     // Resolve the QA driver's explicit root-workspace dependency. The bundled
@@ -187,34 +191,17 @@ async function runBundled(
     databasePath: string,
     compact: boolean,
 ): Promise<void> {
-    const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        ARTGOD_WORKSPACE_ROOT: runtimeRoot,
-        ARTGOD_DB_PATH: databasePath,
-    };
-    delete env.NODE_OPTIONS;
-    delete env.NODE_PATH;
+    const fixture = prepareSqliteRecoveryFixture(runtimeRoot, databasePath);
     await new Promise<void>((resolveRun, reject) => {
-        const child = spawn(
-            join(
-                runtimeRoot,
-                "node",
-                process.platform === "win32" ? "node.exe" : "node",
-            ),
-            [
-                join(
-                    runtimeRoot,
-                    "indexer/dist-desktop/sqlite-market-data-maintenance.mjs",
-                ),
-                ...(compact ? [runtime.cliArguments.compact] : []),
-            ],
-            { cwd: runtimeRoot, env, stdio: "inherit" },
+        const child = fixture.start(
+            compact ? [runtime.cliArguments.compact] : [],
         );
         let stopped = false;
         let forceStop: ReturnType<typeof setTimeout> | undefined;
         const stop = () => {
             if (stopped) return;
             stopped = true;
+            child.stdin.end();
             child.kill("SIGTERM");
             forceStop = setTimeout(() => child.kill("SIGKILL"), 10_000);
         };
@@ -222,6 +209,7 @@ async function runBundled(
         process.once("SIGINT", stop);
         process.once("SIGTERM", stop);
         const cleanup = () => {
+            child.stdin.destroy();
             clearTimeout(deadline);
             clearTimeout(forceStop);
             process.removeListener("SIGINT", stop);

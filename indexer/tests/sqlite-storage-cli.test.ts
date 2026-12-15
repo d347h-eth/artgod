@@ -1,5 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+    linkSync,
+    mkdirSync,
+    mkdtempSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import {
+    assertSqliteFixturePath,
+    sqliteQaRoot,
+} from "../../scripts/build/sqlite-recovery-fixture.mjs";
+import {
     parseStorageProfileArgs,
     parseStorageVerificationArgs,
 } from "../scripts/sqlite-storage-cli.js";
@@ -122,5 +134,26 @@ describe("copy-only storage CLI inputs", () => {
                 "--runtime-root",
             ]),
         ).toThrow();
+    });
+    it("keeps installed maintenance inside a dedicated run and rejects linked copies", () => {
+        mkdirSync(sqliteQaRoot, { recursive: true });
+        const run = mkdtempSync(join(sqliteQaRoot, "copy-check-"));
+        try {
+            expect(() =>
+                assertSqliteFixturePath(join(sqliteQaRoot, "db")),
+            ).toThrow("dedicated copy directory");
+            const db = join(run, "db");
+            writeFileSync(db, "synthetic copy");
+            expect(() => assertSqliteFixturePath(db)).not.toThrow();
+            const original = join(run, "original");
+            writeFileSync(original, "original");
+            linkSync(original, db + "-wal");
+            expect(() => assertSqliteFixturePath(db)).toThrow("regular");
+            rmSync(db + "-wal");
+            linkSync(db, join(run, "alias"));
+            expect(() => assertSqliteFixturePath(db)).toThrow("regular");
+        } finally {
+            rmSync(run, { recursive: true, force: true });
+        }
     });
 });

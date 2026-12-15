@@ -1,19 +1,17 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
-import {
-    existsSync,
-    mkdtempSync,
-    mkdirSync,
-    statSync,
-    writeFileSync,
-} from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import recoveryRuntime from "../../shared/market-data/recovery-runtime.json" with { type: "json" };
 import security from "../../shared/security/runtime-contract.json" with { type: "json" };
+import {
+    prepareSqliteRecoveryFixture,
+    sqliteQaRoot,
+} from "./sqlite-recovery-fixture.mjs";
 
 const self = fileURLToPath(import.meta.url);
 const root = resolve(dirname(self), "../..");
@@ -80,68 +78,13 @@ if (fixtureMode) {
             "The admitted SQLite crash harness requires Linux or macOS process-group containment",
         );
     process.umask(0o077);
-    const base = join(root, "tmp/sqlite-storage-qa");
-    mkdirSync(base, { recursive: true });
-    const directory = mkdtempSync(join(base, "bundled-crash-"));
+    mkdirSync(sqliteQaRoot, { recursive: true });
+    const directory = mkdtempSync(join(sqliteQaRoot, "bundled-crash-"));
     const databasePath = join(directory, "db");
-    const node = artifactMode
-        ? resolve(options.values.node)
-        : join(
-              runtime,
-              "node",
-              process.platform === "win32" ? "node.exe" : "node",
-          );
-    const entry = artifactMode
-        ? resolve(options.values.artifact)
-        : join(
-              runtime,
-              "indexer/dist-desktop/sqlite-market-data-maintenance.mjs",
-          );
-    for (const file of [node, entry])
-        assert.ok(
-            existsSync(file),
-            `Required runtime input is missing: ${file}`,
-        );
-    const envFile = join(directory, "empty.env");
-    writeFileSync(envFile, "");
-    const env = {
-        ARTGOD_WORKSPACE_ROOT: runtime,
-        ARTGOD_ENV_FILE: envFile,
-        ARTGOD_DB_PATH: databasePath,
-        [security.env.runtimeMode]: security.modes.installed,
-        TMPDIR: directory,
-        SQLITE_TMPDIR: directory,
-    };
-    if (artifactMode) {
-        // This explicit mode uses the existing project dependency graph, not
-        // staged packages. Never inherit arbitrary caller Node loaders/options.
-        const pnp = join(root, ".pnp.cjs");
-        const pnpLoader = join(root, ".pnp.loader.mjs");
-        assert.ok(
-            existsSync(pnp) && existsSync(pnpLoader),
-            "Compiled-artifact mode requires installed project PnP dependencies",
-        );
-        env.NODE_OPTIONS = `--require ${JSON.stringify(pnp)} --experimental-loader ${JSON.stringify(pnpLoader)}`;
-    }
-    const target = join(base, "target");
-    execFileSync(
-        "cargo",
-        [
-            "build",
-            "--locked",
-            "--offline",
-            "--manifest-path",
-            join(root, "src-tauri/crates/artgod-runtime-authority/Cargo.toml"),
-            "--target-dir",
-            target,
-            "--example",
-            "sqlite_maintenance_fixture",
-        ],
-        { cwd: root, stdio: "inherit" },
-    );
-    const nativeFixture = join(
-        target,
-        "debug/examples/sqlite_maintenance_fixture",
+    const { node, entry, env, start } = prepareSqliteRecoveryFixture(
+        runtime,
+        databasePath,
+        artifactMode ? options.values : undefined,
     );
 
     async function run(
@@ -149,22 +92,17 @@ if (fixtureMode) {
         interruptWhen,
         expectedCode = 0,
         admitted = false,
+        directEnv = env,
     ) {
         return await new Promise((resolveRun, reject) => {
-            const fixtureDirectory = admitted
-                ? join(directory, `native-${runNumber++}`)
-                : undefined;
-            const child = spawn(
-                admitted ? nativeFixture : node,
-                admitted ? [fixtureDirectory, node, ...args] : args,
-                {
-                    cwd: runtime,
-                    env,
-                    // The retained writer is the native guard's liveness channel.
-                    stdio: [admitted ? "pipe" : "ignore", "pipe", "pipe"],
-                    detached: true,
-                },
-            );
+            const child = admitted
+                ? start(args, "pipe", true)
+                : spawn(node, args, {
+                      cwd: runtime,
+                      env: directEnv,
+                      stdio: ["ignore", "pipe", "pipe"],
+                      detached: true,
+                  });
             let output = "";
             let pending = "";
             let interrupted = false;
@@ -224,9 +162,8 @@ if (fixtureMode) {
             });
         });
     }
-    let runNumber = 0;
     const maintenance = (args = [], interruptWhen, expectedCode = 0) =>
-        run([entry, ...args], interruptWhen, expectedCode, true);
+        run(args, interruptWhen, expectedCode, true);
 
     function recoveryLog(output, action) {
         for (const line of output.split("\n")) {
@@ -248,12 +185,16 @@ if (fixtureMode) {
         ? "compiled installed artifact with project-local dependencies"
         : "staged bundled runtime";
     console.log(`Initializing a disposable ${coverage} fixture`);
-    // The parent EOF fence exits immediately; it need not emit an application log.
-    await run([entry], undefined, 1);
+    // A full or simulation artifact would honor this environment and start
+    // recovery. Installed code must fail on missing bootstrap before opening SQLite.
+    await run([entry], undefined, 1, false, {
+        ...env,
+        [security.env.runtimeMode]: security.modes.development,
+    });
     assert.equal(
         existsSync(databasePath),
         false,
-        "absent native admission must fail before database initialization",
+        "development mode cannot bypass native admission before database initialization",
     );
     recoveryLog(await maintenance(), recoveryRuntime.logActions.completed);
     recoveryLog(

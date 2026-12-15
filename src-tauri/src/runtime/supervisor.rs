@@ -2622,7 +2622,8 @@ fn spawn_runtime_processes(
 fn is_opensea_worker(process_name: &str) -> bool {
     matches!(
         process_name,
-        super::runtime_roles::INDEXER_OPEN_SEA_STREAM | super::runtime_roles::INDEXER_OPEN_SEA_BOOTSTRAP
+        super::runtime_roles::INDEXER_OPEN_SEA_STREAM
+            | super::runtime_roles::INDEXER_OPEN_SEA_BOOTSTRAP
     )
 }
 
@@ -3577,7 +3578,9 @@ mod tests {
         }));
     }
     #[cfg(unix)]
-    use crate::runtime::bot_runtime::{SNIPING_BOT_SPEC, build_trading_secret_envelope};
+    use crate::runtime::bot_runtime::{
+        SNIPING_BOT_SPEC, build_trading_secret_envelope_with_runtime,
+    };
     use crate::runtime::config::{
         DesktopRuntimeCapabilities, DesktopWalletConfig, NATS_STORAGE_DIR_NAME, RuntimeCapability,
     };
@@ -4180,13 +4183,27 @@ mod tests {
             .expect("production test private key has canonical length");
         let wallet_id = WalletId::parse(PRODUCTION_CONTAINMENT_TEST_WALLET_ID)
             .expect("production test wallet id is valid");
-        build_trading_secret_envelope(
+        // The sealed bot validates the native identity before reporting ready.
+        // This fixture needs no broker or trust enrollment. Remove its temporary
+        // identity before the supervisor harness can be deliberately killed.
+        let directory = tempdir().expect("isolated identity directory");
+        let browser = artgod_runtime_identity::BrowserIdentity::load_or_create(
+            &directory.path().join("browser"),
+        )
+        .expect("isolated browser identity");
+        let runtime = artgod_runtime_authority::NativeRuntime::start(&browser, 0, 0)
+            .expect("isolated native authority");
+        let bootstrap = runtime
+            .bootstrap(SNIPING_BOT_SPEC.process_name)
+            .expect("sniping role bootstrap");
+        build_trading_secret_envelope_with_runtime(
             &wallet_id,
             "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf",
             BotKind::Sniping,
             PRODUCTION_CONTAINMENT_TEST_CHAIN_ID,
             None,
             &private_key,
+            Some(&bootstrap),
         )
         .expect("production test secret envelope is valid")
     }
