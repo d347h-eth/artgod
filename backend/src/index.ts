@@ -170,6 +170,7 @@ import { initBackendMetrics } from "./observability/metrics.js";
 import {
     initializeRuntimeSecurity,
     getRuntimeBootstrap,
+    releaseRuntimeParentChannel,
 } from "@artgod/shared/security/runtime-bootstrap";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { CanonicalBiddingPolicyUseCase } from "./application/use-cases/trading/canonical-bidding-policy.js";
@@ -1148,11 +1149,13 @@ async function main() {
     await initializeRuntimeSecurity(RUNTIME_SECURITY.roles.backend);
     const config = loadBackendConfig(process.env);
     const app = await startBackendServer(config);
+    const address = app.server.address();
 
     logger.info(RUNTIME_READY_MESSAGE.BackendApi, {
         component: "BackendApi",
         action: "startup",
-        port: config.port,
+        port:
+            address && typeof address === "object" ? address.port : config.port,
         defaultChainId: config.defaultChainId,
     });
 
@@ -1161,7 +1164,17 @@ async function main() {
             component: "BackendApi",
             action: "shutdown",
         });
-        void app.close();
+        void app
+            .close()
+            .finally(releaseRuntimeParentChannel)
+            .catch((error) => {
+                logger.error("Backend API shutdown failed", {
+                    component: "BackendApi",
+                    action: "shutdown",
+                    error: String(error),
+                });
+                process.exitCode = 1;
+            });
     };
 
     process.on("SIGINT", shutdown);
