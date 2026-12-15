@@ -10,7 +10,7 @@ sequenceDiagram
     participant T as Tauri JS Bridge
     participant R as Rust Runtime
     participant S as Supervisor
-    participant B as Backend
+    participant B as Private backend
     participant W as Indexer + NATS Stack
 
     U->>R: Launch app
@@ -31,25 +31,32 @@ sequenceDiagram
         R->>S: Start supervisor
     end
 
+    S->>S: Load installation identity, start gateway and rotate private credentials
     S->>R: startup=recovery, task=natsMaintenance, fixed deadline
-    R-->>A: Checking queued work; Stop available
-    S->>W: Native store preparation, then start NATS
-    S->>W: Wait for NATS; run API maintenance
+    R-->>A: Checking queued work, Stop available
+    S->>W: Prepare store, start TLS NATS
+    S->>W: Require authenticated PONG, run API maintenance
     Note over S,W: One shared 15-minute deadline
     W-->>S: Successful final publish/delete probe
+    S->>W: Recover SQLite, then attempt compaction
+    Note over S,W: Separate shared 45-minute deadline
     S->>R: startup=services, fresh deadline
-    S->>B: Start backend
-    S->>B: Wait for backend port
-    S->>W: Start enabled indexer workers
-    S->>B: Probe GET /health/runtime
+    S->>B: Start with private identity and endpoint
+    S->>B: GET /health/runtime over mutual TLS
+    B-->>S: Confirm epoch, nonce and service health
+    S->>W: Start enabled indexer workers with role identities
+    S->>B: Repeat authenticated health probe
     B-->>S: Semantic health ok
     S->>R: status=running + processes
     R-->>A: runtime-state-changed(running)
 
     loop readiness probe window
-        A->>B: GET /api/chains/default
+        A->>T: runtime_probe_backend
+        T->>S: Check the current runtime operation
+        S->>B: Authenticated health probe
         alt success
-            B-->>A: JSON payload
+            B-->>S: Current epoch is healthy
+            S-->>A: Native readiness result
             A->>A: lifecycle phase = ready
         else transient startup error
             A->>A: retry after delay

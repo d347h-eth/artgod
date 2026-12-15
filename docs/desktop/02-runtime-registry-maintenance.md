@@ -191,7 +191,9 @@ When adding a new indexer runtime (example `foo-worker`):
    : Validate `scripts/build/prepare-desktop-runtime-resources.mjs` copies `indexer/dist-desktop/*` (all workers are included by directory copy), stages bundled Node+NATS runtimes (`resources/runtime/node/node(.exe)`, `resources/runtime/nats/nats-server(.exe)`), and materializes only the indexer's reviewed package-local native dependency closure.
 
 5. Add supervisor launch mapping.
-   : Add `("indexer-foo-worker", "indexer/dist-desktop/foo-worker.mjs")` in `INDEXER_WORKERS`.
+   Use the generated `runtime_roles` constant and the artifact path in
+   `INDEXER_WORKERS`. Use the matching shared role for the worker’s bootstrap
+   check. Regenerate the contract and broker permissions with `yarn security:generate`.
 
 6. Add dev launcher wiring (optional but expected).
    : Add `start_worker "indexer-foo-worker" "dev:foo-worker"` in `scripts/indexer-dev.sh`.
@@ -230,8 +232,9 @@ When adding a new trading bot runtime (example `foo-bot`):
    : Validate `scripts/build/prepare-desktop-runtime-resources.mjs` copies `trading/dist-desktop/*`.
 
 4. Add supervisor bot spec.
-   : Add the process name, artifact path, and critical dependency list in `src-tauri/src/runtime/bot_runtime.rs`.
-   : The app-data log file is provisioned automatically from `BOT_RUNTIME_SPECS`.
+   Add the generated process role, artifact path and critical dependencies in
+   `src-tauri/src/runtime/bot_runtime.rs`. Bind the same role to the recipient
+   of the native secret envelope. `BOT_RUNTIME_SPECS` provisions the app-data log.
 
 5. Sync admin/UI contracts if needed.
    : Update `src-tauri/src/wallet/tauri/bot_commands.rs` and `frontend/src/lib/admin/bots/**` if the new bot kind must be operator-visible.
