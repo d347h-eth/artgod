@@ -133,7 +133,7 @@ test("duplicate, displaced and missing case results cannot make the report green
     assert.equal(renderSummary(matrix, results, options).passed, false);
 });
 
-test("the scheduled summary accounts for the campaign owner's result shape and missing coverage", async () => {
+test("the expanded manual run summary accounts for the campaign owner's result shape and missing coverage", async () => {
     const plan = await planCiLanes({ includeCampaign: true });
     const results = resultsFor(plan);
     const lane = plan.include.at(-1);

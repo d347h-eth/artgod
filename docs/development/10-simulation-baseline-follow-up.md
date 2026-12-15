@@ -62,7 +62,7 @@ the separate repeat. This is local evidence for these named inputs only.
 The first December rebase integrated `98262c23`. The [current scenario descriptions](07-deterministic-system-testing-scenarios.md#passive-orderbook-scenarios)
 cover SQLite price preparation, venue settlement, source hydration, inline
 broker work and route selection. The default [CI plan](08-simulation-workbench-execution.md#continuous-integration)
-discovers 18 named cases. The extra twelve scheduled histories remain a
+discovers 18 named cases. The extra twelve manual campaign histories remain a
 separate decision. The November results below retain their original scope.
 
 The automatic merge combined two approaches to replacing the orders table.

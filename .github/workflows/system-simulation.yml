@@ -2,6 +2,7 @@ name: System Simulation
 
 on:
     pull_request:
+        types: [labeled]
     push:
         branches:
             - main
@@ -11,18 +12,22 @@ on:
                 description: Run the additional bounded causal campaign
                 type: boolean
                 default: false
-    schedule:
-        - cron: "17 3 * * *"
 
 permissions:
     contents: read
 
+env:
+    INCLUDE_CAMPAIGNS: ${{ github.event_name == 'workflow_dispatch' && inputs.campaign }}
+
 concurrency:
-    group: system-simulation-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-    cancel-in-progress: true
+    # Other labels must not replace a pending run-dst request before jobs are filtered.
+    group: system-simulation-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.id || 'default' }}
+    # Finish the active run and keep only the latest pending revision.
+    cancel-in-progress: false
 
 jobs:
     plan:
+        if: github.event_name != 'pull_request' || github.event.label.name == 'run-dst'
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         outputs:
@@ -41,8 +46,6 @@ jobs:
 
             - name: Declare complete independent lanes
               id: matrix
-              env:
-                  INCLUDE_CAMPAIGNS: ${{ github.event_name == 'schedule' || inputs.campaign == true }}
               run: |
                   mkdir -p tmp
                   if [ "$INCLUDE_CAMPAIGNS" = "true" ]; then
@@ -267,7 +270,7 @@ jobs:
 
     summary:
         name: Simulation report
-        if: always()
+        if: always() && needs.plan.result != 'skipped'
         needs: [plan, data-consistency]
         runs-on: ubuntu-24.04
         timeout-minutes: 5
@@ -292,7 +295,6 @@ jobs:
             - name: Summarize the full declared run
               if: always()
               env:
-                  INCLUDE_CAMPAIGNS: ${{ github.event_name == 'schedule' || inputs.campaign == true }}
                   SIMULATION_CI_MATRIX: ${{ needs.plan.outputs.matrix }}
                   JOBS: ${{ needs.data-consistency.result }}
               run: |
