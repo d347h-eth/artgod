@@ -70,15 +70,63 @@ Saved Userland jobs own their target, strategy, collection identity, quantity an
 price limits. Admin no longer collects duplicate per-bot manifests. Native startup
 still owns wallet unlock, recipient integrity, allowance cap, fees, nonce policy
 and SignedZone trust. Accepted bidding changes atomically persist the desired
-revision, policy, receipt and command. A stable browser operation ID recovers a
-committed response after connection loss or restart. Changed input conflicts.
-The browser retains only input digests and IDs in tab session storage. Failed
-retries, including expired admission and truncated responses, retain the same ID.
-Every attempt sends the same captured input; editing a draft creates a different
-operation. Recovery entries are bounded and uncertain entries are never evicted
-automatically.
+revision, policy, receipt and command.
 
-Immediately before signing, the signer reloads canonical policy and validates the
+### Browser commands
+
+Userland holds conflicting actions on the same target while a write is pending.
+Backend independently checks for an existing result after admission and prevents
+overlapping execution on that resource. Other targets can proceed. An operation
+ID identifies one submission across retries and reloads. A new ID after commit
+is a separate command. A stored result describes what committed at that time.
+Later edits from other tabs may have changed the current state.
+
+A definitive first rejection releases the browser entry. A lost or truncated
+reply prompts one authenticated receipt lookup on the original endpoint, with
+two seconds for the capability check and result together.
+It reuses the captured input and ID and cannot execute a new mutation. The
+backend matches the installation principal, action, resource and input digest.
+Pending work, an absent receipt or loss of permission on a retry leaves the
+earlier result unconfirmed. The user can check status and retry. A later
+confirmed state change can supersede an older edit to the same target.
+
+Tab storage retains hashes and IDs. Each tab allows 128 current entries and
+keeps up to 128 older entries separately so a previously full store can accept
+new work. A retry of a job edit includes the observed job ID and revision in
+its local identity. A later edit after reactivation gets its own ID.
+Read-only POSTs use no recovery slots. Missing browser storage limits recovery
+to the in-memory lifetime of the tab.
+
+Mass pause, activation and archive send up to 16 independent job commands at
+a time. A failure stops further groups after the current group settles. The
+panel reports confirmed changes and the counts still unconfirmed or skipped.
+OpenSea collection identity verification has a deadline before the mutation
+transaction. A late response cannot start that transaction after timeout.
+
+### Bounded policy reads
+
+Backend returns a summary to Userland and the private runtime. The browser can
+filter the pending submission count by job. Native startup reads collection
+limits and the outstanding count. Admin assembles its display from additional
+pages of enabled jobs and unresolved submissions. Trading keeps the enabled
+job identities for synchronization and checks both count and identity against
+its active schedule before acknowledging a revision.
+
+Each job or collection page is pinned to the requested revision and content
+digest. A concurrent change invalidates that traversal. A separate cursor
+advances recovery through live signing leases for the assigned wallet. All
+responses respect the existing byte limit. Previously saved enabled jobs that
+exceed it individually are excluded from bidding and counted for review.
+Activation validates the expanded job, including its immutable trait preset,
+before commit. Pause and archive remain available.
+
+Migration 077 maintains a transactional generation stamp for the canonical
+inputs. Backend streams the declaration into the digest when those inputs
+change. Lease and acknowledgement writes leave the cached declaration usable.
+Current job, receipt and lease checks still read SQLite in their owning
+transactions.
+
+Immediately before signing, the signer requests one current job and validates the
 exact job revision and final typed order. A SQLite lease atomically binds the full
 policy digest, requested revision, job revision, maker, Seaport order hash and
 expiry. It remains open through SDK submission. Canonical collection identity
@@ -97,7 +145,9 @@ and `requireCanonical: true`; unsupported RPC endpoints leave recovery pending.
 This retains the configured-RPC trust
 assumption. Current trading services can recover old-epoch leases.
 
-An empty startup grant permits recovery only. That path creates no transaction
+An empty startup grant permits recovery only. The recovery loop starts its first
+finality check one polling interval after startup and advances past failed reads
+before revisiting them. That path creates no transaction
 client, allowance action, marketplace SDK or command consumer. After enabling a
 job, stop and start the bot to activate normal bidding.
 
@@ -157,6 +207,36 @@ uses production native authority, compiled backend, SQLite migrations and real
 NATS. Admission replies stay in a private pipe; never copy tickets, profiles or
 keys into tracked evidence. See the [native driver contract](../../../src-tauri/crates/artgod-runtime-authority/examples/installed_fixture.md).
 
+### December 15 policy and command verification
+
+The Linux x64 no-bundle release build at `720bf91f` passed release-adjacent
+runtime comparison, native dependency loads and staged NATS loopback checks.
+The public single-collection SSR build passed separately.
+
+- **SL-003.** A disposable copy of the November review database upgraded from
+  076 to 077 with the same digest, 2,500 jobs, authorizations and commands, and
+  one receipt. The former 1,269,463-byte snapshot became a 282-byte summary and
+  20 enabled-job pages. The largest page was 65,146 bytes. SQLite integrity
+  and repeated migration checks passed.
+- **SL-004.** Browser client tests covered 130 definite rejections followed by
+  a valid command, the earlier full tab store, lost and truncated replies,
+  permission loss, overlapping targets and stale job revisions. Seven Chromium
+  session and command scenarios used installed Userland with simulated HTTP
+  responses. They included a dropped reply followed by one lookup and an
+  unresolved pause followed by a manual retry. Sixteen Admin scenarios and ten
+  focused desktop/mobile bidding scenarios also passed.
+- **Installed runtime.** All 44 assertions passed with the native gateway,
+  compiled backend, SQLite, NATS 2.14.9 and Chromium. The trading client loaded
+  2,501 enabled jobs over mutual TLS, rejected stale pages and signing admission
+  after an archive, and recovered 33 pending submissions over two passes after
+  restart. The gate verified receipt-only lookup, missing and conflicting IDs,
+  revocation and real token-job save/archive replay.
+
+The installed gate uses synthetic jobs and chain finality. The separate
+recovery-only runtime test uses a simulated provider. Live trading, packaged
+platform journeys and remote CI still require qualification. The two remaining
+review findings are [BKL-083 and BKL-084](../../planning/01-unified-backlog.md#correctness-and-safety).
+
 ### November 10 independent-review remediation
 
 The independent whole-branch review assessed `48851d96` against main `24cff044`.
@@ -199,7 +279,9 @@ process/socket restrictions are retained separately from successful unchanged
 host-context runs. They establish no host-trust installation, GUI launch, signed
 package, hosted image, live wallet/order or exact-commit remote CI result.
 
-Four medium findings remain open by explicit remediation scope:
+Four medium findings were deferred on November 10. The current
+[policy and recovery contracts](#canonical-bidding-and-recovery) supersede the
+first two historical limitations.
 
 - **SL-003:** policy snapshots can exceed the mandatory reader cap. A bounded
   summary plus revision-pinned job/lease retrieval requires coordinated
@@ -215,8 +297,8 @@ Four medium findings remain open by explicit remediation scope:
   destination. Authority-owned provisioning or another broker-enforced design is
   needed; a worker-helper check cannot constrain stolen role credentials.
 
-Source fixes do not withdraw the review's merge hold. Those four decisions and
-their regressions remain required, followed by exact-commit CI and the outstanding
+The review withheld merge readiness pending those decisions and regressions,
+exact-commit CI and the outstanding
 synthetic worker/bidding, existing-data upgrade and packaged platform campaigns.
 The outbox probe's orders/metadata/raw-maker handlers are delivery receipts, its
 maker fixture has no populated orders/RPC, and reopen is not abrupt process death.

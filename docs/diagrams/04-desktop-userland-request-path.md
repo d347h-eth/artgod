@@ -55,6 +55,20 @@ sequenceDiagram
         DB-->>BE: Commit
         BE-->>N: Final response or replayed receipt
         N-->>BR: HTTPS response
+        opt Reply lost or incomplete
+            BR->>N: Confirm lookup support and refresh CSRF
+            N->>BE: Authenticated CSRF request
+            BE-->>N: Token and lookup support
+            N-->>BR: HTTPS response
+            BR->>N: Lookup only, original method, input and ID
+            N->>BE: Forward lookup with actual session
+            BE->>N: Recheck permission for original command
+            N-->>BE: Admission result
+            BE->>DB: Read matching receipt if admitted
+            DB-->>BE: Stored result or absent
+            BE-->>N: Committed result, pending, unknown or rejection
+            N-->>BR: Show confirmed result or recovery action
+        end
         opt Independent asynchronous outbox publication
             BE->>Q: Role-authenticated publication
             Q-->>BE: Broker acknowledgement
@@ -85,6 +99,6 @@ sequenceDiagram
   surface. It does not use native trust/admission. Source development is another
   explicit composition.
 - See [runtime trust](../desktop/07-local-runtime-trust.md#current-limits-and-future-direction)
-  for unresolved policy-size, browser recovery, resource-fetch and consumer-payload
+  for outstanding resource-fetch and consumer-delivery
   limits, and the [implementation record](../desktop/trusted-userland/06-production-implementation.md)
   for dated execution and platform qualification.
