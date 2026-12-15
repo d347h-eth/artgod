@@ -76,6 +76,31 @@ addEventListener('message', function render(event) {
     const message = event.data;
     if (!message || message.type !== contract.messageType || !message.source) return;
     const source = message.source;
+    // This private reply port belongs only to the current frame. No messages
+    // from the artwork reach it. Only passive image loads supply a ratio.
+    const [reply] = event.ports;
+    function finish(loaded) {
+        reply?.postMessage(loaded);
+        reply?.close();
+    }
+    if (source.kind === contract.cachedImage) {
+        // Never navigate to cached originals. A direct SVG navigation could
+        // run scripts, while an image element decodes it as passive media.
+        if (!(source.value instanceof Blob) ||
+            !(source.value.type.startsWith('image/') || source.value.type === contract.binaryImageType) ||
+            source.value.size > contract.maxImageBytes || typeof source.title !== 'string') return;
+        removeEventListener('message', render);
+        const image = document.createElement('img');
+        image.alt = source.title;
+        document.body.style.cssText = 'display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center';
+        image.style.cssText = 'display:block;max-width:100%;max-height:100%;object-fit:contain';
+        const url = URL.createObjectURL(source.value);
+        image.onload = () => { URL.revokeObjectURL(url); finish(image.naturalWidth / image.naturalHeight); };
+        image.onerror = () => { URL.revokeObjectURL(url); finish(false); };
+        image.src = url;
+        document.body.append(image);
+        return;
+    }
     if (typeof source.value !== 'string' || source.value.length > contract.maxSourceCharacters) return;
     if (source.kind !== 'srcdoc' && (source.kind !== 'src' || !allowedUrl(source.value))) return;
     removeEventListener('message', render);
@@ -84,6 +109,7 @@ addEventListener('message', function render(event) {
     // The relay needs scripts; inert metadata previews must keep their child inert.
     artwork.sandbox = message.allowScripts === false ? '' : 'allow-scripts';
     artwork.referrerPolicy = 'no-referrer';
+    artwork.addEventListener('load', () => finish(true), { once: true });
     if (source.kind === 'srcdoc') artwork.srcdoc = source.value;
     else artwork.src = source.value;
     document.body.append(artwork);

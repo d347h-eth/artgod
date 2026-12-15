@@ -1,4 +1,8 @@
 import type { Page, Request } from 'playwright/test';
+import { API_CSRF_ROUTE_PATH } from '@artgod/shared/http/api-security';
+import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
+import type { BiddingPolicySummary } from '@artgod/shared/security/bidding-policy';
+import { installBrowserSessionMock } from './browser-session';
 import { buildCollectionViewsPath } from '@artgod/shared/http/collection-routes';
 import type { ApiBiddingJob, ApiCollection } from '../../src/lib/api-types';
 import {
@@ -131,9 +135,14 @@ export async function installBiddingAutomationApiMock(
 			})
 	);
 
-	await page.route('**/api/security/csrf', async (route) => {
+	const { headers, operationRecovery } = RUNTIME_SECURITY;
+	await page.route(`**${API_CSRF_ROUTE_PATH}`, async (route) => {
 		await route.fulfill({
 			status: 200,
+			headers:
+				route.request().headers()[headers.operationRecovery] === operationRecovery.lookup
+					? { [headers.operationRecovery]: operationRecovery.lookup }
+					: {},
 			contentType: 'application/json',
 			body: JSON.stringify({ token: 'e2e-csrf-token' })
 		});
@@ -437,6 +446,26 @@ export async function installBiddingAutomationApiMock(
 			body: JSON.stringify(response)
 		});
 	});
+
+	if (process.env.ARTGOD_E2E_BUILT_USERLAND === '1') {
+		await installBrowserSessionMock(page);
+		// Register last so the general bidding route cannot capture this read as a write.
+		const policy: BiddingPolicySummary = {
+			chain: { chainId: BIDDING_E2E_CHAIN.publicChainId, name: BIDDING_E2E_CHAIN.name },
+			requestedRevision: 1,
+			effectiveRevision: 1,
+			contentDigest: 'a'.repeat(64),
+			legacyJobCount: 0,
+			invalidatedJobCount: 0,
+			enabledJobCount: 0,
+			collectionCount: 0,
+			unresolvedLeaseCount: 0
+		};
+		await page.route(
+			(url) => url.pathname === RUNTIME_SECURITY.routes.biddingPolicyStatus,
+			(route) => route.fulfill({ json: policy })
+		);
+	}
 
 	return {
 		mutations,

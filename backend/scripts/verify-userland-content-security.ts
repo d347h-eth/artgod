@@ -50,12 +50,20 @@ addEventListener('message', e => {
 });
 window.renderArtwork = (source, allowScripts = true) => {
     document.querySelector('iframe')?.remove();
+    window.mediaLoaded = null;
     const frame = document.createElement('iframe');
     frame.title = 'Isolated token artwork';
     frame.sandbox = 'allow-scripts';
     frame.referrerPolicy = 'no-referrer';
     frame.src = ${JSON.stringify(TOKEN_MEDIA_FRAME.path)};
-    frame.addEventListener('load', () => frame.contentWindow.postMessage({type:${JSON.stringify(TOKEN_MEDIA_FRAME.messageType)}, source, allowScripts}, '*'), {once:true});
+    frame.addEventListener('load', () => {
+        const {port1, port2} = new MessageChannel();
+        port1.onmessage = event => {
+            if (frame.isConnected) window.mediaLoaded = event.data;
+            port1.close();
+        };
+        frame.contentWindow.postMessage({type:${JSON.stringify(TOKEN_MEDIA_FRAME.messageType)}, source, allowScripts}, '*', [port2]);
+    }, {once:true});
     document.body.append(frame);
 };
 const attackButton = document.createElement('button');
@@ -268,7 +276,11 @@ top.postMessage(outcome,'*');
             (window as any).results = [];
             (window as any).renderArtwork(source);
         }, source);
-        await page.waitForFunction(() => (window as any).results.length > 0);
+        await page.waitForFunction(
+            () =>
+                (window as any).results.length > 0 &&
+                (window as any).mediaLoaded === true,
+        );
         const result = await page.evaluate(() =>
             (window as any).results.at(-1),
         );
@@ -331,6 +343,22 @@ top.postMessage(outcome,'*');
         path: path.join(run, "inert-metadata.png"),
         fullPage: true,
     });
+    await page.evaluate(
+        async ({ path, kind }) => {
+            const value = await (await fetch(path)).blob();
+            (window as any).renderArtwork({ kind, value, title: "Cached SVG" });
+        },
+        { path: cachedImage.publicPath, kind: TOKEN_MEDIA_FRAME.cachedImage },
+    );
+    await page.waitForFunction(() => (window as any).mediaLoaded === 1);
+    check(
+        "Isolated renderer decodes an original cached SVG as a passive image",
+        (await relay
+            .getByRole("img", { name: "Cached SVG" })
+            .evaluate((img: HTMLImageElement) => img.naturalWidth)) === 32 &&
+            (await relay.locator("iframe").count()) === 0 &&
+            acceptedFixtureEffects === effectsBeforeSvg,
+    );
     const rejectedRendererResponse = page.waitForResponse((response) =>
         response.url().endsWith(TOKEN_MEDIA_FRAME.path),
     );
