@@ -14,7 +14,10 @@ import {
 	selectCollectionViewHref,
 	selectedCollectionScope
 } from '$lib/collection-view';
-import { IS_ADMIN_FRONTEND_TARGET } from '$lib/runtime/frontend-target';
+import {
+	IS_ADMIN_FRONTEND_TARGET,
+	IS_INSTALLED_USERLAND_TARGET
+} from '$lib/runtime/frontend-target';
 import { IS_PUBLIC_DEPLOYMENT } from '$lib/runtime/public-deployment';
 import { loadPublicSiteContext } from '$lib/runtime/public-site-context';
 import { withQuery } from '$lib/route-paths';
@@ -90,7 +93,13 @@ export const load: LayoutLoad = async ({ route, params, url, fetch }) => {
 		}
 		return { publicCollectionScope, collectionViewPage: context };
 	} catch (cause) {
-		if (cause instanceof BackendApiError) throw error(cause.status, cause.message);
+		if (cause instanceof BackendApiError) {
+			// Session expiry can race the gateway's document check. Keep the root
+			// boundary mountable so it can pair and reload this URL after admission.
+			if (cause.status === 401 && IS_INSTALLED_USERLAND_TARGET)
+				return { publicCollectionScope, collectionViewPage: null };
+			throw error(cause.status, cause.message);
+		}
 		throw cause;
 	}
 };

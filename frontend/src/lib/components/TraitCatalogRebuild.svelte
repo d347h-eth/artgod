@@ -8,7 +8,8 @@
 		TRAIT_CATALOG_REBUILD_STATUS as Status,
 		type CollectionViewStatus
 	} from '@artgod/shared/types/trait-catalog';
-	import { getTraitCatalogRebuild, startTraitCatalogRebuild } from '$lib/backend-api';
+	import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
+	import { BackendApiError, getTraitCatalogRebuild, startTraitCatalogRebuild } from '$lib/backend-api';
 
 	const POLL_INTERVAL_MS = 1500;
 
@@ -50,8 +51,13 @@
 				retryRunId
 			);
 			if (active) run = response.rebuild;
-		} catch {
-			if (active) error = 'Could not start the rebuild.';
+		} catch (cause) {
+			if (!active) return;
+			error =
+				cause instanceof BackendApiError &&
+				cause.operationOutcome === RUNTIME_SECURITY.operationOutcomes.unknown
+					? cause.message
+					: 'Could not start the rebuild.';
 		} finally {
 			if (active) submitting = false;
 		}

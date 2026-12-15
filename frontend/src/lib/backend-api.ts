@@ -115,6 +115,7 @@ import { RUNTIME_SECURITY, type OperationOutcome } from '@artgod/shared/security
 import type { BiddingPolicySummary } from '@artgod/shared/security/bidding-policy';
 import {
 	BrowserOperationRecovery,
+	sameCommandInput,
 	type BrowserCommandTarget
 } from '$lib/session/browser-operation-recovery';
 import { IS_INSTALLED_USERLAND_TARGET } from '$lib/runtime/frontend-target';
@@ -234,15 +235,13 @@ export async function startTraitCatalogRebuild(
 	mapperVersion: string,
 	retryRunId?: number
 ) {
-	await ensureCsrfToken(fetchFn);
+	const scope = buildTraitCatalogRebuildsPath(chain, collection);
 	return requestJsonWithBody<{ rebuild: TraitCatalogRebuild }>(
 		fetchFn,
-		withQuery(
-			buildTraitCatalogRebuildsPath(chain, collection),
-			new URLSearchParams([[TRAIT_CATALOG_QUERY.View, view]])
-		),
+		withQuery(scope, new URLSearchParams([[TRAIT_CATALOG_QUERY.View, view]])),
 		'POST',
-		{ mapperVersion, retryRunId }
+		{ mapperVersion, retryRunId },
+		{ target: { scope, keys: [view] } }
 	);
 }
 
@@ -476,6 +475,10 @@ export async function resolveOwnerRef(
 	);
 }
 
+function collectionCustomizationPath(chainRef: string, collectionRef: string): string {
+	return `/api/${encodeURIComponent(chainRef)}/${encodeURIComponent(collectionRef)}/customization`;
+}
+
 export async function getCollectionCustomization(
 	fetchFn: typeof fetch,
 	chainRef: string,
@@ -484,10 +487,7 @@ export async function getCollectionCustomization(
 ): Promise<CollectionCustomizationApiResponse> {
 	return requestJson<CollectionCustomizationApiResponse>(
 		fetchFn,
-		withQuery(
-			`/api/${encodeURIComponent(chainRef)}/${encodeURIComponent(collectionRef)}/customization`,
-			query
-		)
+		withQuery(collectionCustomizationPath(chainRef, collectionRef), query)
 	);
 }
 
@@ -666,7 +666,7 @@ function priceTierTarget(
 	tierId?: string
 ): BrowserCommandTarget {
 	return {
-		scope: `/api/${encodeURIComponent(chainRef)}/${encodeURIComponent(collectionRef)}/bidding/price-tiers`,
+		scope: buildBiddingPriceTiersPath(chainRef, collectionRef),
 		keys: tierId === undefined ? undefined : [tierId]
 	};
 }
@@ -861,9 +861,16 @@ export async function upsertBatchTokenBiddingJobs(
 		deltaEth: string;
 		priceTierId?: string | null;
 		selection: BatchTokenBiddingJobSelectionRequest;
-	}
+	},
+	observedJob?: ObservedJob | null
 ): Promise<BatchTokenBiddingJobMutationApiResponse> {
 	const { query, selection } = batchSelectionRequest(body.selection);
+	// A single token selected in a view still uses the batch route to enforce membership.
+	const ids =
+		selection.type === TRADING_BATCH_TOKEN_BIDDING_JOB_SELECTION_KIND.TokenIds
+			? selection.tokenIds
+			: undefined;
+	const single = ids?.length === 1;
 	return requestJsonWithBody<BatchTokenBiddingJobMutationApiResponse>(
 		fetchFn,
 		withQuery(
@@ -873,13 +880,9 @@ export async function upsertBatchTokenBiddingJobs(
 		'PUT',
 		{ ...body, selection },
 		{
-			target: biddingJobTarget(
-				chainRef,
-				collectionRef,
-				body.selection.type === TRADING_BATCH_TOKEN_BIDDING_JOB_SELECTION_KIND.TokenIds
-					? body.selection.tokenIds
-					: undefined
-			)
+			target: biddingJobTarget(chainRef, collectionRef, ids),
+			replacesState: single,
+			observedJob: single ? observedJob : undefined
 		}
 	);
 }
@@ -1061,16 +1064,47 @@ export async function updateCollectionCustomization(
 	},
 	query = new URLSearchParams()
 ): Promise<CollectionCustomizationApiResponse> {
+	const scope = collectionCustomizationPath(chainRef, collectionRef);
 	return requestJsonWithBody<CollectionCustomizationApiResponse>(
 		fetchFn,
-		withQuery(
-			`/api/${encodeURIComponent(chainRef)}/${encodeURIComponent(collectionRef)}/customization`,
-			query
-		),
+		withQuery(scope, query),
 		'PUT',
 		body,
-		{ replacesState: true }
+		// Media settings overlap across every view, while trait settings are view-specific.
+		{ replacesState: true, pendingTarget: { scope }, verifyRetry: verifyCustomizationRetry }
 	);
+}
+
+/** A confirmed write in a different view may have changed the shared media
+ * settings since the original receipt. Only show a manual retry as saved if
+ * the current settings for this exact view still match what was committed. */
+async function verifyCustomizationRetry(
+	result: CollectionCustomizationApiResponse,
+	request: BodyRequest
+): Promise<CollectionCustomizationApiResponse> {
+	const current = await withCommandDeadline(RECOVERY_TIMEOUT_MS, undefined, (signal) =>
+		requestJsonOnce<CollectionCustomizationApiResponse>(request.fetch, request.url, {
+			signal,
+			cache: 'no-store'
+		})
+	).catch(() => {
+		throw new BackendApiError('Couldn’t verify current settings. Refresh before retrying.', 503);
+	});
+	const settings = ({ customization }: CollectionCustomizationApiResponse) =>
+		Object.fromEntries(
+			Object.entries(customization).map(([key, { selectedSource, userConfig }]) => [
+				key,
+				{ selectedSource, userConfig }
+			])
+		);
+	if (
+		!current.payload?.customization ||
+		!result.customization ||
+		!sameCommandInput(settings(result), settings(current.payload))
+	) {
+		throw new BackendApiError('Settings have changed. Refresh before retrying.', 409);
+	}
+	return current.payload;
 }
 
 export async function getTokenDetail(
@@ -1265,7 +1299,7 @@ export async function retryBootstrapFailedTasks(
 		buildRetryBootstrapFailedTasksPath(chainRef, runId),
 		'POST',
 		{},
-		{ target: { scope: `/api/${encodeURIComponent(chainRef)}/bootstrap-runs/${runId}` } }
+		{ target: { scope: buildBootstrapRunDetailPath(chainRef, runId) } }
 	);
 }
 
@@ -1281,7 +1315,7 @@ export async function applyBootstrapStepAction(
 		buildBootstrapStepActionPath(chainRef, runId, stepKey, action),
 		'POST',
 		{},
-		{ target: { scope: `/api/${encodeURIComponent(chainRef)}/bootstrap-runs/${runId}` } }
+		{ target: { scope: buildBootstrapRunDetailPath(chainRef, runId) } }
 	);
 }
 
@@ -1377,10 +1411,13 @@ function tokenMediaRequestInit(params?: URLSearchParams): RequestInit | undefine
 	return NON_SNAPSHOT_TOKEN_MEDIA_GET_INIT;
 }
 
-type BodyRequestOptions = {
+type BodyRequestOptions<T> = {
 	output?: BootstrapRequestOutput;
 	readOnly?: boolean;
 	target?: BrowserCommandTarget;
+	/** Wider lock when requests overlap but cannot supersede one another's receipts. */
+	pendingTarget?: BrowserCommandTarget;
+	verifyRetry?: (result: T, request: BodyRequest) => Promise<T>;
 	externalProbe?: boolean;
 	replacesState?: boolean;
 	observedJob?: ObservedJob | null;
@@ -1391,7 +1428,7 @@ function requestJsonWithBody<T>(
 	path: string,
 	method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
 	body: unknown,
-	options: BodyRequestOptions = {}
+	options: BodyRequestOptions<T> = {}
 ): Promise<T> {
 	// Capture before even CSRF preparation. All attempts refer to this exact input.
 	const serialized = JSON.stringify(body);
@@ -1412,7 +1449,7 @@ function requestJsonWithBody<T>(
 		}
 		browserOperationRecovery = new BrowserOperationRecovery(storage);
 	}
-	return browserOperationRecovery.whilePending(target, submit);
+	return browserOperationRecovery.whilePending(options.pendingTarget ?? target, submit);
 }
 
 type BodyRequest = {
@@ -1514,7 +1551,7 @@ async function submitBodyRequest<T>(
 	method: string,
 	path: string,
 	body: string,
-	options: BodyRequestOptions,
+	options: BodyRequestOptions<T>,
 	target: BrowserCommandTarget,
 	base?: [string, number]
 ): Promise<T> {
@@ -1588,10 +1625,12 @@ async function submitBodyRequest<T>(
 			result = await recoverBodyRequest<T>(fetchFn, request, csrf, error);
 		}
 		operation?.complete(options.replacesState);
+		if (operation?.retry && options.verifyRetry) return options.verifyRetry(result, request);
 		// Legacy retries lacked the observed base revision. A prior receipt must
 		// never replace a newer job already displayed in the panel.
 		if (operation?.retry && base) {
-			const job = (result as { job?: ObservedJob }).job;
+			const receipt = result as { job?: ObservedJob; jobs?: ObservedJob[] };
+			const job = receipt.job ?? (receipt.jobs?.length === 1 ? receipt.jobs[0] : undefined);
 			if (!job || job.jobId !== base[0] || job.revision <= base[1]) {
 				throw new BackendApiError('This job has changed. Refresh before retrying.', 409);
 			}
