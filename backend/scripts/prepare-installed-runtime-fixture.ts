@@ -47,7 +47,6 @@ db.prepare<[number]>(
     "INSERT INTO tokens(chain_id, collection_id, contract_address, token_id) " +
         "SELECT chain_id,collection_id,address,'1' FROM collections WHERE collection_id=?",
 ).run(Number(inserted.lastInsertRowid));
-db.raw.close();
 const mutation = {
     method: "PUT",
     path: `/api/ethereum/${collection}/bidding/jobs/collection`,
@@ -91,6 +90,13 @@ const cachedSvg = await imageCache.cacheTokenImage({
     sourceImageUrl: `data:image/svg+xml;base64,${Buffer.from(originalSvg).toString("base64")}`,
     requestedMaxDimension: null,
 });
+// Serve the real cached path through the token detail read model as well as
+// the direct-navigation control. Only the admitted page can fetch the image.
+db.prepare<[string, number]>(
+    "INSERT INTO token_metadata (chain_id, collection_id, contract_address, token_id, image, attributes_json, raw_json) " +
+        "SELECT chain_id, collection_id, contract_address, token_id, ?, '[]', '{}' FROM tokens WHERE collection_id=?",
+).run(cachedSvg.publicPath, Number(inserted.lastInsertRowid));
+db.raw.close();
 const manifest = {
     directory,
     database,
