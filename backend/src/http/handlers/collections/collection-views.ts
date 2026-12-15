@@ -1,6 +1,7 @@
 import type { FastifyRequest } from "fastify";
 import { PRICE_HISTORY_QUERY } from "@artgod/shared/http/collection-routes";
 import { ReadModelBadRequestError } from "@artgod/shared/read-models/errors";
+import type { AuthorizedApplicationPort } from "../../../application/security/authorized-application.js";
 import type { CollectionViewsUseCase } from "../../../application/use-cases/collections/collection-views.js";
 import {
     catalogRequest,
@@ -11,9 +12,17 @@ import { getSearchParams } from "../../common/request-query.js";
 export type CollectionViewsRoute = {
     Params: { chain_ref: string; collection_ref: string; run_id?: string };
 };
+type ViewReads = Pick<CollectionViewsUseCase, "discover" | "progress">;
+type ViewCommands = Pick<CollectionViewsUseCase, "rebuild">;
+
 export class CollectionViewsHttpAdapter {
     constructor(
-        private readonly useCase: CollectionViewsUseCase,
+        private readonly reads:
+            | ViewReads
+            | AuthorizedApplicationPort<ViewReads>,
+        private readonly commands:
+            | ViewCommands
+            | AuthorizedApplicationPort<ViewCommands>,
         private readonly includeRebuildDetails: boolean,
     ) {}
     private input(request: FastifyRequest<CollectionViewsRoute>) {
@@ -24,7 +33,7 @@ export class CollectionViewsHttpAdapter {
         };
     }
     discover = async (request: FastifyRequest<CollectionViewsRoute>) => {
-        const discovery = this.useCase.discover({
+        const discovery = await this.reads.discover({
             ...this.input(request),
             tokenId:
                 getSearchParams(request).get(PRICE_HISTORY_QUERY.TokenId) ??
@@ -45,7 +54,7 @@ export class CollectionViewsHttpAdapter {
             ("mapperVersion" in body && typeof body.mapperVersion !== "string")
         )
             throw new ReadModelBadRequestError("Invalid rebuild request");
-        return this.useCase.rebuild({
+        return this.commands.rebuild({
             ...this.input(request),
             mapperVersion:
                 "mapperVersion" in body
@@ -58,7 +67,7 @@ export class CollectionViewsHttpAdapter {
         });
     };
     progress = async (request: FastifyRequest<CollectionViewsRoute>) =>
-        this.useCase.progress({
+        this.reads.progress({
             ...this.input(request),
             runId: positiveInteger(request.params.run_id),
         });

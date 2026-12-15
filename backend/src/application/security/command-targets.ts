@@ -33,6 +33,7 @@ type CommandInput = {
     collectionRef?: string;
     slug?: string;
     runId?: number;
+    view?: string;
     fromBlock?: number;
     toBlock?: number;
     tokenRef?: string;
@@ -116,6 +117,9 @@ export class CommandTargetResolver {
             case catalog.bootstrapStep:
             case catalog.retryBootstrap:
                 return [target(catalog.bootstrapStep, input.runId!)];
+            case catalog.collectionViews:
+                // A fresh rebuild and a retry publish to the same leaf view.
+                return [target(catalog.collectionViews, input.view ?? "")];
             case catalog.backfill:
                 return [
                     {
