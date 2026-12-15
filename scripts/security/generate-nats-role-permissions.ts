@@ -1,6 +1,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import { format, resolveConfig } from "prettier";
 import { natsJobConsumerName } from "../../indexer/src/domain/nats-consumers.js";
-import { QUEUE_OUTBOX_PUBLICATION_QUEUES } from "../../indexer/src/domain/queue-outbox.js";
+import {
+    QUEUE_OUTBOX_GAP_PUBLICATION_QUEUES,
+    QUEUE_OUTBOX_PUBLICATION_QUEUES,
+} from "../../indexer/src/domain/queue-outbox.js";
 import { NATS_BIDDING_SIGNAL_CONSUMER } from "../../shared/queue/nats-trading-signals.js";
 import {
     QUEUE_NAMES as Q,
@@ -9,8 +13,8 @@ import {
 import {
     resolveNatsJobStreamName,
     resolveNatsJobSubject,
-    resolveNatsJobQueueSubjects,
     resolveNatsJobStreamMaintenanceProbeSubject,
+    resolveNatsOutboxWakeSubject,
 } from "../../shared/queue/nats-job-stream.js";
 import { SYNC_WORK_CLASS } from "../../shared/types/sync-work-class.js";
 import {
@@ -37,20 +41,16 @@ type Permissions = {
 const roles: Record<string, Permissions> = {};
 function role(
     name: string,
-    publish: string[],
-    consumers: QueueName[] = [],
-    options: { publishGap?: boolean; consumeGap?: boolean } = {},
+    publish: readonly QueueName[],
+    consumers: readonly QueueName[] = [],
+    options: { publishGap?: readonly QueueName[]; consumeGap?: boolean } = {},
 ): void {
     const pub = [
         "$JS.API.INFO",
         `$JS.API.STREAM.INFO.${jobs}`,
-        ...publish.flatMap((queue) =>
-            // Legacy queued backfills and dead-letter forwarding stay main work.
-            options.publishGap &&
-            queue !== Q.BackfillSync &&
-            queue !== Q.DeadLetter
-                ? resolveNatsJobQueueSubjects(prefix, queue)
-                : [resolveNatsJobSubject(prefix, queue)],
+        ...publish.map((queue) => resolveNatsJobSubject(prefix, queue)),
+        ...(options.publishGap ?? []).map((queue) =>
+            resolveNatsJobSubject(prefix, queue, SYNC_WORK_CLASS.GapRepair),
         ),
     ];
     for (const queue of consumers) {
@@ -77,37 +77,24 @@ role(RUNTIME_SECURITY.roles.backend, [
     Q.CollectionBootstrap,
     Q.CollectionBootstrapImageCache,
     Q.OpenSeaBootstrap,
-    Q.OpenSeaReconcile,
     Q.TokenImageCache,
 ]);
 roles[RUNTIME_SECURITY.roles.backend].publish.push(
     `$JS.API.STREAM.INFO.${signals}`,
     signal,
 );
-role(RUNTIME_SECURITY.roles.indexerScheduler, [Q.RealtimeSync, Q.BackfillSync]);
+role(RUNTIME_SECURITY.roles.indexerScheduler, [Q.RealtimeSync]);
+// Sync commits follow-ups to SQLite. Only the domain worker publishes them.
 role(
     RUNTIME_SECURITY.roles.indexerSync,
-    [
-        Q.BackfillSync,
-        Q.ActivityDomain,
-        Q.OrdersDomain,
-        Q.MetadataDomain,
-        Q.MetadataRefresh,
-        Q.OrdersUpdateByMaker,
-        Q.OrdersUpdateById,
-        Q.OrdersUpdateByToken,
-        Q.OrderLifecycle,
-        Q.CollectionExtensionArtifacts,
-        Q.DeadLetter,
-    ],
+    [Q.DeadLetter],
     [Q.RealtimeSync, Q.BackfillSync],
-    { publishGap: true },
 );
 // Canonical checks and rollback no longer consume or publish broker jobs.
 roles[RUNTIME_SECURITY.roles.indexerReorg] = { publish: [], subscribe: [] };
 role(
     RUNTIME_SECURITY.roles.indexerDomain,
-    [...QUEUE_OUTBOX_PUBLICATION_QUEUES, Q.TokenImageCache, Q.DeadLetter],
+    QUEUE_OUTBOX_PUBLICATION_QUEUES,
     [
         Q.OrdersDomain,
         Q.OrdersUpdateByMaker,
@@ -122,42 +109,41 @@ role(
         Q.ActivityDomain,
         Q.ActivityUpsert,
     ],
-    { publishGap: true, consumeGap: true },
-);
-// Maker-refresh recovery must distinguish an unacknowledged publication from
-// a removed one by its sequence. MSG.GET is bounded to this job stream; domain
-// receives no stream mutation rights or access to the bidding signal stream.
-roles[RUNTIME_SECURITY.roles.indexerDomain].publish.push(
-    `$JS.API.STREAM.MSG.GET.${jobs}`,
+    { publishGap: QUEUE_OUTBOX_GAP_PUBLICATION_QUEUES, consumeGap: true },
 );
 role(
     RUNTIME_SECURITY.roles.indexerOffchainIngest,
     [
         Q.ActivityUpsert,
         Q.OrdersUpsert,
-        Q.OrdersUpdateById,
-        Q.OrdersUpdateByMaker,
         Q.OrdersUpdateByToken,
         Q.OrderLifecycle,
         Q.MetadataRefresh,
-        Q.DeadLetter,
     ],
     [Q.OffchainOrdersRaw],
 );
+// Both archive oversized or malformed failures by rereading the original
+// sequence. Domain also checks maker recovery. MSG.GET is stream-wide, with
+// no mutation privileges or access to the separate trading signal stream.
+for (const reader of [
+    RUNTIME_SECURITY.roles.indexerDomain,
+    RUNTIME_SECURITY.roles.indexerOffchainIngest,
+])
+    roles[reader].publish.push(`$JS.API.STREAM.MSG.GET.${jobs}`);
+
 role(RUNTIME_SECURITY.roles.indexerOpenSeaStream, [Q.OffchainOrdersRaw]);
 role(
     RUNTIME_SECURITY.roles.indexerOpenSeaBootstrap,
-    [Q.OpenSeaBootstrap, Q.OffchainOrdersRaw, Q.DeadLetter],
+    [Q.OpenSeaBootstrap],
     [Q.OpenSeaBootstrap],
 );
+const fetchQueues = [Q.OpenSeaReconcile, Q.VvvReconcile];
 role(
     RUNTIME_SECURITY.roles.indexerOpenSeaReconcile,
-    [Q.OpenSeaReconcile, Q.OffchainOrdersRaw, Q.DeadLetter],
-    [Q.OpenSeaReconcile],
+    [Q.DeadLetter],
+    fetchQueues,
 );
-role(RUNTIME_SECURITY.roles.indexerOpenSeaReconcileScheduler, [
-    Q.OpenSeaReconcile,
-]);
+role(RUNTIME_SECURITY.roles.indexerOpenSeaReconcileScheduler, fetchQueues);
 role(
     RUNTIME_SECURITY.roles.indexerBootstrap,
     [
@@ -165,8 +151,7 @@ role(
         Q.CollectionBootstrapImageCache,
         Q.BackfillSync,
         Q.OpenSeaBootstrap,
-        Q.TokenImageCache,
-        Q.MetadataStats,
+        Q.VvvReconcile,
         Q.CollectionExtensionArtifacts,
         Q.DeadLetter,
     ],
@@ -174,11 +159,25 @@ role(
 );
 role(
     RUNTIME_SECURITY.roles.indexerCollectionExtension,
-    [Q.CollectionExtensionArtifacts, Q.DeadLetter],
+    [Q.CollectionExtensionArtifacts, Q.MetadataStats, Q.DeadLetter],
     [Q.CollectionExtensionArtifacts],
-    { publishGap: true, consumeGap: true },
+    { consumeGap: true },
 );
 role(RUNTIME_SECURITY.roles.indexerDeadLetter, [], [Q.DeadLetter]);
+
+// Only an outbox writer can wake the single drainer. Polling covers missed hints.
+const wake = resolveNatsOutboxWakeSubject(prefix);
+for (const writer of [
+    RUNTIME_SECURITY.roles.indexerSync,
+    RUNTIME_SECURITY.roles.indexerDomain,
+    RUNTIME_SECURITY.roles.indexerBootstrap,
+    RUNTIME_SECURITY.roles.indexerCollectionExtension,
+    RUNTIME_SECURITY.roles.indexerOpenSeaStream,
+    RUNTIME_SECURITY.roles.indexerOffchainIngest,
+])
+    roles[writer].publish.push(wake);
+roles[RUNTIME_SECURITY.roles.indexerDomain].subscribe.push(wake);
+
 const biddingRole = RUNTIME_SECURITY.roles.tradingBidding;
 const biddingConsumer = NATS_BIDDING_SIGNAL_CONSUMER;
 roles[biddingRole] = {
@@ -229,19 +228,17 @@ for (const participant of NATS_RPC_BUDGET.participantRoles) {
 roles[NATS_RPC_BUDGET.ownerRole].subscribe.push(...budgetSubjects);
 roles[NATS_RPC_BUDGET.ownerRole].allow_responses =
     NATS_RPC_BUDGET.responsePermission;
-const content =
-    JSON.stringify(
-        {
-            formatVersion: 1,
-            generatedBy: "scripts/security/generate-nats-role-permissions.ts",
-            roles,
-        },
-        null,
-        4,
-    ) + "\n";
 const file = new URL(
     "../../shared/security/nats-role-permissions.json",
     import.meta.url,
+);
+const content = await format(
+    JSON.stringify({
+        formatVersion: 1,
+        generatedBy: "scripts/security/generate-nats-role-permissions.ts",
+        roles,
+    }),
+    { ...(await resolveConfig(file)), parser: "json" },
 );
 if (process.argv.includes("--check")) {
     if (readFileSync(file, "utf8") !== content)

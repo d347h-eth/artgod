@@ -10,21 +10,17 @@
                 "{prefix}.jobs.collection-bootstrap",
                 "{prefix}.jobs.collection-bootstrap-image-cache",
                 "{prefix}.jobs.opensea-bootstrap",
-                "{prefix}.jobs.opensea-reconcile",
                 "{prefix}.jobs.token-image-cache",
                 "$JS.API.STREAM.INFO.{prefix}-trading-signals",
                 "{prefix}.trading.bidding.jobs.changed"
             ],
-            "subscribe": [
-                "_INBOX.{epoch}.backend.>"
-            ]
+            "subscribe": ["_INBOX.{epoch}.backend.>"]
         },
         "indexer-scheduler-worker": {
             "publish": [
                 "$JS.API.INFO",
                 "$JS.API.STREAM.INFO.{prefix}-jobs",
                 "{prefix}.jobs.events-sync-realtime",
-                "{prefix}.jobs.events-sync-backfill",
                 "{prefix}.rpc-budget.{chainId}.acquire",
                 "{prefix}.rpc-budget.{chainId}.release",
                 "{prefix}.rpc-budget.{chainId}.cancel",
@@ -37,34 +33,12 @@
                 "{prefix}.rpc-budget.{chainId}.cancel",
                 "{prefix}.rpc-budget.{chainId}.probe"
             ],
-            "allow_responses": {
-                "max": 1,
-                "expires": "35000ms"
-            }
+            "allow_responses": { "max": 1, "expires": "35000ms" }
         },
         "indexer-sync-worker": {
             "publish": [
                 "$JS.API.INFO",
                 "$JS.API.STREAM.INFO.{prefix}-jobs",
-                "{prefix}.jobs.events-sync-backfill",
-                "{prefix}.jobs.activity-domain",
-                "{prefix}.jobs.activity-domain.gap_repair",
-                "{prefix}.jobs.orders-domain",
-                "{prefix}.jobs.orders-domain.gap_repair",
-                "{prefix}.jobs.metadata-domain",
-                "{prefix}.jobs.metadata-domain.gap_repair",
-                "{prefix}.jobs.metadata-refresh",
-                "{prefix}.jobs.metadata-refresh.gap_repair",
-                "{prefix}.jobs.order-updates-by-maker",
-                "{prefix}.jobs.order-updates-by-maker.gap_repair",
-                "{prefix}.jobs.order-updates-by-id",
-                "{prefix}.jobs.order-updates-by-id.gap_repair",
-                "{prefix}.jobs.order-updates-by-token",
-                "{prefix}.jobs.order-updates-by-token.gap_repair",
-                "{prefix}.jobs.order-lifecycle-updates",
-                "{prefix}.jobs.order-lifecycle-updates.gap_repair",
-                "{prefix}.jobs.collection-extension-artifacts",
-                "{prefix}.jobs.collection-extension-artifacts.gap_repair",
                 "{prefix}.jobs.dead-letter",
                 "$JS.API.CONSUMER.INFO.{prefix}-jobs.sync-realtime-{chainId}",
                 "$JS.API.CONSUMER.CREATE.{prefix}-jobs.sync-realtime-{chainId}.{prefix}.jobs.events-sync-realtime",
@@ -72,14 +46,13 @@
                 "$JS.API.CONSUMER.INFO.{prefix}-jobs.sync-backfill-{chainId}",
                 "$JS.API.CONSUMER.CREATE.{prefix}-jobs.sync-backfill-{chainId}.{prefix}.jobs.events-sync-backfill",
                 "$JS.ACK.{prefix}-jobs.sync-backfill-{chainId}.>",
+                "artgod.outbox-wake.{prefix}",
                 "{prefix}.rpc-budget.{chainId}.acquire",
                 "{prefix}.rpc-budget.{chainId}.release",
                 "{prefix}.rpc-budget.{chainId}.cancel",
                 "{prefix}.rpc-budget.{chainId}.probe"
             ],
-            "subscribe": [
-                "_INBOX.{epoch}.indexer-sync-worker.>"
-            ]
+            "subscribe": ["_INBOX.{epoch}.indexer-sync-worker.>"]
         },
         "indexer-reorg-worker": {
             "publish": [
@@ -88,37 +61,38 @@
                 "{prefix}.rpc-budget.{chainId}.cancel",
                 "{prefix}.rpc-budget.{chainId}.probe"
             ],
-            "subscribe": [
-                "_INBOX.{epoch}.indexer-reorg-worker.rpc-budget.>"
-            ]
+            "subscribe": ["_INBOX.{epoch}.indexer-reorg-worker.rpc-budget.>"]
         },
         "indexer-domain-worker": {
             "publish": [
                 "$JS.API.INFO",
                 "$JS.API.STREAM.INFO.{prefix}-jobs",
                 "{prefix}.jobs.activity-domain",
-                "{prefix}.jobs.activity-domain.gap_repair",
                 "{prefix}.jobs.orders-domain",
-                "{prefix}.jobs.orders-domain.gap_repair",
                 "{prefix}.jobs.metadata-domain",
-                "{prefix}.jobs.metadata-domain.gap_repair",
                 "{prefix}.jobs.order-updates-by-maker",
-                "{prefix}.jobs.order-updates-by-maker.gap_repair",
                 "{prefix}.jobs.order-updates-by-id",
-                "{prefix}.jobs.order-updates-by-id.gap_repair",
                 "{prefix}.jobs.order-updates-by-token",
-                "{prefix}.jobs.order-updates-by-token.gap_repair",
                 "{prefix}.jobs.order-lifecycle-updates",
-                "{prefix}.jobs.order-lifecycle-updates.gap_repair",
                 "{prefix}.jobs.metadata-refresh",
-                "{prefix}.jobs.metadata-refresh.gap_repair",
                 "{prefix}.jobs.metadata-stats",
-                "{prefix}.jobs.metadata-stats.gap_repair",
                 "{prefix}.jobs.collection-extension-artifacts",
-                "{prefix}.jobs.collection-extension-artifacts.gap_repair",
                 "{prefix}.jobs.token-image-cache",
-                "{prefix}.jobs.token-image-cache.gap_repair",
+                "{prefix}.jobs.activity-upsert",
+                "{prefix}.jobs.offchain-orders-raw",
+                "{prefix}.jobs.orders-upsert",
                 "{prefix}.jobs.dead-letter",
+                "{prefix}.jobs.activity-domain.gap_repair",
+                "{prefix}.jobs.orders-domain.gap_repair",
+                "{prefix}.jobs.metadata-domain.gap_repair",
+                "{prefix}.jobs.order-updates-by-maker.gap_repair",
+                "{prefix}.jobs.order-updates-by-id.gap_repair",
+                "{prefix}.jobs.order-updates-by-token.gap_repair",
+                "{prefix}.jobs.order-lifecycle-updates.gap_repair",
+                "{prefix}.jobs.metadata-refresh.gap_repair",
+                "{prefix}.jobs.metadata-stats.gap_repair",
+                "{prefix}.jobs.collection-extension-artifacts.gap_repair",
+                "{prefix}.jobs.token-image-cache.gap_repair",
                 "$JS.API.CONSUMER.INFO.{prefix}-jobs.orders-domain-{chainId}",
                 "$JS.API.CONSUMER.CREATE.{prefix}-jobs.orders-domain-{chainId}.{prefix}.jobs.orders-domain",
                 "$JS.ACK.{prefix}-jobs.orders-domain-{chainId}.>",
@@ -192,13 +166,15 @@
                 "$JS.API.CONSUMER.CREATE.{prefix}-jobs.activity-upsert-{chainId}-gap_repair.{prefix}.jobs.activity-upsert.gap_repair",
                 "$JS.ACK.{prefix}-jobs.activity-upsert-{chainId}-gap_repair.>",
                 "$JS.API.STREAM.MSG.GET.{prefix}-jobs",
+                "artgod.outbox-wake.{prefix}",
                 "{prefix}.rpc-budget.{chainId}.acquire",
                 "{prefix}.rpc-budget.{chainId}.release",
                 "{prefix}.rpc-budget.{chainId}.cancel",
                 "{prefix}.rpc-budget.{chainId}.probe"
             ],
             "subscribe": [
-                "_INBOX.{epoch}.indexer-domain-worker.>"
+                "_INBOX.{epoch}.indexer-domain-worker.>",
+                "artgod.outbox-wake.{prefix}"
             ]
         },
         "indexer-offchain-ingest-worker": {
@@ -207,65 +183,57 @@
                 "$JS.API.STREAM.INFO.{prefix}-jobs",
                 "{prefix}.jobs.activity-upsert",
                 "{prefix}.jobs.orders-upsert",
-                "{prefix}.jobs.order-updates-by-id",
-                "{prefix}.jobs.order-updates-by-maker",
                 "{prefix}.jobs.order-updates-by-token",
                 "{prefix}.jobs.order-lifecycle-updates",
                 "{prefix}.jobs.metadata-refresh",
-                "{prefix}.jobs.dead-letter",
                 "$JS.API.CONSUMER.INFO.{prefix}-jobs.offchain-ingest-{chainId}",
                 "$JS.API.CONSUMER.CREATE.{prefix}-jobs.offchain-ingest-{chainId}.{prefix}.jobs.offchain-orders-raw",
-                "$JS.ACK.{prefix}-jobs.offchain-ingest-{chainId}.>"
+                "$JS.ACK.{prefix}-jobs.offchain-ingest-{chainId}.>",
+                "$JS.API.STREAM.MSG.GET.{prefix}-jobs",
+                "artgod.outbox-wake.{prefix}"
             ],
-            "subscribe": [
-                "_INBOX.{epoch}.indexer-offchain-ingest-worker.>"
-            ]
+            "subscribe": ["_INBOX.{epoch}.indexer-offchain-ingest-worker.>"]
         },
         "indexer-opensea-stream-worker": {
             "publish": [
                 "$JS.API.INFO",
                 "$JS.API.STREAM.INFO.{prefix}-jobs",
-                "{prefix}.jobs.offchain-orders-raw"
+                "{prefix}.jobs.offchain-orders-raw",
+                "artgod.outbox-wake.{prefix}"
             ],
-            "subscribe": [
-                "_INBOX.{epoch}.indexer-opensea-stream-worker.>"
-            ]
+            "subscribe": ["_INBOX.{epoch}.indexer-opensea-stream-worker.>"]
         },
         "indexer-opensea-bootstrap-worker": {
             "publish": [
                 "$JS.API.INFO",
                 "$JS.API.STREAM.INFO.{prefix}-jobs",
                 "{prefix}.jobs.opensea-bootstrap",
-                "{prefix}.jobs.offchain-orders-raw",
-                "{prefix}.jobs.dead-letter",
                 "$JS.API.CONSUMER.INFO.{prefix}-jobs.opensea-bootstrap-{chainId}",
                 "$JS.API.CONSUMER.CREATE.{prefix}-jobs.opensea-bootstrap-{chainId}.{prefix}.jobs.opensea-bootstrap",
                 "$JS.ACK.{prefix}-jobs.opensea-bootstrap-{chainId}.>"
             ],
-            "subscribe": [
-                "_INBOX.{epoch}.indexer-opensea-bootstrap-worker.>"
-            ]
+            "subscribe": ["_INBOX.{epoch}.indexer-opensea-bootstrap-worker.>"]
         },
         "indexer-opensea-reconcile-worker": {
             "publish": [
                 "$JS.API.INFO",
                 "$JS.API.STREAM.INFO.{prefix}-jobs",
-                "{prefix}.jobs.opensea-reconcile",
-                "{prefix}.jobs.offchain-orders-raw",
                 "{prefix}.jobs.dead-letter",
                 "$JS.API.CONSUMER.INFO.{prefix}-jobs.opensea-reconcile-{chainId}",
                 "$JS.API.CONSUMER.CREATE.{prefix}-jobs.opensea-reconcile-{chainId}.{prefix}.jobs.opensea-reconcile",
-                "$JS.ACK.{prefix}-jobs.opensea-reconcile-{chainId}.>"
+                "$JS.ACK.{prefix}-jobs.opensea-reconcile-{chainId}.>",
+                "$JS.API.CONSUMER.INFO.{prefix}-jobs.vvv-reconcile-{chainId}",
+                "$JS.API.CONSUMER.CREATE.{prefix}-jobs.vvv-reconcile-{chainId}.{prefix}.jobs.vvv-reconcile",
+                "$JS.ACK.{prefix}-jobs.vvv-reconcile-{chainId}.>"
             ],
-            "subscribe": [
-                "_INBOX.{epoch}.indexer-opensea-reconcile-worker.>"
-            ]
+            "subscribe": ["_INBOX.{epoch}.indexer-opensea-reconcile-worker.>"]
         },
         "indexer-opensea-reconcile-scheduler-worker": {
             "publish": [
                 "$JS.API.INFO",
                 "$JS.API.STREAM.INFO.{prefix}-jobs",
-                "{prefix}.jobs.opensea-reconcile"
+                "{prefix}.jobs.opensea-reconcile",
+                "{prefix}.jobs.vvv-reconcile"
             ],
             "subscribe": [
                 "_INBOX.{epoch}.indexer-opensea-reconcile-scheduler-worker.>"
@@ -279,8 +247,7 @@
                 "{prefix}.jobs.collection-bootstrap-image-cache",
                 "{prefix}.jobs.events-sync-backfill",
                 "{prefix}.jobs.opensea-bootstrap",
-                "{prefix}.jobs.token-image-cache",
-                "{prefix}.jobs.metadata-stats",
+                "{prefix}.jobs.vvv-reconcile",
                 "{prefix}.jobs.collection-extension-artifacts",
                 "{prefix}.jobs.dead-letter",
                 "$JS.API.CONSUMER.INFO.{prefix}-jobs.collection-bootstrap-{chainId}",
@@ -289,21 +256,20 @@
                 "$JS.API.CONSUMER.INFO.{prefix}-jobs.collection-bootstrap-image-cache-{chainId}",
                 "$JS.API.CONSUMER.CREATE.{prefix}-jobs.collection-bootstrap-image-cache-{chainId}.{prefix}.jobs.collection-bootstrap-image-cache",
                 "$JS.ACK.{prefix}-jobs.collection-bootstrap-image-cache-{chainId}.>",
+                "artgod.outbox-wake.{prefix}",
                 "{prefix}.rpc-budget.{chainId}.acquire",
                 "{prefix}.rpc-budget.{chainId}.release",
                 "{prefix}.rpc-budget.{chainId}.cancel",
                 "{prefix}.rpc-budget.{chainId}.probe"
             ],
-            "subscribe": [
-                "_INBOX.{epoch}.indexer-bootstrap-worker.>"
-            ]
+            "subscribe": ["_INBOX.{epoch}.indexer-bootstrap-worker.>"]
         },
         "indexer-collection-extension-worker": {
             "publish": [
                 "$JS.API.INFO",
                 "$JS.API.STREAM.INFO.{prefix}-jobs",
                 "{prefix}.jobs.collection-extension-artifacts",
-                "{prefix}.jobs.collection-extension-artifacts.gap_repair",
+                "{prefix}.jobs.metadata-stats",
                 "{prefix}.jobs.dead-letter",
                 "$JS.API.CONSUMER.INFO.{prefix}-jobs.collection-extension-artifacts-{chainId}",
                 "$JS.API.CONSUMER.CREATE.{prefix}-jobs.collection-extension-artifacts-{chainId}.{prefix}.jobs.collection-extension-artifacts",
@@ -311,6 +277,7 @@
                 "$JS.API.CONSUMER.INFO.{prefix}-jobs.collection-extension-artifacts-{chainId}-gap_repair",
                 "$JS.API.CONSUMER.CREATE.{prefix}-jobs.collection-extension-artifacts-{chainId}-gap_repair.{prefix}.jobs.collection-extension-artifacts.gap_repair",
                 "$JS.ACK.{prefix}-jobs.collection-extension-artifacts-{chainId}-gap_repair.>",
+                "artgod.outbox-wake.{prefix}",
                 "{prefix}.rpc-budget.{chainId}.acquire",
                 "{prefix}.rpc-budget.{chainId}.release",
                 "{prefix}.rpc-budget.{chainId}.cancel",
@@ -328,9 +295,7 @@
                 "$JS.API.CONSUMER.CREATE.{prefix}-jobs.dead-letter-{chainId}.{prefix}.jobs.dead-letter",
                 "$JS.ACK.{prefix}-jobs.dead-letter-{chainId}.>"
             ],
-            "subscribe": [
-                "_INBOX.{epoch}.indexer-dead-letter-worker.>"
-            ]
+            "subscribe": ["_INBOX.{epoch}.indexer-dead-letter-worker.>"]
         },
         "trading-bidding-bot": {
             "publish": [
@@ -340,26 +305,15 @@
                 "$JS.API.CONSUMER.CREATE.{prefix}-trading-signals.trading-bidding-bot-command-signals.{prefix}.trading.bidding.jobs.changed",
                 "$JS.ACK.{prefix}-trading-signals.trading-bidding-bot-command-signals.>"
             ],
-            "subscribe": [
-                "_INBOX.{epoch}.trading-bidding-bot.>"
-            ]
+            "subscribe": ["_INBOX.{epoch}.trading-bidding-bot.>"]
         },
-        "trading-sniping-bot": {
-            "publish": [],
-            "subscribe": []
-        },
-        "supervisor": {
-            "publish": [],
-            "subscribe": []
-        },
+        "trading-sniping-bot": { "publish": [], "subscribe": [] },
+        "supervisor": { "publish": [], "subscribe": [] },
         "indexer-sqlite-market-data-maintenance": {
             "publish": [],
             "subscribe": []
         },
-        "indexer-sqlite-compaction": {
-            "publish": [],
-            "subscribe": []
-        },
+        "indexer-sqlite-compaction": { "publish": [], "subscribe": [] },
         "indexer-nats-job-stream-maintenance": {
             "publish": [
                 "$JS.API.INFO",

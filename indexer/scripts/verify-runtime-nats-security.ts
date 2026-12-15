@@ -35,13 +35,14 @@ import {
     resolveNatsJobStreamName,
     resolveNatsJobSubject,
     resolveNatsJobStreamSubjectFilter,
+    resolveNatsOutboxWakeSubject,
     NATS_JOB_STREAM_MAX_AGE_NANOS,
 } from "@artgod/shared/queue/nats-job-stream";
 import {
     tradingJobSignalStreamName,
     tradingBiddingJobsChangedSubject,
 } from "@artgod/shared/types";
-import { QUEUE_NAMES } from "../src/domain/queues.js";
+import { QUEUE_NAMES, type QueueName } from "../src/domain/queues.js";
 import { DEFAULT_DESKTOP_NATS_VERSION } from "../../scripts/build/native-runtime-dependencies.mjs";
 import {
     NATS_RPC_BUDGET,
@@ -127,6 +128,27 @@ async function denied(operation: Promise<unknown>, name: string, acl = true) {
     else await assert.rejects(operation);
     check(name);
 }
+async function deniedSubscription(
+    nc: NatsConnection,
+    subject: string,
+    name: string,
+) {
+    const failed = new Promise<Error>((resolve) => {
+        nc.subscribe(subject, {
+            callback: (error) => {
+                if (error) resolve(error);
+            },
+        });
+    });
+    const error = await Promise.race([
+        failed,
+        delay(3000).then(() => {
+            throw new Error(`Missing subscription denial for ${subject}`);
+        }),
+    ]);
+    assert.match(error.message, /permissions violation/i);
+    check(name);
+}
 const jobs = resolveNatsJobStreamName(prefix),
     signals = tradingJobSignalStreamName(prefix),
     signal = tradingBiddingJobsChangedSubject(prefix);
@@ -164,17 +186,17 @@ try {
     const backend = await role(RUNTIME_SECURITY.roles.backend),
         sync = await role(RUNTIME_SECURITY.roles.indexerSync),
         domain = await role(RUNTIME_SECURITY.roles.indexerDomain),
+        ingest = await role(RUNTIME_SECURITY.roles.indexerOffchainIngest),
+        bootstrap = await role(RUNTIME_SECURITY.roles.indexerBootstrap),
+        extension = await role(
+            RUNTIME_SECURITY.roles.indexerCollectionExtension,
+        ),
+        stream = await role(RUNTIME_SECURITY.roles.indexerOpenSeaStream),
+        fetchScheduler = await role(
+            RUNTIME_SECURITY.roles.indexerOpenSeaReconcileScheduler,
+        ),
+        reader = await role(RUNTIME_SECURITY.roles.indexerOpenSeaReconcile),
         bidder = await role(RUNTIME_SECURITY.roles.tradingBidding);
-    await domain
-        .jetstream()
-        .publish(
-            resolveNatsJobSubject(
-                prefix,
-                QUEUE_NAMES.CollectionExtensionArtifacts,
-            ),
-            Buffer.from(JSON.stringify({ test: "metadata-followup" })),
-        );
-    check("domain outbox publisher can issue collection-extension followups");
     const syncBoot = boot(RUNTIME_SECURITY.roles.indexerSync);
     const syncConsumer = natsJobConsumerName(QUEUE_NAMES.BackfillSync, chain);
     const opts = consumerOpts();
@@ -208,6 +230,41 @@ try {
     assert.equal(codec.decode(message.value.data).test, "authorized");
     await message.value.ackAck();
     check("backend publishes and correct worker consumes/acks owned queue");
+    const wakeSubject = resolveNatsOutboxWakeSubject(prefix);
+    const wakes = domain.subscribe(wakeSubject);
+    const hints = wakes[Symbol.asyncIterator]();
+    await domain.flush();
+    for (const writer of [sync, domain, bootstrap, extension, stream, ingest]) {
+        const hint = randomUUID();
+        writer.publish(wakeSubject, codec.encode({ test: hint }));
+        const next = await Promise.race([
+            hints.next(),
+            delay(3000).then(() => {
+                throw new Error("Outbox publication wake timed out");
+            }),
+        ]);
+        assert(!next.done);
+        assert.equal(codec.decode(next.value.data).test, hint);
+    }
+    check("all six outbox writers can wake the domain drainer");
+    wakes.unsubscribe();
+    await deniedSubscription(
+        sync,
+        wakeSubject,
+        "outbox writer cannot listen to drainer wakes",
+    );
+    await denied(
+        backend.request(wakeSubject, Buffer.alloc(0), { timeout: 500 }),
+        "backend cannot wake the worker outbox",
+    );
+    await denied(
+        sync.request(
+            resolveNatsOutboxWakeSubject(`${prefix}-other`),
+            Buffer.alloc(0),
+            { timeout: 500 },
+        ),
+        "outbox writer cannot wake a different namespace",
+    );
     await denied(
         (await backend.jetstreamManager()).streams.add({
             name: "unrelated",
@@ -223,10 +280,7 @@ try {
             }),
         "indexer cannot issue trading wakeups",
     );
-    for (const queue of [
-        QUEUE_NAMES.RealtimeSync,
-        QUEUE_NAMES.OffchainOrdersRaw,
-    ]) {
+    for (const queue of [QUEUE_NAMES.RealtimeSync, QUEUE_NAMES.VvvReconcile]) {
         for (const workClass of [
             SYNC_WORK_CLASS.Main,
             SYNC_WORK_CLASS.GapRepair,
@@ -243,6 +297,53 @@ try {
             );
         }
     }
+    for (const queue of [
+        QUEUE_NAMES.OffchainOrdersRaw,
+        QUEUE_NAMES.ActivityUpsert,
+        QUEUE_NAMES.OrdersUpsert,
+        QUEUE_NAMES.DeadLetter,
+    ])
+        await denied(
+            domain
+                .jetstream()
+                .publish(
+                    resolveNatsJobSubject(
+                        prefix,
+                        queue,
+                        SYNC_WORK_CLASS.GapRepair,
+                    ),
+                    codec.encode({ test: "forbidden" }),
+                    { timeout: 500 },
+                ),
+            `domain drainer cannot send ${queue} through a gap subject`,
+        );
+    for (const [connection, queue, reason] of [
+        [
+            sync,
+            QUEUE_NAMES.OrdersUpdateByToken,
+            "sync cannot bypass the outbox for token updates",
+        ],
+        [
+            reader,
+            QUEUE_NAMES.OffchainOrdersRaw,
+            "orderbook readers cannot publish raw events",
+        ],
+        [
+            bootstrap,
+            QUEUE_NAMES.OpenSeaReconcile,
+            "collection activation cannot schedule OpenSea reconciliations",
+        ],
+    ] as const)
+        await denied(
+            connection
+                .jetstream()
+                .publish(
+                    resolveNatsJobSubject(prefix, queue),
+                    codec.encode({ test: "forbidden" }),
+                    { timeout: 500 },
+                ),
+            reason,
+        );
     await denied(
         bidder
             .jetstream()
@@ -317,45 +418,115 @@ try {
     };
     await domainManager.consumers.add(jobs, domainConfig);
     check("domain worker creates its exact filtered consumer");
-    for (const queue of [
-        QUEUE_NAMES.OrdersUpdateByToken,
-        QUEUE_NAMES.OrderLifecycle,
-    ]) {
+    async function expectDelivery(
+        queue: QueueName,
+        receiver: NatsConnection,
+        receiverRole: string,
+        writers: NatsConnection[],
+    ) {
+        const subject = resolveNatsJobSubject(prefix, queue);
         const opts = consumerOpts();
         opts.durable(natsJobConsumerName(queue, chain));
         opts.consumerName(natsJobConsumerName(queue, chain));
         opts.bindStream(jobs);
-        opts.filterSubject(resolveNatsJobSubject(prefix, queue));
-        opts.deliverTo(
-            createInbox(
-                runtimeNatsInboxPrefix(
-                    boot(RUNTIME_SECURITY.roles.indexerDomain),
-                ),
-            ),
-        );
+        opts.filterSubject(subject);
+        opts.deliverTo(createInbox(runtimeNatsInboxPrefix(boot(receiverRole))));
         opts.manualAck();
         opts.ackExplicit();
-        const updates = await domain
-            .jetstream()
-            .subscribe(resolveNatsJobSubject(prefix, queue), opts);
-        await sync
-            .jetstream()
-            .publish(
-                resolveNatsJobSubject(prefix, queue),
-                codec.encode({ test: queue }),
-            );
-        const delivery = await Promise.race([
-            updates[Symbol.asyncIterator]().next(),
-            delay(3000).then(() => {
-                throw new Error("New order queue delivery timed out");
-            }),
-        ]);
-        assert(!delivery.done);
-        assert.equal(codec.decode(delivery.value.data).test, queue);
-        await delivery.value.ackAck();
+        const updates = await receiver.jetstream().subscribe(subject, opts);
+        const messages = updates[Symbol.asyncIterator]();
+        for (const writer of writers) {
+            const test = randomUUID();
+            const publication = await writer
+                .jetstream()
+                .publish(subject, codec.encode({ test }));
+            const delivery = await Promise.race([
+                messages.next(),
+                delay(3000).then(() => {
+                    throw new Error(`Delivery timed out on ${subject}`);
+                }),
+            ]);
+            assert(!delivery.done);
+            assert.equal(codec.decode(delivery.value.data).test, test);
+            if (queue === QUEUE_NAMES.OffchainOrdersRaw) {
+                // Failure custody needs the original message before the consumer ACK.
+                const original = await (
+                    await receiver.jetstreamManager()
+                ).streams.getMessage(jobs, { seq: publication.seq });
+                assert.equal(codec.decode(original.data).test, test);
+            }
+            await delivery.value.ackAck();
+        }
         updates.unsubscribe();
-        check(`sync publishes and domain consumes/acks ${queue}`);
+        check(
+            `${receiverRole} consumes and acknowledges ${queue} from ${writers.length} authorized publishers`,
+        );
     }
+    const roles = RUNTIME_SECURITY.roles;
+    for (const queue of [
+        QUEUE_NAMES.OrdersUpdateByToken,
+        QUEUE_NAMES.OrderLifecycle,
+        QUEUE_NAMES.ActivityUpsert,
+        QUEUE_NAMES.OrdersUpsert,
+    ])
+        await expectDelivery(queue, domain, roles.indexerDomain, [
+            domain,
+            ingest,
+        ]);
+    await expectDelivery(
+        QUEUE_NAMES.MetadataStats,
+        domain,
+        roles.indexerDomain,
+        [domain, extension],
+    );
+    await expectDelivery(
+        QUEUE_NAMES.TokenImageCache,
+        domain,
+        roles.indexerDomain,
+        [domain, backend],
+    );
+    await expectDelivery(
+        QUEUE_NAMES.CollectionExtensionArtifacts,
+        extension,
+        roles.indexerCollectionExtension,
+        [domain, bootstrap, extension],
+    );
+    await expectDelivery(
+        QUEUE_NAMES.DeadLetter,
+        await role(roles.indexerDeadLetter),
+        roles.indexerDeadLetter,
+        [domain, reader],
+    );
+    await expectDelivery(
+        QUEUE_NAMES.OpenSeaReconcile,
+        reader,
+        roles.indexerOpenSeaReconcile,
+        [fetchScheduler],
+    );
+    await expectDelivery(
+        QUEUE_NAMES.VvvReconcile,
+        reader,
+        roles.indexerOpenSeaReconcile,
+        [fetchScheduler, bootstrap],
+    );
+    await expectDelivery(
+        QUEUE_NAMES.OffchainOrdersRaw,
+        ingest,
+        roles.indexerOffchainIngest,
+        [stream, domain],
+    );
+    check(
+        "offchain ingest can retrieve unacknowledged raw messages for archiving",
+    );
+    const ingestManager = await ingest.jetstreamManager();
+    await denied(
+        ingestManager.streams.purge(jobs),
+        "offchain recovery cannot purge jobs",
+    );
+    await denied(
+        ingestManager.streams.getMessage(signals, { seq: 1 }),
+        "offchain recovery cannot read trading signals",
+    );
     for (const name of [
         RUNTIME_SECURITY.roles.sqliteMaintenance,
         RUNTIME_SECURITY.roles.sqliteCompaction,
@@ -367,21 +538,11 @@ try {
             sqlite.request("$JS.API.INFO", Buffer.alloc(0), { timeout: 500 }),
             `${name} has no broker API rights`,
         );
-        const subscriptionFailure = new Promise<Error>((resolve) => {
-            sqlite.subscribe(createInbox(runtimeNatsInboxPrefix(boot(name))), {
-                callback: (error) => {
-                    if (error) resolve(error);
-                },
-            });
-        });
-        const error = await Promise.race([
-            subscriptionFailure,
-            delay(3000).then(() => {
-                throw new Error("Missing zero-rights role subscription denial");
-            }),
-        ]);
-        assert.match(error.message, /permissions violation/i);
-        check(`${name} has no broker subscription rights`);
+        await deniedSubscription(
+            sqlite,
+            createInbox(runtimeNatsInboxPrefix(boot(name))),
+            `${name} has no broker subscription rights`,
+        );
     }
     await runRoleProbe(
         PROBE_ARGUMENT.DomainRecovery,
@@ -530,21 +691,11 @@ try {
     await bidMessage.value.ackAck();
     check("backend publishes and bidder consumes/acks only bidding wakeups");
     bidSub.unsubscribe();
-    const crossSubFailure = new Promise<Error>((resolve) => {
-        backend.subscribe(`${runtimeNatsInboxPrefix(syncBoot)}.stolen`, {
-            callback: (error) => {
-                if (error) resolve(error);
-            },
-        });
-    });
-    const crossError = await Promise.race([
-        crossSubFailure,
-        delay(3000).then(() => {
-            throw new Error("Missing cross-role subscription denial");
-        }),
-    ]);
-    assert.match(crossError.message, /permissions violation/i);
-    check("backend cannot subscribe to another role inbox");
+    await deniedSubscription(
+        backend,
+        `${runtimeNatsInboxPrefix(syncBoot)}.stolen`,
+        "backend cannot subscribe to another role inbox",
+    );
     const priorManifest = JSON.parse(
         readFileSync(priorManifestPath, "utf8"),
     ) as typeof manifest;
@@ -638,6 +789,10 @@ try {
         "indexer/tests/helpers/chain-fixture.ts",
         "indexer/tests/helpers/ownership-fixture.ts",
         "indexer/src/infra/queue/nats.ts",
+        "indexer/src/infra/queue/sqlite-failure-reports.ts",
+        "indexer/src/application/queue-outbox/wake.ts",
+        "indexer/src/runtime/opensea-reconcile-worker.ts",
+        "shared/queue/nats-job-stream.ts",
         "shared/security/nats-runtime.ts",
         "shared/queue/nats-rpc-budget.ts",
         "indexer/src/infra/rpc/nats-budget.ts",
@@ -707,11 +862,7 @@ async function verifyDomainPublicationRecovery(args: string[]): Promise<void> {
         natsUrl: domain.nats.url,
         streamPrefix: prefix,
     });
-    const syncBootstrap = bootstrap(RUNTIME_SECURITY.roles.indexerSync);
     const maintenanceBootstrap = bootstrap(RUNTIME_SECURITY.roles.maintenance);
-    const publisher = await connect(
-        resolveNatsConnectionOptions(syncBootstrap.nats.url, syncBootstrap),
-    );
     const maintenance = await connect(
         resolveNatsConnectionOptions(
             maintenanceBootstrap.nats.url,
@@ -749,29 +900,27 @@ async function verifyDomainPublicationRecovery(args: string[]): Promise<void> {
         const info = await (
             await maintenance.jetstreamManager()
         ).streams.info(resolveNatsJobStreamName(prefix));
-        const publication = await publisher.jetstream().publish(
-            resolveNatsJobSubject(prefix, QUEUE_NAMES.OrdersUpdateByMaker),
-            Buffer.from(
-                JSON.stringify({
-                    jobId: "domain-recovery-fixture",
-                    kind: "fixture",
-                    queue: QUEUE_NAMES.OrdersUpdateByMaker,
-                    payload: {},
-                    attempt: 0,
-                    scheduledAt: Date.now(),
-                    chainId: Number(chain),
-                }),
-            ),
+        const publication = await queue.publish(
+            QUEUE_NAMES.OrdersUpdateByMaker,
+            {
+                jobId: "domain-recovery-fixture",
+                kind: "fixture",
+                queue: QUEUE_NAMES.OrdersUpdateByMaker,
+                payload: {},
+                attempt: 0,
+                scheduledAt: Date.now(),
+                chainId: Number(chain),
+            },
         );
         await delivered;
         const receipt = {
             streamId: `${info.config.name}:${info.created}`,
-            sequence: publication.seq,
+            sequence: publication.sequence,
         };
         assert.equal(await queue.isPublicationPending(receipt, name), true);
         await (
             await maintenance.jetstreamManager()
-        ).streams.deleteMessage(info.config.name, publication.seq);
+        ).streams.deleteMessage(info.config.name, publication.sequence);
         assert.equal(await queue.isPublicationPending(receipt, name), false);
         release();
         await acknowledged;
@@ -803,21 +952,16 @@ async function verifyDomainPublicationRecovery(args: string[]): Promise<void> {
             SYNC_WORK_CLASS.Main,
             SYNC_WORK_CLASS.GapRepair,
         ]) {
-            await publisher.jetstream().publish(
-                resolveNatsJobSubject(prefix, gapQueue, workClass),
-                Buffer.from(
-                    JSON.stringify({
-                        jobId: `domain-work-class-${workClass}`,
-                        kind: "fixture",
-                        queue: gapQueue,
-                        workClass,
-                        payload: {},
-                        attempt: 0,
-                        scheduledAt: Date.now(),
-                        chainId: Number(chain),
-                    }),
-                ),
-            );
+            await queue.publish(gapQueue, {
+                jobId: `domain-work-class-${workClass}`,
+                kind: "fixture",
+                queue: gapQueue,
+                workClass,
+                payload: {},
+                attempt: 0,
+                scheduledAt: Date.now(),
+                chainId: Number(chain),
+            });
         }
         await Promise.race([
             bothClasses,
@@ -854,7 +998,6 @@ async function verifyDomainPublicationRecovery(args: string[]): Promise<void> {
         release();
         await stop?.();
         await queue.close();
-        await publisher.close();
         await maintenance.close();
     }
 }

@@ -176,7 +176,10 @@ async function main() {
                     queue,
                     {
                         queue: fetchQueue(venue),
-                        consumerName: natsJobConsumerName(fetchQueue(venue), config.chainId),
+                        consumerName: natsJobConsumerName(
+                            fetchQueue(venue),
+                            config.chainId,
+                        ),
                         ...OPENSEA_RECONCILE_WORKER_POLICY,
                         maxAttempts: ORDERBOOK_POLICY.attempts,
                         deadLetterQueue: QUEUE_NAMES.DeadLetter,
