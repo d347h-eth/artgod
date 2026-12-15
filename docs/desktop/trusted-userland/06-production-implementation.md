@@ -120,7 +120,10 @@ exceed it individually are excluded from bidding and counted for review.
 Activation validates the expanded job, including its immutable trait preset,
 before commit. Pause and archive remain available.
 
-Migration 077 maintains a transactional generation stamp for the canonical
+The security migrations retain their original filenames when integrated with
+the metadata and orderbook changes. The migration ledger keys on full filenames,
+so matching numeric prefixes do not cause reruns. In particular,
+`077_bidding_policy_generation.sql` maintains a transactional generation stamp for the canonical
 inputs. Backend streams the declaration into the digest when those inputs
 change. Lease and acknowledgement writes leave the cached declaration usable.
 Current job, receipt and lease checks still read SQLite in their owning
