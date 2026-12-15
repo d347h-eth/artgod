@@ -13,6 +13,8 @@ export default defineConfig({
 	workers: 1,
 	webServer: {
 		command: `yarn vite dev --host 127.0.0.1 --port ${new URL(baseURL).port} --strictPort`,
+		// Exercise the shipped browser session and command policy, including /connect.
+		env: { FRONTEND_BUILD_TARGET: 'userland', VITE_FRONTEND_BUILD_TARGET: 'userland' },
 		url: `${baseURL}${SESSION_HARNESS.path}`,
 		reuseExistingServer: false
 	},

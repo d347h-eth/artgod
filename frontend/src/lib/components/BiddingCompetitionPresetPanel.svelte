@@ -4,6 +4,7 @@
 	import { selectedCollectionScope, selectedCollectionView, appendCatalogScope } from '$lib/collection-view';
 	import { TRAIT_CATALOG_QUERY, TRAIT_CATALOG } from '@artgod/shared/types/trait-catalog';
 	import { untrack } from 'svelte';
+	import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
 	import {
 		type TradingCompetitionPreset,
 		type TradingTraitCompetitionSelector
@@ -430,7 +431,9 @@
 	}
 
 	function presetError(cause: unknown, fallback: string): string {
-		return cause instanceof BackendApiError && [400, 409, 422].includes(cause.status)
+		return cause instanceof BackendApiError &&
+			(cause.operationOutcome === RUNTIME_SECURITY.operationOutcomes.unknown ||
+				[400, 409, 422].includes(cause.status))
 			? cause.message
 			: fallback;
 	}
