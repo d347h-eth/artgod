@@ -125,6 +125,7 @@ it("starts recovery without waiting for finality and joins a later lease after t
                 collections: [],
                 startPolicy: {
                     wethAllowanceCapWei: "0",
+                    onchainCancelMaxGasFeeWei: "0",
                     trustOpenSeaSignedZoneTraitOffers: false,
                     wethApproval: {
                         minPriorityFeePerGasWei: "1",

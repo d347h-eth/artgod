@@ -622,14 +622,26 @@ mod tests {
         assert!(value.validate(1).is_err());
     }
 
+    fn start_policy() -> BiddingStartPolicy {
+        serde_json::from_value(json!({
+            "wethAllowanceCapWei": "0",
+            "trustOpenSeaSignedZoneTraitOffers": false,
+            "onchainCancelMaxGasFeeWei": "0",
+            "wethApproval": {
+                "minPriorityFeePerGasWei": "1",
+                "maxFeePerGasWei": "1",
+                "maxTotalGasFeeWei": "1",
+                "pendingNoncePolicy": "fail"
+            }
+        }))
+        .unwrap()
+    }
+
     #[test]
     fn startup_review_preserves_canonical_token_scope() {
         let value = policy();
-        let start_policy: BiddingStartPolicy = serde_json::from_value(serde_json::json!({
-            "wethAllowanceCapWei":"0", "trustOpenSeaSignedZoneTraitOffers":false,
-            "wethApproval":{"minPriorityFeePerGasWei":"1","maxFeePerGasWei":"1","maxTotalGasFeeWei":"1","pendingNoncePolicy":"fail"}
-        })).unwrap();
-        let mandate = value.startup_mandate(start_policy).unwrap();
+        let mandate = value.startup_mandate(start_policy()).unwrap();
+        assert_eq!(mandate.start_policy.onchain_cancel_max_gas_fee_wei, "0");
         assert_eq!(
             mandate.collections[0].token_scope,
             value.collections[0].token_scope
@@ -648,15 +660,11 @@ mod tests {
         value.collections.clear();
         value.summary.enabled_job_count = 0;
         value.summary.collection_count = 0;
-        let start_policy: BiddingStartPolicy = serde_json::from_value(serde_json::json!({
-            "wethAllowanceCapWei":"0", "trustOpenSeaSignedZoneTraitOffers":false,
-            "wethApproval":{"minPriorityFeePerGasWei":"1","maxFeePerGasWei":"1","maxTotalGasFeeWei":"1","pendingNoncePolicy":"fail"}
-        })).unwrap();
-        assert!(value.startup_mandate(start_policy.clone()).is_err());
+        assert!(value.startup_mandate(start_policy()).is_err());
         value.summary.unresolved_lease_count = 1;
         assert!(
             value
-                .startup_mandate(start_policy)
+                .startup_mandate(start_policy())
                 .unwrap()
                 .collections
                 .is_empty()

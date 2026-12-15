@@ -47,9 +47,10 @@ ArtGod uses a hybrid desktop model:
 - trading bot runtimes receive decrypted key material only once at startup in one
   framed stdin write; Rust retains the pipe afterward only as a parent-liveness
   lease
-- bidding starts also receive one immutable native-reviewed mandate in that same
-  frame. Its required start policy owns the WETH allowance, approval fee and
-  nonce limits, trait-offer trust, and collection placement limits.
+- bidding starts receive a native-reviewed mandate in that frame. Its start
+  policy fixes the WETH allowance, approval and onchain cancellation fee limits,
+  nonce policy and trait-offer trust. The collection list records the startup
+  review. Connected Userland owns subsequent changes to jobs and bid limits.
 - one composition-owned coordinator permits only one native wallet prompt across
   import, export, remove, and bot unlock flows at a time
 - any bot restart requires a fresh passphrase prompt
@@ -147,15 +148,15 @@ These are hard rules, not suggestions.
     prompting.
 13. Key-bearing Node processes clear the parent environment and receive only
     the frozen, Rust-resolved ArtGod child-process map.
-14. Userland bidding mutations are proposals, not wallet authority. Every
-    bidding start requires a native-reviewed mandate resolved by Rust from the
-    frozen process config and canonical live collection records with enabled or
-    paused bidding jobs.
-15. Without relying on HTTP middleware or a prior SQLite approval flag, the
-    bidding runtime must reject WETH approval or offer activity outside the
-    approved chain, allowance, approval fee and nonce policy, trait-offer trust,
-    ArtGod collection ID, contract address, OpenSea slug, maximum WETH for any
-    one NFT, and fixed per-offer quantity.
+14. Rust derives the native bidding review from the frozen process config and
+    the backend's current accepted policy. A recovery-only start with no
+    enabled jobs requires outstanding signing work and grants no placement,
+    cancellation or transaction authority.
+15. Before signing each offer, the installed bot must validate the approved
+    chain, allowance and trait-offer trust, the current job revision, ArtGod
+    collection ID, contract, OpenSea slug, target, quantity and per-NFT ceiling.
+    Backend must grant a lease for that exact order. Approval and onchain
+    cancellation use separate fee caps and the native nonce policy.
 16. Native wallet prompts are serialized by one composition-owned coordinator;
     overlapping requests fail closed instead of opening independently. Every
     helper is contained before request bytes, retains stdin as the portable
@@ -211,8 +212,8 @@ This design does not claim to protect against:
 - direct writes to ArtGod SQLite, app-data, or keystore files; those are
   host-compromise capabilities in this local-only model
 - same-user debugger, `ptrace`, or process-memory access
-- aggregate strategy abuse within an authorized collection while each offer
-  remains inside the reviewed per-NFT price and quantity caps
+- aggregate strategy abuse across multiple offers within the accepted job
+  and native startup limits
 - continued exposure from existing orders or allowance after a bot stops, a
   process dies, or a mandate generation ends; ArtGod does not automatically
   cancel those orders or revoke that allowance
@@ -232,19 +233,17 @@ executable and its staged runtime closure.
 
 The objective is to make the wallet boundary materially narrower and more auditable, not to solve full host compromise.
 
-The current bounded residual risk is explicit: compromised Userland code or a
-raw loopback client may create, revise, pause, or archive any number of jobs for
-a collection already granted in the current native mandate. Placement remains
-bounded per offer by the approved chain, ArtGod collection ID, contract address,
-OpenSea slug, maximum WETH for any one NFT, and fixed per-offer quantity; there
-is no aggregate strategy budget or reservation boundary. Exact-token membership
-in the displayed ArtGod token scope is currently enforced by the canonical
-backend mutation paths, not independently by the signer; independent signer
-enforcement is deferred. Pause/archive mutations may also cause offchain
-cancellation of tracked offers because cancellation intentionally remains
-available outside the placement mandate. That availability and aggregate
-strategy risk is accepted for the current local alpha. No browser-readable
-bearer/session credential is introduced over loopback HTTP.
+The installed gateway requires an authorized browser session for bidding
+changes. Arbitrary script executing in that session can use its granted
+permissions, including creating or changing jobs during an offer-capable run.
+Limits apply to each offer. There is no aggregate strategy budget. Backend
+checks exact-token membership in the displayed collection scope. The signer
+compares the final order against the current accepted job and native limits.
+
+Pausing or archiving a job can request cancellation of a tracked offer.
+An explicit cancellation command can spend gas within the native cap if
+OpenSea requires immediate onchain cancellation. A zero cap disables that
+fallback. Automatic retries always use free offchain cancellation.
 
 Existing signed OpenSea orders and the onchain conduit allowance survive bot
 stop, process death, and mandate-generation end. ArtGod does not promise
@@ -939,24 +938,30 @@ sequenceDiagram
     participant U as User
     participant W as Admin WebView
     participant T as Tauri Bot Command
+    participant A as Authenticated Backend
     participant P as Secret Prompt Helper
     participant K as Rust Keystore Service
     participant B as Bot Supervisor
     participant N as Node Bot
 
-    U->>W: Start bidding/sniping bot
-    W->>T: start bot(botKind, collection ids + caps)
+    U->>W: Start bidding bot
+    W->>T: start bot(botKind)
     T->>B: reserve lifecycle generation
-    T->>T: re-resolve canonical collection identities
+    T->>A: Read accepted job summary and pinned collection pages
+    A-->>T: Policy revision, digest, identities and limits
     T->>P: review frozen policy and enter passphrase
     P-->>T: passphrase
+    T->>A: Recheck accepted policy after review
     T->>T: revalidate config, wallet, authorization, and core
     T->>K: decrypt wallet
     K-->>T: plaintext key bytes
+    T->>A: Recheck accepted policy after decrypt
     T->>T: repeat full revalidation
     T->>B: publish generation-tagged controller
     B->>N: spawn contained bot and write one exact frame
     B-->>N: retain stdin as parent-liveness lease
+    N->>A: Read accepted workload over mutual TLS
+    A-->>N: Enabled job identities and revisions
     N-->>B: startup success/failure
 ```
 
@@ -974,16 +979,13 @@ Unlock rules:
 - Rust parses the global bidding policy from the same frozen config used for the
   child process, validates its exact base-unit values, and builds the native
   display from the immutable mandate itself
-- Enabled or paused accepted jobs define the reviewed collection set and maximum
-  ceiling per collection; archived-only collections and collections without jobs
-  are omitted. The native review orders canonical ceilings from highest to lowest.
-- The catalog admits only live collections with a persisted OpenSea slug and
-  non-null `opensea_ready_at` that also have an enabled or paused bidding job. A
-  transient reconciliation state does not revoke readiness established by the
-  successful initial snapshot.
-- Rust reads canonical policy through an epoch-authenticated native client with
-  bounded request deadlines. The legacy development catalog adapter retains the
-  shared `COMMON_HTTP_FETCH_*` timeout and retry policy.
+- Enabled, accepted jobs define the reviewed collection set and maximum
+  ceiling per collection. The native review orders ceilings from highest to
+  lowest. A changed contract or OpenSea slug invalidates the old job identity
+  until the user reviews and saves the job again.
+- Rust reads canonical policy over mutual TLS with bounded request deadlines.
+  Each page must match the requested revision and digest. Startup reads
+  aggregated limits. The Admin catalog also reads jobs and unresolved leases.
 - a per-bot monotonic lifecycle generation is reserved before dependency waiting,
   prompt, decrypt, or spawn work begins
 - Stop remains available during authorization review and startup; it cancels the
@@ -1007,8 +1009,7 @@ Unlock rules:
 
 User-facing authorization review:
 
-- Admin calls the proposed state `bidding authorization request`, not a native
-  mandate
+- Admin displays `Userland bidding policy` with requested and effective revisions
 - the trusted prompt calls the reviewed state `Bidding authorization`
 - the running summary calls granted authority `active bidding authorization`
 - the authorization prompt assumes live placement and does not display the
@@ -1016,8 +1017,8 @@ User-facing authorization review:
 - enabled trait offers explicitly state that the pinned OpenSea SignedZone is
   trusted
 - the global review states the WETH allowance cap, minimum priority fee and
-  maximum fee in Gwei per gas, maximum network fee in ETH per one approval
-  transaction, pending-transaction behavior, and trait-offer trust
+  maximum fee in Gwei per gas, separate ETH fee caps per approval and per
+  onchain cancellation, pending-transaction behavior and trait-offer trust
 - every review field label is cyan; only each exact WETH, ETH, or Gwei amount
   together with its unit is yellow, while ordinary values and scope text remain
   plain
@@ -1026,15 +1027,14 @@ User-facing authorization review:
   OpenSea slug, contract address, and token scope
 - caps state both unit and denominator: `max WETH for any one NFT` and
   `max NFTs per offer`
-- Admin shows the fixed offer quantity as a read-only input with value `1`; the
-  native prompt and active summary show that same value
-- the WebView does not submit an offer quantity; Rust fixes it at one before
-  native review and signer enforcement
+- Admin shows the accepted quantity for each job. The current native startup
+  review accepts only a maximum quantity of one NFT per offer. The WebView
+  supplies no quantities to the start command.
 - Admin, prompt, and active summary must show the same Rust-resolved identity and
   limits in the same terms
-- bootstrapping and active Admin state reads its policy from the frozen
-  supervisor mandate for that generation, never newly edited Config; current
-  Config is shown separately as next-start settings
+- the active global policy comes from the supervisor mandate for the current
+  generation. Admin displays updated Config as next-start settings and current
+  accepted jobs separately under Userland bidding policy.
 - offer expiration remains an Admin-only operational setting and is not part of
   native authorization
 - bidding authorization opens a resizable 768 × 666 physical-pixel window with
@@ -1097,7 +1097,8 @@ Current frame shape:
 4. metadata JSON
 5. 32 raw private-key bytes
 
-Current bidding metadata shape:
+The public bidding metadata fields are shown below. Installed frames also
+carry a private `runtimeBootstrap` field in the same JSON object.
 
 ```json
 {
@@ -1142,7 +1143,9 @@ Protocol requirements:
   `onchainCancelMaxGasFeeWei`; version 3 and a missing policy are rejected
   without fallback
 - Rust and TypeScript validate the same committed version-4 golden frame
-- metadata is non-secret
+- installed recipients require the expected native service identity. The
+  private bootstrap contains credentials and is separated from the public
+  metadata before lifecycle events or status reporting.
 - raw key bytes are binary, not hex text
 - child process derives the exact frame length from the bounded header and does
   not wait for EOF before parsing it
@@ -1168,6 +1171,7 @@ The bot entrypoint must:
   policy; after that check, the mandate remains the authority
 - construct exactly one viem private-key account at the Node entry boundary
 - verify the account address against the envelope metadata
+- install the service identity for the expected bot role only after these checks
 - overwrite the aliased key bytes and every byte of the original mutable frame
   in `finally`, on success and every failure, before config or long-running
   runtime bootstrap begins
@@ -1189,14 +1193,18 @@ The bot entrypoint must:
 - keep lifecycle event payloads limited to non-secret runtime metadata
 - write only non-secret heartbeat/state rows to `trading_bot_runtime_state`
 - load bidding jobs from SQLite after secret handoff; the DB contains declared job config, not wallet material
-- admit only enabled jobs matching the immutable mandate before snapshots,
-  token-price warmup, stream watches, scans or create/update execution; skipped
-  command rows complete without retries and their declarations remain stored
+- admit only enabled SQLite jobs matching accepted backend revisions and
+  collection identities before market preparation and scheduling
 - retain tracked active-order evidence for display and explicit cancellation,
   including orders from an older spec revision, without scheduling unauthorized jobs
 - carry `collectionId` on every runtime job and require an OpenSea slug for every enabled placement job
-- enforce the mandate's chain, collection ID, contract, OpenSea slug, WETH cap, and fixed quantity again at the final restricted OpenSea signing boundary for every offer revision
-- keep offchain cancellation outside the placement mandate; unauthenticated loopback pause/archive mutations can therefore cancel tracked offers as an accepted local-alpha availability risk
+- re-read the exact job before signing and acquire a backend lease tied to its
+  revision, maker, order hash, payload digest and expiry. Treat a missing or
+  mismatched reply after signing as uncertain. See the
+  [bidding runtime](../trading/01-bidding-runtime-and-jobs.md#opensea-sdk--api-surface).
+- keep cancellation of tracked orders independent of current placement authority.
+  A recovery-only boot checks finalized orders without constructing the SDK,
+  a transaction client or a command consumer.
 - never log the payload or derived private-key hex
 
 Important limitation:
@@ -1418,7 +1426,7 @@ Current responsibilities:
 - wallet import, list, one-time export, and remove controls
 - address display
 - bidding-bot wallet assignment and start/stop controls
-- proposed and active bidding authorization display
+- current Userland policy and active native authorization display
 - locked/running/error state display
 
 Current frontend organization:
@@ -1595,9 +1603,9 @@ The manual matrix should explicitly verify:
 - bot crash -> error state, followed by a fresh unlock on the next start
 - Stop remains usable during authorization review, decrypt, and startup
 - hard-killing the desktop process cannot leave the bot PID or heartbeat active
-- Admin request, trusted prompt, and active authorization use the same named
+- Admin policy, trusted prompt, and active authorization use the same named
   chain, qualified IDs, collection identity, units, and limits
-- stopped, draft, native review, awaiting unlock, bootstrapping, active,
+- stopped, native review, awaiting unlock, bootstrapping, active, recovery-only,
   config-changed-while-active, and validation-error states at representative and
   narrow Admin widths; inspect the native client at its actual 768x1024 pixels
 - global policy, all-contract, token-range, and explicit-token-ID review pages
@@ -1633,10 +1641,9 @@ The current desktop composition includes:
   completed.
 - Windows wallet files inherit app-data permissions; explicit current-user ACL
   application and verification remain tracked by `BKL-059`.
-- Wallet decryption does not authenticate browser-origin job proposals. The
-  immutable native-reviewed bidding authorization restricts what the signer can
-  place; the separate loopback identity gap is documented in
-  [Local Runtime Trust](07-local-runtime-trust.md).
+- Wallet decryption and browser authentication have separate lifetimes.
+  Session revocation stops new admissions. Accepted commands and unresolved
+  signatures can outlive the session. See [Local Runtime Trust](07-local-runtime-trust.md).
 
 ## Explicit Rejections
 
