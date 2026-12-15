@@ -126,14 +126,13 @@ actual outbox publisher's rights and the hosted Node pin. The
 [implementation record](trusted-userland/06-production-implementation.md) records
 verification separately from historical gates.
 
-Broader decisions remain unresolved:
+The [policy and recovery contracts](trusted-userland/06-production-implementation.md#canonical-bidding-and-recovery)
+address SL-003 and SL-004. The bot reads individual jobs before signing and
+uses bounded pages for synchronization. Userland releases confirmed rejections
+and checks for a committed receipt when a response is lost.
 
-- **SL-003:** canonical policy history can exceed the mandatory reader limit.
-  Bounded summary/job/lease retrieval is needed; increasing a fixed cap alone
-  does not provide a durable bound.
-- **SL-004:** definite browser failures can exhaust retained recovery slots.
-  Outcome classification must preserve earlier uncertain/accepted work; HTTP
-  status alone cannot safely discard its operation identity.
+Two high-priority findings remain open.
+
 - **SL-005** tracks [untrusted resource fetching](#untrusted-resource-fetching).
 - **SL-007** tracks [NATS consumer provisioning](#nats-consumer-provisioning).
 
