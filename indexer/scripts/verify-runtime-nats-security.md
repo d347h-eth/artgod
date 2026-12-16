@@ -28,6 +28,13 @@ wrong-server, plaintext, and previous-generation TLS
 negatives. The production broker ACL is generated with `yarn security:generate` and
 checked with `yarn check:runtime-security`.
 
+The gate simulates saved delivery addresses on the pinned broker. It leaves one
+sync job unacknowledged and another queued on a legacy inbox, and a bidding
+wake-up pending on a previous generation's inbox. The production adapters must
+resume the original durables and advance their ACK floors while direct
+subscriptions to the old addresses remain denied. The offline packaged
+orderbook check also restarts the workers on the same store with a new identity.
+
 The venue checks deliver OpenSea and VVV fetches from the scheduler and a VVV
 fetch from collection activation. Both readers use their original chain-scoped
 durable names. Raw stream events reach offchain ingest directly or through the
