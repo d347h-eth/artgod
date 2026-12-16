@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveNatsConsumerConfigUpdate } from "../src/infra/queue/nats.js";
+import { resolveNatsConsumerConfigUpdate } from "@artgod/shared/queue/nats-push-consumer";
 import { OPENSEA_RECONCILE_WORKER_POLICY } from "../src/config/opensea-reconcile-worker.js";
 import { natsJobConsumerName } from "../src/domain/nats-consumers.js";
 import { ORDERBOOK_VENUE } from "../src/domain/orderbook.js";

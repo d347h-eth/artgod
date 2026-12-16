@@ -8,21 +8,15 @@ import { ORDERBOOK_POLICY } from "../../domain/orderbook.js";
 import { createHash } from "node:crypto";
 import { retainFailure } from "./sqlite-failure-reports.js";
 import { registerPublicationWake } from "../../application/queue-outbox/wake.js";
-import {
-    resolveNatsConnectionOptions,
-    runtimeNatsInboxPrefix,
-} from "@artgod/shared/security/nats-runtime";
+import { resolveNatsConnectionOptions } from "@artgod/shared/security/nats-runtime";
+import { subscribeNatsPushConsumer } from "@artgod/shared/queue/nats-push-consumer";
 import { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";
 import {
     connect,
-    consumerOpts,
-    createInbox,
+    DeliverPolicy,
     JSONCodec,
-    nanos,
     RetentionPolicy,
     StorageType,
-    type ConsumerInfo,
-    type ConsumerUpdateConfig,
     type JetStreamClient,
     type JsMsg,
     type JetStreamManager,
@@ -60,37 +54,6 @@ export type NatsQueueConfig = {
     /** SQLite market loops can start before this process attaches its broker consumers. */
     waitOnFirstConnect?: boolean;
 };
-
-type DesiredConsumerConfig = {
-    maxAckPending?: number;
-    ackWaitMs?: number;
-};
-
-type ConsumerConfigSnapshot = Pick<
-    ConsumerInfo["config"],
-    "max_ack_pending" | "ack_wait"
->;
-
-// Computes mutable durable consumer settings that drifted from runtime config.
-export function resolveNatsConsumerConfigUpdate(
-    existing: ConsumerConfigSnapshot,
-    desired: DesiredConsumerConfig,
-): Partial<ConsumerUpdateConfig> {
-    const update: Partial<ConsumerUpdateConfig> = {};
-    if (
-        desired.maxAckPending !== undefined &&
-        existing.max_ack_pending !== desired.maxAckPending
-    ) {
-        update.max_ack_pending = desired.maxAckPending;
-    }
-    if (desired.ackWaitMs !== undefined) {
-        const ackWaitNanos = nanos(desired.ackWaitMs);
-        if (existing.ack_wait !== ackWaitNanos) {
-            update.ack_wait = ackWaitNanos;
-        }
-    }
-    return update;
-}
 
 export class NatsJetStreamQueue implements QueuePort {
     private readonly streamName: string;
@@ -196,28 +159,15 @@ export class NatsJetStreamQueue implements QueuePort {
     ): Promise<() => Promise<void>> {
         await this.ensureStream();
         const subject = this.subjectForQueue(queue, options.workClass);
-        await this.reconcileConsumerConfig(subject, options);
         const codec = JSONCodec<JobEnvelope<TPayload>>();
-        const opts = consumerOpts();
-
-        opts.durable(options.consumerName);
-        // nats.js defaults config.name to an empty string; name it explicitly so
-        // the filtered consumer-create API is used instead of the legacy bypass.
-        opts.consumerName(options.consumerName);
-        opts.bindStream(this.streamName);
-        opts.manualAck();
-        opts.ackExplicit();
-        opts.deliverTo(createInbox(runtimeNatsInboxPrefix()));
-        opts.filterSubject(subject);
-        opts.deliverAll();
-        if (options.maxInFlight !== undefined) {
-            opts.maxAckPending(options.maxInFlight);
-        }
-        if (options.ackWaitMs !== undefined) {
-            opts.ackWait(options.ackWaitMs);
-        }
-
-        const sub = await this.js.subscribe(subject, opts);
+        const sub = await subscribeNatsPushConsumer(this.js, this.jsm.consumers, {
+            stream: this.streamName,
+            consumerName: options.consumerName,
+            subject,
+            deliverPolicy: DeliverPolicy.All,
+            maxAckPending: options.maxInFlight,
+            ackWaitMs: options.ackWaitMs,
+        });
         const archiveFailures =
             retainsOrderbookFailure(queue) ||
             queue === QUEUE_NAMES.OrdersUpdateById;
@@ -506,75 +456,6 @@ export class NatsJetStreamQueue implements QueuePort {
             workClass,
         );
     }
-
-    private async reconcileConsumerConfig(
-        subject: string,
-        options: SubscribeOptions,
-    ): Promise<void> {
-        let info: ConsumerInfo;
-        try {
-            info = await this.jsm.consumers.info(
-                this.streamName,
-                options.consumerName,
-            );
-        } catch (error) {
-            if (isConsumerNotFound(error)) return;
-            throw error;
-        }
-
-        assertConsumerSubjectMatches(info, subject, options.consumerName);
-        const update = resolveNatsConsumerConfigUpdate(info.config, {
-            maxAckPending: options.maxInFlight,
-            ackWaitMs: options.ackWaitMs,
-        });
-        if (Object.keys(update).length === 0) return;
-
-        // Preserve the exact subject and explicit name on the update path too;
-        // nats.js otherwise falls back to its broader legacy consumer API.
-        const filteredUpdate: Partial<ConsumerUpdateConfig> &
-            Pick<
-                ConsumerInfo["config"],
-                "name" | "filter_subject" | "filter_subjects"
-            > = {
-            ...update,
-            name: options.consumerName,
-            filter_subject: subject,
-            filter_subjects: undefined,
-        };
-        await this.jsm.consumers.update(
-            this.streamName,
-            options.consumerName,
-            filteredUpdate,
-        );
-    }
-}
-
-function assertConsumerSubjectMatches(
-    info: ConsumerInfo,
-    subject: string,
-    consumerName: string,
-): void {
-    const filterSubject = info.config.filter_subject;
-    if (filterSubject && filterSubject !== subject) {
-        throw new Error(
-            `Durable consumer ${consumerName} filters ${filterSubject}, expected ${subject}`,
-        );
-    }
-
-    const filterSubjects = info.config.filter_subjects;
-    if (
-        filterSubjects &&
-        (filterSubjects.length !== 1 || filterSubjects[0] !== subject)
-    ) {
-        throw new Error(
-            `Durable consumer ${consumerName} does not filter ${subject}`,
-        );
-    }
-}
-
-function isConsumerNotFound(error: unknown): boolean {
-    const code = (error as { code?: string | number } | undefined)?.code;
-    return code === "404" || code === 404;
 }
 
 function isStreamNotFound(error: unknown): boolean {

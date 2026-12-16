@@ -39,8 +39,10 @@ import {
     NATS_JOB_STREAM_MAX_AGE_NANOS,
 } from "@artgod/shared/queue/nats-job-stream";
 import {
+    TRADING_JOB_SIGNAL_KIND,
     tradingJobSignalStreamName,
     tradingBiddingJobsChangedSubject,
+    type TradingBiddingJobsChangedSignal,
 } from "@artgod/shared/types";
 import { QUEUE_NAMES, type QueueName } from "../src/domain/queues.js";
 import { DEFAULT_DESKTOP_NATS_VERSION } from "../../scripts/build/native-runtime-dependencies.mjs";
@@ -60,6 +62,7 @@ import { RPC_RATE_LIMIT_MODE } from "@artgod/shared/evm/rpc-resilience";
 import { verifyDomainOutboxPublication } from "./helpers/runtime-outbox-probe.js";
 
 const PROBE_ARGUMENT = {
+    BiddingSignal: "--bidding-signal-probe",
     DomainRecovery: "--domain-recovery-probe",
     RpcBudget: "--rpc-budget-probe",
     RpcBudgetClient: "--rpc-budget-client",
@@ -67,6 +70,10 @@ const PROBE_ARGUMENT = {
 
 // A separate process keeps the production bootstrap immutable while the main
 // gate exercises the sync role's worker adapter in its own process.
+if (process.argv[2] === PROBE_ARGUMENT.BiddingSignal) {
+    await verifyPendingBiddingSignal(process.argv.slice(3));
+    process.exit(0);
+}
 if (process.argv[2] === PROBE_ARGUMENT.DomainRecovery) {
     await verifyDomainPublicationRecovery(process.argv.slice(3));
     process.exit(0);
@@ -220,8 +227,9 @@ try {
             resolveNatsJobSubject(prefix, QUEUE_NAMES.BackfillSync),
             codec.encode({ test: "authorized" }),
         );
+    const deliveries = sub[Symbol.asyncIterator]();
     const message = await Promise.race([
-        sub[Symbol.asyncIterator]().next(),
+        deliveries.next(),
         delay(3000).then(() => {
             throw new Error("Authorized delivery timed out");
         }),
@@ -691,6 +699,56 @@ try {
     await bidMessage.value.ackAck();
     check("backend publishes and bidder consumes/acks only bidding wakeups");
     bidSub.unsubscribe();
+    await bidder.flush();
+    const bidderConsumers = (await bidder.jetstreamManager()).consumers;
+    const previousInbox = createInbox(
+        runtimeNatsInboxPrefix(
+            readProbeBootstrap(
+                priorManifestPath,
+                RUNTIME_SECURITY.roles.tradingBidding,
+            ),
+        ),
+    );
+    await bidderConsumers.update(signals, NATS_BIDDING_SIGNAL_CONSUMER, {
+        deliver_subject: previousInbox,
+    });
+    const previousBidder = await bidderConsumers.info(
+        signals,
+        NATS_BIDDING_SIGNAL_CONSUMER,
+    );
+    assert.equal(previousBidder.config.deliver_subject, previousInbox);
+    await deniedSubscription(
+        bidder,
+        previousInbox,
+        "bidder cannot use its previous generation's inbox",
+    );
+    const pendingSignal = await backend.jetstream().publish(
+        signal,
+        JSONCodec<TradingBiddingJobsChangedSignal>().encode({
+            kind: TRADING_JOB_SIGNAL_KIND.BiddingJobsChanged,
+            commandIds: [1],
+            jobIds: ["pending"],
+            publishedAt: new Date().toISOString(),
+        }),
+    );
+    await runRoleProbe(PROBE_ARGUMENT.BiddingSignal, [
+        manifestPath,
+        prefix,
+        chain,
+        RUNTIME_SECURITY.roles.tradingBidding,
+    ]);
+    const resumedBidder = await bidderConsumers.info(
+        signals,
+        NATS_BIDDING_SIGNAL_CONSUMER,
+    );
+    assert.equal(resumedBidder.created, previousBidder.created);
+    assert.equal(resumedBidder.ack_floor.stream_seq, pendingSignal.seq);
+    assert(
+        resumedBidder.config.deliver_subject?.startsWith(
+            `${runtimeNatsInboxPrefix(boot(RUNTIME_SECURITY.roles.tradingBidding))}.`,
+        ),
+    );
+    check("bidder resumes a pending wake-up after runtime identity rotation");
     await deniedSubscription(
         backend,
         `${runtimeNatsInboxPrefix(syncBoot)}.stolen`,
@@ -720,8 +778,47 @@ try {
         "prior-generation client certificate is rejected",
         false,
     );
+    // Leave one delivery unacknowledged and one still waiting on the broker.
+    const publishJob = (jobId: string) =>
+        backend.jetstream().publish(
+            resolveNatsJobSubject(prefix, QUEUE_NAMES.BackfillSync),
+            JSONCodec().encode({
+                jobId,
+                kind: "fixture",
+                queue: QUEUE_NAMES.BackfillSync,
+                payload: {},
+                attempt: 0,
+                scheduledAt: Date.now(),
+                chainId: Number(chain),
+            }),
+        );
+    const inflight = await publishJob("interrupted");
+    const interrupted = await Promise.race([
+        deliveries.next(),
+        delay(3000).then(() => {
+            throw new Error("Missing interrupted delivery");
+        }),
+    ]);
+    assert(!interrupted.done);
+    assert.equal(interrupted.value.info.streamSequence, inflight.seq);
     sub.unsubscribe();
     await sync.flush();
+    // Simulate the bare inbox persisted by installations before role scoping.
+    const legacyInbox = createInbox();
+    const syncConsumers = (await sync.jetstreamManager()).consumers;
+    await syncConsumers.update(jobs, syncConsumer, {
+        deliver_subject: legacyInbox,
+    });
+    const pending = await publishJob("queued");
+    const previousSync = await syncConsumers.info(jobs, syncConsumer);
+    assert.equal(previousSync.config.deliver_subject, legacyInbox);
+    assert.equal(previousSync.num_ack_pending, 1);
+    assert.equal(previousSync.num_pending, 1);
+    await deniedSubscription(
+        sync,
+        legacyInbox,
+        "worker cannot use an unscoped legacy inbox",
+    );
     await sync.close();
     process.env[RUNTIME_SECURITY.env.runtimeMode] =
         RUNTIME_SECURITY.modes.installed;
@@ -731,45 +828,43 @@ try {
         streamPrefix: prefix,
     });
     try {
-        let resolveDelivery!: () => void;
-        const delivered = new Promise<void>((resolve) => {
-            resolveDelivery = resolve;
-        });
+        const received: number[] = [];
+        const delivered = Promise.withResolvers<void>();
         const stop = await productionQueue.subscribe(
             QUEUE_NAMES.BackfillSync,
             async (message) => {
+                received.push(message.origin!.sequence);
                 await message.ack();
-                resolveDelivery();
+                if (received.length === 2) delivered.resolve();
             },
-            { consumerName: syncConsumer, maxInFlight: 2, ackWaitMs: 2000 },
-        );
-        await backend.jetstream().publish(
-            resolveNatsJobSubject(prefix, QUEUE_NAMES.BackfillSync),
-            Buffer.from(
-                JSON.stringify({
-                    jobId: "production-queue-fixture",
-                    kind: "fixture",
-                    queue: QUEUE_NAMES.BackfillSync,
-                    payload: {},
-                    attempt: 0,
-                    scheduledAt: Date.now(),
-                    chainId: Number(chain),
-                }),
-            ),
+            { consumerName: syncConsumer, maxInFlight: 2, ackWaitMs: 60_000 },
         );
         await Promise.race([
-            delivered,
+            delivered.promise,
             delay(3000).then(() => {
                 throw new Error("Production queue delivery timed out");
             }),
         ]);
-        const current = await manager.consumers.info(jobs, syncConsumer);
-        assert.equal(current.config.max_ack_pending, 2);
-        assert.equal(current.config.ack_wait, 2_000_000_000);
-        check(
-            "production worker adapter updates existing filtered consumer and receives work",
-        );
         await stop();
+        assert.deepEqual(
+            received.sort((a, b) => a - b),
+            [inflight.seq, pending.seq],
+        );
+        const current = await manager.consumers.info(jobs, syncConsumer);
+        assert.equal(current.created, previousSync.created);
+        assert.equal(current.ack_floor.stream_seq, pending.seq);
+        assert.equal(current.num_ack_pending, 0);
+        assert.equal(current.num_pending, 0);
+        assert(
+            current.config.deliver_subject?.startsWith(
+                `${runtimeNatsInboxPrefix(syncBoot)}.`,
+            ),
+        );
+        assert.equal(current.config.max_ack_pending, 2);
+        assert.equal(current.config.ack_wait, 60_000_000_000);
+        check(
+            "worker resumes interrupted and queued work on the original durable after upgrading a legacy inbox",
+        );
     } finally {
         await productionQueue.close();
     }
@@ -793,6 +888,8 @@ try {
         "indexer/src/application/queue-outbox/wake.ts",
         "indexer/src/runtime/opensea-reconcile-worker.ts",
         "shared/queue/nats-job-stream.ts",
+        "shared/queue/nats-push-consumer.ts",
+        "trading/src/adapters/jobs/nats-bidding-job-command-signal-listener.ts",
         "shared/security/nats-runtime.ts",
         "shared/queue/nats-rpc-budget.ts",
         "indexer/src/infra/rpc/nats-budget.ts",
@@ -839,6 +936,35 @@ try {
         path.join(path.dirname(manifestPath), "nats-test-server.log"),
         log,
     );
+}
+
+async function verifyPendingBiddingSignal(args: string[]): Promise<void> {
+    const [, prefix] = args;
+    const bootstrap = await initializeProbeRuntime(
+        RUNTIME_SECURITY.roles.tradingBidding,
+    );
+    const { NatsBiddingJobCommandSignalListener } =
+        await import("../../trading/src/adapters/jobs/nats-bidding-job-command-signal-listener.js");
+    const listener = new NatsBiddingJobCommandSignalListener({
+        natsUrl: bootstrap.nats.url,
+        streamPrefix: prefix,
+        consumerName: NATS_BIDDING_SIGNAL_CONSUMER,
+    });
+    const received = Promise.withResolvers<TradingBiddingJobsChangedSignal>();
+    const handle = await listener.start(async (signal) =>
+        received.resolve(signal),
+    );
+    try {
+        const signal = await Promise.race([
+            received.promise,
+            delay(3000).then(() => {
+                throw new Error("Pending bidding wake-up timed out");
+            }),
+        ]);
+        assert.deepEqual(signal.jobIds, ["pending"]);
+    } finally {
+        await handle.shutdown();
+    }
 }
 
 async function verifyDomainPublicationRecovery(args: string[]): Promise<void> {
