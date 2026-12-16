@@ -147,6 +147,14 @@ Subscribing:
 - Reconciles existing durable consumer `maxAckPending` / `ackWaitMs` on worker startup so runtime config changes take effect after relaunch.
 - A simple limiter controls concurrency in-process.
 
+JetStream stores the push delivery inbox alongside the durable cursor. Installed
+workers and the bidding signal listener check that inbox before binding. On
+upgrade from an unscoped inbox or after runtime identity rotation, they update
+the inactive consumer in place to use the current role's inbox. Acknowledged
+progress survives, interrupted deliveries can retry and queued work remains
+available. An active or incompatible consumer blocks attachment. Source and
+public deployments keep their existing delivery addresses.
+
 The reconciliation scheduler can publish `orderbook.fetch` to the OpenSea and
 VVV queues. Collection activation also wakes VVV. The reconciliation worker
 uses one in-flight job per venue, a 30-second ACK deadline and 10-second lease

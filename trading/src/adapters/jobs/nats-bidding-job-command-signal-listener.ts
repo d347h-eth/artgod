@@ -1,7 +1,5 @@
-import {
-    resolveNatsConnectionOptions,
-    runtimeNatsInboxPrefix,
-} from "@artgod/shared/security/nats-runtime";
+import { resolveNatsConnectionOptions } from "@artgod/shared/security/nats-runtime";
+import { subscribeNatsPushConsumer } from "@artgod/shared/queue/nats-push-consumer";
 import { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";
 import { NATS_TRADING_SIGNAL_MAX_AGE_NANOS } from "@artgod/shared/queue/nats-trading-signals";
 import {
@@ -9,8 +7,8 @@ import {
     RetentionPolicy,
     StorageType,
     connect,
-    consumerOpts,
-    createInbox,
+    DeliverPolicy,
+    type JetStreamSubscription,
     type JetStreamManager,
 } from "nats";
 import {
@@ -60,23 +58,27 @@ export class NatsBiddingJobCommandSignalListener {
         const connection = await connect(
             resolveNatsConnectionOptions(this.config.natsUrl),
         );
-        const js = connection.jetstream();
-        const jsm = await connection.jetstreamManager();
-        await ensureTradingSignalStream(jsm, this.streamName, this.subject);
+        let subscription: JetStreamSubscription;
+        try {
+            const jsm = await connection.jetstreamManager();
+            await ensureTradingSignalStream(jsm, this.streamName, this.subject);
+            subscription = await subscribeNatsPushConsumer(
+                connection.jetstream(),
+                jsm.consumers,
+                {
+                    stream: this.streamName,
+                    consumerName: this.config.consumerName,
+                    subject: this.subject,
+                    deliverPolicy: DeliverPolicy.New,
+                },
+            );
+        } catch (error) {
+            // The bidder continues polling SQLite if this optional listener fails.
+            await connection.close();
+            throw error;
+        }
 
         const codec = JSONCodec<TradingBiddingJobsChangedSignal>();
-        const options = consumerOpts();
-        options.durable(this.config.consumerName);
-        options.consumerName(this.config.consumerName);
-        options.bindStream(this.streamName);
-        options.manualAck();
-        options.ackExplicit();
-        options.deliverNew();
-        options.deliverTo(createInbox(runtimeNatsInboxPrefix()));
-        options.filterSubject(this.subject);
-
-        // Subscribe to JetStream wake-up signals so DB Outbox processing can run immediately after CRUD.
-        const subscription = await js.subscribe(this.subject, options);
         let stopping = false;
         const tasks = new Set<Promise<void>>();
         const loop = (async () => {

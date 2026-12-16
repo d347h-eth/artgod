@@ -221,7 +221,7 @@ try {
     const readyEvent = await next();
     if (readyEvent.event !== "ready")
         throw Error("Expected native fixture readiness");
-    const { status } = readyEvent;
+    let { status } = readyEvent;
     const assertRunning = () => {
         if (child.exitCode !== null || child.signalCode !== null)
             throw Error(
@@ -243,7 +243,7 @@ try {
         ],
         [roles.indexerDomain, RUNTIME_READY_MESSAGE.DomainWorker],
     ] as const;
-    await waitForFixture(async () => {
+    const workersReady = async () => {
         assertRunning();
         for (const [role, message] of ready) {
             const log = await readFile(
@@ -258,7 +258,17 @@ try {
                 return false;
         }
         return true;
-    }, "packaged orderbook worker startup");
+    };
+    await waitForFixture(workersReady, "packaged orderbook worker startup");
+    if (values.offline) {
+        // Reopen the same JetStream store with fresh native credentials. A
+        // clean first launch alone cannot detect stale consumer inboxes.
+        const previousEpoch = status.epoch;
+        status = await command("restart");
+        if (status.epoch === previousEpoch)
+            throw Error("Expected a fresh runtime identity on restart");
+        await waitForFixture(workersReady, "packaged orderbook worker restart");
+    }
     if (!values.offline)
         await waitForFixture(
             () => {
