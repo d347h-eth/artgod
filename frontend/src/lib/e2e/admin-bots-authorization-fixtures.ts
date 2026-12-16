@@ -28,6 +28,7 @@ export const ADMIN_BOTS_INFRASTRUCTURE_OFFLINE_MESSAGE =
 // Materially different Admin states covered by rendered authorization verification.
 export const ADMIN_BOTS_AUTHORIZATION_SCENARIO = {
 	Stopped: 'stopped',
+	Legacy: 'legacy',
 	Draft: 'draft',
 	AwaitingUnlock: 'awaiting_unlock',
 	Bootstrapping: 'bootstrapping',
@@ -157,6 +158,16 @@ export function createAdminBotsAuthorizationFixture(scenario: AdminBotsAuthoriza
 		async loadBiddingPolicy() {
 			if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.InfrastructureOffline) {
 				throw new Error(ADMIN_BOTS_INFRASTRUCTURE_OFFLINE_MESSAGE);
+			}
+			if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.Legacy) {
+				return {
+					...POLICY,
+					requestedRevision: 0,
+					effectiveRevision: null,
+					legacyJobCount: 2,
+					collections: [],
+					jobs: []
+				};
 			}
 			if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.RecoveryOnly) {
 				return {
