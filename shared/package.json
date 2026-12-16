@@ -131,6 +131,7 @@
         "./observability/trading-metrics": "./observability/metrics/trading.ts",
         "./observability/rpc": "./observability/rpc.ts",
         "./observability/log-reporting": "./observability/log-reporting.ts",
+        "./queue/outbox-retry": "./queue/outbox-retry.ts",
         "./queue/nats-job-stream": "./queue/nats-job-stream.ts",
         "./queue/nats-push-consumer": "./queue/nats-push-consumer.ts",
         "./queue/nats-rpc-budget": "./queue/nats-rpc-budget.ts",

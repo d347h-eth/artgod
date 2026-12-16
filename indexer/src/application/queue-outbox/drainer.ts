@@ -1,3 +1,7 @@
+import {
+    OUTBOX_RETRY,
+    outboxRetryDelayMs,
+} from "@artgod/shared/queue/outbox-retry";
 import { logger } from "@artgod/shared/utils";
 import type { JobEnvelope, QueuePublication } from "../../domain/jobs.js";
 import type { QueueName } from "../../domain/queues.js";
@@ -73,9 +77,7 @@ export type QueueOutboxDrainerOptions = {
 export const QUEUE_OUTBOX_DRAINER_DEFAULTS = {
     PollMs: 1_000,
     Limit: 100,
-    MaxAttempts: 5,
-    RetryBaseDelayMs: 1_000,
-    RetryMaxDelayMs: 60_000,
+    ...OUTBOX_RETRY,
     StopWaitMs: 10,
 } as const;
 
@@ -280,13 +282,11 @@ function resolveRetryDelayMs(
     attempts: number,
     options: QueueOutboxDrainerOptions,
 ): number {
-    const base =
-        options.retryBaseDelayMs ??
-        QUEUE_OUTBOX_DRAINER_DEFAULTS.RetryBaseDelayMs;
-    const max =
-        options.retryMaxDelayMs ??
-        QUEUE_OUTBOX_DRAINER_DEFAULTS.RetryMaxDelayMs;
-    return Math.min(max, base * 2 ** Math.max(0, attempts - 1));
+    return outboxRetryDelayMs(
+        attempts,
+        options.retryBaseDelayMs,
+        options.retryMaxDelayMs,
+    );
 }
 
 function sleep(ms: number): Promise<void> {

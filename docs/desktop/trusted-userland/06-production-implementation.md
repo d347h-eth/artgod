@@ -41,10 +41,10 @@ settlement have separate domain semantics.
 Catalog mutations commit desired state, the final response and queued work in one
 SQLite transaction. External identity probes run before that transaction, then
 the owning use case rechecks mutable identity and status inside it. The durable
-outbox preserves publication order and message identity, quarantines invalid
-provenance, and resumes interrupted claims under a new owner. Broker delivery is
-at-least-once; broker deduplication does not make downstream effects exactly-once.
-Image-cache deletion is an accepted after-commit action.
+outbox preserves per-collection order and message identity, quarantines invalid
+provenance and resumes interrupted claims under a new owner. Unrelated work
+continues during retry backoff. See [Backend catalog delivery](../../backend/01-api-and-application-architecture.md#backend-catalog-delivery)
+for deadlines, terminal failure evidence and cache cleanup.
 
 ## Private services and broker
 
