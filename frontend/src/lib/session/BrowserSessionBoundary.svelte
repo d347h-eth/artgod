@@ -18,12 +18,9 @@
 		const stopState = sessionState.subscribe((next) => {
 			if (next.phase === BROWSER_SESSION_PHASE.Active) {
 				everConnected = true;
-				// The initial route already loaded under the active session. Reload
-				// only after a lock (including a loader's 401) or connection loss.
-				if (
-					previousPhase === BROWSER_SESSION_PHASE.Locked ||
-					previousPhase === BROWSER_SESSION_PHASE.Unavailable
-				) void invalidateAll();
+				// Initial loaders already ran. Retry them when access returns.
+				if (previousPhase !== BROWSER_SESSION_PHASE.Checking &&
+					previousPhase !== BROWSER_SESSION_PHASE.Active) void invalidateAll();
 			}
 			previousPhase = next.phase;
 		});

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
+import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
 import type { BrowserSessionStatus } from '@artgod/shared/security/browser-session';
 import {
 	BROWSER_SESSION_PHASE,
@@ -19,7 +20,7 @@ function status(authenticated = true): BrowserSessionStatus {
 		session: authenticated
 			? {
 					id: 'non-secret-handle',
-					scopes: [],
+					scopes: [RUNTIME_SECURITY.scopes.catalogRead],
 					expiresAt: '2026-09-19T18:00:00Z',
 					idleExpiresAt: '2026-09-19T10:30:00Z'
 				}

@@ -2,6 +2,8 @@
 	import LoadingBladeBar from '$lib/components/LoadingBladeBar.svelte';
 	import {
 		BROWSER_SESSION_PHASE,
+		browserPermissionLabel,
+		WORKSPACE_SCOPE,
 		type BrowserSessionController,
 		type BrowserSessionState
 	} from './browser-session-controller';
@@ -56,9 +58,25 @@
 			<p class="muted bootstrap-inline-progress" role="status">
 				Checking connection… <LoadingBladeBar ariaLabel="checking connection" barLength={2} />
 			</p>
-		{:else if view.phase === BROWSER_SESSION_PHASE.Active}
+		{:else if view.phase === BROWSER_SESSION_PHASE.Active || view.phase === BROWSER_SESSION_PHASE.Restricted}
 			<p class="runtime-pass" role="status">Browser connected.</p>
-			{#if returnPath}<div class="runtime-controls runtime-v"><a href={returnPath}>open workspace</a></div>{/if}
+			<div class="runtime-kv-grid">
+				<div>
+					<span class="runtime-k">permissions</span>
+					<span class="runtime-v">{view.status?.session?.scopes.map(browserPermissionLabel).join(', ')}</span>
+				</div>
+			</div>
+			{#if view.phase === BROWSER_SESSION_PHASE.Restricted}
+				<p class="runtime-warn">To open the workspace, disconnect and reconnect with “{browserPermissionLabel(WORKSPACE_SCOPE)}” selected in Admin.</p>
+				<div class="runtime-controls">
+					<button type="button" class="action-button-negative" disabled={view.busy}
+						aria-busy={view.busy} onclick={() => void controller.logout()}>
+						{view.busy ? 'disconnecting…' : 'disconnect'}
+					</button>
+				</div>
+			{:else if returnPath}
+				<div class="runtime-controls runtime-v"><a href={returnPath}>open workspace</a></div>
+			{/if}
 		{:else}
 			{#if view.pairing}
 				<p class="muted">Paste this code in ArtGod Admin under Browser.</p>

@@ -18,7 +18,7 @@
 		admit: async (input) => {
 			lastAction = JSON.stringify(input);
 			if (hold && !(await approval.promise)) throw new Error('Fixture admission rejected');
-			native.sessions = [fixtureBrowserSession(true).session!];
+			native.sessions = [{ ...fixtureBrowserSession(true).session!, scopes: input.scopes }];
 			return structuredClone(native);
 		},
 		revoke: async () => { native.sessions = []; return structuredClone(native); },

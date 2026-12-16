@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import type { BrowserTrustStatus, NativeBrowserSessionStatus } from '@artgod/shared/security/browser-session';
 	import LoadingBladeBar from '$lib/components/LoadingBladeBar.svelte';
+	import { canOpenWorkspace, WORKSPACE_SCOPE } from '$lib/session/browser-session-controller';
 	import AdminSectionFrame from '../components/AdminSectionFrame.svelte';
 	import type { AdminSessionPort } from './ports';
 	import { createTauriAdminSessionPort } from './tauri-admin-session-port';
@@ -207,7 +208,11 @@
 								</label>
 							{/each}
 						</div>
-						{#if !scopes.length}<p class="runtime-warn">Select at least one permission.</p>{/if}
+						{#if !scopes.length}
+							<p class="runtime-warn">Select at least one permission.</p>
+						{:else if !canOpenWorkspace(scopes)}
+							<p class="runtime-warn" role="status">This browser can use the selected permissions through the API. Select “{scopeLabel(WORKSPACE_SCOPE)}” to open the workspace.</p>
+						{/if}
 						<p class="muted">Expires after {status.absoluteLifetimeSeconds / 3600} hours, or {status.idleTimeoutSeconds / 60} minutes without interaction.</p>
 						{@render result('connect')}
 						<div class="runtime-controls">
