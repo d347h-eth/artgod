@@ -171,9 +171,9 @@ test('shows pending policy effects and recovers from a status failure', async ({
 	const notices = page.getByRole('region', { name: 'Bidding notices' });
 	await expect(notices).toContainText('1 offer awaits confirmation');
 	await expect(notices).toContainText('1 job is excluded from bidding');
-	const [first, second] = await notices.getByRole('alert').evaluateAll((items) =>
-		items.map((item) => item.getBoundingClientRect().toJSON())
-	);
+	const [first, second] = await notices
+		.getByRole('alert')
+		.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().toJSON()));
 	expect(second.top).toBeGreaterThanOrEqual(first.bottom);
 	await page.screenshot({ path: info.outputPath('policy-pending.png'), fullPage: true });
 	phase = 'unavailable';
@@ -415,7 +415,9 @@ test('reviews exact trust identity, permissions and admission duration', async (
 	await expect(page.getByText('browser-1', { exact: true })).toBeVisible();
 	await expect(page.getByLabel('Status calls')).toHaveText('1');
 	await expect(page.getByLabel('connection code', { exact: true })).toHaveValue('');
-	await page.getByRole('button', { name: 'revoke connection', exact: true }).scrollIntoViewIfNeeded();
+	await page
+		.getByRole('button', { name: 'revoke connection', exact: true })
+		.scrollIntoViewIfNeeded();
 	await page.screenshot({ path: info.outputPath('native-connected.png'), fullPage: true });
 	await page.getByRole('button', { name: 'revoke connection', exact: true }).click();
 	await expect(page.getByText('No browsers connected.')).toBeVisible();
@@ -426,7 +428,9 @@ test('reviews exact trust identity, permissions and admission duration', async (
 	);
 });
 
-test('keeps trust controls available after identity replacement stops infra', async ({ page }, info) => {
+test('keeps trust controls available after identity replacement stops infra', async ({
+	page
+}, info) => {
 	await page.goto(
 		`${SESSION_HARNESS.path}?${SESSION_HARNESS.surfaceParameter}=${SESSION_HARNESS.adminSurface}`
 	);
@@ -438,10 +442,38 @@ test('keeps trust controls available after identity replacement stops infra', as
 	await page.getByRole('button', { name: 'refresh', exact: true }).click();
 	await expect(page.getByLabel('Status calls')).toHaveText('2');
 	await expect(page.getByText(SESSION_HARNESS.origin, { exact: true })).toBeVisible();
-	await expect(page.getByRole('button', { name: 'install for Test browser profile' })).toBeEnabled();
+	await expect(
+		page.getByRole('button', { name: 'install for Test browser profile' })
+	).toBeEnabled();
 	await expect(page.getByRole('button', { name: 'connect browser' })).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'revoke all connections' })).toHaveCount(0);
 	await page.screenshot({ path: info.outputPath('native-stopped.png'), fullPage: true });
+});
+
+test('warns before granting API access alone and sends only the selected permission', async ({
+	page
+}, info) => {
+	await page.setViewportSize({ width: 480, height: 1050 });
+	await page.goto(
+		`${SESSION_HARNESS.path}?${SESSION_HARNESS.surfaceParameter}=${SESSION_HARNESS.adminSurface}`
+	);
+	await page.getByRole('button', { name: 'browser', exact: true }).click();
+	await page.getByLabel('connection code', { exact: true }).fill(SESSION_HARNESS.challenge);
+	const { scopes, scopeLabels } = RUNTIME_SECURITY;
+	for (const key of RUNTIME_SECURITY.installedScopeKeys) {
+		const id = scopes[key];
+		if (id !== scopes.biddingRead)
+			await page.getByLabel(scopeLabels[id], { exact: true }).uncheck();
+	}
+	await expect(page.getByText(/through the API/)).toContainText(scopeLabels[scopes.catalogRead]);
+	const connect = page.getByRole('button', { name: 'connect browser', exact: true });
+	await connect.scrollIntoViewIfNeeded();
+	await page.screenshot({ path: info.outputPath('native-restricted.png') });
+	await connect.click();
+	await expect(page.getByLabel('Harness invocation')).toHaveText(
+		JSON.stringify({ challenge: SESSION_HARNESS.challenge, scopes: [scopes.biddingRead] })
+	);
+	await expect(page.getByRole('article')).toContainText(scopeLabels[scopes.biddingRead]);
 });
 
 test('keeps browser approval progress and recovery beside the action', async ({ page }, info) => {
@@ -453,9 +485,9 @@ test('keeps browser approval progress and recovery beside the action', async ({ 
 	await page.goto(`${SESSION_HARNESS.path}?${query}`);
 	const nav = page.getByRole('navigation', { name: 'Admin sections' });
 	await nav.getByRole('button', { name: 'browser' }).click();
-	const tabTops = await nav.getByRole('button').evaluateAll((tabs) =>
-		tabs.map((tab) => tab.getBoundingClientRect().top)
-	);
+	const tabTops = await nav
+		.getByRole('button')
+		.evaluateAll((tabs) => tabs.map((tab) => tab.getBoundingClientRect().top));
 	expect(new Set(tabTops).size).toBe(1);
 	const code = page.getByLabel('connection code', { exact: true });
 	const connect = page.getByRole('button', { name: 'connect browser', exact: true });
@@ -506,12 +538,61 @@ test('keeps unsaved forms while a revoked browser reconnects', async ({ page }, 
 	await page.getByRole('button', { name: 'create connection code' }).click();
 	await expect(page.getByLabel('connection code')).toHaveValue(SESSION_HARNESS.challenge);
 	await page.setViewportSize({ width: 390, height: 844 });
-	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+		true
+	);
 	await page.screenshot({ path: info.outputPath('browser-locked.png'), fullPage: true });
 	active = true;
 	await page.getByRole('button', { name: 'check connection' }).click();
 	await expect(draft).toBeVisible();
 	await expect(draft).toHaveValue('Unsubmitted collection job');
+});
+
+test('keeps a restricted browser out of the workspace and offers reconnection', async ({
+	page
+}, info) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	const { scopes, scopeLabels } = RUNTIME_SECURITY;
+	const restricted = fixtureBrowserSession(true);
+	restricted.session!.scopes = [scopes.biddingRead];
+	let status = restricted;
+	for (const routePath of [routes.session, routes.activity]) {
+		await page.route(`**${routePath}`, (route) => route.fulfill({ json: status }));
+	}
+	await page.route(`**${routes.logout}`, (route) => {
+		status = fixtureBrowserSession(false);
+		return route.fulfill({ json: status });
+	});
+	await page.clock.install();
+	await page.goto(RUNTIME_SECURITY.browser.connectPath);
+	await expect(page.getByText(scopeLabels[scopes.biddingRead], { exact: true })).toBeVisible();
+	await expect(page.getByText(/To open the workspace/)).toContainText(
+		scopeLabels[scopes.catalogRead]
+	);
+	await expect(page.getByRole('link', { name: 'open workspace' })).toHaveCount(0);
+	await page.screenshot({ path: info.outputPath('browser-restricted.png') });
+	await page.getByRole('button', { name: 'disconnect', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'create connection code' })).toBeEnabled();
+	await page.screenshot({ path: info.outputPath('browser-disconnected.png') });
+
+	// Direct navigation and a changed grant in another tab use the same prerequisite.
+	status = restricted;
+	await page.goto(SESSION_HARNESS.path);
+	const draft = page.getByLabel(SESSION_HARNESS.draftLabel);
+	const disconnect = page.getByRole('button', { name: 'disconnect', exact: true });
+	await expect(disconnect).toBeVisible();
+	await expect(draft).toHaveCount(0);
+	status = fixtureBrowserSession(true);
+	await page.clock.fastForward(5_000);
+	await draft.fill('Preserved draft');
+	status = restricted;
+	await page.clock.fastForward(5_000);
+	await expect(disconnect).toBeVisible();
+	await expect(draft).toBeHidden();
+	status = fixtureBrowserSession(true);
+	await page.clock.fastForward(5_000);
+	await expect(draft).toBeVisible();
+	await expect(draft).toHaveValue('Preserved draft');
 });
 
 test('shows the workspace link only after the browser is connected', async ({ page }, info) => {
@@ -528,6 +609,11 @@ test('shows the workspace link only after the browser is connected', async ({ pa
 	gate.resolve();
 	await expect(page.getByRole('link', { name: 'open workspace' })).toHaveAttribute('href', '/');
 	await expect(page.getByText('Browser connected.')).toBeVisible();
+	await expect(
+		page.getByText(RUNTIME_SECURITY.scopeLabels[RUNTIME_SECURITY.scopes.catalogRead], {
+			exact: true
+		})
+	).toBeVisible();
 	await page.screenshot({ path: info.outputPath('connected.png') });
 });
 

@@ -311,6 +311,26 @@ try {
     );
     check("Anonymous browser cannot mutate SQLite", receipts().length === 0);
     const readOnlyId = await admit(page, status, [contract.scopes.biddingRead]);
+    const disconnect = page.getByRole("button", {
+        name: "disconnect",
+        exact: true,
+    });
+    const workspace = page.getByRole("link", { name: "open workspace" });
+    await disconnect.waitFor();
+    check(
+        "Bidding-only admission shows its grant and how to reconnect without offering workspace entry",
+        (await page
+            .getByText(contract.scopeLabels[contract.scopes.biddingRead], {
+                exact: true,
+            })
+            .isVisible()) && (await workspace.count()) === 0,
+    );
+    await page.goto(status.origin, { waitUntil: "networkidle" });
+    await disconnect.waitFor();
+    check(
+        "Direct workspace navigation keeps the restricted session on connection controls",
+        (await workspace.count()) === 0,
+    );
     check(
         "Scope-limited session reads canonical policy",
         (await browserFetch(page, contract.routes.biddingPolicyStatus))
@@ -352,6 +372,7 @@ try {
         contract.scopes.catalogConfigure,
         contract.scopes.runtimeInspect,
     ]);
+    await workspace.waitFor();
     const cachedDocument = await context.newPage();
     const cachedResponse = await cachedDocument.goto(
         `${status.origin}${fixture.cachedSvg.publicPath}`,
@@ -878,6 +899,7 @@ try {
         "frontend/src/lib/backend-api.ts",
         "frontend/src/lib/session/browser-operation-recovery.ts",
         "frontend/src/lib/session/browser-session-controller.ts",
+        "frontend/src/lib/session/BrowserConnection.svelte",
         "frontend/src/lib/session/BrowserSessionBoundary.svelte",
         "frontend/src/lib/runtime/frontend-target.ts",
         "frontend/src/lib/components/CollectionsPageView.svelte",
