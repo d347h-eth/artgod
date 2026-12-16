@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
-	import { createBrowserSessionController, consumeBrowserAdmissionTicket, safeSessionReturnPath,
-		BROWSER_SESSION_PHASE } from '$lib/session/browser-session-controller';
+	import { createBrowserSessionController, consumeBrowserAdmissionTicket, safeSessionReturnPath } from '$lib/session/browser-session-controller';
 	import { createBrowserSessionHttpPort } from '$lib/session/browser-session-http';
 	import BrowserConnection from '$lib/session/BrowserConnection.svelte';
 	const controller = createBrowserSessionController(createBrowserSessionHttpPort());
@@ -33,8 +32,4 @@
 </script>
 
 <svelte:head><title>Connect to ArtGod</title><meta name="referrer" content="no-referrer" /></svelte:head>
-<BrowserConnection state={$sessionState} {controller} />
-{#if $sessionState.phase === BROWSER_SESSION_PHASE.Active}
-	<div class="connection-actions"><a href={returnPath}>open workspace</a></div>
-{/if}
-<style>.connection-actions { width: fit-content; margin: 1rem auto; }</style>
+<BrowserConnection state={$sessionState} {controller} {returnPath} />

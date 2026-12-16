@@ -13,6 +13,7 @@
 	import AdminBotsPanel from '$lib/admin/bots/AdminBotsPanel.svelte';
 	import AdminWalletsPanel from '$lib/admin/wallets/AdminWalletsPanel.svelte';
 	import AdminSessionsPanel from '$lib/admin/sessions/AdminSessionsPanel.svelte';
+	import type { AdminSessionPort } from '$lib/admin/sessions/ports';
 	import InfoTooltip from '$lib/components/InfoTooltip.svelte';
 	import { RUNTIME_BUSY_ACTIONS, getAdminRuntimeStore, provideAdminRuntimeStore } from '$lib/admin/runtime/store';
 	import { APP_VERSION_WITH_COMMIT } from '$lib/runtime/app-version';
@@ -28,7 +29,12 @@
 
 	type AdminShellTab = 'config' | 'system' | 'wallets' | 'bots' | 'browser';
 
-	let { runtimeStore = getAdminRuntimeStore(), configPort = createTauriAdminConfigPort() }: {
+	let {
+		runtimeStore = getAdminRuntimeStore(),
+		configPort = createTauriAdminConfigPort(),
+		sessionPort
+	}: {
+		sessionPort?: AdminSessionPort;
 		runtimeStore?: import('$lib/runtime/desktop-runtime-store').DesktopRuntimeStore;
 		configPort?: import('$lib/admin/configuration/ports').AdminConfigPort;
 	} = $props();
@@ -441,7 +447,7 @@
 				{:else if activeTab === 'wallets'}
 					<AdminWalletsPanel />
 				{:else if activeTab === 'browser'}
-					<AdminSessionsPanel />
+					<AdminSessionsPanel port={sessionPort} />
 				{:else}
 					<AdminBotsPanel {config} {configLoading} />
 				{/if}
@@ -632,7 +638,8 @@
 
 	.admin-shell-tabs {
 		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
+		grid-auto-flow: column;
+		grid-auto-columns: minmax(0, 1fr);
 		align-items: stretch;
 		width: 100%;
 	}
