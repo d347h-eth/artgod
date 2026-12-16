@@ -813,7 +813,10 @@ Desktop executable resources are not operator configuration:
   rewrites `TRADING_METRICS_HOST` to `127.0.0.1` before a bot launch.
 - The native guard starts NATS with an epoch-specific configuration that binds
   numeric loopback, requires mutual TLS and maps client identities to broker
-  permissions. JetStream files live under `<app-data>/nats/jetstream`.
+  permissions. The supervisor removes the new credential directory on failed
+  setup or after it reaps the NATS guard. It never scans older directories for
+  deletion. An abrupt supervisor exit can leave that launch's files behind.
+  JetStream files live separately under `<app-data>/nats/jetstream`.
 
 Userland link settings:
 
