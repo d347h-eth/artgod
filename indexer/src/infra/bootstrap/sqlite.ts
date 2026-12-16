@@ -1,3 +1,4 @@
+import { TOKEN_RECORD_KIND } from "@artgod/shared/types/token-records";
 import { db } from "@artgod/shared/database";
 import type { CollectionExtensionKey } from "@artgod/shared/extensions";
 import {
@@ -132,6 +133,22 @@ export class SqliteBootstrapStorage implements BootstrapSnapshotPort {
             "FROM nft_balance_snapshots " +
             "WHERE run_id = @runId",
     );
+    // A user can already have requeued the failures while ownership was running.
+    // Publish the verified IDs in either state without changing metadata progress.
+    private insertMissingTokensFromSnapshot = db.prepare<{
+        runId: number;
+        failedTerminal: BootstrapMetadataTask["status"];
+        retry: BootstrapMetadataTask["status"];
+        recordKind: typeof TOKEN_RECORD_KIND.Canonical;
+    }>(`
+        INSERT INTO tokens (chain_id, collection_id, contract_address, token_id, record_kind)
+        SELECT s.chain_id, s.collection_id, s.contract_address, s.token_id, @recordKind
+        FROM bootstrap_metadata_snapshot_tasks m
+        JOIN nft_balance_snapshots s
+            USING (run_id, chain_id, collection_id, contract_address, token_id, anchor_block)
+        WHERE m.run_id = @runId AND m.status IN (@failedTerminal, @retry)
+        ON CONFLICT(chain_id, collection_id, token_id) DO NOTHING
+    `);
     private resetMetadataTasksStmt = db.prepare<{ runId: number }>(
         "DELETE FROM bootstrap_metadata_snapshot_tasks " +
             "WHERE run_id = @runId",
@@ -570,6 +587,12 @@ export class SqliteBootstrapStorage implements BootstrapSnapshotPort {
                     anchorHash: params.anchorHash,
                     anchorTimestamp: params.anchorTimestamp,
                     zeroHash: ZERO_HASH,
+                });
+                this.insertMissingTokensFromSnapshot.run({
+                    runId: params.runId,
+                    failedTerminal: BOOTSTRAP_TASK_STATUS.FailedTerminal,
+                    retry: BOOTSTRAP_TASK_STATUS.Retry,
+                    recordKind: TOKEN_RECORD_KIND.Canonical,
                 });
             },
         );

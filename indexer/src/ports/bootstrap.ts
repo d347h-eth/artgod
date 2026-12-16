@@ -138,6 +138,7 @@ export type BootstrapCollectionExtensionArtifactTaskCounts =
 
 export interface BootstrapSnapshotPort {
     insertSnapshotRows(rows: BootstrapSnapshotRow[]): void;
+    /** Atomically publish verified balances and any token IDs still missing after metadata failures. */
     finalizeSnapshot(input: SnapshotFinalizeInput): void;
     deleteRunTemporaryData(runId: number): void;
     deleteSnapshotRows(runId: number): number;

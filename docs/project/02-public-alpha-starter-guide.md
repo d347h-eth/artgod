@@ -185,8 +185,7 @@ Every NFT collection is different.
 ArtGod supports whole-contract ERC721Enumerable scans and user-defined token
 ranges or lists. Shared contracts and partially minted collections usually need
 explicit scope; Enumerable support alone does not identify one project on a
-shared contract. Unusual ownership behavior, unexpected proxy behavior, or
-unsupported metadata can still prevent setup.
+shared contract. Unusual ownership or proxy behavior can still prevent setup.
 
 Metadata can be stored inline, onchain, behind an IPFS gateway, or on an ordinary HTTP server. Any external source can be slow, rate-limited, malformed, temporarily unavailable, or gone for good. ArtGod uses bounded retries, but it cannot recover data that no longer exists.
 
@@ -244,6 +243,11 @@ Once the required sections are complete, press **queue bootstrap**. The entered
 scope and media fields are used even if metadata is rate-limited, missing, or
 could not be checked. Worker chain checks still apply, and unavailable metadata
 or images may remain missing. Optional checks do not promise a successful run.
+
+Once bootstrap verifies ownership, tokens with missing metadata appear by ID.
+You can select them for item bids even without names or images. Trait filters
+and trait-based offer matching need the missing traits. Use **retry failed
+metadata** on the bootstrap run to try again with the same source.
 
 For a partially minted collection, use the intended published range rather
 than shortening it to the current minted count. For example, first ID `1`

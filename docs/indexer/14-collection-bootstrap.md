@@ -585,6 +585,12 @@ The first embedded extension, Terraforms, uses this shadow path to cache version
 - terminal ownership failures block backfill and collection liveness
 - verify the fresh anchor header and complete balance coverage, then publish
   `nft_balances`, collection progress and step success in one transaction
+- in that same transaction, insert missing canonical `tokens` rows for verified
+  IDs whose metadata failed, including failures already requeued during
+  ownership. Existing rows are preserved. No `token_metadata` or traits are
+  invented. The original failures remain visible
+  and retryable, and `metadata_pending` continues normal recovery after go-live.
+  Strict metadata mode still waits for successful metadata before ownership.
 
 ### 7. Schedule short backfill
 

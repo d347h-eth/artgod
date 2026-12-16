@@ -1,3 +1,5 @@
+import { RetryBootstrapRunFailedTasksUseCase } from "../../backend/src/application/use-cases/bootstrap/retry-bootstrap-run-failed-tasks.js";
+import { SqliteBootstrapRunsRepository } from "../../backend/src/infra/bootstrap/sqlite-bootstrap-runs.js";
 import { deferred } from "./helpers/deferred.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db, setDbPath } from "@artgod/shared/database";
@@ -10,7 +12,21 @@ import {
     BOOTSTRAP_STEP_STATUS as Status,
 } from "@artgod/shared/bootstrap/pipeline";
 import { COLLECTION_TOKEN_SCOPE_KIND } from "@artgod/shared/collections/token-scope";
-import { COLLECTION_STATUS } from "@artgod/shared/types";
+import {
+    COLLECTION_STATUS,
+    TRADING_JOB_STATUS,
+    TOKEN_BROWSER_STATUS,
+} from "@artgod/shared/types";
+import { getSettingDefault } from "@artgod/shared/config/generated-settings-defaults";
+import {
+    SqliteChainsReadModel,
+    SqliteCollectionsReadModel,
+} from "@artgod/shared/read-models";
+import { SqliteBiddingJobsRepository } from "../../backend/src/infra/trading/sqlite-bidding-jobs-repository.js";
+import { SqliteNativeTokenRead } from "../../backend/src/infra/trading/sqlite-native-token-read.js";
+import { UpsertTokenBiddingJobUseCase } from "../../backend/src/application/use-cases/trading/upsert-token-bidding-job.js";
+import { SqliteMetadataStore } from "../src/infra/metadata/sqlite-metadata-store.js";
+import { METADATA_PENDING_REASON } from "../src/domain/metadata-pending.js";
 import { IMAGE_CACHE_MODE } from "@artgod/shared/media/token-image-cache";
 import { RpcBudgetDeferred } from "@artgod/shared/evm/rpc-budget";
 import {
@@ -486,9 +502,193 @@ describe("durable anchored inventory and ownership", () => {
         ]);
         expect(f.balance()).toHaveLength(3);
     });
+    it.each([0, 5, 75])(
+        "publishes all 75 verified IDs with %i metadata failures and keeps retries independent",
+        async (failed) => {
+            const f = fixture();
+            const tokens = Array.from({ length: 75 }, (_, i) => ({
+                tokenId: String(i + 1),
+                owner: holder,
+            }));
+            const claim = await f.seed(tokens);
+            const scope = { chainId: 1, collectionId: claim.run.collectionId };
+            const metadata = new SqliteMetadataStore({
+                persistRawDebugPayloads: false,
+            });
+            const observation = {
+                uri: "https://example.org/metadata",
+                name: "Available",
+                rawJson: JSON.stringify({ name: "Available" }),
+                attributes: [],
+            };
+            for (const { tokenId } of tokens) {
+                const attempt = metadata.begin(
+                    metadata.target(1, scope.collectionId, tokenId)!,
+                    {},
+                    1000,
+                )!;
+                if (Number(tokenId) <= failed) {
+                    metadata.defer(
+                        attempt,
+                        METADATA_PENDING_REASON.FetchUnavailable,
+                        1001,
+                    );
+                    f.storage.markMetadataTaskRetry(
+                        f.runId,
+                        tokenId,
+                        retry.maxAttempts,
+                        0,
+                        "unavailable",
+                        true,
+                    );
+                } else {
+                    metadata.complete(
+                        attempt,
+                        observation,
+                        { ready: true },
+                        1001,
+                    );
+                    f.storage.markMetadataTaskSucceeded(f.runId, tokenId, 1);
+                }
+            }
+            const read = new SqliteCollectionsReadModel([
+                getSettingDefault("WETH_ADDRESS"),
+            ]);
+            const page = () =>
+                read.listCollectionTokens({
+                    ...scope,
+                    tokenStatus: TOKEN_BROWSER_STATUS.All,
+                    limit: 100,
+                });
+            expect(page().totalItems).toBe(75 - failed);
+            const executor = f.owner(vi.fn());
+            expect(await executor.process(claim, 74, retry)).toBe(
+                OWNERSHIP_PASS.More,
+            );
+            expect(page().totalItems).toBe(75 - failed);
+            expect(await executor.process(claim, 74, retry)).toBe(
+                OWNERSHIP_PASS.Settled,
+            );
+            expect(page().marketplaceBiddingSupportedTotalItems).toBe(75);
+            expect(
+                page().items.filter((token) => !token.hasMetadata),
+            ).toHaveLength(failed);
+            expect(f.storage.getMetadataTaskCounts(f.runId)).toMatchObject({
+                failedTerminal: failed,
+                succeeded: 75 - failed,
+            });
+            if (!failed) return;
+
+            db.prepare(
+                "UPDATE collections SET status=? WHERE collection_id=?",
+            ).run(COLLECTION_STATUS.Live, scope.collectionId);
+            const detail = () =>
+                read.getCollectionTokenDetail({ ...scope, tokenId: "1" });
+            expect(detail()).toMatchObject({
+                hasMetadata: false,
+                currentHolder: holder,
+                attributes: [],
+                image: null,
+                name: null,
+            });
+            const jobs = new UpsertTokenBiddingJobUseCase(
+                1,
+                new SqliteChainsReadModel(),
+                new SqliteNativeTokenRead(read),
+                new SqliteBiddingJobsRepository(),
+                { listCollectionPriceTiers: () => [] },
+                { publishBiddingJobCommandsChanged() {} },
+            );
+            const { job } = await jobs.upsertTokenBiddingJob({
+                chainRef: "1",
+                collectionRef: claim.run.requestSlug,
+                tokenRef: "1",
+                status: TRADING_JOB_STATUS.Paused,
+                floorEth: "0.01",
+                ceilingEth: "0.02",
+                deltaEth: "0.001",
+            });
+            expect(job.status).toBe(TRADING_JOB_STATUS.Paused);
+            db.prepare(
+                "UPDATE metadata_pending SET due_at=0 WHERE collection_id=? AND token_id='1'",
+            ).run(scope.collectionId);
+            const pending = metadata.claimDue(1, 2000)!;
+            metadata.complete(pending, observation, { ready: true }, 2001);
+            expect(detail()).toMatchObject({
+                hasMetadata: true,
+                name: observation.name,
+            });
+            expect(page().totalItems).toBe(75);
+            expect(
+                f.storage.getMetadataTaskCounts(f.runId).failedTerminal,
+            ).toBe(failed);
+        },
+    );
+
+    it.each(["during", "after"])(
+        "keeps a verified ID when the user retries failed metadata %s ownership",
+        async (timing) => {
+            const f = fixture();
+            const claim = await f.seed([{ tokenId: "1", owner: holder }]);
+            f.storage.markMetadataTaskRetry(
+                f.runId,
+                "1",
+                retry.maxAttempts,
+                0,
+                "unavailable",
+                true,
+            );
+            const retryTasks = new RetryBootstrapRunFailedTasksUseCase(
+                1,
+                new SqliteChainsReadModel(),
+                new SqliteBootstrapRunsRepository(),
+                {
+                    publishBootstrapStart: async () => {},
+                    publishBootstrapMetadataProcess: async () => {},
+                    publishBootstrapImageCacheProcess: async () => {},
+                },
+            );
+            const publish = async () => {
+                expect(await f.owner(vi.fn()).process(claim, 1, retry)).toBe(
+                    OWNERSHIP_PASS.Settled,
+                );
+            };
+            if (timing === "after") await publish();
+            const result = await retryTasks.retryFailedTasks({
+                chainRef: "1",
+                runId: f.runId,
+            });
+            expect(result.updatedCount).toBe(1);
+            if (timing === "during") await publish();
+            expect(f.balance()).toHaveLength(1);
+            expect(f.storage.getMetadataTaskCounts(f.runId).retry).toBe(1);
+            expect(
+                db
+                    .prepare(
+                        "SELECT token_id FROM tokens WHERE collection_id=?",
+                    )
+                    .all(claim.run.collectionId),
+            ).toEqual([{ token_id: "1" }]);
+        },
+    );
+
     it("rolls back balance publication when the collection checkpoint fails and resumes without another RPC", async () => {
         const f = fixture();
         const claim = await f.seed([{ tokenId: "1", owner: holder }]);
+        f.storage.markMetadataTaskRetry(
+            f.runId,
+            "1",
+            retry.maxAttempts,
+            0,
+            "unavailable",
+            true,
+        );
+        const token = () =>
+            db
+                .prepare(
+                    "SELECT 1 FROM tokens WHERE collection_id=? AND token_id='1'",
+                )
+                .get(claim.run.collectionId);
         const reads = vi.fn<BootstrapTokenOwnershipPort["readOwner"]>();
         const executor = f.owner(reads);
         db.exec(
@@ -498,6 +698,7 @@ describe("durable anchored inventory and ownership", () => {
             "checkpoint unavailable",
         );
         expect(f.balance()).toEqual([]);
+        expect(token()).toBeUndefined();
         expect(f.steps.getStep(f.runId, Step.Ownership)?.status).toBe(
             Status.Running,
         );
@@ -507,6 +708,7 @@ describe("durable anchored inventory and ownership", () => {
         );
         expect(reads).not.toHaveBeenCalled();
         expect(f.balance()).toHaveLength(1);
+        expect(token()).toBeDefined();
     });
     it("fences a late canonical header after the ownership lease is replaced", async () => {
         const f = fixture();
