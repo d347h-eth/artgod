@@ -203,7 +203,7 @@ test('opens the full collection and preserves the selected block when drafting a
 		])
 	);
 	if (process.env.ARTGOD_E2E_BUILT_USERLAND === '1')
-		await expect(page.getByText('Policy revision 1 · effective')).toBeVisible();
+		await expect(page.getByText('revision 1 · applied')).toBeVisible();
 	await page.screenshot({ path: testInfo.outputPath('drimi-draft.png') });
 	await page.locator('#bidding-automation-floor').fill('0.31');
 	await page.locator('#bidding-automation-ceiling').fill('0.41');

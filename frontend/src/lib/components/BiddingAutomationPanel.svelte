@@ -89,6 +89,7 @@
 	} from '$lib/bidding-selection-actions';
 	import { isKeyboardTextEntryTarget } from '$lib/components/keyboard-targets';
 	import PlaceBidIcon from '$lib/components/PlaceBidIcon.svelte';
+	import BiddingPanelNotices from '$lib/components/BiddingPanelNotices.svelte';
 	import BiddingPolicyStatus from '$lib/components/BiddingPolicyStatus.svelte';
 	import { IS_INSTALLED_USERLAND_TARGET } from '$lib/runtime/frontend-target';
 	import { TEST_IDS } from '$lib/test-ids';
@@ -1103,26 +1104,6 @@
 	onfocusin={onWindowFocusIn}
 />
 
-{#snippet panelNoticesBlock()}
-	{#if panelNotices.length > 0}
-		<div class="token-bidding-notices">
-			{#each panelNotices as notice (notice.id)}
-				<div
-					class={`token-bidding-notice token-bidding-notice-${notice.severity}`}
-					data-notice-id={notice.id}
-					role={notice.severity === 'info' ? 'status' : 'alert'}
-				>
-					<span class="token-bidding-notice-label">{notice.label}</span>
-					<p class="token-bidding-notice-message">{notice.message}</p>
-					{#if notice.detail}
-						<p class="token-bidding-notice-detail mono">{notice.detail}</p>
-					{/if}
-				</div>
-			{/each}
-		</div>
-	{/if}
-{/snippet}
-
 {#if open && panelCollapsed && showCollapsedLauncher}
 	<button
 		type="button"
@@ -1144,9 +1125,6 @@
 			<h2 class="panel-title">bidding</h2>
 			<button type="button" class="button-link" onclick={hidePanel}>hide</button>
 		</header>
-		{#if IS_INSTALLED_USERLAND_TARGET}
-			<BiddingPolicyStatus jobId={currentJob?.jobId} />
-		{/if}
 
 		<div class="runtime-kv-grid token-bidding-runtime-grid">
 			<div>
@@ -1176,6 +1154,9 @@
 						{/each}
 					</span>
 				</div>
+			{/if}
+			{#if IS_INSTALLED_USERLAND_TARGET}
+				<BiddingPolicyStatus jobId={currentJob?.jobId} />
 			{/if}
 		</div>
 
@@ -1374,7 +1355,7 @@
 					</div>
 				{/if}
 			{/if}
-			{@render panelNoticesBlock()}
+			<BiddingPanelNotices notices={panelNotices} />
 			<div class="panel-footer token-bidding-form-footer">
 				<div class="token-bidding-form-actions-left">
 					{#if !traitOfferTrustRequired}
@@ -1534,7 +1515,7 @@
 			</div>
 			</form>
 		{:else}
-			{@render panelNoticesBlock()}
+			<BiddingPanelNotices notices={panelNotices} />
 		{/if}
 	</div>
 {/if}
