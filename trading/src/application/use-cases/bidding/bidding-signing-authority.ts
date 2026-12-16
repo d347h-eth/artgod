@@ -24,7 +24,8 @@ export interface BiddingSigningPolicyPort extends BiddingJobPolicyReadPort {
     ): Promise<BiddingPolicyPage<UnresolvedSigningLease>>;
     acquire(input: AcquireSigningLeaseInput): Promise<SigningLease>;
     complete(input: CompleteSigningLeaseInput): Promise<void>;
-    acknowledge(input: AcknowledgeBiddingPolicyInput): Promise<void>;
+    /** True only once the acknowledged revision is effective. */
+    acknowledge(input: AcknowledgeBiddingPolicyInput): Promise<boolean>;
     reconcile(input: ReconcileSigningLeaseInput): Promise<void>;
 }
 

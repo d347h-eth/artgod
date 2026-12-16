@@ -159,6 +159,60 @@ function currentPolicy(policy: SqliteBiddingPolicy, epoch = "epoch") {
 }
 
 describe("canonical accepted policy and signing fence", () => {
+    it("requires the installed schedule and drainage of older work before granting a new policy", async () => {
+        const jobs = protect(new SqliteBiddingJobsRepository());
+        const policy = new SqliteBiddingPolicy();
+        const a = await call(() => jobs.upsertTokenJob(jobInput()));
+        const b = await call(() =>
+            jobs.upsertTokenJob({ ...jobInput(), tokenId: "2" }),
+        );
+        const version = () => {
+            const current = policy.summary(1, "epoch");
+            return {
+                policyRevision: current.requestedRevision,
+                contentDigest: current.contentDigest,
+            };
+        };
+        const initial = version();
+        const acquire = (job: typeof a.job, leaseId: string, epoch = "epoch") =>
+            policy.acquire(1, epoch, {
+                ...order,
+                ...version(),
+                leaseId,
+                jobId: job.jobId,
+                jobRevision: job.revision,
+                orderDigest: "a".repeat(64),
+            });
+        expect(() => acquire(a.job, "early")).toThrow(/effective/);
+        policy.acknowledge(1, "epoch", initial);
+        expect(() => acquire(a.job, "wrong-epoch", "restart")).toThrow(
+            /effective/,
+        );
+        const active = acquire(a.job, "first");
+        const restricted = await call(() =>
+            jobs.upsertTokenJob(jobInput("100")),
+        );
+        expect(() => acquire(a.job, "stale")).toThrow(/Reload/);
+        expect(() => acquire(b.job, "unchanged")).toThrow(/effective/);
+        const enlarged = await call(() =>
+            jobs.upsertTokenJob({ ...jobInput("500"), tokenId: "2" }),
+        );
+        policy.acknowledge(1, "epoch", version());
+        expect(() => acquire(enlarged.job, "pending")).toThrow(/effective/);
+        expect(() => acquire(restricted.job, "retry")).toThrow(/unresolved/);
+        expect(policy.summary(1, "epoch").unresolvedLeaseCount).toBe(1);
+        policy.complete("epoch", {
+            leaseId: active.leaseId,
+            outcome: RUNTIME_SECURITY.signingLeaseOutcomes.rejectedBeforeSign,
+        });
+        expect(acquire(enlarged.job, "applied").jobRevision).toBe(
+            enlarged.job.revision,
+        );
+        expect(acquire(restricted.job, "restricted").jobRevision).toBe(
+            restricted.job.revision,
+        );
+    });
+
     it("pages an oversized accepted workload, retains archive identity and recovers unsettled leases after reopen", async () => {
         const policy = new SqliteBiddingPolicy();
         const repository = protect(new SqliteBiddingJobsRepository());
@@ -232,6 +286,7 @@ describe("canonical accepted policy and signing fence", () => {
             contentDigest: pin.contentDigest,
             orderDigest: "a".repeat(64),
         };
+        policy.acknowledge(1, "epoch", input);
         const firstBatch = RUNTIME_SECURITY.limits.biddingLeasePageItems;
         for (let i = 0; i < firstBatch + 2; i++) {
             policy.acquire(1, "epoch", {
@@ -812,6 +867,10 @@ describe("canonical accepted policy and signing fence", () => {
         );
         const policy = new SqliteBiddingPolicy();
         const snapshot = currentPolicy(policy);
+        policy.acknowledge(1, "epoch", {
+            policyRevision: snapshot.requestedRevision,
+            contentDigest: snapshot.contentDigest,
+        });
         const lease = policy.acquire(1, "epoch", {
             ...order,
             leaseId: "uncertain-lease",
@@ -856,6 +915,10 @@ describe("canonical accepted policy and signing fence", () => {
         );
         const policy = new SqliteBiddingPolicy();
         const snapshot = currentPolicy(policy);
+        policy.acknowledge(1, "epoch", {
+            policyRevision: snapshot.requestedRevision,
+            contentDigest: snapshot.contentDigest,
+        });
         const lease = policy.acquire(1, "epoch", {
             ...order,
             leaseId: "recover-lease",

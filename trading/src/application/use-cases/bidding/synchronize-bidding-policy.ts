@@ -1,5 +1,6 @@
 import {
     signingLeaseResolution,
+    type BiddingPolicySummary,
     type SigningLeaseChainEvidence,
 } from "@artgod/shared/security/bidding-policy";
 import type { CanonicalBiddingWorkload } from "../../../domain/canonical-bidding-policy.js";
@@ -31,10 +32,20 @@ export class SynchronizeBiddingPolicy {
         // Recovery advances independently, even if edits invalidate a job page.
         if (summary.unresolvedLeaseCount > 0) await this.recoverLeasePage();
         else this.leaseCursor = undefined;
+        await this.acknowledgeSchedule(summary);
+    }
+
+    /** Command replay can install a new schedule before the next recovery tick.
+     * Never wait for placement or another finality pass to acknowledge it. */
+    async acknowledgeSchedule(
+        summary?: BiddingPolicySummary,
+    ): Promise<boolean> {
         const workload = await this.policy.readWorkload(summary);
-        if (!this.isApplied(workload)) return;
+        if (workload.chain.chainId !== this.chainId)
+            throw new Error("Bidding policy chain changed");
+        if (!this.isApplied(workload)) return false;
         // The backend compares this version again in the acknowledgement transaction.
-        await this.policy.acknowledge({
+        return this.policy.acknowledge({
             policyRevision: workload.requestedRevision,
             contentDigest: workload.contentDigest,
         });

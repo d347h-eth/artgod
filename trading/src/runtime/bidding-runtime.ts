@@ -1056,11 +1056,19 @@ export async function startBiddingRuntime(
             await reconcileBidStreams(Array.from(desiredCollections));
         };
 
+        // Startup replay may immediately evaluate an enabled job. Acknowledge
+        // the warmed schedule before either replay or the scan can place orders.
+        policyIsApplied = (policy) =>
+            canonicalBiddingWorkloadMatches(policy, bidder);
+        await synchronizePolicy?.acknowledgeSchedule();
         const commandReconciler = new BiddingJobCommandReconciler(
             commandRepository,
             biddingJobSource,
             bidder,
             {
+                acknowledgeSchedule: synchronizePolicy
+                    ? () => synchronizePolicy.acknowledgeSchedule()
+                    : undefined,
                 prepareEnabledJob: async (job) => {
                     log.info(
                         BIDDING_RUNTIME_LOG_ACTION.CommandJobPreparationStarted,
@@ -1193,6 +1201,8 @@ export async function startBiddingRuntime(
         });
 
         const startupEnabledJobs = await biddingJobSource.loadEnabledJobs();
+        // A pause or archive can complete the schedule without a job refresh.
+        await synchronizePolicy?.acknowledgeSchedule();
         await enableBidStreams(
             collectWatchedCollectionSlugs(startupEnabledJobs),
         );
@@ -1265,12 +1275,11 @@ export async function startBiddingRuntime(
         observability.observeTimeToReady(Date.now() - runtimeStartedAt);
         observability.setRuntimeState(BIDDING_RUNTIME_METRIC_STATE.Running);
         ready = true;
-        policyIsApplied = (policy) =>
-            ready && canonicalBiddingWorkloadMatches(policy, bidder);
 
         return {
             async shutdown(): Promise<void> {
                 ready = false;
+                policyIsApplied = () => false;
                 await shutdownBiddingRuntime({
                     closeBidderBackgroundAdmission: () =>
                         bidder.closeBackgroundRefreshAdmission(),

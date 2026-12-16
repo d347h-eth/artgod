@@ -220,6 +220,20 @@ export async function verifyInstalledBiddingPolicy(fixture: PolicyFixture) {
                     TRADING_JOB_STATUS.Archived,
         );
 
+        const version = {
+            policyRevision: current.requestedRevision,
+            contentDigest: current.contentDigest,
+        };
+        await assert.rejects(
+            client.acquire({ ...leaseRequest, ...version }),
+            BiddingPolicyConflictError,
+        );
+        await client.acknowledge(version);
+        fixture.check(
+            "A fresh lease requires the trading role to acknowledge the installed schedule",
+            (await client.readSummary()).effectiveRevision ===
+                version.policyRevision,
+        );
         const leaseCount = limits.biddingLeasePageItems + 1;
         for (let index = 0; index < leaseCount; index++) {
             const job = seeded.jobs[index + 1];

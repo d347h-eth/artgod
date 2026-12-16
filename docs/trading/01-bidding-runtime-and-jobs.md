@@ -90,8 +90,9 @@ increase wallet spend beyond the requested bid amount.
 Collection-offer SDK calls require the OpenSea slug to equal the job slug.
 Immediately before signing, the installed bot retrieves that one job over
 mutual TLS and compares its identity, revision, target, strategy, quantity and
-per-NFT limit. Backend atomically rechecks the policy version and enabled job
-before granting a lease for the maker, signed payload digest, Seaport order
+per-NFT limit. Backend atomically checks the enabled job and requires the
+current revision and digest to be acknowledged and effective in this runtime
+before granting a fresh lease for the maker, signed payload digest, Seaport order
 hash and expiration. Only a receipt matching that order hash and the pinned
 Seaport address completes the lease as submitted.
 
@@ -190,7 +191,7 @@ An offer-capable bot starts in this order.
 7. reconcile the pinned OpenSea conduit WETH allowance up or down to the exact
    mandate cap, including revocation when the cap is `0`
 8. sync OpenSea duration limits and bootstrap authoritative collection-offer snapshots and current prices for admitted jobs
-9. replay already-committed job commands while stream listeners and snapshot polling are still inactive
+9. acknowledge the warmed schedule if it matches the current workload, then replay committed commands before starting streams and snapshot polling. During replay and live updates, install the changed job before checking schedule agreement. If the revision is pending, subsequent commands can proceed and the scan can evaluate the job after the revision becomes effective
 10. start OpenSea stream listeners and steady-state snapshot polling from the post-command enabled-job set
 11. start the continuous job scan loop, command reconciliation loop/listener, and heartbeat
 12. start failed-cancellation reconciliation and regular policy checks

@@ -67,7 +67,7 @@ it("starts recovery without waiting for finality and joins a later lease after t
         .spyOn(policy, "readWorkload")
         .mockResolvedValue({ ...summary, jobs: new Map() });
     vi.spyOn(policy, "readSummary").mockResolvedValue(summary);
-    vi.spyOn(policy, "acknowledge").mockResolvedValue(undefined);
+    vi.spyOn(policy, "acknowledge").mockResolvedValue(true);
     const reconcile = vi
         .spyOn(policy, "reconcile")
         .mockResolvedValue(undefined);
