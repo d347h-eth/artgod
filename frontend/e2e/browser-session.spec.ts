@@ -136,7 +136,7 @@ test('retries collection discovery when the session expired after the document l
 });
 
 test('shows pending policy effects and recovers from a status failure', async ({ page }, info) => {
-	let phase: 'pending' | 'unavailable' | 'effective' = 'pending';
+	let phase: 'empty' | 'pending' | 'unavailable' | 'effective' = 'empty';
 	await page.route(`**${RUNTIME_SECURITY.routes.biddingPolicyStatus}`, async (route) => {
 		if (phase === 'unavailable')
 			return route.fulfill({
@@ -149,31 +149,41 @@ test('shows pending policy effects and recovers from a status failure', async ({
 			contentType: 'application/json',
 			body: JSON.stringify({
 				chain: { chainId: 1, name: 'Ethereum' },
-				requestedRevision: 4,
-				effectiveRevision: phase === 'effective' ? 4 : 3,
+				requestedRevision: phase === 'empty' ? 0 : 4,
+				effectiveRevision: phase === 'empty' ? null : phase === 'effective' ? 4 : 3,
 				contentDigest: 'fixture',
-				enabledJobCount: 1,
-				collectionCount: 1,
+				enabledJobCount: phase === 'empty' ? 0 : 1,
+				collectionCount: phase === 'empty' ? 0 : 1,
 				legacyJobCount: 0,
 				invalidatedJobCount: phase === 'pending' ? 1 : 0,
-				unresolvedLeaseCount: phase === 'effective' ? 0 : 1
+				unresolvedLeaseCount: phase === 'pending' ? 1 : 0
 			})
 		});
 	});
 	await page.goto(
 		`${SESSION_HARNESS.path}?${SESSION_HARNESS.surfaceParameter}=${SESSION_HARNESS.policySurface}`
 	);
-	await expect(page.getByText('Policy revision 4 · applying changes')).toBeVisible();
-	await expect(page.getByRole('status')).toContainText('1 offer(s) await a confirmed result');
+	await expect(page.getByText('no saved revisions')).toBeVisible();
+	await page.screenshot({ path: info.outputPath('policy-empty.png') });
+	phase = 'pending';
+	await page.getByRole('button', { name: 'refresh policy' }).click();
+	await expect(page.getByText('revision 4 · pending')).toBeVisible();
+	const notices = page.getByRole('region', { name: 'Bidding notices' });
+	await expect(notices).toContainText('1 offer awaits confirmation');
+	await expect(notices).toContainText('1 job is excluded from bidding');
+	const [first, second] = await notices.getByRole('alert').evaluateAll((items) =>
+		items.map((item) => item.getBoundingClientRect().toJSON())
+	);
+	expect(second.top).toBeGreaterThanOrEqual(first.bottom);
 	await page.screenshot({ path: info.outputPath('policy-pending.png'), fullPage: true });
 	phase = 'unavailable';
 	await page.getByRole('button', { name: 'refresh policy' }).click();
-	await expect(page.getByText('Policy status could not be refreshed.')).toBeVisible();
+	await expect(page.getByText('Status unavailable')).toBeVisible();
 	await page.screenshot({ path: info.outputPath('policy-unavailable.png'), fullPage: true });
 	phase = 'effective';
 	await page.getByRole('button', { name: 'refresh policy' }).click();
-	await expect(page.getByText('Policy revision 4 · effective')).toBeVisible();
-	await expect(page.getByText(/await a confirmed result/)).toHaveCount(0);
+	await expect(page.getByText('revision 4 · applied')).toBeVisible();
+	await expect(page.getByText(/awaits confirmation/)).toHaveCount(0);
 	await page.screenshot({ path: info.outputPath('policy-recovered.png'), fullPage: true });
 });
 
@@ -227,7 +237,7 @@ async function openBiddingJob(page: Page) {
 	await page.getByRole('button', { name: 'bid on token' }).click();
 	const panel = page.getByTestId(TEST_IDS.BiddingPanel);
 	await expect(panel).toContainText(job.jobId);
-	await expect(panel).toContainText('effective');
+	await expect(panel).toContainText('applied');
 	return {
 		panel,
 		commit: () => {
@@ -308,7 +318,7 @@ for (const loseResponse of [false, true]) {
 			expect(requests[2]).toEqual({ ...requests[1], recovery: operationRecovery.lookup });
 		expect(await pendingIds(page)).toEqual([]);
 		await panel.getByRole('button', { name: 'refresh policy' }).click();
-		await expect(panel).toContainText(`Policy revision ${result.job.revision} · effective`);
+		await expect(panel).toContainText(`revision ${result.job.revision} · applied`);
 		await expect(panel.getByText('modified', { exact: true })).toBeVisible();
 		await page.screenshot({
 			path: info.outputPath(loseResponse ? 'job-recovered.png' : 'job-modified.png'),
@@ -352,7 +362,7 @@ test('preserves an unconfirmed pause for a safe manual retry', async ({ page }, 
 	await expect(panel.getByTestId(TEST_IDS.BiddingPanelActivate)).toBeEnabled();
 	await expect(panel.getByText('paused', { exact: true }).last()).toBeVisible();
 	await panel.getByRole('button', { name: 'refresh policy' }).click();
-	await expect(panel).toContainText(`Policy revision ${result.job.revision} · effective`);
+	await expect(panel).toContainText(`revision ${result.job.revision} · applied`);
 	expect(ids).toEqual([ids[0], ids[0], ids[0]]);
 	expect(await pendingIds(page)).toEqual([]);
 	await page.screenshot({ path: info.outputPath('job-paused.png'), fullPage: true });

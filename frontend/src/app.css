@@ -820,6 +820,17 @@ input[type='number']::-webkit-outer-spin-button {
 	gap: 0.72rem;
 }
 
+.admin-setting-list {
+	display: grid;
+	gap: 0.72rem;
+	margin: 0;
+}
+
+.admin-setting-list dt,
+.admin-setting-list dd {
+	margin: 0;
+}
+
 .admin-setting-row {
 	display: grid;
 	grid-template-columns: minmax(9.5rem, 13.6rem) minmax(8rem, 25.85rem);

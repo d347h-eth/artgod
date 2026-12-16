@@ -41,7 +41,11 @@
 		<button type="button" onclick={() => approval.resolve(false)}>reject test approval</button>
 	{/if}
 {:else if page.url.searchParams.get(SESSION_HARNESS.surfaceParameter) === SESSION_HARNESS.policySurface}
-	<BiddingPolicyStatus />
+	<div class="runtime-section bidding-automation-panel">
+		<div class="runtime-kv-grid token-bidding-runtime-grid">
+			<BiddingPolicyStatus />
+		</div>
+	</div>
 {:else}
 	<label>{SESSION_HARNESS.draftLabel}<input bind:value={draft} /></label>
 {/if}

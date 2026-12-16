@@ -416,7 +416,7 @@
 
 							{#if bot.botKind === TRADING_BOT_KIND.Bidding && bot.biddingMandate}
 								<section
-									class="runtime-section active-bidding-mandate"
+									class="runtime-section bidding-start-policy"
 									aria-label="Active bidding authorization"
 								>
 									<h3>
@@ -431,12 +431,12 @@
 										{/if}
 									</h3>
 									{#if bot.biddingMandate.collections.length === 0}
-										<p role="status">Recovery only: checking pending offer results. To resume bidding, enable a job in Userland, then stop and start this bot.</p>
+										<p class="runtime-warn" role="status">Checking pending offers only. To resume bidding, enable a job in Userland and restart this bot.</p>
 									{/if}
 									{#if activePolicyProjection.error}
 										<p class="runtime-error" role="alert">{activePolicyProjection.error}</p>
 									{:else}
-										<dl class="admin-setting-list active-bidding-policy">
+										<dl class="admin-setting-list">
 											{#each activePolicyProjection.entries as entry (entry.key)}
 												<div class="admin-setting-row">
 													<dt class="admin-setting-label-cell">
@@ -451,7 +451,6 @@
 											{/each}
 										</dl>
 									{/if}
-
 								</section>
 							{/if}
 
@@ -485,13 +484,13 @@
 									</dl>
 								</section>
 
-								<section class="runtime-section" aria-label="Userland bidding policy">
+								<section class="runtime-section bidding-start-policy" aria-label="Userland bidding policy">
 									{#if biddingPolicyLoading}
 										<p class="muted">Loading Userland bidding policy…</p>
 									{:else if biddingPolicyError}
 										<p class="runtime-error" role="alert">{biddingPolicyError}</p>
 									{:else if biddingPolicy}
-										<CanonicalBiddingPolicyPanel policy={biddingPolicy} />
+										<CanonicalBiddingPolicyPanel policy={biddingPolicy} {botActive} />
 									{/if}
 								</section>
 							{/if}
@@ -610,21 +609,8 @@
 		max-width: 100%;
 	}
 
-	.bidding-start-policy dl {
-		display: grid;
-		gap: 0.72rem;
-		margin: 0;
-	}
-
-	.bidding-start-policy dt,
-	.bidding-start-policy dd {
-		margin: 0;
-	}
-
 	.bidding-start-policy :global(.admin-setting-label-tooltip .info-tooltip-popup) {
 		/* Keep Config-owned help readable inside narrow Admin panels. */
 		max-width: min(18rem, 50vw);
 	}
-
-	.active-bidding-mandate { display: grid; gap: 0.55rem; width: min(40.15rem, 100%); max-width: 100%; }
 </style>

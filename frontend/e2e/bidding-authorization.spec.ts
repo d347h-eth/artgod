@@ -15,7 +15,8 @@ test('starts from the canonical Userland policy without duplicate limit entry', 
 	await expect(page.getByRole('heading', { name: 'bidding settings' })).toBeVisible();
 	await expect(page.getByText('13920 seconds (3 hours, 52 minutes)')).toHaveCount(2);
 	await expect(page.getByRole('heading', { name: /Userland bidding policy/ })).toBeVisible();
-	await expect(page.getByText('Requested revision 4 · effective revision 4')).toBeVisible();
+	await expect(page.getByText('requested revision', { exact: true }).locator('..')).toContainText('4');
+	await expect(page.getByText('applied revision', { exact: true }).locator('..')).toContainText('4');
 	await expect(page.getByRole('checkbox')).toHaveCount(0);
 	await assertNoHorizontalOverflow(page);
 	await attachSurface(page, testInfo, ADMIN_BOTS_AUTHORIZATION_SCENARIO.Stopped);
@@ -25,6 +26,16 @@ test('starts from the canonical Userland policy without duplicate limit entry', 
 	await expect(page.getByText('starting', { exact: true })).toBeVisible();
 	await assertNoHorizontalOverflow(page);
 	await attachSurface(page, testInfo, ADMIN_BOTS_AUTHORIZATION_SCENARIO.Draft);
+});
+
+test('shows existing jobs separately from the empty authorization history', async ({ page }, info) => {
+	await openScenario(page, ADMIN_BOTS_AUTHORIZATION_SCENARIO.Legacy);
+	const policy = page.getByRole('region', { name: 'Userland bidding policy' });
+	await expect(policy.getByText('no saved revisions')).toBeVisible();
+	await expect(policy.getByText(/Save 2 existing jobs again/)).toBeVisible();
+	await expect(page.getByRole('button', { name: 'start' })).toBeDisabled();
+	await assertNoHorizontalOverflow(page);
+	await attachSurface(page, info, ADMIN_BOTS_AUTHORIZATION_SCENARIO.Legacy);
 });
 
 test('keeps stop available while awaiting native wallet unlock', async ({ page }, testInfo) => {
@@ -41,7 +52,8 @@ test('allows recovery with no enabled jobs and shows the unresolved order identi
 }, testInfo) => {
 	await openScenario(page, ADMIN_BOTS_AUTHORIZATION_SCENARIO.RecoveryOnly);
 	const policy = page.getByRole('region', { name: 'Userland bidding policy' });
-	await expect(policy.getByText('Requested revision 5 · effective revision 4')).toBeVisible();
+	await expect(policy.getByText('requested revision').locator('..')).toContainText('5');
+	await expect(policy.getByText('applied revision').locator('..')).toContainText('4');
 	await expect(policy.getByText(/1 job needs review/)).toBeVisible();
 	await expect(
 		policy.getByText('No new offers are authorized. Start the bot to check the pending results.')
@@ -76,7 +88,10 @@ test('renders native global limits alongside the current Userland policy', async
 	await expect(page.getByText('0.01 ETH per approval transaction')).toHaveCount(2);
 	await expect(page.getByText('0.01 ETH per onchain cancel transaction')).toHaveCount(2);
 	const policy = page.getByRole('region', { name: 'Userland bidding policy' });
-	await expect(policy.getByText('Up to 1.25 WETH per NFT · up to 1 NFTs per offer')).toBeVisible();
+	await expect(policy.getByText('max per NFT').locator('..')).toContainText('1.25 WETH');
+	await expect(policy.getByText('max NFTs per offer').locator('..')).toContainText('1');
+	await expect(policy.getByText('bid range per NFT').locator('..')).toContainText('0.1 WETH–1.25 WETH');
+	await expect(policy.getByText('Token #42', { exact: true })).toBeVisible();
 	await assertNoHorizontalOverflow(page);
 	await attachSurface(page, testInfo, ADMIN_BOTS_AUTHORIZATION_SCENARIO.Active);
 });
