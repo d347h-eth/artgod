@@ -201,8 +201,8 @@ fn runtime_open_logs_path(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn runtime_open_userland_ui(app: AppHandle, state: State<'_, DesktopState>) -> Result<(), String> {
-    let url = resolve_userland_ui_url(&app, &state)?;
+fn runtime_open_userland_ui(state: State<'_, DesktopState>) -> Result<(), String> {
+    let url = resolve_userland_ui_url(&state)?;
     open_url(&url)
 }
 
@@ -794,7 +794,7 @@ fn show_admin_window(app_handle: &AppHandle) {
 
 fn open_userland_ui(app_handle: &AppHandle) {
     let state = app_handle.state::<DesktopState>();
-    match resolve_userland_ui_url(app_handle, &state) {
+    match resolve_userland_ui_url(&state) {
         Ok(url) => {
             if let Err(error) = open_url(&url) {
                 append_desktop_log(
@@ -812,8 +812,11 @@ fn open_userland_ui(app_handle: &AppHandle) {
     }
 }
 
-fn resolve_userland_ui_url(app: &AppHandle, state: &DesktopState) -> Result<String, String> {
-    Ok(state.runtime.userland.status(app)?.origin)
+fn resolve_userland_ui_url(state: &DesktopState) -> Result<String, String> {
+    if state.runtime.status()?.state != "running" {
+        return Err("Start infra before opening Userland".to_owned());
+    }
+    Ok(state.runtime.userland.current()?.origin().to_owned())
 }
 
 fn resolve_logs_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {

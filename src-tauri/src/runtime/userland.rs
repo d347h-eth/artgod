@@ -1,6 +1,6 @@
 //! Native composition adapter for browser trust, admission, and private services.
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, Weak},
     thread::{self, JoinHandle},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -16,7 +16,7 @@ use artgod_runtime_identity::{
 use serde::Serialize;
 use tauri::AppHandle;
 
-use super::{DesktopRuntimeConfig, ensure_desktop_config_paths};
+use super::{DesktopRuntimeConfig, ensure_desktop_config_paths, load_effective_app_config_values};
 
 #[derive(Clone, Default)]
 pub struct UserlandManager {
@@ -137,48 +137,56 @@ pub struct UserlandStatus {
 }
 
 impl UserlandManager {
-    fn initialize_identity(inner: &mut Inner, app: &AppHandle) -> Result<(), String> {
+    fn initialize_identity(inner: &mut Inner, directory: &Path) -> Result<(), String> {
         if inner.browser.is_none() {
-            let directory = identity_directory(app)?;
-            match BrowserIdentity::load_or_create(&directory) {
+            match BrowserIdentity::load_or_create(directory) {
                 Ok(browser) => inner.browser = Some(browser),
                 Err(error) => {
                     // Expiry must not hide native removal/replacement controls.
                     // A malformed bundle is handled through its public issuer only.
-                    inner.browser = BrowserIdentity::load_for_repair(&directory).ok();
+                    inner.browser = BrowserIdentity::load_for_repair(directory).ok();
                     return Err(error.to_string());
                 }
             }
         }
         Ok(())
     }
-    pub(crate) fn ensure(
+    /// Only the supervisor creates a runtime generation and binds its listeners.
+    pub(crate) fn restart(
         &self,
         app: &AppHandle,
         config: &DesktopRuntimeConfig,
+    ) -> Result<Arc<NativeRuntime>, String> {
+        self.start_generation(
+            &identity_directory(app)?,
+            config.backend_port,
+            config.nats_port,
+        )
+    }
+
+    fn start_generation(
+        &self,
+        directory: &Path,
+        public_port: u16,
+        nats_port: u16,
     ) -> Result<Arc<NativeRuntime>, String> {
         let mut inner = self
             .inner
             .lock()
             .map_err(|_| "Native Userland state is unavailable")?;
-        if let Some(error) = &inner.maintenance_error {
-            return Err(error.clone());
+        if let Some(previous) = inner.runtime.take() {
+            previous.stop();
         }
-        Self::initialize_identity(&mut inner, app)?;
+        inner.maintenance_error = None;
+        Self::initialize_identity(&mut inner, directory)?;
         if let Err(error) = maintain_certificates(&mut inner) {
-            if let Some(runtime) = inner.runtime.take() {
-                runtime.stop();
-            }
             inner.maintenance_error = Some(error.clone());
             return Err(error);
         }
-        if let Some(runtime) = &inner.runtime {
-            return Ok(runtime.clone());
-        }
         let runtime = Arc::new(NativeRuntime::start(
             inner.browser.as_ref().expect("initialized identity"),
-            config.backend_port,
-            config.nats_port,
+            public_port,
+            nats_port,
         )?);
         inner.runtime = Some(runtime.clone());
         if inner.maintenance.is_none() {
@@ -186,29 +194,13 @@ impl UserlandManager {
         }
         Ok(runtime)
     }
-    pub(crate) fn restart(
-        &self,
-        app: &AppHandle,
-        config: &DesktopRuntimeConfig,
-    ) -> Result<Arc<NativeRuntime>, String> {
-        {
-            let mut inner = self
-                .inner
-                .lock()
-                .map_err(|_| "Native Userland state is unavailable")?;
-            if let Some(previous) = inner.runtime.take() {
-                previous.stop();
-            }
-            inner.maintenance_error = None;
-        }
-        self.ensure(app, config)
-    }
     pub(crate) fn current(&self) -> Result<Arc<NativeRuntime>, String> {
         self.inner
             .lock()
             .map_err(|_| "Native Userland state is unavailable")?
             .runtime
             .clone()
+            .filter(|runtime| runtime.is_accepting())
             .ok_or("Start the local runtime first".to_owned())
     }
     pub(crate) fn stop(&self) {
@@ -220,35 +212,55 @@ impl UserlandManager {
         }
     }
     pub fn status(&self, app: &AppHandle) -> Result<UserlandStatus, String> {
-        let config = DesktopRuntimeConfig::load_or_create(app)?;
-        let attempt = self.ensure(app, &config);
-        let mut runtime_error = attempt.as_ref().err().cloned();
-        let summary = {
-            let inner = self
+        let port = super::config::userland_port(&load_effective_app_config_values(app)?)?;
+        self.status_at(
+            &identity_directory(app)?,
+            port,
+            TrustPaths::current_user().map_err(|error| error.to_string())?,
+        )
+    }
+
+    // Trust setup is available before Start and after Stop. Reporting the
+    // installation must never allocate a gateway, an epoch or a service key.
+    fn status_at(
+        &self,
+        directory: &Path,
+        port: u16,
+        paths: TrustPaths,
+    ) -> Result<UserlandStatus, String> {
+        let (summary, manager, mut runtime_error) = {
+            let mut inner = self
                 .inner
                 .lock()
                 .map_err(|_| "Native Userland state is unavailable")?;
-            match &inner.browser {
+            let error = Self::initialize_identity(&mut inner, directory).err();
+            let summary = match &inner.browser {
                 Some(browser) => browser.summary(),
-                None => BrowserIdentity::public_summary(&identity_directory(app)?)
-                    .map_err(|error| error.to_string())?,
-            }
-        };
-        let trust = match self
-            .trust_manager(app)
-            .and_then(|manager| manager.status().map_err(|error| error.to_string()))
-        {
-            Ok(trust) => trust,
-            Err(error) => {
-                runtime_error = Some(error);
-                TrustStatus {
-                    fingerprint: summary.root_fingerprint,
-                    expires_at: summary.root_expires_at,
-                    targets: Vec::new(),
+                None => {
+                    BrowserIdentity::public_summary(directory).map_err(|error| error.to_string())?
                 }
-            }
+            };
+            (
+                summary,
+                Self::discover_trust(&inner, directory, paths),
+                inner.maintenance_error.clone().or(error),
+            )
         };
-        if let Ok(runtime) = attempt {
+        // Certificate tools can take time. Look up the current runtime after
+        // inspection, without holding the lifecycle lock across native tools.
+        let trust =
+            match manager.and_then(|manager| manager.status().map_err(|error| error.to_string())) {
+                Ok(trust) => trust,
+                Err(error) => {
+                    runtime_error = Some(error);
+                    TrustStatus {
+                        fingerprint: summary.root_fingerprint,
+                        expires_at: summary.root_expires_at,
+                        targets: Vec::new(),
+                    }
+                }
+            };
+        if let Ok(runtime) = self.current() {
             let mut authority = runtime
                 .authority
                 .lock()
@@ -266,7 +278,7 @@ impl UserlandManager {
             });
         }
         Ok(UserlandStatus {
-            origin: format!("https://{}:{}", summary.hostname, config.backend_port),
+            origin: format!("https://{}:{}", summary.hostname, port),
             installation_id: summary.installation_id,
             epoch: String::new(),
             trust,
@@ -318,11 +330,23 @@ impl UserlandManager {
             .inner
             .lock()
             .map_err(|_| "Native Userland state is unavailable")?;
-        let _ = Self::initialize_identity(&mut inner, app);
-        let paths = TrustPaths::current_user().map_err(|error| error.to_string())?;
+        let directory = identity_directory(app)?;
+        let _ = Self::initialize_identity(&mut inner, &directory);
+        Self::discover_trust(
+            &inner,
+            &directory,
+            TrustPaths::current_user().map_err(|error| error.to_string())?,
+        )
+    }
+
+    fn discover_trust(
+        inner: &Inner,
+        directory: &Path,
+        paths: TrustPaths,
+    ) -> Result<TrustManager, String> {
         match &inner.browser {
             Some(browser) => TrustManager::discover(browser, paths),
-            None => TrustManager::discover_for_removal(&identity_directory(app)?, paths),
+            None => TrustManager::discover_for_removal(directory, paths),
         }
         .map_err(|error| error.to_string())
     }
@@ -334,18 +358,25 @@ impl UserlandManager {
         app: &AppHandle,
         expected_fingerprint: &str,
     ) -> Result<UserlandStatus, String> {
+        self.replace_identity_at(
+            &identity_directory(app)?,
+            TrustPaths::current_user().map_err(|error| error.to_string())?,
+            expected_fingerprint,
+        )?;
+        self.status(app)
+    }
+    fn replace_identity_at(
+        &self,
+        directory: &Path,
+        paths: TrustPaths,
+        expected_fingerprint: &str,
+    ) -> Result<(), String> {
         let mut inner = self
             .inner
             .lock()
             .map_err(|_| "Native Userland state is unavailable")?;
-        let _ = Self::initialize_identity(&mut inner, app);
-        let directory = identity_directory(app)?;
-        let paths = TrustPaths::current_user().map_err(|error| error.to_string())?;
-        let manager = match &inner.browser {
-            Some(browser) => TrustManager::discover(browser, paths),
-            None => TrustManager::discover_for_removal(&directory, paths),
-        }
-        .map_err(|error| error.to_string())?;
+        let _ = Self::initialize_identity(&mut inner, directory);
+        let manager = Self::discover_trust(&inner, directory, paths)?;
         let removal_guard = manager
             .assert_removed(expected_fingerprint)
             .map_err(|error| error.to_string())?;
@@ -359,7 +390,7 @@ impl UserlandManager {
             None => {
                 inner.browser = Some(
                     BrowserIdentity::replace_damaged_after_trust_removal(
-                        &directory,
+                        directory,
                         expected_fingerprint,
                     )
                     .map_err(|error| error.to_string())?,
@@ -368,19 +399,10 @@ impl UserlandManager {
         }
         inner.maintenance_error = None;
         drop(removal_guard);
-        drop(inner);
-        self.status(app)
+        Ok(())
     }
-    pub(crate) fn bootstrap(
-        &self,
-        app: &AppHandle,
-        role: &str,
-    ) -> Result<RuntimeBootstrap, String> {
-        let runtime = match self.current() {
-            Ok(runtime) => runtime,
-            Err(_) => self.ensure(app, &DesktopRuntimeConfig::load_or_create(app)?)?,
-        };
-        runtime.bootstrap(role)
+    pub(crate) fn bootstrap(&self, role: &str) -> Result<RuntimeBootstrap, String> {
+        self.current()?.bootstrap(role)
     }
 }
 
@@ -398,4 +420,75 @@ fn lifetime(key: &str) -> Result<u64, String> {
 }
 fn configured_scopes() -> Result<Vec<Scope>, String> {
     artgod_runtime_authority::installed_scopes()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::runtime::runtime_roles::TRADING_BIDDING;
+    use std::net::{Ipv4Addr, TcpListener};
+
+    #[test]
+    fn stopped_status_and_identity_replacement_leave_the_gateway_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("identity");
+        // No NSS databases exist here. Discovery checks tool availability
+        // without invoking it or consulting any of the operator's profiles.
+        let paths = || TrustPaths {
+            home: root.path().join("browser-home"),
+            data_home: None,
+            certutil: Some(std::env::current_exe().unwrap()),
+        };
+        let manager = UserlandManager::default();
+        let status = |port| manager.status_at(&directory, port, paths()).unwrap();
+        let initial = status(0);
+        assert!(initial.epoch.is_empty() && initial.sessions.is_empty());
+        assert!(manager.inner.lock().unwrap().maintenance.is_none());
+        assert!(manager.bootstrap(TRADING_BIDDING).is_err());
+
+        let runtime = manager.start_generation(&directory, 0, 0).unwrap();
+        let port = runtime
+            .origin()
+            .rsplit_once(':')
+            .unwrap()
+            .1
+            .parse()
+            .unwrap();
+        {
+            let mut authority = runtime.authority.lock().unwrap();
+            let (proof, challenge, _) = authority.pair().unwrap();
+            let scopes = vec![authority.scopes()[0].id.clone()];
+            let ticket = authority
+                .admit(AdmissionInput { challenge, scopes })
+                .unwrap();
+            authority.redeem(&ticket, &proof).unwrap();
+        }
+        let active = status(port);
+        assert_eq!(active.installation_id, initial.installation_id);
+        assert_eq!(active.epoch, runtime.epoch());
+        assert_eq!(active.sessions.len(), 1);
+        runtime.close_admission();
+        assert!(manager.bootstrap(TRADING_BIDDING).is_err());
+        manager.stop();
+        let stopped = status(port);
+        assert_eq!(stopped.origin, active.origin);
+        assert_eq!(stopped.trust.fingerprint, initial.trust.fingerprint);
+        assert!(stopped.epoch.is_empty() && stopped.sessions.is_empty());
+        assert!(manager.current().is_err());
+        let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        assert!(status(port).runtime_error.is_none());
+        manager
+            .replace_identity_at(&directory, paths(), &stopped.trust.fingerprint)
+            .unwrap();
+        let replaced = status(port);
+        assert_ne!(replaced.installation_id, initial.installation_id);
+        assert!(replaced.epoch.is_empty() && replaced.sessions.is_empty());
+        assert!(manager.current().is_err());
+        drop(occupied);
+        let restarted = manager.start_generation(&directory, port, 0).unwrap();
+        assert_ne!(restarted.epoch(), active.epoch);
+        assert_eq!(restarted.origin(), replaced.origin);
+        assert!(status(port).sessions.is_empty());
+        manager.stop();
+    }
 }

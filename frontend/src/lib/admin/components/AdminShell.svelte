@@ -84,7 +84,7 @@
 	);
 	const stopInfraDisabled = $derived(actionFlow.stop.disabled);
 	const shutdownDisabled = $derived($runtimeState.busyAction === RUNTIME_BUSY_ACTIONS.stop);
-	const configRestartNoticeVisible = $derived(
+	const infraRunning = $derived(
 		$runtimeState.status?.state === RUNTIME_STATUS_STATES.running
 	);
 	const hasHeaderMessages = $derived(
@@ -438,7 +438,7 @@
 						errorMessage={configError}
 						onSave={saveConfig}
 						onBenchmarkRpcEndpoints={benchmarkRpcEndpoints}
-						infraRunning={configRestartNoticeVisible}
+						{infraRunning}
 						onClose={() => {
 							activeTab = null;
 							configNotice = null;
@@ -447,7 +447,7 @@
 				{:else if activeTab === 'wallets'}
 					<AdminWalletsPanel />
 				{:else if activeTab === 'browser'}
-					<AdminSessionsPanel port={sessionPort} />
+					<AdminSessionsPanel port={sessionPort} {infraRunning} />
 				{:else}
 					<AdminBotsPanel {config} {configLoading} />
 				{/if}
