@@ -1,4 +1,4 @@
-import { resolveMetadataUri } from "@artgod/shared/media/metadata-url-override";
+import { resolveMetadataSource } from "@artgod/shared/media/metadata-url-override";
 import { getRpcBudgetDeferral } from "@artgod/shared/evm/rpc-budget";
 import { logger } from "@artgod/shared/utils";
 import {
@@ -169,17 +169,21 @@ export class MetadataDomain implements MetadataDomainPort {
                 attempt.target;
             // A marketplace notification can trigger a refresh, but its URL must
             // not replace a configured template or supply a different gateway path.
-            const uri =
-                (!metadataUrlOverride && suppliedUri?.trim()) ||
-                (await resolveMetadataUri(metadataUrlOverride, tokenId, () =>
-                    this.input.resolver.resolveTokenUri(
-                        contract,
-                        tokenId,
-                        standard,
-                        blockNumber,
-                    ),
-                ));
-            if (!uri) {
+            const source =
+                !metadataUrlOverride && suppliedUri?.trim()
+                    ? { uri: suppliedUri.trim() }
+                    : await resolveMetadataSource(
+                          metadataUrlOverride,
+                          tokenId,
+                          () =>
+                              this.input.resolver.resolveTokenUri(
+                                  contract,
+                                  tokenId,
+                                  standard,
+                                  blockNumber,
+                              ),
+                      );
+            if (!source) {
                 this.input.store.defer(
                     attempt,
                     REASON.UriUnavailable,
@@ -188,8 +192,13 @@ export class MetadataDomain implements MetadataDomainPort {
                 return null;
             }
             const metadata = await this.input.fetcher.fetchMetadata(
-                uri,
-                attempt.options,
+                source.uri,
+                source.mediaOverride
+                    ? {
+                          ...attempt.options,
+                          mediaOverride: source.mediaOverride,
+                      }
+                    : attempt.options,
             );
             if (!metadata) {
                 this.input.store.defer(

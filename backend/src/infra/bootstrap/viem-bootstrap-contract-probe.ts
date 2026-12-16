@@ -20,7 +20,11 @@ import {
     bootstrapTokenDiscovery,
     BOOTSTRAP_CONVENTIONAL_TOKEN_IDS,
 } from "@artgod/shared/bootstrap/sample-selection";
-import { resolveMetadataUri } from "@artgod/shared/media/metadata-url-override";
+import {
+    resolveMetadataSource,
+    overrideMetadataMedia,
+    type MetadataSource,
+} from "@artgod/shared/media/metadata-url-override";
 import { inspectBootstrapMetadata } from "@artgod/shared/bootstrap/metadata";
 import type { CollectionContractProbePort } from "../../application/use-cases/bootstrap/probe-collection-contract.js";
 import type { BootstrapSampleInspectionPort } from "../../application/use-cases/bootstrap/inspect-bootstrap-sample.js";
@@ -31,7 +35,7 @@ import {
 } from "@artgod/shared/media/token-resource-uri";
 import { getDefaultHttpFetchResilienceConfig } from "@artgod/shared/config/http-fetch-resilience";
 import {
-    fetchWithHttpResilience,
+    fetchTokenMetadataResponse,
     HttpFetchStatusError,
     type HttpFetchResilienceConfig,
 } from "@artgod/shared/network/http-fetch-resilience";
@@ -476,9 +480,9 @@ export class ViemBootstrapContractProbe
         report?: BootstrapOutputReporter,
     ): Promise<BootstrapSampleMetadata> {
         const result = emptyBootstrapSampleMetadata();
-        let fetchUri: string | null;
+        let source: MetadataSource | null;
         try {
-            fetchUri = await resolveMetadataUri(
+            source = await resolveMetadataSource(
                 input.metadataUrlOverride,
                 input.tokenId,
                 async () => {
@@ -509,7 +513,7 @@ export class ViemBootstrapContractProbe
                     return uri;
                 },
             );
-            if (!fetchUri) throw new Error("Invalid metadata URI");
+            if (!source) throw new Error("Invalid metadata URI");
         } catch (error) {
             logger.warn("Bootstrap tokenURI read failed", {
                 address: input.address,
@@ -525,6 +529,7 @@ export class ViemBootstrapContractProbe
             });
             return result;
         }
+        const fetchUri = source.uri;
         try {
             const payload = await fetchTokenUriPayload(
                 fetchUri,
@@ -533,6 +538,21 @@ export class ViemBootstrapContractProbe
                 BOOTSTRAP_TOKEN_URI_MAX_BYTES,
                 report,
             );
+            if (source.mediaOverride) {
+                const text = overrideSampleMedia(
+                    payload.text,
+                    source.mediaOverride,
+                );
+                if (text !== payload.text) {
+                    Object.assign(
+                        payload,
+                        boundedTokenUriPayload(
+                            text,
+                            BOOTSTRAP_TOKEN_URI_MAX_BYTES,
+                        ),
+                    );
+                }
+            }
             Object.assign(result, {
                 tokenUriPayload: payload.text,
                 tokenUriPayloadBytes: payload.byteSize,
@@ -746,6 +766,21 @@ export class ViemBootstrapContractProbe
     }
 }
 
+function overrideSampleMedia(
+    text: string,
+    override: NonNullable<MetadataSource["mediaOverride"]>,
+): string {
+    try {
+        const raw = JSON.parse(text);
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return text;
+        const updated = overrideMetadataMedia(raw, override);
+        return updated === raw ? text : JSON.stringify(updated);
+    } catch {
+        // Keep malformed metadata available to the existing inspector.
+        return text;
+    }
+}
+
 async function fetchTokenUriPayload(
     uri: string,
     ipfsGatewayOrigin: string,
@@ -763,13 +798,10 @@ async function fetchTokenUriPayload(
         throw new Error("unsupported tokenURI scheme");
     }
 
-    const response = await fetchWithHttpResilience({
+    const response = await fetchTokenMetadataResponse({
         input: resolved,
         config: fetchResilience,
         observe: bootstrapResourceObserver(report, Step.Metadata),
-        init: {
-            headers: { accept: "application/json,text/plain;q=0.9,*/*;q=0.1" },
-        },
     });
     if (!response.ok) {
         throw new HttpFetchStatusError(response.status);

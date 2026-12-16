@@ -601,6 +601,45 @@ describe("sample metadata and the standard HTTP retry policy", () => {
         );
     });
 
+    it("shows the same corrected media in inspection and streamed JSON after a gateway redirect", async () => {
+        const uri = "https://old.example/manifest/0";
+        const json = {
+            image: "https://old.example/content/?size=l",
+            animation_url: "https://old.example/art#play",
+            external_url: uri,
+        };
+        vi.stubGlobal(
+            "fetch",
+            vi
+                .fn()
+                .mockResolvedValueOnce(
+                    Response.json(
+                        { location: "//cdn.example/0" },
+                        { status: 302 },
+                    ),
+                )
+                .mockResolvedValueOnce(Response.json(json)),
+        );
+        const output: BootstrapOutput[] = [];
+        const result = await fixture({ uri }).adapter.readMetadata(
+            { ...metadataInput, metadataUrlOverride: "https://new.example" },
+            (event) => output.push(event),
+        );
+        expect(result.tokenUri).toBe(uri);
+        expect(result.tokenUriPayloadError).toBeNull();
+        expect(JSON.parse(result.tokenUriPayload!)).toEqual({
+            image: "https://new.example/content/?size=l",
+            animation_url: "https://new.example/art#play",
+            external_url: uri,
+        });
+        expect(result.tokenUriPayloadBytes).toBe(
+            Buffer.byteLength(result.tokenUriPayload!),
+        );
+        expect(
+            output.find((e) => e.step === Step.Metadata && e.text)?.text,
+        ).toBe(result.tokenUriPayload);
+    });
+
     it("inspects a template even without a working tokenURI method", async () => {
         const fetcher = vi.fn(async () => new Response("{}"));
         vi.stubGlobal("fetch", fetcher);

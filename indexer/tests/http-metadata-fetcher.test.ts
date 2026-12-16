@@ -1,5 +1,5 @@
 import cambriaMetadata from "./fixtures/cambria-charter-1997-metadata.json" with { type: "json" };
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { TOKEN_METADATA_ANIMATION_SOURCE_FIELD } from "@artgod/shared/media/token-metadata-animation-source";
 import { TOKEN_METADATA_IMAGE_SOURCE_FIELD } from "@artgod/shared/media/token-metadata-image-source";
 import { HttpMetadataFetcher } from "../src/infra/metadata/http-fetcher.js";
@@ -14,6 +14,49 @@ const TEST_FEATURE_ATTRIBUTE_KEY_WITH_SPACE = "Brush Style";
 const TEST_FEATURE_ATTRIBUTE_KEY_WITH_PIPE = "Diptych IDs";
 
 describe("HttpMetadataFetcher", () => {
+    it("normalizes matching media after a headerless redirect without rewriting the debug payload or unrelated URLs", async () => {
+        const original = {
+            image: "https://old.example/image?a=1#v",
+            animation_url: "https://old.example/video",
+            image_url: "https://old.example.other.com/image",
+            external_url: "https://old.example/site",
+        };
+        const fetcher = vi
+            .fn()
+            .mockImplementationOnce(async () =>
+                Response.json(
+                    { location: "//cdn.example/token" },
+                    { status: 302 },
+                ),
+            )
+            .mockImplementation(async () => Response.json(original));
+        vi.stubGlobal("fetch", fetcher);
+        try {
+            const http = new HttpMetadataFetcher();
+            const mediaOverride = {
+                source: "https://old.example",
+                destination: "https://new.example",
+            };
+            const url = "https://new.example/token";
+            const metadata = await http.fetchMetadata(url, { mediaOverride });
+            expect(metadata).toMatchObject({
+                image: "https://new.example/image?a=1#v",
+                animationUrl: "https://new.example/video",
+                externalUrl: original.external_url,
+                rawJson: JSON.stringify(original),
+            });
+            const other = await http.fetchMetadata(url, {
+                mediaOverride,
+                imageSourceField: TOKEN_METADATA_IMAGE_SOURCE_FIELD.ImageUrl,
+                animationSourceField: null,
+            });
+            expect(other?.image).toBe(original.image_url);
+            expect(other?.animationUrl).toBeUndefined();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it("preserves every attribute in captured Cambria metadata with multiple values for one key", async () => {
         // Public tokenURI metadata captured on 2026-10-17. Affinity is multivalued.
         const metadata = await new HttpMetadataFetcher().fetchMetadata(

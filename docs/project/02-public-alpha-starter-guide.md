@@ -212,7 +212,9 @@ manually even when optional network checks fail.
    HTTP URL's path and query. A template such as
    `https://example.org/{tokenId}.json` builds a URL from each decimal ID.
    Check the result before queueing. The override stays fixed for this
-   collection, including retries and later refreshes. Media URLs are unchanged.
+   collection, including retries and later refreshes. An origin override also
+   moves image and animation URLs from the original metadata origin. Other
+   hosts keep serving their own media. Templates only set the metadata URL.
 2. **Token scope:** choose a range or token ID list. For a range, set **First
    token ID** and **Token count**; the last ID is `first + count - 1`. First token
    ID starts empty; enter it or apply a suggestion. Choose **Entire contract

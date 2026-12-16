@@ -124,7 +124,7 @@ For each block range:
 
 Metrics are recorded for latency and failures.
 
-Bootstrap inspection and canonical ingestion share `resolveMetadataUri`.
+Bootstrap inspection and canonical ingestion share `resolveMetadataSource`.
 The optional `metadataUrlOverride` is stored in `collections.metadata_url_override`
 at bootstrap and cannot be changed on a retry or resubmission. Without it,
 the existing marketplace URL and contract URI selection applies. With it,
@@ -132,8 +132,16 @@ marketplace events trigger a fresh resolution under the collection setting.
 An HTTP(S) origin replaces the original HTTP(S) origin, preserving path and
 query. Inline and IPFS references retain their normal handling. A template
 substitutes the decimal `{tokenId}` in the path or query and skips the URI
-call. Neither mode rewrites media fields. Pending retries read the setting
-from the collection when claimed.
+call. Only origin replacement also rewrites recognized top-level image and
+animation fields from that exact original origin. Paths, queries and media
+fragments survive. Other origins, inline media and IPFS references stay intact.
+Raw debug JSON keeps its source URLs. Pending retries read the setting from
+the collection when claimed.
+
+Inspection and ingestion use the same metadata GET. Fetch follows HTTP
+redirects. If a gateway responds to JSON negotiation with HTTP 302 but omits
+`Location`, repeat the same GET once with `Accept: */*` under the original
+attempt deadline. Redirect destinations are never taken from JSON bodies.
 
 ## Metadata Fetching
 

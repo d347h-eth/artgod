@@ -68,6 +68,31 @@ export class HttpFetchRetryableStatusError extends HttpFetchStatusError {
     }
 }
 
+/** Some gateways serialize a redirect into JSON instead of emitting Location
+ * when the client requests JSON. Repeat that GET once with normal browser
+ * content negotiation under the same deadline. Only Fetch follows redirects.
+ */
+export function fetchTokenMetadataResponse(
+    options: Pick<
+        FetchWithHttpResilienceOptions,
+        "input" | "config" | "observe"
+    >,
+): Promise<Response> {
+    return fetchWithHttpResilience({
+        ...options,
+        init: {
+            headers: { accept: "application/json,text/plain;q=0.9,*/*;q=0.1" },
+        },
+        fetchImpl: async (input, init) => {
+            const response = await fetch(input, init);
+            if (response.status !== 302 || response.headers.has("location"))
+                return response;
+            await response.body?.cancel();
+            return fetch(input, { ...init, headers: { accept: "*/*" } });
+        },
+    });
+}
+
 // Fetches an ordinary HTTP resource with timeout and bounded exponential backoff.
 export async function fetchWithHttpResilience(
     options: FetchWithHttpResilienceOptions,

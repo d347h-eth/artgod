@@ -181,8 +181,11 @@ that ID and is preserved; failed ownership never silently selects a different
 token. The separate inspect action is disabled while the input is empty.
 
 The desktop setup output includes `sample.tokenUriPayload` from inspection:
-the original metadata text from HTTP/IPFS or a decoded JSON data URI, bounded by
-`BOOTSTRAP_TOKEN_URI_MAX_BYTES` (10 MiB). Invalid JSON remains inspectable;
+the metadata text from HTTP/IPFS or a decoded JSON data URI. For an origin
+override, the sample and setup output show the effective same-origin image
+and animation URLs. The contract URI remains visible separately. Both the
+download and displayed text are bounded by `BOOTSTRAP_TOKEN_URI_MAX_BYTES`
+(10 MiB). Invalid JSON remains inspectable;
 unavailable or oversized responses return null with a separate download/parse
 outcome. No image is downloaded during contract discovery or sample inspection.
 
@@ -195,7 +198,7 @@ Authentication, origin and CSRF checks apply before either representation starts
 
 Each UTF-8 line is one JSON record. A `progress` record carries `operation`,
 request-local ascending `sequence` (starting at 1), UTC `timestamp`, `step`,
-`status`, `message`, and optional exact resource `url` or bounded original `text`.
+`status`, `message`, and optional exact resource `url` or bounded `text`.
 The successful `inspect` / `sample` record also carries the selected `tokenId`
 as a canonical decimal uint256 string, before metadata work starts.
 Statuses are `started`, `succeeded`, `failed`, `skipped`, `retrying`, and
@@ -207,13 +210,13 @@ carries the failure status; the outer HTTP response remains 200. A missing final
 record is an interrupted operation, never a successful check. Partial metadata
 failure can return a result while its individual step reports failure.
 
-| Operation  | Required output                                                                                                                                                                                                                                        |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `probe`    | Finalized block/hash; code and proxy checks; interface support; name; contract-wide supply; enumeration candidate; each ownership candidate; block verification.                                                                                       |
-| `inspect`  | Block and ownership checks; chosen sample; optional recognized project lookup and range/count facts; exact tokenURI; resolved public HTTP URL; each request/status/retry delay; received bytes and original text; JSON validation; block verification. |
-| `estimate` | Exact source URL and HTTP attempts; received bytes/type; processing settings; source/output dimensions and cached bytes; distinct download and processing failures.                                                                                    |
-| `resolve`  | Exact public OpenSea NFT URL and attempts; discovered association and requested-slug verification. API keys and request headers are excluded.                                                                                                          |
-| `queue`    | Definition validation; collection/scope conflict checks; admitted run ID and queue result. Subsequent worker progress belongs to the existing run-detail page.                                                                                         |
+| Operation  | Required output                                                                                                                                                                                                                                       |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `probe`    | Finalized block/hash; code and proxy checks; interface support; name; contract-wide supply; enumeration candidate; each ownership candidate; block verification.                                                                                      |
+| `inspect`  | Block and ownership checks; chosen sample; optional recognized project lookup and range/count facts; exact tokenURI; resolved public HTTP URL; each request/status/retry delay; sample bytes and effective text; JSON validation; block verification. |
+| `estimate` | Exact source URL and HTTP attempts; received bytes/type; processing settings; source/output dimensions and cached bytes; distinct download and processing failures.                                                                                   |
+| `resolve`  | Exact public OpenSea NFT URL and attempts; discovered association and requested-slug verification. API keys and request headers are excluded.                                                                                                         |
+| `queue`    | Definition validation; collection/scope conflict checks; admitted run ID and queue result. Subsequent worker progress belongs to the existing run-detail page.                                                                                        |
 
 Output contracts live in `shared/bootstrap/operation-output.ts`; the form and
 live-check command share the reader in `shared/bootstrap/operation-stream.ts`. Reports are

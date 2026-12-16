@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
     fetchWithHttpResilience,
+    fetchTokenMetadataResponse,
     getHttpFetchRetryDelayMs,
     HttpFetchRequestTimeoutError,
     HttpFetchRetryableStatusError,
@@ -15,6 +16,39 @@ const TEST_HTTP_FETCH_RESILIENCE: HttpFetchResilienceConfig = {
         maxDelayMs: 60,
     },
 };
+
+describe("metadata gateway redirects", () => {
+    it.each([200, 302])(
+        "negotiates a headerless 302 once with the same URL and deadline (HTTP %i)",
+        async (status) => {
+            const input = "https://gateway.example/123";
+            const redirect = Response.json(
+                { location: "//untrusted.example/123" },
+                { status: 302 },
+            );
+            const fetcher = vi
+                .fn<typeof fetch>()
+                .mockResolvedValueOnce(redirect)
+                .mockResolvedValueOnce(new Response("{}", { status }));
+            vi.stubGlobal("fetch", fetcher);
+            try {
+                const response = await fetchTokenMetadataResponse({
+                    input,
+                    config: TEST_HTTP_FETCH_RESILIENCE,
+                });
+                expect(response.status).toBe(status);
+                expect(fetcher).toHaveBeenCalledTimes(2);
+                const [[, first], [url, next]] = fetcher.mock.calls;
+                expect(redirect.bodyUsed).toBe(true);
+                expect(url).toBe(input);
+                expect(next?.signal).toBe(first?.signal);
+                expect(new Headers(next?.headers).get("accept")).toBe("*/*");
+            } finally {
+                vi.unstubAllGlobals();
+            }
+        },
+    );
+});
 
 describe("fetchWithHttpResilience", () => {
     it("retries failed fetch attempts with bounded exponential backoff", async () => {

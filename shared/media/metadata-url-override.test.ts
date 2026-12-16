@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { EVM_TOKEN_ID_MAX } from "../evm/token-id.js";
 import {
     parseMetadataUrlOverride,
-    resolveMetadataUri,
+    resolveMetadataSource,
 } from "./metadata-url-override.js";
 
 it.each([null, undefined, "", "   "])(
@@ -12,8 +12,8 @@ it.each([null, undefined, "", "   "])(
         expect(parsed).toEqual({ value: null, error: null });
         const source = "https://old.example/path/7";
         expect(
-            await resolveMetadataUri(parsed.value, "7", async () => source),
-        ).toBe(source);
+            await resolveMetadataSource(parsed.value, "7", async () => source),
+        ).toEqual({ uri: source });
     },
 );
 
@@ -38,15 +38,20 @@ it("replaces only the origin and cannot turn a path into a new authority", async
     );
     expect(value).toBe("https://mirror.example:8443");
     expect(
-        await resolveMetadataUri(
+        await resolveMetadataSource(
             value,
             "1",
             async () =>
                 "https://old.example//other.example/a%2Fb?x=1&x=2#ignored",
         ),
-    ).toBe("https://mirror.example:8443//other.example/a%2Fb?x=1&x=2");
+    ).toEqual({
+        uri: "https://mirror.example:8443//other.example/a%2Fb?x=1&x=2",
+        mediaOverride: { source: "https://old.example", destination: value },
+    });
     for (const uri of ["ipfs://cid/1", "data:application/json,%7B%7D", null])
-        expect(await resolveMetadataUri(value, "1", async () => uri)).toBe(uri);
+        expect(
+            await resolveMetadataSource(value, "1", async () => uri),
+        ).toEqual(uri ? { uri } : null);
 });
 
 it("uses exact decimal IDs in the path and query without an onchain read", async () => {
@@ -55,9 +60,9 @@ it("uses exact decimal IDs in the path and query without an onchain read", async
     );
     const id = EVM_TOKEN_ID_MAX.toString();
     const read = vi.fn(async () => null);
-    expect(await resolveMetadataUri(value, id, read)).toBe(
-        `https://new.example/${id}.json?id=${id}`,
-    );
-    expect(await resolveMetadataUri(value, "../other", read)).toBeNull();
+    expect(await resolveMetadataSource(value, id, read)).toEqual({
+        uri: `https://new.example/${id}.json?id=${id}`,
+    });
+    expect(await resolveMetadataSource(value, "../other", read)).toBeNull();
     expect(read).not.toHaveBeenCalled();
 });

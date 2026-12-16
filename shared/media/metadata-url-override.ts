@@ -1,3 +1,5 @@
+import { TOKEN_METADATA_PREFERRED_IMAGE_SOURCE_FIELDS } from "./token-metadata-image-source.js";
+import { TOKEN_METADATA_PREFERRED_ANIMATION_SOURCE_FIELDS } from "./token-metadata-animation-source.js";
 import { normalizeEvmTokenId } from "../evm/token-id.js";
 
 export const METADATA_TOKEN_ID_PLACEHOLDER = "{tokenId}";
@@ -48,20 +50,27 @@ export function parseMetadataUrlOverride(input: unknown): {
     return { value: parsed.origin + suffix, error: null };
 }
 
+export type MetadataMediaOverride = { source: string; destination: string };
+export type MetadataSource = {
+    uri: string;
+    mediaOverride?: MetadataMediaOverride;
+};
+
 /** Shared by inspection and every canonical fetch. Templates need no tokenURI call. */
-export async function resolveMetadataUri(
+export async function resolveMetadataSource(
     override: string | null | undefined,
     tokenId: string,
     readUri: () => Promise<string | null>,
-): Promise<string | null> {
+): Promise<MetadataSource | null> {
     if (override?.includes(METADATA_TOKEN_ID_PLACEHOLDER)) {
         const id = normalizeEvmTokenId(tokenId);
         return id === null
             ? null
-            : override.replaceAll(METADATA_TOKEN_ID_PLACEHOLDER, id);
+            : { uri: override.replaceAll(METADATA_TOKEN_ID_PLACEHOLDER, id) };
     }
     const uri = await readUri();
-    if (!uri || !override || !/^https?:\/\//i.test(uri.trim())) return uri;
+    if (!uri) return null;
+    if (!override || !/^https?:\/\//i.test(uri.trim())) return { uri };
     let parsed: URL;
     try {
         parsed = new URL(uri);
@@ -69,5 +78,38 @@ export async function resolveMetadataUri(
         return null;
     }
     // Concatenate the parsed path so even a leading // cannot change the destination.
-    return override + parsed.pathname + parsed.search;
+    return {
+        uri: override + parsed.pathname + parsed.search,
+        mediaOverride: { source: parsed.origin, destination: override },
+    };
+}
+
+/** Only rewrite top-level media references to the same source as tokenURI.
+ * Preserve independent CDNs, inline content, links, traits and debug payloads. */
+export function overrideMetadataMedia(
+    metadata: Record<string, unknown>,
+    override?: MetadataMediaOverride,
+): Record<string, unknown> {
+    if (!override || override.source === override.destination) return metadata;
+    let result = metadata;
+    for (const field of [
+        ...TOKEN_METADATA_PREFERRED_IMAGE_SOURCE_FIELDS,
+        ...TOKEN_METADATA_PREFERRED_ANIMATION_SOURCE_FIELDS,
+    ]) {
+        const value = metadata[field];
+        if (typeof value !== "string" || !/^https?:\/\//i.test(value.trim()))
+            continue;
+        let url: URL;
+        try {
+            url = new URL(value);
+        } catch {
+            continue;
+        }
+        if (url.origin !== override.source || url.username || url.password)
+            continue;
+        if (result === metadata) result = { ...metadata };
+        result[field] =
+            override.destination + url.pathname + url.search + url.hash;
+    }
+    return result;
 }
