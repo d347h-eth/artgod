@@ -203,13 +203,27 @@ describe("OpenSeaPolicyWallet", () => {
             if (signError) await assert.rejects(operation, /signer failed/);
             else assert.equal(await operation, response);
             assert.equal(acquisitions, 1);
+            const completion = completions[0]!;
+            if (!signError) {
+                assert.equal(
+                    completion.outcome,
+                    RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
+                );
+                assert.equal(completion.unitPriceWei, "100");
+                assert.equal(
+                    new Date(completion.placedAt).toISOString(),
+                    completion.placedAt,
+                );
+                assert.equal(completion.leaseId, "lease");
+                assert.equal(completions.length, 1);
+                continue;
+            }
             assert.deepEqual(completions, [
                 {
                     leaseId: "lease",
-                    outcome: signError
-                        ? RUNTIME_SECURITY.signingLeaseOutcomes
-                              .rejectedBeforeSign
-                        : RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
+                    outcome:
+                        RUNTIME_SECURITY.signingLeaseOutcomes
+                            .rejectedBeforeSign,
                 },
             ]);
         }

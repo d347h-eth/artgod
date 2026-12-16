@@ -284,12 +284,24 @@ export class OpenSeaPolicyWallet {
                 ) {
                     await this.signingAuthority!.complete({
                         leaseId: session.lease.leaseId,
-                        outcome: submitted
-                            ? RUNTIME_SECURITY.signingLeaseOutcomes.submitted
-                            : session.signatureIssued
-                              ? RUNTIME_SECURITY.signingLeaseOutcomes.uncertain
-                              : RUNTIME_SECURITY.signingLeaseOutcomes
-                                    .rejectedBeforeSign,
+                        ...(submitted
+                            ? {
+                                  outcome:
+                                      RUNTIME_SECURITY.signingLeaseOutcomes
+                                          .submitted,
+                                  unitPriceWei: (
+                                      session.expectation.totalAmountWei /
+                                      session.expectation.quantity
+                                  ).toString(),
+                                  placedAt: new Date().toISOString(),
+                              }
+                            : {
+                                  outcome: session.signatureIssued
+                                      ? RUNTIME_SECURITY.signingLeaseOutcomes
+                                            .uncertain
+                                      : RUNTIME_SECURITY.signingLeaseOutcomes
+                                            .rejectedBeforeSign,
+                              }),
                     });
                 }
             }

@@ -256,6 +256,8 @@ describe("canonical bidding signing authority", () => {
         );
         const completion = {
             leaseId: "issued",
+            unitPriceWei: "10",
+            placedAt: new Date().toISOString(),
             outcome: RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
         };
         await expect(authority.complete(completion)).resolves.toBeUndefined();
