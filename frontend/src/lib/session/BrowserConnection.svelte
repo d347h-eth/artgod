@@ -1,51 +1,96 @@
 <script lang="ts">
-	import type { BrowserSessionController, BrowserSessionState } from './browser-session-controller';
-	import { BROWSER_SESSION_PHASE } from './browser-session-controller';
-	let { state: view, controller }: { state: BrowserSessionState; controller: BrowserSessionController } = $props();
+	import LoadingBladeBar from '$lib/components/LoadingBladeBar.svelte';
+	import {
+		BROWSER_SESSION_PHASE,
+		type BrowserSessionController,
+		type BrowserSessionState
+	} from './browser-session-controller';
+
+	let {
+		state: view,
+		controller,
+		returnPath
+	}: { state: BrowserSessionState; controller: BrowserSessionController; returnPath?: string } = $props();
 	let copied = $state(false);
+	let copyingFailed = $state(false);
+	let checking = $state(false);
+	const origin = $derived(view.status?.origin ?? view.pairing?.origin);
+
 	async function copyCode() {
 		if (!view.pairing) return;
+		const code = view.pairing.challenge;
 		try {
-			await navigator.clipboard.writeText(view.pairing.challenge);
-			copied = true;
-		} catch { copied = false; }
+			await navigator.clipboard.writeText(code);
+			if (view.pairing?.challenge === code) {
+				copied = true;
+				copyingFailed = false;
+			}
+		} catch {
+			if (view.pairing?.challenge === code) copyingFailed = true;
+		}
+	}
+
+	async function checkConnection() {
+		checking = true;
+		try {
+			await controller.refresh();
+		} finally {
+			checking = false;
+		}
 	}
 </script>
 
-<section class="connection runtime-section" aria-label="Browser connection">
-	<h1>Connect to ArtGod</h1>
-	{#if view.status?.origin || view.pairing?.origin}
-		<p class="connection-origin mono">{view.status?.origin ?? view.pairing?.origin}</p>
-	{/if}
-	{#if view.error}<p class="runtime-error" role="alert">{view.error}</p>{/if}
-	{#if view.phase === BROWSER_SESSION_PHASE.Checking}
-		<p class="muted">Checking connection…</p>
-	{:else if view.phase === BROWSER_SESSION_PHASE.Active}
-		<p role="status">Browser connected.</p>
-	{:else if view.pairing}
-		<p>In ArtGod Admin, open <strong>browser</strong> and paste this connection code.</p>
-		<label for="browser-connection-code">connection code</label>
-		<textarea id="browser-connection-code" class="bootstrap-control-textarea mono" rows="3" readonly
-			value={view.pairing.challenge} spellcheck="false"></textarea>
-		<p class="muted">Code expires {new Date(view.pairing.expiresAt).toLocaleTimeString()}.</p>
-		<div class="runtime-controls">
-			<button type="button" onclick={() => void copyCode()}>{copied ? 'copied' : 'copy code'}</button>
-			<button type="button" disabled={view.busy} onclick={() => { copied = false; void controller.pair(); }}>new code</button>
-			<button type="button" disabled={view.busy} onclick={() => void controller.refresh()}>check connection</button>
-		</div>
-	{:else}
-		<p>Connect this browser in ArtGod Admin to access your workspace.</p>
-		<div class="runtime-controls">
-			<button type="button" class="action-button-positive" disabled={view.busy} onclick={() => void controller.pair()}>create connection code</button>
-			<button type="button" disabled={view.busy} onclick={() => void controller.refresh()}>retry</button>
-		</div>
-	{/if}
+<section class="panel" aria-label="Browser connection">
+	<div class="bootstrap-flow-panel">
+		<h1 class="panel-title">Connect to ArtGod</h1>
+		{#if origin}
+			<div class="runtime-kv-grid">
+				<div>
+					<span class="runtime-k">workspace address</span>
+					<span class="runtime-v mono">{origin}</span>
+				</div>
+			</div>
+		{/if}
+		{#if view.error}<p class="runtime-error" role="alert">{view.error}</p>{/if}
+		{#if view.phase === BROWSER_SESSION_PHASE.Checking}
+			<p class="muted bootstrap-inline-progress" role="status">
+				Checking connection… <LoadingBladeBar ariaLabel="checking connection" barLength={2} />
+			</p>
+		{:else if view.phase === BROWSER_SESSION_PHASE.Active}
+			<p class="runtime-pass" role="status">Browser connected.</p>
+			{#if returnPath}<div class="runtime-controls runtime-v"><a href={returnPath}>open workspace</a></div>{/if}
+		{:else}
+			{#if view.pairing}
+				<p class="muted">Paste this code in ArtGod Admin under Browser.</p>
+				<label class="runtime-k" for="browser-connection-code">connection code</label>
+				<textarea id="browser-connection-code" class="bootstrap-control-textarea admin-config-control admin-setting-value"
+					rows="3" cols="32" readonly value={view.pairing.challenge} spellcheck="false"></textarea>
+				<p class="muted">Code expires {new Date(view.pairing.expiresAt).toLocaleTimeString()}.</p>
+				{#if copyingFailed}<p class="runtime-error" role="alert">Select and copy the code manually.</p>{/if}
+			{:else if !view.error}
+				<p class="muted">Connect this browser in ArtGod Admin to access your workspace.</p>
+			{/if}
+			<div class="runtime-controls">
+				<button type="button" class="action-button-neutral" disabled={view.busy || checking}
+					aria-busy={checking} onclick={() => void checkConnection()}>
+					{checking ? 'checking…' : view.pairing ? 'check connection' : 'retry'}
+				</button>
+				<button type="button" class={view.pairing ? 'action-button-neutral' : 'action-button-positive'}
+					disabled={view.busy || checking} aria-busy={view.busy}
+					onclick={() => { copied = false; copyingFailed = false; void controller.pair(); }}>
+					{#if view.busy}
+						<span class="bootstrap-inline-progress">
+							creating… <LoadingBladeBar ariaLabel="creating code" barLength={2} />
+						</span>
+					{:else}
+						{view.pairing ? 'new code' : 'create connection code'}
+					{/if}
+				</button>
+				{#if view.pairing}
+					<button type="button" class="action-button-positive" disabled={view.busy}
+						onclick={() => void copyCode()}>{copied ? 'copied' : 'copy code'}</button>
+				{/if}
+			</div>
+		{/if}
+	</div>
 </section>
-
-<style>
-	.connection { width: min(100%, 34rem); margin: 2rem auto; padding: 1.25rem; display: grid; gap: .8rem; }
-	.connection h1 { font-size: 1.2rem; }
-	.connection-origin { overflow-wrap: anywhere; color: var(--c-sand); }
-	.connection textarea { width: 100%; resize: none; }
-	.connection p { margin: 0; }
-</style>

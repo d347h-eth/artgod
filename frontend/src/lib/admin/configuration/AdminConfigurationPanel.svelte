@@ -188,7 +188,7 @@
 </script>
 
 <AdminSectionFrame>
-	<div class="admin-config-body">
+	<div class="admin-panel-body">
 		<div class="admin-config-inlay">
 			{#if loading}
 				<section class="runtime-section">
@@ -429,12 +429,6 @@
 </AdminSectionFrame>
 
 <style>
-	.admin-config-body {
-		height: 100%;
-		display: grid;
-		align-content: start;
-	}
-
 	.admin-config-inlay {
 		display: grid;
 		gap: 1.1rem;
@@ -444,11 +438,6 @@
 	.admin-config-form {
 		display: grid;
 		gap: 1.35rem;
-	}
-
-	.admin-config-group {
-		align-content: start;
-		gap: 0.72rem;
 	}
 
 	.admin-config-view-row {
@@ -467,10 +456,6 @@
 
 	.admin-config-checkbox-row {
 		grid-template-columns: minmax(9.5rem, 13.6rem) max-content;
-	}
-
-	.admin-config-textarea-row {
-		align-items: start;
 	}
 
 	.admin-config-sourcing-row {
@@ -504,18 +489,9 @@
 		line-height: 1.35;
 	}
 
-	.admin-config-control {
-		width: min(25.85rem, 100%);
-	}
-
 	.admin-config-control-warning,
 	.admin-config-control-warning:focus {
 		border-color: var(--c-yellow);
-	}
-
-	.admin-config-textarea {
-		min-height: 4.5rem;
-		resize: vertical;
 	}
 
 	.admin-config-actions {

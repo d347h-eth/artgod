@@ -803,6 +803,23 @@ input[type='number']::-webkit-outer-spin-button {
 	min-width: 0;
 }
 
+.admin-panel-body {
+	height: 100%;
+	display: grid;
+	align-content: start;
+}
+
+.admin-panel-inlay {
+	display: grid;
+	gap: 0.85rem;
+	width: min(48rem, 100%);
+}
+
+.admin-config-group {
+	align-content: start;
+	gap: 0.72rem;
+}
+
 .admin-setting-row {
 	display: grid;
 	grid-template-columns: minmax(9.5rem, 13.6rem) minmax(8rem, 25.85rem);
@@ -855,6 +872,19 @@ input[type='number']::-webkit-outer-spin-button {
 	max-width: 100%;
 	box-sizing: border-box;
 	justify-self: start;
+}
+
+.admin-config-textarea-row {
+	align-items: start;
+}
+
+.admin-config-control {
+	width: min(25.85rem, 100%);
+}
+
+.admin-config-textarea {
+	min-height: 4.5rem;
+	resize: vertical;
 }
 
 .bootstrap-control:disabled,

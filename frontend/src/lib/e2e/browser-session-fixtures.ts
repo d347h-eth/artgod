@@ -9,6 +9,8 @@ export const SESSION_HARNESS = {
 	path: '/e2e-harness/security',
 	surfaceParameter: 'surface',
 	adminSurface: 'admin',
+	admissionParameter: 'admission',
+	heldAdmission: 'hold',
 	policySurface: 'policy',
 	workspaceSurface: 'workspace',
 	challenge: 'a'.repeat(64),

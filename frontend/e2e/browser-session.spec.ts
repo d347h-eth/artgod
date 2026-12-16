@@ -362,6 +362,7 @@ test('reviews exact trust identity, permissions and admission duration', async (
 	await page.goto(
 		`${SESSION_HARNESS.path}?${SESSION_HARNESS.surfaceParameter}=${SESSION_HARNESS.adminSurface}`
 	);
+	await page.getByRole('button', { name: 'browser', exact: true }).click();
 	await expect(page.getByText(SESSION_HARNESS.origin, { exact: true })).toBeVisible();
 	await expect(page.getByText('ab'.repeat(32), { exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'install for Test browser profile' }).click();
@@ -402,6 +403,9 @@ test('reviews exact trust identity, permissions and admission duration', async (
 		})
 	);
 	await expect(page.getByText('browser-1', { exact: true })).toBeVisible();
+	await expect(page.getByLabel('Status calls')).toHaveText('1');
+	await expect(page.getByLabel('connection code', { exact: true })).toHaveValue('');
+	await page.getByRole('button', { name: 'revoke connection', exact: true }).scrollIntoViewIfNeeded();
 	await page.screenshot({ path: info.outputPath('native-connected.png'), fullPage: true });
 	await page.getByRole('button', { name: 'revoke connection', exact: true }).click();
 	await expect(page.getByText('No browsers connected.')).toBeVisible();
@@ -410,6 +414,42 @@ test('reviews exact trust identity, permissions and admission duration', async (
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
 		true
 	);
+});
+
+test('keeps browser approval progress and recovery beside the action', async ({ page }, info) => {
+	await page.setViewportSize({ width: 480, height: 1024 });
+	const query = new URLSearchParams({
+		[SESSION_HARNESS.surfaceParameter]: SESSION_HARNESS.adminSurface,
+		[SESSION_HARNESS.admissionParameter]: SESSION_HARNESS.heldAdmission
+	});
+	await page.goto(`${SESSION_HARNESS.path}?${query}`);
+	const nav = page.getByRole('navigation', { name: 'Admin sections' });
+	await nav.getByRole('button', { name: 'browser' }).click();
+	const tabTops = await nav.getByRole('button').evaluateAll((tabs) =>
+		tabs.map((tab) => tab.getBoundingClientRect().top)
+	);
+	expect(new Set(tabTops).size).toBe(1);
+	const code = page.getByLabel('connection code', { exact: true });
+	const connect = page.getByRole('button', { name: 'connect browser', exact: true });
+	await code.fill('bad');
+	await expect(connect).toBeDisabled();
+	await expect(page.getByRole('alert')).toContainText('complete connection code');
+	await code.fill(SESSION_HARNESS.challenge);
+	await connect.click();
+	const pending = page.getByRole('button', { name: /connecting/ });
+	await expect(pending).toBeDisabled();
+	await expect(pending).toHaveAttribute('aria-busy', 'true');
+	await expect(code).toBeDisabled();
+	await expect(page.getByRole('button', { name: 'refresh', exact: true })).toBeDisabled();
+	expect(await code.evaluate((field) => field.scrollHeight <= field.clientHeight)).toBe(true);
+	await page.screenshot({ path: info.outputPath('connecting.png') });
+	await page.getByRole('button', { name: 'reject test approval' }).click();
+	await expect(page.getByRole('alert')).toContainText('Create a new code');
+	await expect(connect).toBeEnabled();
+	await expect(code).toHaveValue(SESSION_HARNESS.challenge);
+	await expect(page.getByLabel('Status calls')).toHaveText('1');
+	await connect.scrollIntoViewIfNeeded();
+	await page.screenshot({ path: info.outputPath('admission-failed.png') });
 });
 
 test('keeps unsaved forms while a revoked browser reconnects', async ({ page }, info) => {
@@ -437,11 +477,30 @@ test('keeps unsaved forms while a revoked browser reconnects', async ({ page }, 
 	await expect(page.getByRole('heading', { name: 'Connect to ArtGod' })).toBeVisible();
 	await page.getByRole('button', { name: 'create connection code' }).click();
 	await expect(page.getByLabel('connection code')).toHaveValue(SESSION_HARNESS.challenge);
+	await page.setViewportSize({ width: 390, height: 844 });
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 	await page.screenshot({ path: info.outputPath('browser-locked.png'), fullPage: true });
 	active = true;
 	await page.getByRole('button', { name: 'check connection' }).click();
 	await expect(draft).toBeVisible();
 	await expect(draft).toHaveValue('Unsubmitted collection job');
+});
+
+test('shows the workspace link only after the browser is connected', async ({ page }, info) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	const gate = Promise.withResolvers<void>();
+	await page.route(`**${routes.session}`, async (route) => {
+		await gate.promise;
+		await route.fulfill({ json: fixtureBrowserSession(true) });
+	});
+	await page.goto(RUNTIME_SECURITY.browser.connectPath);
+	await expect(page.getByText('Checking connection…')).toBeVisible();
+	await expect(page.getByRole('link', { name: 'open workspace' })).toHaveCount(0);
+	await page.screenshot({ path: info.outputPath('checking.png') });
+	gate.resolve();
+	await expect(page.getByRole('link', { name: 'open workspace' })).toHaveAttribute('href', '/');
+	await expect(page.getByText('Browser connected.')).toBeVisible();
+	await page.screenshot({ path: info.outputPath('connected.png') });
 });
 
 test('removes an admission ticket before redeeming and rejects reuse recovery honestly', async ({
