@@ -97,12 +97,38 @@ Mutation workflows include:
   the trading recovery scan handles a missed wake-up;
 - a use case validates input, creates a durable bootstrap run, and lets an
   indexer runtime claim the work;
-- manual historical backfill validates/splits a range and publishes its chunks
-  directly, without a durable parent run. Its partial-publication and recovery
+- manual historical backfill validates and splits a range, then queues the chunks
+  for publication without a durable parent run. Its partial-publication and recovery
   limits are documented in [sync](../indexer/04-sync-pipeline.md#large-manual-backfills).
 
 HTTP handlers do not open transactions or call concrete repositories directly.
 Cross-row atomicity belongs behind the use case's outbound port.
+
+### Backend catalog delivery
+
+Backend commits each catalog command in `backend_command_outbox` with the
+accepted change. Queued means accepted for delivery. Only a broker acknowledgement
+or successful filesystem cleanup completes delivery. Worker execution has its
+own lifecycle. Retries keep the original message ID. An acknowledgement lost
+outside the broker's deduplication window can still cause redelivery.
+
+The single publisher selects the oldest eligible command. It keeps order within
+each chain and collection, with a separate sequence for chain-wide backfills.
+An idle poll reads without taking the writer lock. A failed attempt releases
+its slot and waits from one second to one minute with exponential backoff.
+The publisher allows ten attempts of up to 15 seconds each. Restart preserves
+retry eligibility and attempt counts and reclaims interrupted work. Invalid or
+exhausted commands remain in `rejected` with their payload, ID, attempt count,
+failure and timestamp for operator review. The publisher logs the command ID.
+Inspect the cause and downstream state before resubmitting through the owning
+action. An accepted browser receipt never proves downstream delivery.
+
+Cache removal moves the directory to a command-specific sibling before recursive
+deletion. Retried or late removals can only delete the detached copy. Failed
+cleanup can leave that copy on disk. Inspect rejected cleanup records before
+reclaiming it. Outstanding work, oldest age and rejected counts appear in the
+Backend storage sample. The delivery scope index contains only outstanding
+commands. Completed rows and rejected evidence have no automatic expiry.
 
 ## Collection Lifecycle Controls and Purge
 

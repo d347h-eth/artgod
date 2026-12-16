@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
 import { connect, JSONCodec, type NatsConnection } from "nats";
 import { logger } from "@artgod/shared/utils";
 import { getRuntimeBootstrap } from "@artgod/shared/security/runtime-bootstrap";
@@ -8,6 +7,7 @@ import { resolveNatsJobSubject } from "@artgod/shared/queue/nats-job-stream";
 import { SqliteTokenImageCacheMaintenance } from "../media/sqlite-token-image-cache-maintenance.js";
 import {
     BACKEND_COMMAND_ACTION,
+    BACKEND_DELIVERY_POLICY as policy,
     SqliteBackendCommandOutbox,
     type BackendQueueEnvelope,
     type ClaimedBackendCommand,
@@ -28,80 +28,142 @@ export function startBackendCommandPublisher(config: {
     outbox.recoverPreviousOwner();
     let stopped = false;
     let connection: NatsConnection | undefined;
+    const brokerTimeout = policy.BrokerTimeoutMs;
+    let cancelAttempt: (() => void) | undefined;
+    function delay(ms: number) {
+        return new Promise<void>((resolve) => setTimeout(resolve, ms));
+    }
+
+    async function deliver(
+        command: ClaimedBackendCommand,
+        signal: AbortSignal,
+    ) {
+        if (!outbox.isCurrent(command))
+            throw new Error("Delivery no longer active");
+        if (command.action === BACKEND_COMMAND_ACTION.deleteImageCache) {
+            await media.deleteCollectionImageCacheDirectory(
+                command.payload as { chainId: number; collectionId: number },
+                {
+                    commandId: command.commandId,
+                    detached: command.cacheDetached,
+                    markDetached: () => outbox.markCacheDetached(command),
+                },
+            );
+            return;
+        }
+
+        if (!connection || connection.isClosed()) {
+            const pending = await connect({
+                ...resolveNatsConnectionOptions(config.natsUrl),
+                timeout: brokerTimeout,
+            });
+            // A late connection must not replace the connection of a later attempt.
+            if (stopped || signal.aborted) {
+                await pending.close();
+                throw new Error("Publisher stopped during connection");
+            }
+            connection = pending;
+            const manager = await pending.jetstreamManager({
+                timeout: brokerTimeout,
+            });
+            signal.throwIfAborted();
+            await ensureNatsJobStream(manager, config.natsStreamPrefix);
+        }
+        signal.throwIfAborted();
+        if (stopped || !outbox.isCurrent(command))
+            throw new Error("Delivery no longer active");
+        const envelope = command.payload as BackendQueueEnvelope;
+        await connection
+            .jetstream()
+            .publish(
+                resolveNatsJobSubject(config.natsStreamPrefix, envelope.queue),
+                JSONCodec().encode(envelope),
+                { msgID: envelope.jobId, timeout: brokerTimeout },
+            );
+    }
+
+    async function attempt(
+        command: ClaimedBackendCommand,
+    ): Promise<Error | undefined> {
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout>;
+        const deadline = new Promise<never>((_, reject) => {
+            const interrupt = (reason: string) => {
+                const error = new Error(reason);
+                controller.abort(error);
+                reject(error);
+            };
+            cancelAttempt = () => interrupt("Publisher stopped");
+            timer = setTimeout(
+                () => interrupt("Backend delivery timed out"),
+                policy.AttemptTimeoutMs,
+            );
+        });
+        try {
+            await Promise.race([deliver(command, controller.signal), deadline]);
+            return undefined;
+        } catch (error) {
+            if (command.action === BACKEND_COMMAND_ACTION.publish) {
+                // Drop the old connection, including any unsent buffered work.
+                const previous = connection;
+                connection = undefined;
+                void previous?.close().catch(() => undefined);
+            }
+            return error instanceof Error ? error : new Error(String(error));
+        } finally {
+            cancelAttempt = undefined;
+            clearTimeout(timer!);
+        }
+    }
+
     const loop = (async () => {
+        // If SQLite is busy after an external result, retry only its settlement.
+        let pending:
+            | { command: ClaimedBackendCommand; error?: Error }
+            | undefined;
         while (!stopped) {
-            let command: ClaimedBackendCommand | null = null;
             try {
-                command = outbox.claim();
-                if (!command) {
-                    await delay(250);
-                    continue;
-                }
-                if (!outbox.isCurrent(command)) continue;
-                if (command.action === BACKEND_COMMAND_ACTION.publish) {
-                    if (!connection || connection.isClosed()) {
-                        connection = await connect({
-                            ...resolveNatsConnectionOptions(config.natsUrl),
-                            timeout: 5000,
-                        });
-                        await ensureNatsJobStream(
-                            await connection.jetstreamManager(),
-                            config.natsStreamPrefix,
-                        );
-                    }
-                    if (stopped || !outbox.isCurrent(command)) {
-                        outbox.settle(command, new Error("Publisher stopped"));
+                if (!pending) {
+                    const command = outbox.claim();
+                    if (!command) {
+                        await delay(policy.PollMs);
                         continue;
                     }
-                    const envelope = command.payload as BackendQueueEnvelope;
-                    await connection
-                        .jetstream()
-                        .publish(
-                            resolveNatsJobSubject(
-                                config.natsStreamPrefix,
-                                envelope.queue,
-                            ),
-                            JSONCodec().encode(envelope),
-                            { msgID: envelope.jobId, timeout: 5000 },
-                        );
-                } else if (
-                    command.action === BACKEND_COMMAND_ACTION.deleteImageCache
-                ) {
-                    await media.deleteCollectionImageCacheDirectory(
-                        command.payload as {
-                            chainId: number;
-                            collectionId: number;
-                        },
-                        { throwOnFailure: true },
-                    );
-                } else throw new Error("Unknown durable backend command");
-                outbox.settle(command);
-            } catch (error) {
-                // A failed settlement remains claimed and is recovered next start.
-                if (command) {
-                    try {
-                        outbox.settle(command, error);
-                    } catch {
-                        /* Retain the durable claim. */
-                    }
+                    pending = { command, error: await attempt(command) };
                 }
-                logger.warn("Accepted backend command remains pending", {
+                const { command, error } = pending;
+                if (
+                    outbox.settle(command, error) &&
+                    error &&
+                    command.attempt < policy.MaxAttempts
+                ) {
+                    logger.warn(
+                        "Backend command delivery scheduled for retry",
+                        {
+                            component: "BackendCommandPublisher",
+                            commandId: command.commandId,
+                            attempt: command.attempt,
+                            error: String(error),
+                        },
+                    );
+                }
+                pending = undefined;
+            } catch (error) {
+                logger.warn("Backend command queue unavailable", {
                     component: "BackendCommandPublisher",
+                    operation: pending ? "settle" : "claim",
                     error: String(error),
                 });
-                await delay(1000);
+                await delay(policy.RetryBaseDelayMs);
             }
         }
     })();
     return {
         async stop() {
             stopped = true;
+            cancelAttempt?.();
+            await loop;
             await connection?.close();
-            try {
-                await loop;
-            } finally {
-                await connection?.close();
-            }
         },
     };
 }

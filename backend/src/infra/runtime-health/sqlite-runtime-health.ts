@@ -1,3 +1,4 @@
+import { observeBackendDelivery } from "../queue/sqlite-backend-command-outbox.js";
 import { logger } from "@artgod/shared/utils";
 import type { Metrics } from "@artgod/shared/observability/metrics";
 import {
@@ -26,6 +27,7 @@ export function startSqliteHealthSampling(
         running = true;
         try {
             const allocation = await observeSqliteAllocation(databasePath);
+            if (!stopped) observeBackendDelivery(metrics);
             if (
                 !stopped &&
                 observer.observe(allocation, Math.floor(Date.now() / 1000))
