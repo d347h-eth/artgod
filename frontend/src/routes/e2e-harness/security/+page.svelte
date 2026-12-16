@@ -10,6 +10,7 @@
 	const approval = Promise.withResolvers<boolean>();
 	let statusCalls = $state(0);
 	const fixture = createRuntimeRecoveryFixture();
+	fixture.running();
 	let lastAction = $state('');
 	let draft = $state('');
 	const adminPort: AdminSessionPort = {
@@ -29,7 +30,12 @@
 		},
 		repairTrust: async () => structuredClone(native.trust),
 		removeTrust: async () => { native.trust.targets[0].enrolled = false; return structuredClone(native.trust); },
-		replaceIdentity: async () => structuredClone(native)
+		replaceIdentity: async () => {
+			fixture.stopped();
+			native.epoch = '';
+			native.sessions = [];
+			return structuredClone(native);
+		}
 	};
 </script>
 

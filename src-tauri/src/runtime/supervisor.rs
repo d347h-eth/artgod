@@ -879,14 +879,18 @@ fn run_supervisor_loop(
         });
         set_core_running_since(&core_running_since_ref, None);
 
-        let mut processes = match spawn_runtime_processes(
+        let startup = spawn_runtime_processes(
             &app,
             &config,
             &status_ref,
             &stop_rx,
             &stop_signal,
             &mut store_lease,
-        ) {
+        );
+        if startup.is_err() {
+            userland.stop();
+        }
+        let mut processes = match startup {
             Ok(processes) => processes,
             Err(SpawnRuntimeError::Cancelled) => {
                 emit_supervisor_log(
@@ -1009,6 +1013,7 @@ fn run_supervisor_loop(
                     "Stop requested; shutting down all runtime processes",
                 );
                 stop_all_processes(&app, &config.logs_dir, &mut processes);
+                userland.stop();
                 update_status(&status_ref, &app, |status| {
                     status.state = "stopped".to_owned();
                     status.running_processes.clear();
@@ -1028,6 +1033,7 @@ fn run_supervisor_loop(
                     ));
                 });
                 stop_all_processes(&app, &config.logs_dir, &mut processes);
+                userland.stop();
                 restart_count = restart_count.saturating_add(1);
                 update_status(&status_ref, &app, |status_ref| {
                     status_ref.state = "restarting".to_owned();
@@ -1072,6 +1078,7 @@ fn run_supervisor_loop(
                     ));
                 });
                 stop_all_processes(&app, &config.logs_dir, &mut processes);
+                userland.stop();
                 restart_count = restart_count.saturating_add(1);
                 update_status(&status_ref, &app, |status_ref| {
                     status_ref.state = "restarting".to_owned();

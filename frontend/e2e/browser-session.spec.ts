@@ -426,6 +426,24 @@ test('reviews exact trust identity, permissions and admission duration', async (
 	);
 });
 
+test('keeps trust controls available after identity replacement stops infra', async ({ page }, info) => {
+	await page.goto(
+		`${SESSION_HARNESS.path}?${SESSION_HARNESS.surfaceParameter}=${SESSION_HARNESS.adminSurface}`
+	);
+	await page.getByRole('button', { name: 'browser', exact: true }).click();
+	await page.getByLabel('connection code', { exact: true }).fill(SESSION_HARNESS.challenge);
+	await page.getByRole('button', { name: 'replace certificate identity' }).click();
+	await expect(page.getByText('Start infra, then refresh to connect a browser.')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'start infra', exact: true })).toBeEnabled();
+	await page.getByRole('button', { name: 'refresh', exact: true }).click();
+	await expect(page.getByLabel('Status calls')).toHaveText('2');
+	await expect(page.getByText(SESSION_HARNESS.origin, { exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'install for Test browser profile' })).toBeEnabled();
+	await expect(page.getByRole('button', { name: 'connect browser' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'revoke all connections' })).toHaveCount(0);
+	await page.screenshot({ path: info.outputPath('native-stopped.png'), fullPage: true });
+});
+
 test('keeps browser approval progress and recovery beside the action', async ({ page }, info) => {
 	await page.setViewportSize({ width: 480, height: 1024 });
 	const query = new URLSearchParams({

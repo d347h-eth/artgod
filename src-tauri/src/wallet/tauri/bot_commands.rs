@@ -402,7 +402,7 @@ impl BotCommandState {
 
         let runtime_bootstrap = match runtime
             .userland
-            .bootstrap(app, bot_runtime_spec(bot_kind).process_name)
+            .bootstrap(bot_runtime_spec(bot_kind).process_name)
         {
             Ok(bootstrap) => bootstrap,
             Err(error) => return self.fail_bot_start(app, runtime, &reservation, error),
