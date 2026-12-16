@@ -225,6 +225,7 @@ describe("trading HTTP adapters", () => {
             makerAddress: "0x1111111111111111111111111111111111111111",
             ownershipFilter: null,
             ownStateFilter: null,
+            priceTierFilter: null,
         });
 
         await adapter.handle(
@@ -255,6 +256,7 @@ describe("trading HTTP adapters", () => {
             makerAddress: null,
             ownershipFilter: COLLECTION_BIDDING_BID_BOOK_OWNERSHIP_FILTER.Own,
             ownStateFilter: TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT.Ceiling,
+            priceTierFilter: null,
         });
         await assert.rejects(
             () =>
