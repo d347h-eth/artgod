@@ -1,6 +1,9 @@
 // Env key for the backend network interface selected by the runtime profile.
 pub(crate) const BACKEND_HOST_ENV_KEY: &str = "BACKEND_HOST";
 
+/// Stable public port of the installed Userland gateway.
+pub(crate) const BACKEND_PORT_ENV_KEY: &str = "BACKEND_PORT";
+
 // Env key for the NATS server URL shared by desktop runtime children.
 pub(crate) const NATS_URL_ENV_KEY: &str = "NATS_URL";
 /// Configured namespace used by the native jobs store migration and queue workers.

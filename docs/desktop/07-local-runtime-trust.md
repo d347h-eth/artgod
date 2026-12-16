@@ -36,6 +36,12 @@ owns constraints, storage, renewal and supported trust adapters.
 
 ### Startup and browser operations
 
+Only the supervisor starts the HTTPS gateway and private authority. While
+infra is stopped, Browser settings can inspect or replace the installation
+identity and manage trust. Status shows the configured address, an empty epoch
+and no sessions. Opening Userland and issuing bot credentials require a live
+runtime. A failed startup also closes the gateway before a retry.
+
 1. Native launches the current epoch in dependency order. Node children receive
    bounded bootstrap over inherited channels; NATS uses native-owned guarded
    configuration. Credentials do not enter browser JavaScript, argv or child
