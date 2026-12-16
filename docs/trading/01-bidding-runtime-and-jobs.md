@@ -94,7 +94,12 @@ per-NFT limit. Backend atomically checks the enabled job and requires the
 current revision and digest to be acknowledged and effective in this runtime
 before granting a fresh lease for the maker, signed payload digest, Seaport order
 hash and expiration. Only a receipt matching that order hash and the pinned
-Seaport address completes the lease as submitted.
+Seaport address completes the lease as submitted. The completion transaction
+records the order ID, protocol, placing revision, unit price and timestamps in
+the same active-order row the bot uses for cancellation. A crash before that
+commit leaves the lease unresolved. A crash after it preserves the order even
+if Trading has not yet written its market decision. Replaying a committed
+receipt cannot restore an order subsequently cleared by the bot.
 
 An absent or mismatched order identity after signing leaves the result
 uncertain. Even a placement retry with an adjusted duration cannot obtain

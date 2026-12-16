@@ -7,6 +7,7 @@ import { db, setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import type { CanonicalBiddingJob } from "@artgod/shared/security/bidding-policy";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import type { ApplicationAuthorityPort } from "@artgod/shared/security/application-authority";
 import {
     TRADING_JOB_STATUS,
@@ -55,6 +56,11 @@ const order = {
     orderHash: `0x${"b".repeat(64)}`,
     expiresAt: 2_000_000_000,
 };
+const submission = {
+    outcome: RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
+    unitPriceWei: "150",
+    placedAt: "2026-12-01T00:00:00.000Z",
+} as const;
 let collection: CollectionListItem;
 let serial = 0;
 function call<T>(action: () => T, id = `operation-${++serial}`): T {
@@ -159,6 +165,69 @@ function currentPolicy(policy: SqliteBiddingPolicy, epoch = "epoch") {
 }
 
 describe("canonical accepted policy and signing fence", () => {
+    it("adopts the exact order atomically with submission and keeps it cancellable after restart", async () => {
+        const jobs = protect(new SqliteBiddingJobsRepository());
+        const { job } = await call(() => jobs.upsertTokenJob(jobInput()));
+        const policy = new SqliteBiddingPolicy();
+        const pin = policy.summary(1, "epoch");
+        const version = {
+            policyRevision: pin.requestedRevision,
+            contentDigest: pin.contentDigest,
+        };
+        policy.acknowledge(1, "epoch", version);
+        const lease = policy.acquire(1, "epoch", {
+            ...order,
+            ...version,
+            leaseId: "adopt",
+            jobId: job.jobId,
+            jobRevision: job.revision,
+            orderDigest: "a".repeat(64),
+        });
+        const complete = () =>
+            policy.complete("epoch", { ...submission, leaseId: lease.leaseId });
+        db.exec(
+            "CREATE TEMP TRIGGER interrupt BEFORE UPDATE ON bidding_signature_leases BEGIN SELECT RAISE(ABORT,'interrupted'); END",
+        );
+        expect(complete).toThrow("interrupted");
+        expect(
+            db.prepare("SELECT 1 FROM trading_bidding_job_runtime_state").get(),
+        ).toBeUndefined();
+        setDbPath(db.raw.name);
+        expect(policy.leases(1, "epoch", {}).items[0]?.orderHash).toBe(
+            lease.orderHash,
+        );
+        const submitted = complete();
+        setDbPath(db.raw.name);
+        expect(policy.leases(1, "restart", {}).items).toHaveLength(0);
+        const archived = await call(() =>
+            protect(new SqliteBiddingJobsRepository()).archiveJobById({
+                chainId: 1,
+                collectionId: job.collectionId,
+                jobId: job.jobId,
+            }),
+        );
+        expect(archived!.commands[0].payload).toMatchObject({
+            activeOrderId: lease.orderHash,
+            activeOrderJobRevision: job.revision,
+            activeProtocolAddress:
+                OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+            activeOrderPlacedAt: submission.placedAt,
+            activeExpirationTimeMs: order.expiresAt * 1000,
+            currentPriceWei: submission.unitPriceWei,
+        });
+        db.exec(
+            "UPDATE trading_bidding_job_runtime_state SET active_order_id=NULL",
+        );
+        expect(complete()).toEqual(submitted);
+        expect(
+            db
+                .prepare(
+                    "SELECT active_order_id FROM trading_bidding_job_runtime_state",
+                )
+                .get(),
+        ).toEqual({ active_order_id: null });
+    });
+
     it("requires the installed schedule and drainage of older work before granting a new policy", async () => {
         const jobs = protect(new SqliteBiddingJobsRepository());
         const policy = new SqliteBiddingPolicy();
@@ -313,7 +382,7 @@ describe("canonical accepted policy and signing fence", () => {
         expect(first.nextCursor).toBe(first.items.at(-1)?.leaseId);
         policy.complete("epoch", {
             leaseId: first.nextCursor!,
-            outcome: RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
+            ...submission,
         });
         setDbPath(db.raw.name);
         const resumed = policy.leases(1, "restart", {
@@ -793,7 +862,7 @@ describe("canonical accepted policy and signing fence", () => {
         ).toThrow("Reload");
         policy.complete("epoch", {
             leaseId: input.leaseId,
-            outcome: RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
+            ...submission,
         });
         expect(currentPolicy(policy).effectiveRevision).toBe(
             second.requestedRevision,
@@ -896,12 +965,12 @@ describe("canonical accepted policy and signing fence", () => {
         expect(() =>
             policy.complete("next-epoch", {
                 leaseId: lease.leaseId,
-                outcome: RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
+                ...submission,
             }),
         ).toThrow("does not belong");
         policy.complete("epoch", {
             leaseId: lease.leaseId,
-            outcome: RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
+            ...submission,
         });
         expect(currentPolicy(policy, "next-epoch").unresolvedLeases).toEqual(
             [],
@@ -968,7 +1037,7 @@ describe("canonical accepted policy and signing fence", () => {
         expect(
             policy.complete("epoch", {
                 leaseId: lease.leaseId,
-                outcome: RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
+                ...submission,
             }),
         ).toEqual(resolved);
         expect(

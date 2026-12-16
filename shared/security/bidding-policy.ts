@@ -58,13 +58,20 @@ export type CompletedSigningLease = SigningLease & {
     outcome: SigningLeaseOutcome;
     completedAt: string;
 };
-export type CompleteSigningLeaseInput = {
-    leaseId: string;
-    outcome:
-        | typeof RUNTIME_SECURITY.signingLeaseOutcomes.submitted
-        | typeof RUNTIME_SECURITY.signingLeaseOutcomes.rejectedBeforeSign
-        | typeof RUNTIME_SECURITY.signingLeaseOutcomes.uncertain;
-};
+/** The lease owns job, hash and expiry. The validated SDK receipt adds the
+ * actual unit price and the instant the marketplace confirmed placement. */
+export type CompleteSigningLeaseInput = { leaseId: string } & (
+    | {
+          outcome: typeof RUNTIME_SECURITY.signingLeaseOutcomes.submitted;
+          unitPriceWei: string;
+          placedAt: string;
+      }
+    | {
+          outcome:
+              | typeof RUNTIME_SECURITY.signingLeaseOutcomes.rejectedBeforeSign
+              | typeof RUNTIME_SECURITY.signingLeaseOutcomes.uncertain;
+      }
+);
 export type SigningLeaseChainEvidence = {
     chainId: number;
     blockNumber: string;
