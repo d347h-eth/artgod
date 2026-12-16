@@ -1810,7 +1810,7 @@ fn spawn_trading_bot_process(
             name: spec.process_name.to_owned(),
             child,
             output_threads,
-            cleanup: None,
+            nats_config: None,
         },
         stdin: parent_liveness,
         _containment: containment,
@@ -2673,21 +2673,25 @@ fn spawn_nats_process(
     app: &AppHandle,
     config: &DesktopRuntimeConfig,
 ) -> Result<ManagedProcess, String> {
-    let nats_config = super::nats_security::write_config(config)?;
-    let args = build_nats_process_args(&config.nats_bin, &nats_config);
-    spawn_process(
+    let executable =
+        std::env::current_exe().map_err(|error| format!("Cannot locate NATS guard: {error}"))?;
+    let files = super::nats_security::write_config(config)?;
+    let args = build_nats_process_args(&config.nats_bin, &files.path());
+    match spawn_process(
         app,
         config,
         ProcessSpec {
             name: NATS_PROCESS_NAME.to_owned(),
-            command: std::env::current_exe()
-                .map_err(|error| format!("Cannot locate NATS guard: {error}"))?
-                .to_string_lossy()
-                .into_owned(),
+            command: executable.to_string_lossy().into_owned(),
             args,
-            cleanup: None,
         },
-    )
+    ) {
+        Ok(mut process) => {
+            process.nats_config = Some(files);
+            Ok(process)
+        }
+        Err(error) => Err(files.startup_failed(error)),
+    }
 }
 
 fn build_nats_process_args(binary: &std::path::Path, config_path: &std::path::Path) -> Vec<String> {
@@ -2763,7 +2767,6 @@ fn build_node_process_spec(
         name: process_name.to_owned(),
         command,
         args,
-        cleanup: None,
     })
 }
 
@@ -2796,7 +2799,6 @@ fn spawn_nats_store_preparation(
                 prefix.clone(),
                 format!("{}:{}", config.nats_host, config.nats_port),
             ],
-            cleanup: None,
         },
     )
 }
@@ -2903,12 +2905,6 @@ struct ProcessSpec {
     name: String,
     command: String,
     args: Vec<String>,
-    cleanup: Option<ProcessCleanupSpec>,
-}
-
-struct ProcessCleanupSpec {
-    command: String,
-    args: Vec<String>,
 }
 
 struct ManagedProcess {
@@ -2917,7 +2913,7 @@ struct ManagedProcess {
     name: String,
     child: Child,
     output_threads: Vec<JoinHandle<()>>,
-    cleanup: Option<ProcessCleanupSpec>,
+    nats_config: Option<super::nats_security::NatsConfig>,
 }
 
 fn configure_runtime_process_environment(
@@ -3057,7 +3053,7 @@ fn spawn_process(
         name: spec.name,
         child,
         output_threads,
-        cleanup: spec.cleanup,
+        nats_config: None,
     })
 }
 
@@ -3233,14 +3229,10 @@ fn stop_all_processes(
         for thread in process.output_threads.drain(..) {
             let _ = thread.join();
         }
-    }
-    for process in processes.iter_mut() {
-        if let Some(cleanup) = process.cleanup.as_ref() {
-            let _ = Command::new(&cleanup.command)
-                .args(&cleanup.args)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+        if let Some(files) = process.nats_config.take()
+            && let Err(error) = files.retire(&mut process.child)
+        {
+            emit_supervisor_log(app, logs_dir, SUPERVISOR_LOG_LEVEL_WARN, &error);
         }
     }
 }
@@ -3785,6 +3777,57 @@ mod tests {
                 path.to_string_lossy().into_owned()
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nats_credentials_retire_only_with_their_own_guard() {
+        use crate::runtime::nats_security::write_config;
+        use artgod_runtime_identity::BrowserIdentity;
+
+        let root = tempdir().unwrap();
+        let security = root.path().join("security");
+        let identity = security.join("userland");
+        let browser = BrowserIdentity::load_or_create(&identity).unwrap();
+        let previous = security.join("runtime-previous");
+        fs::create_dir(&previous).unwrap();
+        let mut config = build_test_runtime_config();
+        config.nats_store_dir = root.path().join(NATS_STORAGE_DIR_NAME);
+        fs::create_dir(&config.nats_store_dir).unwrap();
+        let runtime = artgod_runtime_authority::NativeRuntime::start(&browser, 0, 0).unwrap();
+        config.runtime_security = Some(Arc::new(runtime));
+
+        // Missing prefix fails after the key and certificates have been written.
+        assert!(write_config(&config).is_err());
+        assert_eq!(fs::read_dir(&security).unwrap().count(), 2);
+        config
+            .process_env
+            .insert(NATS_STREAM_PREFIX_ENV_KEY.to_owned(), "fixture".to_owned());
+        let files = write_config(&config).unwrap();
+        let path = files.path();
+        let directory = path.parent().unwrap();
+        assert_eq!(fs::read_dir(directory).unwrap().count(), 4);
+        assert_eq!(
+            fs::metadata(directory).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        assert!(write_config(&config).is_err());
+        assert!(path.is_file());
+
+        // A pipe-bound fixture stays alive until wait closes its standard input.
+        let mut guard = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        assert!(files.retire(&mut guard).is_err());
+        assert!(path.is_file());
+        assert!(guard.wait().unwrap().success());
+        files.retire(&mut guard).unwrap();
+        assert!(!directory.exists());
+        assert!(previous.is_dir() && config.nats_store_dir.is_dir());
+        assert!(browser.root_certificate_path().is_file());
+
+        let failed = write_config(&config).unwrap();
+        let error = "Guard failed to spawn".to_owned();
+        assert_eq!(failed.startup_failed(error.clone()), error);
+        assert!(!directory.exists());
     }
 
     #[test]
