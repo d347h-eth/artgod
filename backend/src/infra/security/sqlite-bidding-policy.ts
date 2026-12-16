@@ -291,6 +291,13 @@ export class SqliteBiddingPolicy implements CanonicalBiddingPolicyPort {
                 throw new BiddingPolicyConflictError(
                     "Previous signing work for this job is unresolved",
                 );
+            // The requested policy fences stale work immediately. An increase
+            // can only take effect after schedule acknowledgement and drainage.
+            // Check the same snapshot as the insert, even for an unchanged job.
+            if (effectiveRevision(policy, epoch) !== policy.requestedRevision)
+                throw new BiddingPolicyConflictError(
+                    "The current bidding policy is not effective yet",
+                );
             db.prepare<Record<string, string | number>>(
                 "INSERT INTO bidding_signature_leases(lease_id,epoch,job_id,job_revision,policy_revision,order_digest,content_digest,chain_id,maker_address,order_hash,expires_at,outcome) VALUES (@leaseId,@epoch,@jobId,@jobRevision,@policyRevision,@orderDigest,@contentDigest,@chainId,@makerAddress,@orderHash,@expiresAt,@outcome)",
             ).run({

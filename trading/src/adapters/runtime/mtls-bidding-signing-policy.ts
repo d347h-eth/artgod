@@ -222,10 +222,17 @@ export class MtlsBiddingSigningPolicy implements BiddingSigningPolicyPort {
         await this.call(RUNTIME_SECURITY.routes.biddingLeaseComplete, input);
     }
 
-    async acknowledge(input: AcknowledgeBiddingPolicyInput): Promise<void> {
-        await this.call(
+    async acknowledge(input: AcknowledgeBiddingPolicyInput): Promise<boolean> {
+        const status = (await this.call(
             RUNTIME_SECURITY.routes.biddingPolicyAcknowledge,
             input,
+        )) as Pick<
+            BiddingPolicySummary,
+            "requestedRevision" | "effectiveRevision"
+        >;
+        return (
+            status.requestedRevision === input.policyRevision &&
+            status.effectiveRevision === input.policyRevision
         );
     }
 

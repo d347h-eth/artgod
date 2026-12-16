@@ -56,7 +56,7 @@ function fixture() {
         readWorkload: vi.fn(async () => ({ ...summary, jobs: new Map() })),
         acquire: vi.fn(async (input) => ({ ...input, epoch: "new-epoch" })),
         complete: vi.fn(async () => undefined),
-        acknowledge: vi.fn(async () => undefined),
+        acknowledge: vi.fn(async () => true),
         reconcile: vi.fn(async () => undefined),
     };
     const finality = { read: vi.fn(async () => structuredClone(evidence)) };
@@ -77,6 +77,15 @@ function fixture() {
 }
 
 describe("bidding policy synchronization", () => {
+    it("checks an installed schedule independently of finality and waits for effectiveness", async () => {
+        const { port, finality, useCase } = fixture();
+        vi.mocked(port.acknowledge).mockResolvedValueOnce(false);
+        expect(await useCase.acknowledgeSchedule()).toBe(false);
+        expect(await useCase.acknowledgeSchedule()).toBe(true);
+        expect(port.readLeases).not.toHaveBeenCalled();
+        expect(finality.read).not.toHaveBeenCalled();
+    });
+
     it("still reconciles interrupted submissions without acknowledging an unapplied workload", async () => {
         const { port, finality, evidence, lease } = fixture();
         evidence.isCancelled = true;

@@ -112,6 +112,7 @@ export type BiddingJobCommandReconciliationObserver = {
 
 export interface BiddingRuntimeJobPreparationPort {
     prepareEnabledJob(job: BidderJob): Promise<void>;
+    acknowledgeSchedule?(): Promise<boolean>;
     reconcileEnabledJobs(jobs: BidderJob[]): Promise<void>;
 }
 
@@ -505,6 +506,13 @@ export class BiddingJobCommandReconciler {
             ...commandLogFields(command),
             revision: job.revision,
         });
+        // Other commands in the batch may still need to update the schedule.
+        // Let them progress. The normal scan will evaluate this installed job.
+        if (
+            this.jobPreparationPort.acknowledgeSchedule &&
+            !(await this.jobPreparationPort.acknowledgeSchedule())
+        )
+            return;
         // Run an immediate refresh so DB-driven changes affect market state without waiting for the next tick.
         await this.bidder.refreshJobForCommand(job.id, onStrategyStarted);
     }
