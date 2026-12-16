@@ -578,7 +578,8 @@ input[type='number']::-webkit-outer-spin-button {
 	min-width: 0;
 }
 
-.bootstrap-create-form #bootstrap-address {
+.bootstrap-create-form #bootstrap-address,
+.bootstrap-create-form #bootstrap-metadata-url {
 	width: min(100%, 44ch);
 }
 

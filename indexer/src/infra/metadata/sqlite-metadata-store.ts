@@ -42,6 +42,7 @@ import { SqliteTokenAttributeWriter } from "../attributes/sqlite-token-attribute
 import { captureChainSyncCheckpoint } from "../storage/sqlite-chain-revisions.js";
 
 type TokenRow = {
+    metadata_url_override: string | null;
     collection_id: number;
     contract: string;
     token_id: string;
@@ -54,6 +55,7 @@ type TokenRow = {
 };
 type MetadataRow = { present: 1 };
 type CollectionMetadataContextRow = {
+    metadata_url_override: string | null;
     collection_id: number;
     address: string;
     standard: TokenStandard;
@@ -78,7 +80,7 @@ export class SqliteMetadataStore implements MetadataStorePort {
         "SELECT 1 AS present FROM token_metadata WHERE chain_id = ? AND collection_id = ? AND token_id = ? LIMIT 1",
     );
     private selectCollectionById = db.prepare<[number, number]>(
-        "SELECT collection_id, address, standard FROM collections WHERE chain_id = ? AND collection_id = ? LIMIT 1",
+        "SELECT collection_id, address, standard, metadata_url_override FROM collections WHERE chain_id = ? AND collection_id = ? LIMIT 1",
     );
     private upsertMetadata = db.prepare<{
         chainId: number;
@@ -136,7 +138,7 @@ export class SqliteMetadataStore implements MetadataStorePort {
         let after: [number, string, string] = [-1, "", ""];
         const pageSize = 128;
         const select = db.prepare(
-            "SELECT collection_id,contract_address AS contract,token_id,kind,block_number,block_hash,block_timestamp,tx_hash,log_index FROM (SELECT e.*,ROW_NUMBER() OVER(PARTITION BY e.collection_id,e.token_id,e.kind ORDER BY e.block_number,e.log_index) rn FROM nft_transfer_events e JOIN collections c ON c.chain_id=e.chain_id AND c.collection_id=e.collection_id WHERE e.chain_id=? AND e.block_number>=? AND e.block_number<=? AND (? IS NULL OR e.collection_id=?) AND (e.collection_id,e.token_id,e.kind)>(?,?,?) AND c.bootstrap_anchor_block IS NOT NULL AND e.block_number>c.bootstrap_anchor_block) WHERE rn=1 ORDER BY collection_id,token_id,kind LIMIT ?",
+            "SELECT collection_id,contract_address AS contract,token_id,kind,block_number,block_hash,block_timestamp,tx_hash,log_index,metadata_url_override FROM (SELECT e.*,c.metadata_url_override,ROW_NUMBER() OVER(PARTITION BY e.collection_id,e.token_id,e.kind ORDER BY e.block_number,e.log_index) rn FROM nft_transfer_events e JOIN collections c ON c.chain_id=e.chain_id AND c.collection_id=e.collection_id WHERE e.chain_id=? AND e.block_number>=? AND e.block_number<=? AND (? IS NULL OR e.collection_id=?) AND (e.collection_id,e.token_id,e.kind)>(?,?,?) AND c.bootstrap_anchor_block IS NOT NULL AND e.block_number>c.bootstrap_anchor_block) WHERE rn=1 ORDER BY collection_id,token_id,kind LIMIT ?",
         );
         while (true) {
             const rows = select.all(
@@ -153,6 +155,7 @@ export class SqliteMetadataStore implements MetadataStorePort {
                 yield {
                     chainId: context.chainId,
                     collectionId: row.collection_id,
+                    metadataUrlOverride: row.metadata_url_override,
                     contract: row.contract.toLowerCase(),
                     tokenId: row.token_id,
                     standard: row.kind,
@@ -182,6 +185,7 @@ export class SqliteMetadataStore implements MetadataStorePort {
                   chainId,
                   collectionId,
                   tokenId,
+                  metadataUrlOverride: row.metadata_url_override,
                   contract: row.address.toLowerCase(),
                   standard: row.standard,
               }

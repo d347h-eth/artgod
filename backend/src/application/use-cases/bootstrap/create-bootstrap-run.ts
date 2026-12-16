@@ -1,3 +1,4 @@
+import { parseMetadataUrlOverride } from "@artgod/shared/media/metadata-url-override";
 import {
     parseBootstrapScope,
     bootstrapScopeModel,
@@ -101,6 +102,8 @@ export class CreateBootstrapRunUseCase {
         const slug = normalizeSlug(input.slug);
         const address = normalizeAddress(input.address);
         const openseaSlug = normalizeOptionalSlug(input.openseaSlug);
+        const override = parseMetadataUrlOverride(input.metadataUrlOverride);
+        if (override.error) throw new BootstrapValidationError(override.error);
         const imageSourceField = normalizeRequiredImageSourceField(
             input.imageSourceField,
         );
@@ -187,6 +190,7 @@ export class CreateBootstrapRunUseCase {
             tokenScopeKind: enumeration.tokenScopeKind,
             scopeStartTokenId: enumeration.scopeStartTokenId,
             scopeTotalSupply: enumeration.scopeTotalSupply,
+            metadataUrlOverride: override.value,
             explicitTokenIds: enumeration.explicitTokenIds,
             deploymentBlock: input.deploymentBlock ?? null,
         });

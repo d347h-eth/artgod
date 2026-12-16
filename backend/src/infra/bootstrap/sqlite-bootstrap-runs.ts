@@ -172,6 +172,7 @@ export class SqliteBootstrapRunsRepository implements BootstrapRunsWritePort {
         address: string;
         openseaSlug: string | null;
         standard: CollectionStandard;
+        metadataUrlOverride: string | null;
         bootstrappingStatus: CollectionStatus;
         tokenScopeKind: EmbeddedCollectionExtensionScopeKind;
         scopeStartTokenId: string | null;
@@ -179,8 +180,8 @@ export class SqliteBootstrapRunsRepository implements BootstrapRunsWritePort {
         deploymentBlock: number | null;
     }>(
         "INSERT INTO collections " +
-            "(chain_id, slug, address, standard, status, token_scope_kind, scope_start_token_id, scope_total_supply, deployment_block, bootstrap_anchor_block, bootstrap_started_at, bootstrap_finished_at, bootstrap_last_synced_block, opensea_slug) " +
-            "VALUES (@chainId, @slug, @address, @standard, @bootstrappingStatus, @tokenScopeKind, @scopeStartTokenId, @scopeTotalSupply, @deploymentBlock, NULL, NULL, NULL, NULL, @openseaSlug) " +
+            "(chain_id, slug, address, standard, status, token_scope_kind, scope_start_token_id, scope_total_supply, deployment_block, bootstrap_anchor_block, bootstrap_started_at, bootstrap_finished_at, bootstrap_last_synced_block, opensea_slug, metadata_url_override) " +
+            "VALUES (@chainId, @slug, @address, @standard, @bootstrappingStatus, @tokenScopeKind, @scopeStartTokenId, @scopeTotalSupply, @deploymentBlock, NULL, NULL, NULL, NULL, @openseaSlug, @metadataUrlOverride) " +
             "ON CONFLICT(chain_id, slug) DO UPDATE SET " +
             "address = excluded.address, standard = excluded.standard, status = excluded.status, " +
             "token_scope_kind = excluded.token_scope_kind, " +
@@ -188,7 +189,9 @@ export class SqliteBootstrapRunsRepository implements BootstrapRunsWritePort {
             "scope_total_supply = excluded.scope_total_supply, " +
             "deployment_block = COALESCE(excluded.deployment_block, collections.deployment_block), " +
             "opensea_slug = excluded.opensea_slug, " +
-            "bootstrap_finished_at = NULL, updated_at = CURRENT_TIMESTAMP",
+            "bootstrap_finished_at = NULL, updated_at = CURRENT_TIMESTAMP " +
+            // A failed run can leave accepted metadata behind. Never mix sources on resubmission.
+            "WHERE collections.metadata_url_override IS excluded.metadata_url_override",
     );
 
     private markCollectionBootstrappingStmt = db.prepare<{
@@ -570,6 +573,7 @@ export class SqliteBootstrapRunsRepository implements BootstrapRunsWritePort {
         tokenScopeKind: EmbeddedCollectionExtensionScopeKind;
         scopeStartTokenId: string | null;
         scopeTotalSupply: number | null;
+        metadataUrlOverride?: string | null;
         explicitTokenIds: string[];
         deploymentBlock: number | null;
     }): CollectionBootstrapState {
@@ -581,7 +585,8 @@ export class SqliteBootstrapRunsRepository implements BootstrapRunsWritePort {
             if (existing) {
                 this.assertNoNonFailedRun(input.chainId, existing.collectionId);
             }
-            this.upsertCollectionBySlug.run({
+            const upsert = this.upsertCollectionBySlug.run({
+                metadataUrlOverride: input.metadataUrlOverride ?? null,
                 chainId: input.chainId,
                 slug: input.slug,
                 address: input.address.toLowerCase(),
@@ -593,6 +598,11 @@ export class SqliteBootstrapRunsRepository implements BootstrapRunsWritePort {
                 scopeTotalSupply: input.scopeTotalSupply,
                 deploymentBlock: input.deploymentBlock,
             });
+            if (!upsert.changes) {
+                throw new BootstrapConflictError(
+                    "Use the original metadata URL override for this collection.",
+                );
+            }
             const row = this.selectCollectionBySlug.get({
                 chainId: input.chainId,
                 slug: input.slug,

@@ -7117,6 +7117,68 @@ describe("backend api routes", () => {
         },
     );
 
+    it("validates the metadata override before submission and keeps it fixed across failed runs", async () => {
+        const origin = {
+            host: "127.0.0.1:42710",
+            origin: "http://127.0.0.1:42701",
+        };
+        const csrf = await resolve(
+            "GET",
+            "/api/security/csrf",
+            undefined,
+            origin,
+        );
+        const headers = {
+            ...origin,
+            cookie: csrf.headers["set-cookie"] as string,
+            "x-artgod-csrf": csrf.payload.token as string,
+            "content-type": "application/json",
+        };
+        const input = {
+            slug: "metadata-mirror",
+            address: "0x" + "079a".repeat(10),
+            standard: COLLECTION_STANDARD.Erc721,
+            imageSourceField: TOKEN_METADATA_IMAGE_SOURCE_FIELD.Image,
+            metadataMode: BOOTSTRAP_METADATA_MODE.BestEffort,
+            scope: {
+                mode: BOOTSTRAP_ENUMERATION_MODE.ManualTokenIds,
+                tokenIds: ["176"],
+            },
+        };
+        const create = (metadataUrlOverride: string) =>
+            resolve(
+                "POST",
+                "/api/ethereum/collections/bootstrap",
+                { ...input, metadataUrlOverride },
+                headers,
+            );
+        const invalid = "https://example.org/fixed.json";
+        expect((await create(invalid)).statusCode).toBe(422);
+        const inspect = await resolve(
+            "POST",
+            "/api/ethereum/collections/bootstrap/sample",
+            { address: input.address, metadataUrlOverride: invalid },
+            headers,
+        );
+        expect(inspect.statusCode).toBe(422);
+        const created = await create("https://mirror.example/");
+        expect(created.statusCode).toBe(200);
+        expect(
+            db
+                .prepare(
+                    "SELECT metadata_url_override FROM collections WHERE collection_id=?",
+                )
+                .get(created.payload.collectionId),
+        ).toEqual({ metadata_url_override: "https://mirror.example" });
+        const repo = new SqliteBootstrapRunsRepository();
+        repo.updateRunStatus(
+            created.payload.runId,
+            BOOTSTRAP_RUN_STATUS.Failed,
+        );
+        expect((await create("https://second.example")).statusCode).toBe(409);
+        expect((await create("https://mirror.example")).statusCode).toBe(200);
+    });
+
     it.each(BOOTSTRAP_RUN_STATUSES)(
         "allows a replacement bootstrap only after the previous run failed: %s",
         async (runStatus) => {

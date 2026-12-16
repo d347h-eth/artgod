@@ -208,6 +208,12 @@ manually even when optional network checks fail.
    **Sample token ID** for checks or leave it blank for **probe contract** to find one.
    Probing is optional; progress appears inside the button and errors stay nearby.
    The sample is one existing NFT, not necessarily the first token in the scope.
+   If the metadata host fails, enter a trusted **Metadata URL override** and
+   press **inspect token**. An origin such as `https://arweave.net` keeps the
+   HTTP URL's path and query. A template such as
+   `https://example.org/{tokenId}.json` builds a URL from each decimal ID.
+   Check the result before queueing. The override stays fixed for this
+   collection, including retries and later refreshes. Media URLs are unchanged.
 2. **Token scope:** choose a range or token ID list. For a range, set **First
    token ID** and **Token count**; the last ID is `first + count - 1`. First token
    ID starts empty; enter it or apply a suggestion. Choose **Entire contract

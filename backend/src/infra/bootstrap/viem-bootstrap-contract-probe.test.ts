@@ -1,3 +1,4 @@
+import { METADATA_TOKEN_ID_PLACEHOLDER } from "@artgod/shared/media/metadata-url-override";
 import { RPC_RATE_LIMIT_MODE } from "@artgod/shared/evm/rpc-resilience";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -584,6 +585,41 @@ describe("independent pinned contract discovery", () => {
 
 describe("sample metadata and the standard HTTP retry policy", () => {
     afterEach(() => vi.unstubAllGlobals());
+    it("uses the selected origin for HTTP inspection and keeps the contract URI visible", async () => {
+        const fetcher = vi.fn(async () => new Response("{}"));
+        vi.stubGlobal("fetch", fetcher);
+        const uri = "https://old.example/manifest/0?version=1";
+        const result = await fixture({ uri }).adapter.readMetadata({
+            ...metadataInput,
+            metadataUrlOverride: "https://new.example",
+        });
+        expect(result.tokenUri).toBe(uri);
+        expect(result.tokenUriPayload).toBe("{}");
+        expect(fetcher).toHaveBeenCalledWith(
+            "https://new.example/manifest/0?version=1",
+            expect.anything(),
+        );
+    });
+
+    it("inspects a template even without a working tokenURI method", async () => {
+        const fetcher = vi.fn(async () => new Response("{}"));
+        vi.stubGlobal("fetch", fetcher);
+        const { adapter, calls } = fixture({ uri: new Error("unsupported") });
+        const result = await adapter.readMetadata({
+            ...metadataInput,
+            metadataUrlOverride:
+                "https://new.example/" +
+                METADATA_TOKEN_ID_PLACEHOLDER +
+                ".json",
+        });
+        expect(calls).toEqual([]);
+        expect(result.tokenUriPayload).toBe("{}");
+        expect(fetcher).toHaveBeenCalledWith(
+            "https://new.example/0.json",
+            expect.anything(),
+        );
+    });
+
     it.each([404, 429, 500, 503])(
         "retains tokenURI and reports HTTP %i after configured attempts",
         async (status) => {

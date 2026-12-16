@@ -1045,6 +1045,7 @@ export async function createBootstrapRun(
 		slug: string;
 		address: string;
 		openseaSlug?: string;
+		metadataUrlOverride?: string;
 		imageSourceField: string;
 		animationSourceField?: string | null;
 		standard: 'erc721';

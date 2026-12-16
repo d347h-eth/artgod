@@ -41,6 +41,7 @@ export type CreateBootstrapRunInput = {
     slug: string;
     address: string;
     openseaSlug?: string;
+    metadataUrlOverride?: string | null;
     imageSourceField: string;
     animationSourceField?: string | null;
     standard: typeof COLLECTION_STANDARD.Erc721;

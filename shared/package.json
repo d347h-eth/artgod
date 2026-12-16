@@ -72,6 +72,7 @@
         "./extensions/built-ins": "./extensions/built-ins.ts",
         "./extensions/terraforms": "./extensions/terraforms.ts",
         "./extensions/111k": "./extensions/111k.ts",
+        "./media/metadata-url-override": "./media/metadata-url-override.ts",
         "./media/token-resource-uri": "./media/token-resource-uri.ts",
         "./media/token-metadata-animation-source": "./media/token-metadata-animation-source.ts",
         "./media/token-metadata-image-source": "./media/token-metadata-image-source.ts",

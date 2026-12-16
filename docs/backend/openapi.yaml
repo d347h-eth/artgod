@@ -6835,11 +6835,24 @@ components:
                     type: string
                     nullable: true
 
+        MetadataUrlOverride:
+            type: string
+            nullable: true
+            maxLength: 2048
+            description: >-
+                Optional HTTP(S) origin to replace the contract URL origin, or
+                an HTTP(S) URL containing {tokenId} in its path or query.
+                Templates use decimal IDs without calling tokenURI. Credentials
+                and fragments are rejected. Blank uses the default source.
+                Fixed per collection when the bootstrap is submitted.
+
         BootstrapSampleInspectionRequest:
             type: object
             required: [address]
             additionalProperties: false
             properties:
+                metadataUrlOverride:
+                    $ref: "#/components/schemas/MetadataUrlOverride"
                 address:
                     type: string
                 requestedTokenId:
@@ -7530,6 +7543,8 @@ components:
             properties:
                 slug:
                     type: string
+                metadataUrlOverride:
+                    $ref: "#/components/schemas/MetadataUrlOverride"
                 address:
                     type: string
                     description: Lower/upper case accepted, normalized to lowercase by backend

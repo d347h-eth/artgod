@@ -1,3 +1,4 @@
+import { parseMetadataUrlOverride } from "@artgod/shared/media/metadata-url-override";
 import {
     emptyBootstrapSampleMetadata,
     type BootstrapProbeObservation,
@@ -57,6 +58,7 @@ export interface BootstrapSampleInspectionPort {
     ): Promise<BootstrapProbeTokenCandidate>;
     readMetadata(
         input: {
+            metadataUrlOverride?: string | null;
             address: string;
             tokenId: string;
             observation: BootstrapProbeObservation;
@@ -101,6 +103,8 @@ export class InspectBootstrapSampleUseCase {
             this.defaultChainId,
         );
         const address = normalizeBootstrapProbeAddress(input.address);
+        const override = parseMetadataUrlOverride(input.metadataUrlOverride);
+        if (override.error) throw new BootstrapValidationError(override.error);
         const requestedTokenId = optionalTokenId(input.requestedTokenId);
         const discoveredTokenId = optionalTokenId(input.discoveredTokenId);
         const scope = optionalScope(input.scope);
@@ -147,7 +151,10 @@ export class InspectBootstrapSampleUseCase {
                     };
                     // Project facts do not depend on an available metadata server.
                     const [metadata, project] = await Promise.all([
-                        this.inspection.readMetadata(target, report),
+                        this.inspection.readMetadata(
+                            { ...target, metadataUrlOverride: override.value },
+                            report,
+                        ),
                         this.inspectProjectScope(
                             { ...target, chainId: chain.publicChainId },
                             ownership,

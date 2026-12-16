@@ -137,6 +137,7 @@ export interface BootstrapRunsWritePort {
         tokenScopeKind: EmbeddedCollectionExtensionScopeKind;
         scopeStartTokenId: string | null;
         scopeTotalSupply: number | null;
+        metadataUrlOverride?: string | null;
         explicitTokenIds: string[];
         deploymentBlock: number | null;
     }): CollectionBootstrapState;

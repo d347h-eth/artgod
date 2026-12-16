@@ -1,3 +1,4 @@
+import { resolveMetadataUri } from "@artgod/shared/media/metadata-url-override";
 import { getRpcBudgetDeferral } from "@artgod/shared/evm/rpc-budget";
 import { logger } from "@artgod/shared/utils";
 import {
@@ -164,13 +165,19 @@ export class MetadataDomain implements MetadataDomainPort {
         }, POLICY.renewMs);
         timer.unref?.();
         try {
+            const { metadataUrlOverride, tokenId, contract, standard } =
+                attempt.target;
+            // A marketplace notification can trigger a refresh, but its URL must
+            // not replace a configured template or supply a different gateway path.
             const uri =
-                suppliedUri?.trim() ||
-                (await this.input.resolver.resolveTokenUri(
-                    attempt.target.contract,
-                    attempt.target.tokenId,
-                    attempt.target.standard,
-                    blockNumber,
+                (!metadataUrlOverride && suppliedUri?.trim()) ||
+                (await resolveMetadataUri(metadataUrlOverride, tokenId, () =>
+                    this.input.resolver.resolveTokenUri(
+                        contract,
+                        tokenId,
+                        standard,
+                        blockNumber,
+                    ),
                 ));
             if (!uri) {
                 this.input.store.defer(

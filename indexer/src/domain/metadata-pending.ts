@@ -80,6 +80,7 @@ export type MetadataFetchOptions = {
 };
 
 export type MetadataTarget = {
+    metadataUrlOverride?: string | null;
     chainId: number;
     collectionId: number;
     contract: string;

@@ -1,4 +1,8 @@
 <script lang="ts">
+	import {
+		METADATA_TOKEN_ID_PLACEHOLDER,
+		parseMetadataUrlOverride
+	} from '@artgod/shared/media/metadata-url-override';
 	import { normalizeEvmTokenId } from '@artgod/shared/evm/token-id';
 	import { BOOTSTRAP_CONVENTIONAL_TOKEN_IDS } from '@artgod/shared/bootstrap/sample-selection';
 	import { inspectBootstrapMetadata } from '@artgod/shared/bootstrap/metadata';
@@ -148,6 +152,8 @@
 			'Required metadata property used for token images, for example image or image_url.',
 		animationSourceField:
 			'Optional metadata property used for animation, for example animation_url. Leave blank to skip animation.',
+		metadataUrlOverride:
+			`Leave blank to use the contract URL. Enter https://arweave.net to keep its path and query, or https://example.org/${METADATA_TOKEN_ID_PLACEHOLDER}.json to build a URL from each token’s decimal ID. This applies to future metadata fetches too.`,
 		sampleTokenId:
 			'One existing token for optional metadata checks, previews, estimates and OpenSea lookup. It does not define the collection scope.',
 		slug: 'Required local collection slug used in ArtGod URLs.',
@@ -199,6 +205,8 @@
 	let imageSourceFieldInputElement = $state<HTMLInputElement | null>(null);
 	let animationSourceField = $state('');
 	let animationSourceFieldInputElement = $state<HTMLInputElement | null>(null);
+	let metadataUrlOverride = $state('');
+	let override = $derived(parseMetadataUrlOverride(metadataUrlOverride));
 	let sampleTokenId = $state('');
 	let sampleTokenIdInputElement = $state<HTMLInputElement | null>(null);
 	let selectedBootstrapPreviewSource = $state<BootstrapPreviewSource>(BOOTSTRAP_PREVIEW_SOURCE.Image);
@@ -324,7 +332,7 @@
 	let contractSlugSuggestion = $derived(latestProbeMatchesAddress && !likelySharedContract
 		? contractNameToBootstrapSlug(probeResult?.contractName) : '');
 	let contractReady = $derived(
-		Boolean(chain) && addressCanBeProbed && contractAddressSafetyAcknowledged
+		Boolean(chain) && addressCanBeProbed && contractAddressSafetyAcknowledged && !override.error
 	);
 	let detailsReady = $derived(!setupIssues.slug && !setupIssues.imageSourceField);
 	let submitDisabled = $derived(submitting || !contractReady || Object.keys(setupIssues).length > 0);
@@ -547,7 +555,7 @@
 	}
 
 	async function onProbe(): Promise<void> {
-		if (!contractAddressSafetyAcknowledged || !addressCanBeProbed || !chain) return;
+		if (!contractReady || !chain) return;
 		clearAutoFilledCollectionSlug();
 		invalidateOpenSeaResolution();
 		const requestId = ++contractProbeRequestId;
@@ -584,7 +592,7 @@
 	async function onInspectSample(
 		selection = { requestedTokenId: sampleTokenId, scope: currentScope() }
 	): Promise<void> {
-		if (!contractAddressSafetyAcknowledged || !addressCanBeProbed || !chain) return;
+		if (!contractReady || !chain) return;
 		clearAutoFilledCollectionSlug();
 		invalidateOpenSeaResolution();
 		const requestId = ++sampleRequestId;
@@ -605,6 +613,7 @@
 		try {
 			const result = await inspectBootstrapSample(fetch, chainRef, {
 				address,
+				metadataUrlOverride: override.value ?? undefined,
 				requestedTokenId: selection.requestedTokenId,
 				scope: selection.scope,
 				discoveredTokenId: latestProbeMatchesAddress ? probeResult?.discovery.sampleTokenId : null,
@@ -1035,6 +1044,7 @@
 				slug,
 				address,
 				openseaSlug: openseaSlug || undefined,
+				metadataUrlOverride: override.value ?? undefined,
 				imageSourceField: resolvedImageSourceField,
 				animationSourceField: resolvedAnimationSourceField,
 				standard: 'erc721',
@@ -1166,7 +1176,7 @@
 						aria-describedby={(bootstrapAddress.trim() && setupIssues.address) || probeError ? 'bootstrap-address-help' : undefined} />
 					<div class="bootstrap-row-actions">
 						<button type="button" class="action-button-positive"
-							disabled={!contractAddressSafetyAcknowledged || !addressCanBeProbed || !chain || contractProbePending}
+							disabled={!contractReady || contractProbePending}
 							aria-label={Action.Probe} aria-busy={contractProbePending} onclick={() => void onProbe()}>
 							{#if contractProbePending}{@render inProgressStatus('probing', 'probing contract')}{:else}{Action.Probe}{/if}
 						</button>
@@ -1181,6 +1191,22 @@
 					</div>
 				</div>
 				<div class="bootstrap-form-row">
+					<label for="bootstrap-metadata-url">{@render fieldLabel('Metadata URL override', bootstrapFieldHelp.metadataUrlOverride)}</label>
+					<input id="bootstrap-metadata-url" value={metadataUrlOverride} class={bootstrapInputClass}
+						type="text" name="metadataUrlOverride" spellcheck="false" autocapitalize="none"
+						oninput={(event) => {
+							metadataUrlOverride = event.currentTarget.value;
+							invalidateSample();
+						}}
+						aria-invalid={Boolean(override.error)}
+						aria-describedby={override.error ? 'bootstrap-metadata-url-help' : undefined} />
+					{#if override.error}
+						<p id="bootstrap-metadata-url-help" class="bootstrap-row-note bootstrap-check-warning" role="alert">
+							{override.error}
+						</p>
+					{/if}
+				</div>
+				<div class="bootstrap-form-row">
 					<label for="bootstrap-sample">{@render fieldLabel('Sample token ID', bootstrapFieldHelp.sampleTokenId)}</label>
 					<input id="bootstrap-sample" bind:this={sampleTokenIdInputElement} value={sampleTokenId}
 						class={bootstrapInputClass} type="text" inputmode="numeric" name="sampleTokenId"
@@ -1188,7 +1214,7 @@
 						aria-describedby={sampleProbeFailure ? 'bootstrap-sample-help' : undefined} />
 					<div class="bootstrap-row-actions">
 						<button type="button" class="action-button-positive" aria-label={Action.Inspect} aria-busy={samplePending}
-							disabled={!sampleTokenId.trim() || !addressCanBeProbed || samplePending || contractProbePending} onclick={() => void onInspectSample()}>
+							disabled={!sampleTokenId.trim() || !contractReady || samplePending || contractProbePending} onclick={() => void onInspectSample()}>
 							{#if samplePending}{@render inProgressStatus('inspecting', 'inspecting sample')}{:else}{Action.Inspect}{/if}
 						</button>
 						{#if sampleProbeFailure}
