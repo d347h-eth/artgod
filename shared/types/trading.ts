@@ -751,6 +751,15 @@ export type PersistedBiddingJobRuntimeState = {
     updatedAt: string;
 };
 
+/** Fields written by the bidder. Cancellation state has a separate lifecycle. */
+export type BiddingJobRuntimeStateSnapshot = Omit<
+    PersistedBiddingJobRuntimeState,
+    | "cancellationRequestedAt"
+    | "cancellationCompletedAt"
+    | "cancellationError"
+    | "updatedAt"
+> & { jobId: string; jobRevision: number };
+
 type PersistedBiddingJobBase = {
     jobId: string;
     botKind: typeof TRADING_BOT_KIND.Bidding;

@@ -234,9 +234,22 @@ export async function verifyInstalledBiddingPolicy(fixture: PolicyFixture) {
             (await client.readSummary()).effectiveRevision ===
                 version.policyRevision,
         );
+        const accepted = await client.acquire({ ...leaseRequest, ...version });
+        const receipt = {
+            leaseId: accepted.leaseId,
+            outcome: RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
+            unitPriceWei: "1000000000000000",
+            placedAt: new Date().toISOString(),
+        };
+        await assert.rejects(
+            client.complete({ ...receipt, unitPriceWei: "invalid" }),
+            BiddingPolicyConflictError,
+        );
+        await client.complete(receipt);
+        await client.complete(receipt);
         const leaseCount = limits.biddingLeasePageItems + 1;
         for (let index = 0; index < leaseCount; index++) {
-            const job = seeded.jobs[index + 1];
+            const job = seeded.jobs[index + 2];
             const lease = await client.acquire({
                 ...leaseRequest,
                 leaseId: randomUUID(),
@@ -255,7 +268,7 @@ export async function verifyInstalledBiddingPolicy(fixture: PolicyFixture) {
             routes.biddingPolicyStatus,
         );
         const params = new URLSearchParams({
-            [biddingPolicyQuery.jobId]: first.jobId,
+            [biddingPolicyQuery.jobId]: seeded.jobs[2].jobId,
         });
         const scoped = await fixture.browserFetch(
             `${routes.biddingPolicyStatus}?${params}`,
@@ -275,6 +288,20 @@ export async function verifyInstalledBiddingPolicy(fixture: PolicyFixture) {
         );
 
         const nextEpoch = await fixture.restart();
+        const tracked = db
+            .prepare<
+                [string]
+            >("SELECT active_order_id,job_revision,current_price_wei FROM trading_bidding_job_runtime_state WHERE job_id=?")
+            .get(first.jobId);
+        assert.deepEqual(tracked, {
+            active_order_id: accepted.orderHash,
+            job_revision: first.revision,
+            current_price_wei: receipt.unitPriceWei,
+        });
+        fixture.check(
+            "A confirmed offer remains trackable after restart without a subsequent bidder write",
+            true,
+        );
         const restarted = parseRuntimeBootstrap(
             await fixture.bidderBootstrap(),
             roles.tradingBidding,

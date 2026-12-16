@@ -121,7 +121,8 @@ export class CanonicalBiddingPolicyUseCase {
             !/^(0x)?[a-fA-F0-9]{64}$/.test(input.orderDigest) ||
             !/^0x[a-fA-F0-9]{40}$/.test(input.makerAddress) ||
             !/^0x[a-fA-F0-9]{64}$/.test(input.orderHash) ||
-            !positive(input.expiresAt)
+            !positive(input.expiresAt) ||
+            !Number.isSafeInteger(input.expiresAt * 1000)
         )
             throw new BiddingPolicyConflictError(
                 "Invalid signing admission request",
@@ -140,6 +141,17 @@ export class CanonicalBiddingPolicyUseCase {
             ].includes(input.outcome)
         )
             throw new BiddingPolicyConflictError("Invalid signing completion");
+        if (
+            input.outcome === outcomes.submitted &&
+            (typeof input.unitPriceWei !== "string" ||
+                !/^[1-9][0-9]{0,77}$/.test(input.unitPriceWei) ||
+                typeof input.placedAt !== "string" ||
+                !Number.isFinite(Date.parse(input.placedAt)) ||
+                new Date(input.placedAt).toISOString() !== input.placedAt)
+        )
+            throw new BiddingPolicyConflictError(
+                "Invalid submitted order details",
+            );
         return this.policy.complete(this.epoch, input);
     }
     acknowledge(input: AcknowledgeBiddingPolicyInput): void {

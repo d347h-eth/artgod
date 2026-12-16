@@ -159,6 +159,7 @@
         "./trading/offer-trait-criteria": "./trading/offer-trait-criteria.ts",
         "./trading/open-sea-offer-price": "./trading/open-sea-offer-price.ts",
         "./trading/trait-competition": "./trading/trait-competition.ts",
+        "./database/bidding-job-runtime-state": "./database/bidding-job-runtime-state.ts",
         "./database/bidding-competition-presets": "./database/bidding-competition-presets.ts",
         "./trading/bidding-price-tier-pricing": "./trading/bidding-price-tier-pricing.ts",
         "./trading/open-sea-mainnet-security-policy": "./trading/open-sea-mainnet-security-policy.ts",

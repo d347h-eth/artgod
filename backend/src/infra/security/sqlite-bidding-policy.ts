@@ -1,4 +1,6 @@
 import { db } from "@artgod/shared/database";
+import { createBiddingJobRuntimeStateWriter } from "@artgod/shared/database/bidding-job-runtime-state";
+import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { TRADING_JOB_STATUS } from "@artgod/shared/types";
 import {
@@ -348,10 +350,16 @@ export class SqliteBiddingPolicy implements CanonicalBiddingPolicyPort {
                 lease.outcome === input.outcome
                     ? lease.completed_at!
                     : new Date().toISOString();
-            if (lease.outcome === outcome.active || reconciledSubmission)
+            if (lease.outcome === outcome.active || reconciledSubmission) {
+                // Commit the exact cancellation identity before releasing the
+                // lease. Replayed receipts must never resurrect a retired order.
+                if (input.outcome === outcome.submitted) {
+                    adoptSubmittedOrder(lease, input);
+                }
                 db.prepare<[string, string, string]>(
                     "UPDATE bidding_signature_leases SET outcome=?,completed_at=? WHERE lease_id=?",
                 ).run(input.outcome, completedAt, input.leaseId);
+            }
             return { ...toLease(lease), outcome: input.outcome, completedAt };
         })();
     }
@@ -441,6 +449,41 @@ export class SqliteBiddingPolicy implements CanonicalBiddingPolicyPort {
             >("SELECT * FROM bidding_signature_leases WHERE lease_id=?")
             .get(id) as LeaseRow | undefined;
     }
+}
+
+function adoptSubmittedOrder(
+    lease: LeaseRow,
+    receipt: Extract<
+        CompleteSigningLeaseInput,
+        { outcome: typeof outcome.submitted }
+    >,
+): void {
+    // Trading may have persisted richer state or completed a cancellation
+    // during a transport outage. A delayed receipt cannot roll either back.
+    if (
+        db
+            .prepare<
+                [string, string, string]
+            >("SELECT 1 FROM trading_bidding_job_runtime_state WHERE job_id=? AND active_order_id=? COLLATE NOCASE " + "UNION ALL SELECT 1 FROM trading_bidding_order_cancellations WHERE order_id=? LIMIT 1")
+            .get(lease.job_id, lease.order_hash, lease.order_hash)
+    )
+        return;
+    const persist = createBiddingJobRuntimeStateWriter();
+    persist({
+        jobId: lease.job_id,
+        jobRevision: lease.job_revision,
+        activeOrderId: lease.order_hash,
+        activeProtocolAddress: OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+        activeOrderPlacedAt: receipt.placedAt,
+        activeOrderVerifiedAt: receipt.placedAt,
+        activeExpirationTimeMs: lease.expires_at * 1000,
+        currentPriceWei: receipt.unitPriceWei,
+        bidPosition: null,
+        bidConstraints: [],
+        competitorPriceWei: null,
+        lastRunAt: receipt.placedAt,
+        lastError: null,
+    });
 }
 
 function* unresolvedLeases(
