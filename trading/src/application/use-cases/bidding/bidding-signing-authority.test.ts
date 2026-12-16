@@ -89,7 +89,7 @@ function fixture() {
             contentDigest: policy.contentDigest,
             job: policy.jobs.find((item) => item.jobId === jobId) ?? null,
         })),
-        acknowledge: vi.fn(async () => undefined),
+        acknowledge: vi.fn(async () => true),
         acquire: vi.fn(async (input) => ({ ...input, epoch: "epoch" })),
         complete: vi.fn(async () => undefined),
         reconcile: vi.fn(async () => undefined),
