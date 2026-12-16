@@ -1,5 +1,5 @@
 import { writable, type Readable } from 'svelte/store';
-import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
+import { isSessionScope, RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
 import type {
 	BrowserPairingChallenge,
 	BrowserSessionStatus
@@ -8,9 +8,22 @@ import type {
 export const BROWSER_SESSION_PHASE = {
 	Checking: 'checking',
 	Locked: 'locked',
+	Restricted: 'restricted',
 	Active: 'active',
 	Unavailable: 'unavailable'
 } as const;
+
+// The workspace starts with chain and collection discovery. An API grant
+// can be valid without that permission and must never be expanded here.
+export const WORKSPACE_SCOPE = RUNTIME_SECURITY.scopes.catalogRead;
+
+export function canOpenWorkspace(scopes: readonly string[]): boolean {
+	return scopes.includes(WORKSPACE_SCOPE);
+}
+
+export function browserPermissionLabel(scope: string): string {
+	return isSessionScope(scope) ? RUNTIME_SECURITY.scopeLabels[scope] : scope;
+}
 
 export type BrowserSessionState = {
 	phase: (typeof BROWSER_SESSION_PHASE)[keyof typeof BROWSER_SESSION_PHASE];
@@ -58,12 +71,16 @@ export function createBrowserSessionController(port: BrowserSessionPort): Browse
 		store.set(current);
 	}
 	function accept(status: BrowserSessionStatus): void {
-		const active = status.authenticated && status.session !== null;
+		const session = status.authenticated ? status.session : null;
 		update({
 			status,
-			phase: active ? BROWSER_SESSION_PHASE.Active : BROWSER_SESSION_PHASE.Locked,
-			pairing: active ? null : current.pairing,
-			error: active || current.phase === BROWSER_SESSION_PHASE.Unavailable ? null : current.error
+			phase: !session
+				? BROWSER_SESSION_PHASE.Locked
+				: canOpenWorkspace(session.scopes)
+					? BROWSER_SESSION_PHASE.Active
+					: BROWSER_SESSION_PHASE.Restricted,
+			pairing: session ? null : current.pairing,
+			error: session || current.phase === BROWSER_SESSION_PHASE.Unavailable ? null : current.error
 		});
 	}
 	async function action<T>(

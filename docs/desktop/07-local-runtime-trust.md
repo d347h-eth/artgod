@@ -51,7 +51,10 @@ runtime. A failed startup also closes the gateway before a retry.
 3. Native approval binds a short-lived, single-use ticket to a browser pairing
    proof and selected permissions. The native command opens the return URL without
    exposing its ticket to Admin JavaScript. Userland removes the fragment before
-   redemption.
+   redemption. The workspace starts with collection discovery, which requires
+   View collections. Admin warns before granting API access without it.
+   Userland shows the granted permissions and offers reconnection in that case.
+   Granting another permission never adds View collections implicitly.
 4. The gateway owns Secure, HttpOnly, host-only, SameSite Strict session cookies.
    It preserves CSRF/operation identity, strips supplied authority headers and
    forwards the actual caller over private mutual TLS.
