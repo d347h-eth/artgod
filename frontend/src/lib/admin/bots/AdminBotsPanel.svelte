@@ -350,8 +350,8 @@
 </script>
 
 <AdminSectionFrame>
-	<div class="admin-bots-body">
-		<div class="admin-bots-inlay">
+	<div class="admin-panel-body">
+		<div class="admin-panel-inlay">
 			<section class="runtime-section">
 				<div class="runtime-controls">
 					<button
@@ -566,16 +566,7 @@
 </AdminSectionFrame>
 
 <style>
-	.admin-bots-body {
-		height: 100%;
-		display: grid;
-		align-content: start;
-	}
-
-	.admin-bots-inlay {
-		display: grid;
-		gap: 0.85rem;
-		width: min(48rem, 100%);
+	.admin-panel-inlay {
 		padding-bottom: 1rem;
 	}
 

@@ -1,144 +1,237 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { NativeBrowserSessionStatus } from '@artgod/shared/security/browser-session';
+	import type { BrowserTrustStatus, NativeBrowserSessionStatus } from '@artgod/shared/security/browser-session';
+	import LoadingBladeBar from '$lib/components/LoadingBladeBar.svelte';
 	import AdminSectionFrame from '../components/AdminSectionFrame.svelte';
 	import type { AdminSessionPort } from './ports';
 	import { createTauriAdminSessionPort } from './tauri-admin-session-port';
+
 	let { port = createTauriAdminSessionPort() }: { port?: AdminSessionPort } = $props();
 	let status = $state<NativeBrowserSessionStatus | null>(null);
 	let challenge = $state('');
 	let scopes = $state<string[]>([]);
-	let busy = $state(false);
-	let loading = $state(true);
-	let error = $state<string | null>(null);
-	let notice = $state<string | null>(null);
+	let pending = $state<keyof AdminSessionPort | null>(null);
+	let targetId = $state<string>();
+	let feedback = $state<{ section: string; message: string; failed: boolean } | null>(null);
 	const validChallenge = $derived(/^[a-f0-9]{64}$/.test(challenge.trim()));
+	const busy = $derived(pending !== null);
+
 	onMount(() => { void refresh(); });
-	async function refresh() {
+
+	function applyStatus(next: NativeBrowserSessionStatus) {
+		const available = next.availableScopes.map((scope) => scope.id);
+		scopes = status ? scopes.filter((scope) => available.includes(scope)) : available;
+		status = next;
+	}
+
+	// Each native command already returns its new state. Reading status again
+	// would run the platform's certificate tools a second time.
+	async function action(
+		name: keyof AdminSessionPort,
+		section: string,
+		work: () => Promise<NativeBrowserSessionStatus | BrowserTrustStatus>,
+		success: string,
+		recovery: string,
+		id?: string
+	) {
 		if (busy) return;
-		busy = true; error = null;
+		pending = name;
+		targetId = id;
+		feedback = null;
 		try {
-			const next = await port.status();
-			if (!status) scopes = next.availableScopes.map((scope) => scope.id);
-			status = next;
-			scopes = scopes.filter((scope) => next.availableScopes.some((available) => available.id === scope));
+			const next = await work();
+			if ('trust' in next) applyStatus(next);
+			else if (status) status.trust = next;
+			if (name === 'admit' || name === 'replaceIdentity') challenge = '';
+			if (success) feedback = { section, message: success, failed: false };
 		} catch {
-			error = 'Browser connections could not be loaded. Start infra, then refresh.';
-		} finally { busy = false; loading = false; }
+			feedback = { section, message: recovery, failed: true };
+		} finally {
+			pending = null;
+			targetId = undefined;
+		}
 	}
-	async function action(work: () => Promise<unknown>, success: string, recovery: string) {
-		if (busy) return;
-		busy = true; error = null; notice = null;
-		try {
-			await work();
-			notice = success;
-			status = await port.status();
-		} catch { error = recovery; }
-		finally { busy = false; }
+
+	function refresh() {
+		return action('status', 'status', () => port.status(), '',
+			'Browser connections could not be loaded. Start infra, then refresh.');
 	}
-	async function admit() {
+
+	function admit() {
 		if (!validChallenge || scopes.length === 0) return;
 		const input = { challenge: challenge.trim(), scopes: [...scopes] };
-		await action(() => port.admit(input),
-			'Connection opened in your browser. Use the browser profile that created the code.',
-			'The browser could not be connected. Create a new connection code, then retry.');
-		if (!error) challenge = '';
+		return action('admit', 'connect', () => port.admit(input),
+			'Approval sent. Check the original browser profile, then refresh here.',
+			'Connection could not be confirmed. Create a new code, then connect again.');
 	}
+
 	function scopeLabel(id: string): string {
 		return status?.availableScopes.find((scope) => scope.id === id)?.label ?? id;
 	}
 </script>
 
+{#snippet actionLabel(action: keyof AdminSessionPort, label: string, progress: string, id?: string)}
+	{#if pending === action && targetId === id}
+		<span class="bootstrap-inline-progress">
+			<span>{progress}…</span>
+			<LoadingBladeBar ariaLabel={progress} barLength={2} />
+		</span>
+	{:else}
+		{label}
+	{/if}
+{/snippet}
+
+{#snippet result(section: string)}
+	{#if feedback?.section === section}
+		<p class={feedback.failed ? 'runtime-error' : 'runtime-pass'} role={feedback.failed ? 'alert' : 'status'}>
+			{feedback.message}
+		</p>
+	{/if}
+{/snippet}
+
 <AdminSectionFrame>
-	<div class="session-panel">
-		<div class="runtime-controls"><button type="button" disabled={busy} onclick={() => void refresh()}>refresh</button></div>
-		{#if error}<p class="runtime-error" role="alert">{error}</p>{/if}
-		{#if notice}<p class="runtime-pass" role="status">{notice}</p>{/if}
-		{#if loading}<p class="muted">Loading browser connections…</p>{/if}
-		{#if status}
-			{#if status.runtimeError}<p class="runtime-error" role="alert">{status.runtimeError}</p>{/if}
-			<section class="runtime-section" aria-label="Browser trust">
-				<h2>browser trust</h2>
-				<dl class="identity">
-					<dt>workspace address</dt><dd class="mono">{status.origin}</dd>
-					<dt>certificate fingerprint</dt><dd class="mono">{status.trust.fingerprint}</dd>
-					<dt>certificate expires</dt><dd>{new Date(status.trust.expiresAt * 1000).toLocaleString()}</dd>
-				</dl>
-				{#each status.trust.targets as target (target.id)}
-					<div class="trust-target">
-						<p><strong>{target.label}</strong> · {target.enrolled ? 'installed' : 'not installed'}</p>
-						{#if target.message}<p class="muted">{target.message}</p>{/if}
+	<div class="admin-panel-body">
+		<div class="admin-panel-inlay">
+			<section class="runtime-section">
+				<div class="runtime-controls">
+					<button type="button" disabled={busy} onclick={() => void refresh()}>
+						{@render actionLabel('status', 'refresh', status ? 'refreshing' : 'loading')}
+					</button>
+				</div>
+				{@render result('status')}
+				{#if status?.runtimeError}<p class="runtime-error" role="alert">{status.runtimeError}</p>{/if}
+			</section>
+			{#if status}
+				{@const fingerprint = status.trust.fingerprint}
+				<section class="runtime-section admin-config-group" aria-label="Browser trust">
+					<h3>browser trust</h3>
+					<div class="admin-setting-row">
+						<span class="admin-setting-label-cell">workspace address</span>
+						<span class="admin-setting-value">{status.origin}</span>
+					</div>
+					<div class="admin-setting-row">
+						<span class="admin-setting-label-cell">certificate fingerprint</span>
+						<span class="admin-setting-value">{fingerprint}</span>
+					</div>
+					<div class="admin-setting-row">
+						<span class="admin-setting-label-cell">certificate expires</span>
+						<span class="admin-setting-value">{new Date(status.trust.expiresAt * 1000).toLocaleString()}</span>
+					</div>
+					{#each status.trust.targets as target (target.id)}
+						<div class="admin-setting-row">
+							<span class="admin-setting-label-cell">browser profile</span>
+							<div class="admin-setting-value">
+								{target.label}
+								{#if target.message}
+									<p class="runtime-warn">{target.message}</p>
+								{:else}
+									<p class={target.enrolled ? 'runtime-pass' : 'muted'}>
+										{target.enrolled ? 'installed' : 'not installed'}
+									</p>
+								{/if}
+							</div>
+						</div>
 						<div class="runtime-controls">
 							{#if target.enrolled}
-								<button type="button" disabled={busy || !target.available} onclick={() => {
-									const fingerprint = status!.trust.fingerprint;
-									void action(() => port.repairTrust(target.id, fingerprint), 'Browser trust repaired.', 'Trust repair did not finish. Refresh and retry.');
-								}}>repair {target.label}</button>
-								<button type="button" class="action-button-negative" disabled={busy || !target.available} onclick={() => {
-									const fingerprint = status!.trust.fingerprint;
-									void action(() => port.removeTrust(target.id, fingerprint), 'Browser trust removed.', 'Trust removal did not finish. Refresh and retry.');
-								}}>remove {target.label}</button>
+								<button type="button" class="action-button-negative" disabled={busy || !target.available}
+									aria-label={`remove ${target.label}`}
+									onclick={() => void action('removeTrust', target.id,
+										() => port.removeTrust(target.id, fingerprint),
+										'Browser trust removed.', 'Trust removal failed. Refresh and retry.', target.id)}>
+									{@render actionLabel('removeTrust', 'remove', 'removing', target.id)}
+								</button>
+								<button type="button" class="action-button-positive" disabled={busy || !target.available}
+									aria-label={`repair ${target.label}`}
+									onclick={() => void action('repairTrust', target.id,
+										() => port.repairTrust(target.id, fingerprint),
+										'Browser trust repaired.', 'Trust repair failed. Refresh and retry.', target.id)}>
+									{@render actionLabel('repairTrust', 'repair', 'repairing', target.id)}
+								</button>
 							{:else}
-								<button type="button" disabled={busy || !target.available} onclick={() => {
-									const fingerprint = status!.trust.fingerprint;
-									void action(() => port.enrollTrust(target.id, fingerprint), 'Browser trust installed.', 'Trust installation did not finish. Accept the operating system prompt, then refresh and retry.');
-								}}>install for {target.label}</button>
+								<button type="button" class="action-button-positive" disabled={busy || !target.available}
+									aria-label={`install for ${target.label}`}
+									onclick={() => void action('enrollTrust', target.id,
+										() => port.enrollTrust(target.id, fingerprint),
+										'Browser trust installed.', 'Accept the operating system prompt, then refresh and retry.', target.id)}>
+									{@render actionLabel('enrollTrust', 'install', 'installing', target.id)}
+								</button>
 							{/if}
 						</div>
-					</div>
-				{/each}
-				{#if !status.trust.targets.some((target) => target.enrolled)}
-					<div class="runtime-controls"><button type="button" class="action-button-negative" disabled={busy}
-						onclick={() => { const fingerprint = status!.trust.fingerprint;
-							void action(() => port.replaceIdentity(fingerprint), 'New browser identity created. Install browser trust, then reconnect.', 'The identity could not be replaced. Remove its browser trust entries, then retry.');
-						}}>replace certificate identity</button></div>
-				{/if}
-			</section>
-			<section class="runtime-section" aria-label="Connect a browser">
-				<h2>connect a browser</h2>
-				<p>Paste the connection code shown at the workspace address above.</p>
-				<label for="native-browser-challenge">connection code</label>
-				<textarea id="native-browser-challenge" class="bootstrap-control-textarea mono" rows="3" bind:value={challenge}
-					disabled={busy} autocomplete="off" spellcheck="false"></textarea>
-				<div class="scope-list" role="group" aria-label="Browser permissions">
-					{#each status.availableScopes as scope (scope.id)}
-						<label><input type="checkbox" class="bootstrap-checkbox" bind:group={scopes} value={scope.id} disabled={busy} /> {scope.label}</label>
+						{@render result(target.id)}
 					{/each}
-				</div>
-				<p class="muted">Expires after {status.absoluteLifetimeSeconds / 3600} hours, or {status.idleTimeoutSeconds / 60} minutes without interaction.</p>
-				<div class="runtime-controls"><button type="button" class="action-button-positive" disabled={busy || !validChallenge || scopes.length === 0}
-					onclick={() => void admit()}>connect browser</button></div>
-			</section>
-			<section class="runtime-section" aria-label="Connected browsers">
-				<h2>connected browsers</h2>
-				{#if status.sessions.length === 0}<p class="muted">No browsers connected.</p>{/if}
-				{#each status.sessions as session (session.id)}
-					<article class="connected-browser">
-						<p class="mono">{session.id}</p>
-						<p>{session.scopes.map(scopeLabel).join(', ')}</p>
-						<p class="muted">Expires {new Date(session.expiresAt).toLocaleString()} · idle deadline {new Date(session.idleExpiresAt).toLocaleTimeString()}</p>
-						<div class="runtime-controls"><button type="button" class="action-button-negative" disabled={busy}
-							onclick={() => void action(() => port.revoke(session.id), 'Browser connection revoked.', 'Revocation could not be confirmed. Retry.')}>revoke connection</button></div>
-					</article>
-				{/each}
-				<p class="muted">Revoking a browser stops new commands. Running bots and accepted work continue; use stop controls to stop automation.</p>
-				<div class="runtime-controls"><button type="button" class="action-button-negative" disabled={busy}
-					onclick={() => void action(() => port.revokeAll(), 'All browser connections and pending admissions revoked.', 'Revocation could not be confirmed. Retry.')}>revoke all connections</button></div>
-			</section>
-		{/if}
+					{#if !status.trust.targets.some((target) => target.enrolled)}
+						<div class="runtime-controls">
+							<button type="button" class="action-button-negative" disabled={busy}
+								onclick={() => void action('replaceIdentity', 'trust', () => port.replaceIdentity(fingerprint),
+									'New certificate created. Install browser trust, then reconnect.',
+									'Certificate replacement failed. Remove browser trust entries, then retry.')}>
+								{@render actionLabel('replaceIdentity', 'replace certificate identity', 'replacing certificate')}
+							</button>
+						</div>
+					{/if}
+					{@render result('trust')}
+				</section>
+
+				<section class="runtime-section admin-config-group" aria-label="Connect a browser">
+					<h3>connect a browser</h3>
+					<label class="admin-setting-row admin-config-textarea-row">
+						<span class="admin-setting-label-cell">connection code</span>
+						<textarea class="bootstrap-control-textarea admin-config-control admin-config-textarea admin-setting-value"
+							rows="4" bind:value={challenge} disabled={busy} autocomplete="off" spellcheck="false"
+							oninput={() => { if (feedback?.section === 'connect') feedback = null; }}
+							placeholder="Paste browser code"></textarea>
+					</label>
+					{#if challenge.trim() && !validChallenge}
+						<p class="runtime-error" role="alert">Paste the complete connection code from your browser.</p>
+					{/if}
+					<div class="runtime-kv-grid" role="group" aria-label="Browser permissions">
+						{#each status.availableScopes as scope (scope.id)}
+							<label class="admin-setting-row">
+								<span class="admin-setting-label-cell">{scope.label}</span>
+								<input type="checkbox" class="bootstrap-checkbox" bind:group={scopes} value={scope.id} disabled={busy} />
+							</label>
+						{/each}
+					</div>
+					{#if !scopes.length}<p class="runtime-warn">Select at least one permission.</p>{/if}
+					<p class="muted">Expires after {status.absoluteLifetimeSeconds / 3600} hours, or {status.idleTimeoutSeconds / 60} minutes without interaction.</p>
+					{@render result('connect')}
+					<div class="runtime-controls">
+						<button type="button" class="action-button-positive" disabled={busy || !validChallenge || !scopes.length}
+							aria-busy={pending === 'admit'} onclick={() => void admit()}>
+							{@render actionLabel('admit', 'connect browser', 'connecting')}
+						</button>
+					</div>
+				</section>
+
+				<section class="runtime-section admin-config-group" aria-label="Connected browsers">
+					<h3>connected browsers</h3>
+					{#if status.sessions.length === 0}<p class="muted">No browsers connected.</p>{/if}
+					{#each status.sessions as session (session.id)}
+						<article class="runtime-kv-grid">
+							<div><span class="runtime-k">session ID</span><span class="runtime-v mono">{session.id}</span></div>
+							<div><span class="runtime-k">permissions</span><span class="runtime-v">{session.scopes.map(scopeLabel).join(', ')}</span></div>
+							<div><span class="runtime-k">expires</span><span class="runtime-v">{new Date(session.expiresAt).toLocaleString()}</span></div>
+							<div><span class="runtime-k">idle timeout</span><span class="runtime-v">{new Date(session.idleExpiresAt).toLocaleString()}</span></div>
+						</article>
+						<div class="runtime-controls">
+							<button type="button" class="action-button-negative" disabled={busy}
+								onclick={() => void action('revoke', 'sessions', () => port.revoke(session.id),
+									'Connection revoked.', 'Revocation could not be confirmed. Retry.', session.id)}>
+								{@render actionLabel('revoke', 'revoke connection', 'revoking', session.id)}
+							</button>
+						</div>
+					{/each}
+					<p class="muted">Revoking access stops new commands. Running bots and accepted work continue.</p>
+					<div class="runtime-controls">
+						<button type="button" class="action-button-negative" disabled={busy}
+							onclick={() => void action('revokeAll', 'sessions', () => port.revokeAll(),
+								'All connections and pending approvals revoked.', 'Revocation could not be confirmed. Retry.')}>
+							{@render actionLabel('revokeAll', 'revoke all connections', 'revoking all')}
+						</button>
+					</div>
+					{@render result('sessions')}
+				</section>
+			{/if}
+		</div>
 	</div>
 </AdminSectionFrame>
-
-<style>
-	.session-panel { width: min(100%, 38rem); margin: 0 auto; display: grid; gap: 1rem; }
-	.session-panel h2 { font-size: 1rem; margin: 0 0 .7rem; }
-	.session-panel textarea { width: 100%; resize: vertical; }
-	.session-panel p { margin: .5rem 0; }
-	.identity { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .4rem .8rem; }
-	.identity dt { color: var(--c-sand); }
-	.identity dd { margin: 0; overflow-wrap: anywhere; }
-	.scope-list { display: grid; gap: .35rem; margin: .75rem 0; }
-	.scope-list label { display: flex; align-items: center; gap: .4rem; }
-	.trust-target, .connected-browser { padding: .6rem 0; border-top: 1px solid var(--c-blue); overflow-wrap: anywhere; }
-	@media (max-width: 560px) { .identity { grid-template-columns: minmax(0, 1fr); } }
-</style>
