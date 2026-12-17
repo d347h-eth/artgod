@@ -1867,6 +1867,16 @@ function tokenCardById(tokenId: string, scenario: BiddingE2eScenario | null = nu
 	return token;
 }
 
+export const BIDDING_E2E_TOKEN_SOURCES: Record<string, ApiTokenDetail['sources']> = {
+	'101': {
+		metadata: 'https://sources.example/101.json',
+		image: 'https://sources.example/101.png',
+		animation: 'https://sources.example/101.html'
+	},
+	'102': { metadata: null, image: 'https://sources.example/102.png', animation: null },
+	'103': { metadata: null, image: null, animation: null }
+};
+
 function tokenDetail(tokenId: string, scenario: BiddingE2eScenario | null = null): ApiTokenDetail {
 	const token = tokenCardById(tokenId, scenario);
 	return {
@@ -1877,6 +1887,7 @@ function tokenDetail(tokenId: string, scenario: BiddingE2eScenario | null = null
 		animationUrl: null,
 		listingPrice: token.listingPrice,
 		listingCurrency: token.listingCurrency,
+		sources: BIDDING_E2E_TOKEN_SOURCES[tokenId],
 		currentHolder: MARKET_ADDRESS_A,
 		attributes: token.attributes.map((attribute) => ({
 			key: attribute.key,

@@ -3553,6 +3553,14 @@ a.bid-book-own-status:focus-visible {
 	font-size: 0.78rem;
 }
 
+.token-detail-sources {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 0.3rem 0.8rem;
+	font-size: 0.78rem;
+}
+
 .token-detail-traits-wrap {
 	container: token-detail-traits / inline-size;
 	display: grid;
@@ -3974,6 +3982,7 @@ a.bid-book-own-status:focus-visible {
 	font-size: 0.78rem;
 }
 
+.token-detail-sources a,
 .token-grid-market-price {
 	display: inline-flex;
 	align-items: center;

@@ -16,6 +16,7 @@ import { LOCAL_STORAGE_BOOLEAN_VALUES, LOCAL_STORAGE_KEYS } from '../src/lib/loc
 import {
 	BIDDING_E2E_CHAIN,
 	BIDDING_E2E_COLLECTION,
+	BIDDING_E2E_TOKEN_SOURCES,
 	buildBiddingE2eTokenDetailData,
 	resolveBiddingE2eTokenMedia
 } from '../src/lib/e2e/bidding-automation-fixtures';
@@ -256,6 +257,56 @@ test.describe('Terraforms media selection', () => {
 		);
 		expect(uncachedDefaultLiveRequests).toHaveLength(2);
 		await captureSuccessArtifact(page, testInfo, 'preview-live-versions');
+	});
+
+	test('shows available token-detail sources below the holder and opens them separately', async ({
+		page,
+		context
+	}, testInfo) => {
+		await installBiddingAutomationApiMock(page);
+		const sources = BIDDING_E2E_TOKEN_SOURCES[TOKEN_ID]!;
+		const requests: string[] = [];
+		await context.route('https://sources.example/**', (route) => {
+			requests.push(route.request().url());
+			return route.fulfill({ body: 'Source' });
+		});
+		await openHarnessPage(page, TOKEN_DETAIL_PATH);
+		const group = page.getByRole('group', { name: 'sources:', exact: true });
+		await expect(group).toBeVisible();
+		await group.scrollIntoViewIfNeeded();
+		const holder = page.getByText('current holder:', { exact: true });
+		expect((await group.boundingBox())!.y).toBeGreaterThan((await holder.boundingBox())!.y);
+		await captureSuccessArtifact(page, testInfo, 'token-detail-sources');
+		for (const [label, href] of Object.entries(sources)) {
+			const link = group.getByRole('link', { name: label, exact: true });
+			await expect(link).toHaveAttribute('href', href!);
+			await expect(link).toHaveAttribute('target', '_blank');
+		}
+		expect(requests).toEqual([]);
+		const popup = page.waitForEvent('popup');
+		await group.getByRole('link', { name: 'metadata' }).click();
+		const tab = await popup;
+		await expect(tab).toHaveURL(sources.metadata!);
+		await tab.close();
+
+		await openHarnessPage(page, COLLECTION_PATH + '/102');
+		await expect(group.getByRole('link')).toHaveCount(1);
+		await expect(group.getByRole('link', { name: 'image' })).toHaveAttribute(
+			'href',
+			BIDDING_E2E_TOKEN_SOURCES['102']!.image!
+		);
+		await group.scrollIntoViewIfNeeded();
+		await captureSuccessArtifact(page, testInfo, 'token-detail-image-only');
+
+		await openHarnessPage(page, COLLECTION_PATH + '/103');
+		await expect(holder).toBeVisible();
+		await expect(group).toHaveCount(0);
+		await holder.scrollIntoViewIfNeeded();
+		await captureSuccessArtifact(page, testInfo, 'token-detail-no-sources');
+
+		await openHarnessPage(page, COLLECTION_PATH + '/104');
+		await expect(holder).toBeVisible();
+		await expect(group).toHaveCount(0);
 	});
 
 	test('keeps token-detail media visible while an exact live request can fail and recover', async ({
