@@ -1,3 +1,4 @@
+import { DEFAULT_IPFS_GATEWAY_ORIGIN } from "@artgod/shared/media/token-resource-uri";
 import {
     seedAppliedMarketOrder,
     seedAppliedMarketOrders,
@@ -868,7 +869,7 @@ beforeAll(async () => {
             },
         },
         builtInCollectionExtensionResolver,
-        "https://ipfs.io",
+        DEFAULT_IPFS_GATEWAY_ORIGIN,
     );
     const estimateBootstrapImageCacheUseCase =
         new estimateBootstrapImageCacheUseCaseModule.EstimateBootstrapImageCacheUseCase(
@@ -1291,7 +1292,7 @@ beforeAll(async () => {
         natsStreamPrefix: "artgod",
         userlandUiDistDir: null,
         ipfs: {
-            gatewayOrigin: "https://ipfs.io",
+            gatewayOrigin: DEFAULT_IPFS_GATEWAY_ORIGIN,
         },
         mediaCache: {
             tokenImagesDir: "/tmp/artgod-api-test-media-cache",

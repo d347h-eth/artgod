@@ -1,3 +1,4 @@
+import { DEFAULT_IPFS_GATEWAY_ORIGIN } from "@artgod/shared/media/token-resource-uri";
 import { existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,7 +20,7 @@ describe("token image cache cleanup", () => {
     it("deletes cached files without allowing traversal outside the root", async () => {
         const cache = new SharpTokenImageCache({
             rootDir: tempDir,
-            ipfsGatewayOrigin: "https://ipfs.io",
+            ipfsGatewayOrigin: DEFAULT_IPFS_GATEWAY_ORIGIN,
             maxSourceBytes: 1024 * 1024,
         });
         const cachedPath = join(tempDir, "1", "7", "1", "cache.webp");

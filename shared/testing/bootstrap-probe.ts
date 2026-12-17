@@ -1,3 +1,4 @@
+import { DEFAULT_IPFS_GATEWAY_ORIGIN } from "../media/token-resource-uri.js";
 import { BOOTSTRAP_ENUMERATION_MODE } from "../bootstrap/pipeline.js";
 import {
     BOOTSTRAP_PROBE_READ_STATUS,
@@ -154,7 +155,7 @@ export function bootstrapTestSample(
             tokenUriPayload: text,
             tokenUriPayloadBytes: new TextEncoder().encode(text).byteLength,
         },
-        ipfsGatewayOrigin: "https://ipfs.io",
+        ipfsGatewayOrigin: DEFAULT_IPFS_GATEWAY_ORIGIN,
         projectScope: null,
         imageCacheSuggestion: {
             selectedSource: COLLECTION_CUSTOMIZATION_SOURCE_KIND.User,

@@ -1,3 +1,4 @@
+import { DEFAULT_IPFS_GATEWAY_ORIGIN } from "@artgod/shared/media/token-resource-uri";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,7 +30,7 @@ describe("SharpTokenImageCache", () => {
             .toBuffer();
         const cache = new SharpTokenImageCache({
             rootDir: tempDir,
-            ipfsGatewayOrigin: "https://ipfs.io",
+            ipfsGatewayOrigin: DEFAULT_IPFS_GATEWAY_ORIGIN,
             maxSourceBytes: 1024 * 1024,
         });
 
@@ -58,7 +59,7 @@ describe("SharpTokenImageCache", () => {
         );
         const cache = new SharpTokenImageCache({
             rootDir: tempDir,
-            ipfsGatewayOrigin: "https://ipfs.io",
+            ipfsGatewayOrigin: DEFAULT_IPFS_GATEWAY_ORIGIN,
             maxSourceBytes: 1024 * 1024,
             sharpLoader: async () => {
                 throw new Error("sharp should not load for passthrough");

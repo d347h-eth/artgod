@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { describe, expect, it } from "vitest";
 import {
+    DEFAULT_IPFS_GATEWAY_ORIGIN,
     buildImageDataUri,
     parseImageDataUriBuffer,
     parseJsonDataUriText,
@@ -8,6 +9,17 @@ import {
 } from "./token-resource-uri.js";
 
 describe("token resource URI helpers", () => {
+    it.each([undefined, ""])(
+        "uses the manifest gateway for an unset or blank origin (%j)",
+        (ipfsGatewayOrigin) => {
+            expect(
+                resolveTokenResourceUri("ipfs://QmHash/1.png", {
+                    ipfsGatewayOrigin,
+                }),
+            ).toBe(DEFAULT_IPFS_GATEWAY_ORIGIN + "/ipfs/QmHash/1.png");
+        },
+    );
+
     it("normalizes IPFS URIs through a configured gateway origin", () => {
         expect(
             resolveTokenResourceUri("ipfs://ipfs/QmHash/metadata 1.json", {
@@ -18,12 +30,9 @@ describe("token resource URI helpers", () => {
 
     it("preserves IPFS URI query strings when resolving gateway URLs", () => {
         expect(
-            resolveTokenResourceUri(
-                "ipfs://QmHash/?payload=abc%3D%3D#token",
-                {
-                    ipfsGatewayOrigin: "https://gateway.example/ipfs",
-                },
-            ),
+            resolveTokenResourceUri("ipfs://QmHash/?payload=abc%3D%3D#token", {
+                ipfsGatewayOrigin: "https://gateway.example/ipfs",
+            }),
         ).toBe("https://gateway.example/ipfs/QmHash/?payload=abc%3D%3D#token");
     });
 
@@ -34,9 +43,7 @@ describe("token resource URI helpers", () => {
             ),
         ).toBe('{"name":"token"}');
 
-        const image = parseImageDataUriBuffer(
-            "data:image/png;base64,aGVsbG8=",
-        );
+        const image = parseImageDataUriBuffer("data:image/png;base64,aGVsbG8=");
         expect(image.contentType).toBe("image/png");
         expect(image.buffer.toString("utf8")).toBe("hello");
     });

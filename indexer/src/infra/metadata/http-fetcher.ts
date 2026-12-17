@@ -16,6 +16,7 @@ import {
     type TokenMetadata,
 } from "../../domain/metadata.js";
 import {
+    DEFAULT_IPFS_GATEWAY_ORIGIN,
     parseJsonDataUriText,
     resolveTokenResourceUri,
 } from "@artgod/shared/media/token-resource-uri";
@@ -46,7 +47,8 @@ export class HttpMetadataFetcher implements MetadataFetcherPort {
             requestTimeoutMs:
                 config.timeoutMs ?? defaultFetchResilience.requestTimeoutMs,
         };
-        this.ipfsGatewayOrigin = config.ipfsGateway ?? "https://ipfs.io";
+        this.ipfsGatewayOrigin =
+            config.ipfsGateway ?? DEFAULT_IPFS_GATEWAY_ORIGIN;
         this.metrics = config.metrics;
     }
 

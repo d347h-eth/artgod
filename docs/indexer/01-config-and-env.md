@@ -110,7 +110,7 @@ The indexer reads these variables from the root `.env`:
     - Controls whether runtime writers persist large raw/debug payload columns such as `token_metadata.uri`, `token_metadata.raw_json`, `token_metadata.attributes_json`, `token_extension_artifacts.uri`, `token_extension_artifacts.raw_json`, `token_extension_artifacts.attributes_json`, `orders.raw_rest_data`, and `orders.raw_stream_data`.
     - Set to `true` only when source-normalization debugging needs those payloads retained in SQLite.
     - Does not control `offchain_order_observations.payload_json`; that append-only offchain audit table remains controlled by `OFFCHAIN_PERSIST_RAW_OBSERVATIONS`.
-- `COMMON_IPFS_GATEWAY_ORIGIN` (default: `https://ipfs.io`)
+- `COMMON_IPFS_GATEWAY_ORIGIN` (default: `https://ipfs.filebase.io`)
     - Default origin for `ipfs://` metadata and media. A collection base URL overrides it for that collection.
     - `/ipfs` suffixes are accepted in config but normalized away before requests are built.
 - `COMMON_MEDIA_CACHE_DIR` (optional)
@@ -210,7 +210,7 @@ CACHE_TTL_MS=30000
 BACKEND_PUBLIC_BLOCKSPACE_CACHE_REFRESH_MS=60000
 OFFCHAIN_PERSIST_RAW_OBSERVATIONS=false
 PERSIST_RAW_DEBUG_PAYLOADS=false
-COMMON_IPFS_GATEWAY_ORIGIN=https://ipfs.io
+COMMON_IPFS_GATEWAY_ORIGIN=https://ipfs.filebase.io
 COMMON_MEDIA_CACHE_DIR=
 COMMON_HTTP_FETCH_TIMEOUT_MS=10000
 COMMON_HTTP_FETCH_RETRY_MAX_ATTEMPTS=3

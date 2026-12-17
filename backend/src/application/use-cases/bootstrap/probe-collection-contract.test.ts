@@ -1,3 +1,4 @@
+import { DEFAULT_IPFS_GATEWAY_ORIGIN } from "@artgod/shared/media/token-resource-uri";
 import { describe, expect, it, vi } from "vitest";
 import {
     BOOTSTRAP_TEST_CHAIN as CHAIN,
@@ -57,7 +58,7 @@ function fixture(existing: (id: string) => boolean | null = () => true) {
             resolver,
             port,
             extensions,
-            "https://ipfs.io",
+            DEFAULT_IPFS_GATEWAY_ORIGIN,
         ),
     };
 }

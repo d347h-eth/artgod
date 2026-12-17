@@ -1,4 +1,6 @@
 import { expect, test, type Locator, type Page, type TestInfo } from 'playwright/test';
+import { COMMON_MEDIA_ENV_KEY } from '@artgod/shared/config/common-media';
+import { DEFAULT_IPFS_GATEWAY_ORIGIN } from '@artgod/shared/media/token-resource-uri';
 import { TCP_PORT_RANGE } from '@artgod/shared/config/tcp-port';
 import { GAP_FILL_MODE } from '@artgod/shared/evm/rpc-budget';
 import { RPC_RATE_LIMIT_MODE } from '@artgod/shared/evm/rpc-resilience';
@@ -85,6 +87,31 @@ test('RPC modes keep positive numeric settings and save explicit unlimited or di
 	});
 	await assertNoHorizontalOverflow(page);
 	await attachSurface(page, testInfo, 'rpc-policy-unlimited');
+});
+
+test('Advanced IPFS gateway help shows how the default origin expands into a path', async ({
+	page
+}, testInfo) => {
+	const field = createAdminConfigObservabilityFixture(false, true)
+		.groups.flatMap((group) => group.fields)
+		.find((entry) => entry.key === COMMON_MEDIA_ENV_KEY.IpfsGatewayOrigin);
+	if (!field) throw new Error('Missing IPFS gateway field');
+	await page.goto(`${CONFIG_OBSERVABILITY_HARNESS.routePath}?${ADMIN_CONFIG_RPC_QUERY}`, {
+		waitUntil: 'networkidle'
+	});
+	await page.getByRole('button', { name: 'advanced' }).click();
+	const control = page.getByLabel(field.label);
+	await expect(control).toHaveValue(DEFAULT_IPFS_GATEWAY_ORIGIN);
+	await control.evaluate((input) => input.scrollIntoView({ block: 'center' }));
+	const row = page.locator('label').filter({ has: control });
+	await row.getByRole('button', { name: 'Help' }).press('Enter');
+	const tip = row.getByRole('tooltip');
+	await expect(tip).toContainText(DEFAULT_IPFS_GATEWAY_ORIGIN + '/ipfs/{CID}/1.png');
+	await expect(tip).toBeInViewport({ ratio: 1 });
+	await assertNoHorizontalOverflow(page);
+	await page.screenshot({ path: testInfo.outputPath('ipfs-gateway.png') });
+	await page.keyboard.press('Escape');
+	await expect(tip).toBeHidden();
 });
 
 test('Advanced ownership read limits validate and save independent bootstrap and rollback widths', async ({

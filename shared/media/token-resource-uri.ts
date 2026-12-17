@@ -1,4 +1,9 @@
-export const DEFAULT_IPFS_GATEWAY_ORIGIN = "https://ipfs.io";
+import { COMMON_MEDIA_ENV_KEY } from "../config/common-media.js";
+import { getSettingDefault } from "../config/generated-settings-defaults.js";
+
+export const DEFAULT_IPFS_GATEWAY_ORIGIN = getSettingDefault(
+    COMMON_MEDIA_ENV_KEY.IpfsGatewayOrigin,
+);
 
 export type TokenResourceUriOptions = {
     ipfsGatewayOrigin?: string;
@@ -16,9 +21,7 @@ export function resolveTokenResourceUri(
 
     const ipfsPath = ipfsResourcePath(normalized);
     if (ipfsPath !== null) {
-        const gateway = normalizeIpfsGatewayOrigin(
-            options.ipfsGatewayOrigin ?? DEFAULT_IPFS_GATEWAY_ORIGIN,
-        );
+        const gateway = normalizeIpfsGatewayOrigin(options.ipfsGatewayOrigin);
         return `${gateway}/ipfs/${ipfsPath}`;
     }
 
@@ -33,8 +36,8 @@ export function resolveTokenResourceUri(
 }
 
 // Normalizes the configured gateway as a host/origin, even if the user includes /ipfs.
-export function normalizeIpfsGatewayOrigin(value: string): string {
-    const trimmed = value.trim();
+export function normalizeIpfsGatewayOrigin(value?: string): string {
+    const trimmed = value?.trim();
     if (!trimmed) {
         return DEFAULT_IPFS_GATEWAY_ORIGIN;
     }

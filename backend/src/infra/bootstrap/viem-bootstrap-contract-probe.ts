@@ -30,6 +30,7 @@ import type { CollectionContractProbePort } from "../../application/use-cases/bo
 import type { BootstrapSampleInspectionPort } from "../../application/use-cases/bootstrap/inspect-bootstrap-sample.js";
 import { BootstrapValidationError } from "../../application/use-cases/bootstrap/types.js";
 import {
+    DEFAULT_IPFS_GATEWAY_ORIGIN,
     parseJsonDataUriText,
     resolveTokenResourceUri,
 } from "@artgod/shared/media/token-resource-uri";
@@ -160,7 +161,6 @@ const ERC721_INTERFACE_ID = "0x80ac58cd";
 // ERC165 interface id for ERC721Enumerable.
 const ERC721_ENUMERABLE_INTERFACE_ID = "0x780e9d63";
 
-const DEFAULT_IPFS_GATEWAY_ORIGIN = "https://ipfs.io";
 export const NON_CONTRACT_ADDRESS_PROBE_ERROR = "address is not a contract";
 
 export class ViemBootstrapContractProbe
