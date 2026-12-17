@@ -2320,7 +2320,7 @@ paths:
     /api/{chain_ref}/bootstrap-runs/{run_id}/retry-failed:
         post:
             tags: [Bootstrap]
-            summary: Retry failed_terminal metadata tasks for a run
+            summary: Retry failed and skipped metadata tasks for a run
             description: |
                 Mutating endpoint protected by host/origin/CSRF checks.
                 Applies only to the targeted run and only when allowed by run state.
@@ -2361,8 +2361,13 @@ paths:
     /api/{chain_ref}/bootstrap-runs/{run_id}/steps/{step_key}/{action}:
         post:
             tags: [Bootstrap]
-            summary: Pause, resume, or retry one durable bootstrap step
-            description: Applies an operator action to the latest run for a collection. Pause and resume are available only on pausable steps; retry requires a terminal-retryable failed step.
+            summary: Pause, resume, retry or skip remaining metadata on a bootstrap run
+            description: >-
+                Apply an action to the latest run for a collection. Pause and resume
+                require a pausable step. Retry requires a retryable failed step.
+                Skip applies only to outstanding tasks during the initial best-effort
+                metadata step before ownership. It returns ready so the worker can
+                finish the step as skipped and continue the run.
             operationId: applyBootstrapRunStepAction
             security:
                 - csrfHeader: []
@@ -7115,7 +7120,7 @@ components:
 
         BootstrapStepAction:
             type: string
-            enum: [pause, resume, retry]
+            enum: [pause, resume, retry, skip]
 
         BootstrapRunRow:
             type: object
@@ -7235,6 +7240,9 @@ components:
                     type: integer
                 failedTerminal:
                     type: integer
+                skipped:
+                    type: integer
+                    description: Present when the operator skipped outstanding metadata tasks.
                 total:
                     type: integer
 
@@ -7381,7 +7389,7 @@ components:
 
         BootstrapMetadataTaskStatus:
             type: string
-            enum: [pending, retry, succeeded, failed_terminal]
+            enum: [pending, retry, succeeded, failed_terminal, skipped]
 
         BootstrapMetadataTaskListItem:
             type: object

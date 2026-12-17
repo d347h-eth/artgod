@@ -32,6 +32,8 @@ export interface MetadataStorePort {
         options: MetadataFetchOptions,
         now: number,
         attribution?: MetadataAttribution,
+        // Recheck a caller's claim in the admission transaction, before retaining any work.
+        canBegin?: () => boolean,
     ): MetadataAttempt | null;
     // Exhausted obligations stay durable but are excluded from automatic claims.
     claimDue(chainId: number, now: number): MetadataAttempt | null;

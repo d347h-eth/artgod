@@ -19,6 +19,8 @@ import {
     BOOTSTRAP_STEP_KEY,
     BOOTSTRAP_STEP_STATUS,
     BOOTSTRAP_TASK_STATUS,
+    canSkipRemainingMetadata,
+    retryableMetadataCount,
     mapBootstrapTaskStatusCounts,
     serializeBootstrapStepDependencies,
     type BootstrapRunStatus,
@@ -413,21 +415,12 @@ export class SqliteBootstrapRunsRepository implements BootstrapRunsWritePort {
             "WHERE run_id = @runId AND step_key = @stepKey AND status = @failedTerminalStatus",
     );
 
-    private selectFailedMetadataTaskCountStmt = db.prepare<{
-        runId: number;
-        failedTerminalStatus: BootstrapMetadataTaskStatus;
-    }>(
-        "SELECT COUNT(*) AS count FROM bootstrap_metadata_snapshot_tasks " +
-            "WHERE run_id = @runId AND status = @failedTerminalStatus",
-    );
-
     private resetMetadataStepForFailedTaskRetryStmt = db.prepare<{
         runId: number;
         metadataStepKey: BootstrapRunStepRecord["stepKey"];
         readyStatus: BootstrapRunStepRecord["status"];
         succeededStatus: BootstrapRunStepRecord["status"];
         skippedStatus: BootstrapRunStepRecord["status"];
-        failedTerminalTaskStatus: BootstrapMetadataTaskStatus;
         progressTotal: number;
     }>(
         "UPDATE bootstrap_run_steps SET " +
@@ -435,11 +428,7 @@ export class SqliteBootstrapRunsRepository implements BootstrapRunsWritePort {
             "attempts = 0, progress_completed = 0, progress_total = @progressTotal, result_json = NULL, " +
             "last_error = NULL, last_error_at = NULL, started_at = NULL, finished_at = NULL, updated_at = CURRENT_TIMESTAMP " +
             "WHERE run_id = @runId AND step_key = @metadataStepKey " +
-            "AND status IN (@succeededStatus, @skippedStatus) " +
-            "AND EXISTS (" +
-            "SELECT 1 FROM bootstrap_metadata_snapshot_tasks " +
-            "WHERE run_id = @runId AND status = @failedTerminalTaskStatus" +
-            ")",
+            "AND status IN (@succeededStatus, @skippedStatus)",
     );
 
     private resetImageCacheStepForMetadataRetryStmt = db.prepare<{
@@ -469,12 +458,13 @@ export class SqliteBootstrapRunsRepository implements BootstrapRunsWritePort {
 
     private markFailedTasksRetry = db.prepare<{
         runId: number;
+        skippedStatus: BootstrapMetadataTaskStatus;
         retryStatus: BootstrapMetadataTaskStatus;
         failedTerminalStatus: BootstrapMetadataTaskStatus;
     }>(
         "UPDATE bootstrap_metadata_snapshot_tasks SET " +
             "status = @retryStatus, next_attempt_at = 0, updated_at = CURRENT_TIMESTAMP " +
-            "WHERE run_id = @runId AND status = @failedTerminalStatus",
+            "WHERE run_id = @runId AND status IN (@failedTerminalStatus, @skippedStatus)",
     );
 
     private markFailedImageCacheTasksRetry = db.prepare<{
@@ -1012,6 +1002,65 @@ export class SqliteBootstrapRunsRepository implements BootstrapRunsWritePort {
         };
     }
 
+    skipRemainingMetadata(
+        input: Parameters<BootstrapRunsWritePort["skipRemainingMetadata"]>[0],
+    ): boolean {
+        const { chainId, collectionId, runId, event } = input;
+        return db.writeTransaction(() => {
+            const run = this.getLatestRun(chainId, collectionId);
+            if (run?.runId !== runId) return false;
+            const steps = this.listRunSteps(runId);
+            const step = steps.find(
+                (s) => s.stepKey === BOOTSTRAP_STEP_KEY.Metadata,
+            );
+            if (
+                !step ||
+                !canSkipRemainingMetadata(
+                    run,
+                    steps,
+                    this.getRunTaskCounts(runId),
+                )
+            )
+                return false;
+
+            // Revoke the current batch. The normal worker will publish stats and
+            // release dependent steps even if the wake-up is lost at shutdown.
+            if (
+                !this.resumeRunStep({
+                    runId,
+                    stepKey: step.stepKey,
+                    expectedStatus: step.status,
+                })
+            )
+                return false;
+            const skipped = db
+                .prepare(
+                    "UPDATE bootstrap_metadata_snapshot_tasks SET status=?,next_attempt_at=0,updated_at=CURRENT_TIMESTAMP " +
+                        "WHERE run_id=? AND status IN (?,?)",
+                )
+                .run(
+                    BOOTSTRAP_TASK_STATUS.Skipped,
+                    runId,
+                    BOOTSTRAP_TASK_STATUS.Pending,
+                    BOOTSTRAP_TASK_STATUS.Retry,
+                ).changes;
+            // A row's attempt owner fences late network results. Only cancel the
+            // skipped IDs, never successful observations awaiting richer content.
+            db.prepare(
+                "DELETE FROM metadata_pending WHERE chain_id=? AND collection_id=? AND token_id IN " +
+                    "(SELECT token_id FROM bootstrap_metadata_snapshot_tasks WHERE run_id=? AND status=?)",
+            ).run(chainId, collectionId, runId, BOOTSTRAP_TASK_STATUS.Skipped);
+            this.appendRunEvent({
+                chainId,
+                collectionId,
+                runId,
+                ...event,
+                payloadJson: JSON.stringify({ skipped }),
+            });
+            return true;
+        })();
+    }
+
     retryFailedMetadataTasks(input: {
         runId: number;
         resetImageCacheStep: boolean;
@@ -1023,13 +1072,9 @@ export class SqliteBootstrapRunsRepository implements BootstrapRunsWritePort {
     } {
         const retryFailedMetadata = db.writeTransaction(
             (params: typeof input) => {
-                const failedCountRow =
-                    this.selectFailedMetadataTaskCountStmt.get({
-                        runId: params.runId,
-                        failedTerminalStatus:
-                            BOOTSTRAP_TASK_STATUS.FailedTerminal,
-                    }) as { count: number } | undefined;
-                const failedCount = failedCountRow?.count ?? 0;
+                const failedCount = retryableMetadataCount(
+                    this.getRunTaskCounts(params.runId),
+                );
                 if (failedCount <= 0) {
                     return {
                         updatedCount: 0,
@@ -1046,8 +1091,6 @@ export class SqliteBootstrapRunsRepository implements BootstrapRunsWritePort {
                         readyStatus: BOOTSTRAP_STEP_STATUS.Ready,
                         succeededStatus: BOOTSTRAP_STEP_STATUS.Succeeded,
                         skippedStatus: BOOTSTRAP_STEP_STATUS.Skipped,
-                        failedTerminalTaskStatus:
-                            BOOTSTRAP_TASK_STATUS.FailedTerminal,
                         progressTotal: failedCount,
                     });
                 if (stepResult.changes <= 0) {
@@ -1060,6 +1103,7 @@ export class SqliteBootstrapRunsRepository implements BootstrapRunsWritePort {
                 }
 
                 const taskResult = this.markFailedTasksRetry.run({
+                    skippedStatus: BOOTSTRAP_TASK_STATUS.Skipped,
                     runId: params.runId,
                     retryStatus: BOOTSTRAP_TASK_STATUS.Retry,
                     failedTerminalStatus: BOOTSTRAP_TASK_STATUS.FailedTerminal,
@@ -1141,7 +1185,10 @@ export class SqliteBootstrapRunsRepository implements BootstrapRunsWritePort {
             failedTerminalStatus: BOOTSTRAP_TASK_STATUS.FailedTerminal,
         };
         if (stepKey === BOOTSTRAP_STEP_KEY.Metadata) {
-            return this.markFailedTasksRetry.run(params).changes;
+            return this.markFailedTasksRetry.run({
+                ...params,
+                skippedStatus: BOOTSTRAP_TASK_STATUS.Skipped,
+            }).changes;
         }
         if (stepKey === BOOTSTRAP_STEP_KEY.ImageCache) {
             return this.markFailedImageCacheTasksRetry.run(params).changes;

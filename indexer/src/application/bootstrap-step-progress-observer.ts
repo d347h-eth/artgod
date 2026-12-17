@@ -1,5 +1,6 @@
 import {
     BOOTSTRAP_STEP_KEY,
+    settledBootstrapTaskCount,
     type BootstrapStepKey,
     type BootstrapTaskCounts,
 } from "@artgod/shared/bootstrap/pipeline";
@@ -11,9 +12,7 @@ import type {
 } from "./bootstrap-step-orchestrator.js";
 
 // Reads existing durable bootstrap progress so leases renew only while a step is alive.
-export class BootstrapStepProgressObserver
-    implements BootstrapStepProgressObserverPort
-{
+export class BootstrapStepProgressObserver implements BootstrapStepProgressObserverPort {
     constructor(
         private readonly stepsPort: Pick<BootstrapStepsPort, "getStep">,
         private readonly storagePort: Pick<
@@ -37,7 +36,7 @@ export class BootstrapStepProgressObserver
         const taskCounts = this.getTaskCounts(input.runId, input.stepKey);
         if (taskCounts) {
             return {
-                completed: taskCounts.succeeded + taskCounts.failedTerminal,
+                completed: settledBootstrapTaskCount(taskCounts),
                 total: taskCounts.total,
                 fingerprint: stringifyProgressFingerprint([
                     step.status,

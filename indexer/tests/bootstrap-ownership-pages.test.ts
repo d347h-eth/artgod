@@ -1,3 +1,7 @@
+import { ApplyBootstrapRunStepActionUseCase } from "../../backend/src/application/use-cases/bootstrap/apply-bootstrap-run-step-action.js";
+import { processBootstrapMetadataBatch } from "../src/application/bootstrap-metadata-snapshot.js";
+import { MetadataDomain } from "../src/application/metadata/domain.js";
+import { resolveReadyBootstrapSteps } from "../src/application/bootstrap-step-reconciler.js";
 import { RetryBootstrapRunFailedTasksUseCase } from "../../backend/src/application/use-cases/bootstrap/retry-bootstrap-run-failed-tasks.js";
 import { SqliteBootstrapRunsRepository } from "../../backend/src/infra/bootstrap/sqlite-bootstrap-runs.js";
 import { deferred } from "./helpers/deferred.js";
@@ -9,6 +13,8 @@ import {
     BOOTSTRAP_METADATA_MODE,
     BOOTSTRAP_RUN_STATUS as Run,
     BOOTSTRAP_STEP_KEY as Step,
+    BOOTSTRAP_STEP_ACTION as Action,
+    serializeBootstrapStepDependencies,
     BOOTSTRAP_STEP_STATUS as Status,
 } from "@artgod/shared/bootstrap/pipeline";
 import { COLLECTION_TOKEN_SCOPE_KIND } from "@artgod/shared/collections/token-scope";
@@ -102,7 +108,10 @@ function fixture(runId = 42, collectionId = runId) {
             "INSERT INTO bootstrap_run_steps (run_id,step_key,status,blocking) VALUES (?,?,?,1)",
         ).run(runId, key, Status.Pending);
     const claim = (
-        key: typeof Step.Enumeration | typeof Step.Ownership,
+        key:
+            | typeof Step.Enumeration
+            | typeof Step.Metadata
+            | typeof Step.Ownership,
         leaseOwner = "first",
     ) => {
         steps.markStepReady(runId, key);
@@ -133,7 +142,7 @@ function fixture(runId = 42, collectionId = runId) {
             metadataBatchSize: 2,
             traceId: "inventory-test",
         });
-    const seed = async (tokens: BootstrapInventoryToken[]) => {
+    const seedInventory = async (tokens: BootstrapInventoryToken[]) => {
         claim(Step.Enumeration);
         await enumerate("first", async ({ pages }) => {
             pages.saveTokens({
@@ -142,6 +151,9 @@ function fixture(runId = 42, collectionId = runId) {
                 tokens,
             });
         });
+    };
+    const seed = async (tokens: BootstrapInventoryToken[]) => {
+        await seedInventory(tokens);
         steps.markStepSucceeded(runId, Step.Metadata, {
             completed: tokens.length,
             total: tokens.length,
@@ -183,6 +195,7 @@ function fixture(runId = 42, collectionId = runId) {
         claim,
         enumerate,
         seed,
+        seedInventory,
         expire,
         owner,
         balance,
@@ -502,6 +515,150 @@ describe("durable anchored inventory and ownership", () => {
         ]);
         expect(f.balance()).toHaveLength(3);
     });
+    it("skips a selected batch, releases ownership after restart and rejects late results even after explicit retry", async () => {
+        const f = fixture();
+        f.runs.updateRunStatus(f.runId, Run.Metadata);
+        await f.seedInventory(
+            ["1", "2", "3", "4"].map((tokenId) => ({ tokenId, owner: holder })),
+        );
+        db.prepare(
+            "UPDATE bootstrap_run_steps SET depends_on_json=? WHERE run_id=? AND step_key=?",
+        ).run(
+            serializeBootstrapStepDependencies([Step.Metadata]),
+            f.runId,
+            Step.Ownership,
+        );
+        const first = f.claim(Step.Metadata);
+        const gate = deferred<void>();
+        const started = deferred<void>();
+        const read = vi.fn(
+            async (_contract: string, id: string) =>
+                "https://example.org/" + id,
+        );
+        let replay = false;
+        const metadata = new MetadataDomain({
+            store: new SqliteMetadataStore({ persistRawDebugPayloads: false }),
+            resolver: { resolveTokenUri: read },
+            fetcher: {
+                fetchMetadata: async (uri) => {
+                    const name = replay ? "retry" : "first";
+                    if (!replay && uri.endsWith("/2")) return null;
+                    if (!replay && uri.endsWith("/3")) {
+                        started.resolve();
+                        await gate.promise;
+                    }
+                    return { uri, name, attributes: [], rawJson: "{}" };
+                },
+            },
+            readiness: { isReady: () => true },
+        });
+        const onSettled = vi.fn();
+        const batch = (claim: typeof first) =>
+            processBootstrapMetadataBatch({
+                claim,
+                steps: f.steps,
+                storage: f.storage,
+                metadata,
+                batchSize: 4,
+                concurrency: 1,
+                retry,
+                onSettled,
+            });
+        const running = batch(first);
+        await started.promise;
+        const runs = new SqliteBootstrapRunsRepository();
+        const queue = {
+            publishBootstrapStart: vi.fn(async () => {}),
+            publishBootstrapMetadataProcess: vi.fn(),
+            publishBootstrapImageCacheProcess: vi.fn(),
+        };
+        const chains = new SqliteChainsReadModel();
+        const input = { chainRef: "1", runId: f.runId };
+        await new ApplyBootstrapRunStepActionUseCase(
+            1,
+            chains,
+            runs,
+            queue,
+        ).applyStepAction({
+            ...input,
+            stepKey: Step.Metadata,
+            action: Action.Skip,
+        });
+        expect(f.storage.getMetadataTaskCounts(f.runId)).toMatchObject({
+            succeeded: 1,
+            skipped: 3,
+            pending: 0,
+            retry: 0,
+            failedTerminal: 0,
+        });
+        expect(
+            db
+                .prepare(
+                    "SELECT token_id FROM metadata_pending WHERE collection_id=?",
+                )
+                .all(f.runId),
+        ).toEqual([]);
+        expect(f.steps.getStep(f.runId, Step.Metadata)?.status).toBe(
+            Status.Ready,
+        );
+        // Reclaim from SQLite without delivering the wake-up or resolving the old HTTP response.
+        expect(
+            (await batch(f.claim(Step.Metadata, "restarted"))).complete,
+        ).toBe(true);
+        expect(f.steps.getStep(f.runId, Step.Metadata)?.status).toBe(
+            Status.Skipped,
+        );
+        expect(onSettled).toHaveBeenCalledOnce();
+        expect(
+            resolveReadyBootstrapSteps(f.steps.listRunSteps(f.runId)),
+        ).toContain(Step.Ownership);
+        expect(
+            await f.owner(vi.fn()).process(f.claim(Step.Ownership), 4, retry),
+        ).toBe(OWNERSHIP_PASS.Settled);
+        const list = () =>
+            db
+                .prepare(
+                    "SELECT t.token_id, m.name FROM tokens t LEFT JOIN token_metadata m USING(chain_id,collection_id,token_id) WHERE t.collection_id=? ORDER BY t.token_id",
+                )
+                .all(f.runId);
+        expect(list()).toEqual(
+            ["1", "2", "3", "4"].map((token_id) => ({
+                token_id,
+                name: token_id === "1" ? "first" : null,
+            })),
+        );
+        expect(read).toHaveBeenCalledTimes(3);
+        replay = true;
+        expect(
+            (
+                await new RetryBootstrapRunFailedTasksUseCase(
+                    1,
+                    chains,
+                    runs,
+                    queue,
+                ).retryFailedTasks(input)
+            ).updatedCount,
+        ).toBe(3);
+        expect((await batch(f.claim(Step.Metadata, "retry"))).complete).toBe(
+            true,
+        );
+        gate.resolve();
+        await running;
+        expect(read).toHaveBeenCalledTimes(6);
+        expect(list()).toEqual(
+            ["1", "2", "3", "4"].map((token_id) => ({
+                token_id,
+                name: token_id === "1" ? "first" : "retry",
+            })),
+        );
+        expect(f.storage.getMetadataTaskCounts(f.runId)).toMatchObject({
+            succeeded: 4,
+            retry: 0,
+            total: 4,
+        });
+        expect(onSettled).toHaveBeenCalledTimes(2);
+    });
+
     it.each([0, 5, 75])(
         "publishes all 75 verified IDs with %i metadata failures and keeps retries independent",
         async (failed) => {

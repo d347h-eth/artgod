@@ -93,7 +93,11 @@ import { SqliteBootstrapInventory } from "../infra/bootstrap/sqlite-inventory.js
 import { enumerateBootstrapTokens } from "../application/bootstrap-token-enumeration.js";
 import { bindCollectionExtensionBootstrapEnumerator } from "../application/collection-extensions/bootstrap-enumeration.js";
 import { Erc721TokenOwnership } from "../infra/ownership/erc721-token-ownership.js";
-import { bootstrapSnapshotClaim } from "../ports/bootstrap-steps.js";
+import { processBootstrapMetadataBatch } from "../application/bootstrap-metadata-snapshot.js";
+import {
+    bootstrapSnapshotClaim,
+    type BootstrapSnapshotClaim,
+} from "../ports/bootstrap-steps.js";
 import { runWorker } from "../application/worker-runner.js";
 import {
     buildBootstrapFinalStatsFollowupRun,
@@ -102,7 +106,6 @@ import {
 import { loadConfig } from "../config/index.js";
 import type {
     BootstrapImageCacheProcessPayload,
-    BootstrapMetadataSnapshotMode,
     BootstrapMetadataProcessPayload,
     BootstrapOwnershipProcessPayload,
 } from "../domain/bootstrap-jobs.js";
@@ -135,7 +138,6 @@ import { ViemTokenUriResolver } from "../infra/metadata/viem-token-uri.js";
 import { initRuntimeMetrics } from "@artgod/shared/observability/metrics";
 import type {
     BootstrapCollectionExtensionArtifactTaskSeed,
-    BootstrapMetadataTask,
     BootstrapSnapshotPort,
     BootstrapImageCacheTask,
 } from "../ports/bootstrap.js";
@@ -153,7 +155,6 @@ import {
     METADATA_REFRESH_REASON,
     METADATA_REFRESH_SOURCE,
     METADATA_STATS_RECOMPUTE_REASON,
-    type MetadataRefreshPayload,
 } from "../domain/domain-jobs.js";
 import type { TokenImageCachePort } from "../ports/token-image-cache.js";
 import type { QueuePort } from "../ports/queue.js";
@@ -1002,28 +1003,6 @@ function buildBootstrapCollectionPayload(
     };
 }
 
-function buildMetadataProcessPayload(
-    run: BootstrapRunDefinition & {
-        anchorBlock: number;
-        anchorBlockHash: string;
-        anchorBlockTimestamp: number;
-    },
-): BootstrapMetadataProcessPayload {
-    return {
-        chainId: run.chainId,
-        runId: run.runId,
-        collectionId: run.collectionId,
-        address: run.requestAddress,
-        standard: run.requestStandard,
-        imageSourceField: run.imageSourceField,
-        animationSourceField: run.animationSourceField,
-        metadataSnapshotMode: run.metadataMode,
-        anchorBlock: run.anchorBlock,
-        anchorHash: run.anchorBlockHash,
-        anchorTimestamp: run.anchorBlockTimestamp,
-    };
-}
-
 function buildImageCacheProcessPayload(
     run: BootstrapRunDefinition & {
         anchorBlock: number;
@@ -1330,8 +1309,8 @@ async function processBootstrapMainClaimedStep(
     }
 
     if (input.step.stepKey === BOOTSTRAP_STEP_KEY.Metadata) {
-        const anchoredRun = getAnchoredBootstrapRun(input.run);
-        if (!anchoredRun) {
+        const claim = bootstrapSnapshotClaim(input.run, input.leaseOwner);
+        if (!claim) {
             logMissingAnchorForWake(input.run, input.step.stepKey);
             return readyStepResult(
                 Date.now() + BOOTSTRAP_BACKFILL_CHECK_DELAY_MS,
@@ -1340,7 +1319,6 @@ async function processBootstrapMainClaimedStep(
         return processBootstrapMetadataStep({
             collections: input.collections,
             bootstrapStorage: input.bootstrapStorage,
-            bootstrapRuns: input.bootstrapRuns,
             bootstrapSteps: input.bootstrapSteps,
             metadataRefreshFollowups: input.metadataRefreshFollowups,
             metadataDomain: input.metadataDomain,
@@ -1348,7 +1326,7 @@ async function processBootstrapMainClaimedStep(
             metadataConcurrency: input.metadataConcurrency,
             metadataPollMs: input.metadataPollMs,
             metadataRetryPolicy: input.metadataRetryPolicy,
-            payload: buildMetadataProcessPayload(anchoredRun),
+            claim,
             traceId: input.traceId,
             sourceJobId: input.sourceJobId,
         });
@@ -1476,7 +1454,6 @@ async function processBootstrapImageCacheClaimedStep(
 async function processBootstrapMetadataStep(input: {
     collections: CollectionRegistryPort;
     bootstrapStorage: BootstrapSnapshotPort;
-    bootstrapRuns: BootstrapRunsPort;
     bootstrapSteps: BootstrapStepsPort;
     metadataRefreshFollowups: SqliteMetadataRefreshFollowups;
     metadataDomain: MetadataDomain;
@@ -1484,14 +1461,13 @@ async function processBootstrapMetadataStep(input: {
     metadataConcurrency: number;
     metadataPollMs: number;
     metadataRetryPolicy: RetryPolicy;
-    payload: BootstrapMetadataProcessPayload;
+    claim: BootstrapSnapshotClaim;
     traceId: string;
     sourceJobId: string;
 }): Promise<BootstrapClaimedStepProcessorResult> {
     const {
         collections,
         bootstrapStorage,
-        bootstrapRuns,
         bootstrapSteps,
         metadataRefreshFollowups,
         metadataDomain,
@@ -1499,65 +1475,59 @@ async function processBootstrapMetadataStep(input: {
         metadataConcurrency,
         metadataPollMs,
         metadataRetryPolicy,
-        payload,
+        claim,
         traceId,
         sourceJobId,
     } = input;
-    if (payload.standard !== COLLECTION_STANDARD.Erc721) {
+    const run = claim.run;
+    if (run.requestStandard !== COLLECTION_STANDARD.Erc721) {
         logger.warn("Metadata process skipped (unsupported standard)", {
             component: BOOTSTRAP_WORKER_COMPONENT,
             action: BOOTSTRAP_WORKER_ACTION.MetadataStep,
-            runId: payload.runId,
-            chainId: payload.chainId,
-            collectionId: payload.collectionId,
-            standard: payload.standard,
+            runId: run.runId,
+            chainId: run.chainId,
+            collectionId: run.collectionId,
+            standard: run.requestStandard,
         });
         return readyStepResult(Date.now() + Math.max(1, metadataPollMs));
     }
 
-    const collection = collections.getCollection(
-        payload.chainId,
-        payload.collectionId,
-    );
+    const collection = collections.getCollection(run.chainId, run.collectionId);
     if (!collection) {
         logger.warn("Metadata process skipped (collection missing)", {
             component: BOOTSTRAP_WORKER_COMPONENT,
             action: BOOTSTRAP_WORKER_ACTION.MetadataStep,
-            runId: payload.runId,
-            chainId: payload.chainId,
-            collectionId: payload.collectionId,
+            runId: run.runId,
+            chainId: run.chainId,
+            collectionId: run.collectionId,
         });
         return readyStepResult(Date.now() + Math.max(1, metadataPollMs));
     }
 
     if (collection.status === COLLECTION_STATUS.Live) {
-        const hasDueMetadataWork =
-            bootstrapStorage.listMetadataTasksDueNow(
-                payload.runId,
-                Date.now(),
-                1,
-            ).length > 0;
-        if (hasDueMetadataWork) {
+        const remaining = bootstrapStorage.getMetadataTaskCounts(run.runId);
+        // A retry may be waiting for backoff even when nothing is due right now.
+        if (remaining.pending || remaining.retry) {
             logger.info(
                 "Metadata process continuing for live collection retry",
                 {
                     component: BOOTSTRAP_WORKER_COMPONENT,
                     action: BOOTSTRAP_WORKER_ACTION.MetadataStep,
-                    runId: payload.runId,
-                    chainId: payload.chainId,
-                    collectionId: payload.collectionId,
+                    runId: run.runId,
+                    chainId: run.chainId,
+                    collectionId: run.collectionId,
                 },
             );
         } else {
             logger.debug("Metadata process skipped (collection already live)", {
                 component: BOOTSTRAP_WORKER_COMPONENT,
                 action: BOOTSTRAP_WORKER_ACTION.MetadataStep,
-                runId: payload.runId,
-                chainId: payload.chainId,
-                collectionId: payload.collectionId,
+                runId: run.runId,
+                chainId: run.chainId,
+                collectionId: run.collectionId,
             });
             bootstrapSteps.markStepSkipped(
-                payload.runId,
+                run.runId,
                 BOOTSTRAP_STEP_KEY.Metadata,
                 BOOTSTRAP_METADATA_SKIP_REASON.CollectionAlreadyLive,
             );
@@ -1565,46 +1535,38 @@ async function processBootstrapMetadataStep(input: {
         }
     }
 
-    const processed = await processDueMetadataTasks(
-        bootstrapStorage,
-        metadataDomain,
-        payload,
-        metadataBatchSize,
-        metadataConcurrency,
-        metadataRetryPolicy,
-    );
-
-    const counts = bootstrapStorage.getMetadataTaskCounts(payload.runId);
-    const metadataCompleted = counts.succeeded + counts.failedTerminal;
-    bootstrapSteps.updateStepProgress(
-        payload.runId,
-        BOOTSTRAP_STEP_KEY.Metadata,
+    const { processed, counts, complete } = await processBootstrapMetadataBatch(
         {
-            completed: metadataCompleted,
-            total: counts.total,
+            claim,
+            steps: bootstrapSteps,
+            storage: bootstrapStorage,
+            metadata: metadataDomain,
+            batchSize: metadataBatchSize,
+            concurrency: metadataConcurrency,
+            retry: metadataRetryPolicy,
+            onSettled: () =>
+                enqueueBootstrapMetadataSnapshotStatsOnce(
+                    metadataRefreshFollowups,
+                    run,
+                    traceId,
+                    sourceJobId,
+                ),
         },
-    );
-    const complete = isMetadataSnapshotComplete(
-        counts,
-        payload.metadataSnapshotMode,
     );
     if (!complete) {
         const hasDueNow =
-            bootstrapStorage.listMetadataTasksDueNow(
-                payload.runId,
-                Date.now(),
-                1,
-            ).length > 0;
+            bootstrapStorage.listMetadataTasksDueNow(run.runId, Date.now(), 1)
+                .length > 0;
 
         const nextDelayMs = hasDueNow ? 0 : Math.max(1, metadataPollMs);
 
         logger.debug("Bootstrap metadata process progress", {
             component: BOOTSTRAP_WORKER_COMPONENT,
             action: BOOTSTRAP_WORKER_ACTION.MetadataStep,
-            runId: payload.runId,
-            chainId: payload.chainId,
-            collectionId: payload.collectionId,
-            mode: payload.metadataSnapshotMode,
+            runId: run.runId,
+            chainId: run.chainId,
+            collectionId: run.collectionId,
+            mode: run.metadataMode,
             processed,
             counts,
             nextDelayMs,
@@ -1612,28 +1574,6 @@ async function processBootstrapMetadataStep(input: {
         return readyStepResult(Date.now() + nextDelayMs);
     }
 
-    const run = bootstrapRuns.getRun(payload.runId);
-    if (!run) {
-        logger.warn("Image cache skipped (run missing)", {
-            component: BOOTSTRAP_WORKER_COMPONENT,
-            action: BOOTSTRAP_WORKER_ACTION.MetadataStep,
-            runId: payload.runId,
-            chainId: payload.chainId,
-            collectionId: payload.collectionId,
-        });
-        return readyStepResult(Date.now() + Math.max(1, metadataPollMs));
-    }
-
-    enqueueBootstrapMetadataSnapshotStatsOnce(
-        metadataRefreshFollowups,
-        run,
-        traceId,
-        sourceJobId,
-    );
-    bootstrapSteps.markStepSucceeded(run.runId, BOOTSTRAP_STEP_KEY.Metadata, {
-        completed: counts.total,
-        total: counts.total,
-    });
     return terminalStepResult();
 }
 
@@ -1991,40 +1931,6 @@ function isRunImageCacheActive(run: {
     });
 }
 
-async function processDueMetadataTasks(
-    bootstrapStorage: BootstrapSnapshotPort,
-    metadataDomain: MetadataDomain,
-    payload: BootstrapMetadataProcessPayload,
-    metadataBatchSize: number,
-    metadataConcurrency: number,
-    metadataRetryPolicy: RetryPolicy,
-): Promise<number> {
-    const dueTasks = bootstrapStorage.listMetadataTasksDueNow(
-        payload.runId,
-        Date.now(),
-        Math.max(1, metadataBatchSize),
-    );
-    if (dueTasks.length === 0) {
-        return 0;
-    }
-
-    await mapWithConcurrency(
-        dueTasks,
-        Math.max(1, metadataConcurrency),
-        async (task) => {
-            await processSingleMetadataTask(
-                bootstrapStorage,
-                metadataDomain,
-                payload,
-                task,
-                metadataRetryPolicy,
-            );
-        },
-    );
-
-    return dueTasks.length;
-}
-
 async function processBootstrapImageCacheStep(input: {
     collections: CollectionRegistryPort;
     bootstrapStorage: BootstrapSnapshotPort;
@@ -2252,60 +2158,6 @@ async function processSingleImageCacheTask(
     }
 }
 
-async function processSingleMetadataTask(
-    bootstrapStorage: BootstrapSnapshotPort,
-    metadataDomain: MetadataDomain,
-    payload: BootstrapMetadataProcessPayload,
-    task: BootstrapMetadataTask,
-    metadataRetryPolicy: RetryPolicy,
-): Promise<void> {
-    const attempts = task.attempts + 1;
-    try {
-        const refreshPayload: MetadataRefreshPayload = {
-            chainId: payload.chainId,
-            collectionId: payload.collectionId,
-            tokenId: task.tokenId,
-            standard: COLLECTION_STANDARD.Erc721,
-            metadataUrl: null,
-            imageSourceField: payload.imageSourceField,
-            animationSourceField: payload.animationSourceField,
-            blockNumber: payload.anchorBlock,
-            blockHash: payload.anchorHash,
-            blockTimestamp: payload.anchorTimestamp,
-            reason: METADATA_REFRESH_REASON.BootstrapSnapshot,
-            source: METADATA_REFRESH_SOURCE.Bootstrap,
-        };
-        const updated =
-            await metadataDomain.handleMetadataRefresh(refreshPayload);
-        if (updated) {
-            bootstrapStorage.markMetadataTaskSucceeded(
-                task.runId,
-                task.tokenId,
-                attempts,
-            );
-            return;
-        }
-
-        markMetadataTaskFailed(
-            bootstrapStorage,
-            payload.metadataSnapshotMode,
-            task,
-            attempts,
-            metadataRetryPolicy,
-            "Metadata URI or payload unavailable",
-        );
-    } catch (error) {
-        markMetadataTaskFailed(
-            bootstrapStorage,
-            payload.metadataSnapshotMode,
-            task,
-            attempts,
-            metadataRetryPolicy,
-            String(error),
-        );
-    }
-}
-
 function ensureRequestedCollectionExtensionInstalled(
     collectionExtensions: CollectionExtensionInstallPort,
     chainId: number,
@@ -2334,30 +2186,6 @@ function ensureRequestedCollectionExtensionInstalled(
     });
 }
 
-function markMetadataTaskFailed(
-    bootstrapStorage: BootstrapSnapshotPort,
-    mode: BootstrapMetadataSnapshotMode,
-    task: BootstrapMetadataTask,
-    attempts: number,
-    retryPolicy: RetryPolicy,
-    error: string,
-): void {
-    const failedTerminal =
-        mode === "best_effort" &&
-        attempts >= Math.max(1, retryPolicy.maxAttempts);
-    const retryDelay = getRetryDelayMs(attempts, retryPolicy);
-    const nextAttemptAt = failedTerminal ? 0 : Date.now() + retryDelay;
-
-    bootstrapStorage.markMetadataTaskRetry(
-        task.runId,
-        task.tokenId,
-        attempts,
-        nextAttemptAt,
-        error,
-        failedTerminal,
-    );
-}
-
 function markImageCacheTaskFailed(
     bootstrapStorage: BootstrapSnapshotPort,
     task: BootstrapImageCacheTask,
@@ -2375,24 +2203,6 @@ function markImageCacheTaskFailed(
         lastError: error,
         failedTerminal,
     });
-}
-
-function isMetadataSnapshotComplete(
-    counts: {
-        pending: number;
-        retry: number;
-        failedTerminal: number;
-    },
-    mode: BootstrapMetadataSnapshotMode,
-): boolean {
-    if (mode === "strict") {
-        return (
-            counts.pending === 0 &&
-            counts.retry === 0 &&
-            counts.failedTerminal === 0
-        );
-    }
-    return counts.pending === 0 && counts.retry === 0;
 }
 
 async function processBootstrapBackfillStep(input: {

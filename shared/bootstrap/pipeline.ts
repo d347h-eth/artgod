@@ -130,6 +130,7 @@ export const BOOTSTRAP_RECOVERABLE_STEP_STATUSES = [
 export const BOOTSTRAP_STEP_ACTION = {
     Pause: "pause",
     Resume: "resume",
+    Skip: "skip",
     Retry: "retry",
 } as const;
 
@@ -164,6 +165,7 @@ export const BOOTSTRAP_TERMINAL_RETRY_STEP_KEYS = [
 export const BOOTSTRAP_TASK_STATUS = {
     Pending: "pending",
     Retry: "retry",
+    Skipped: "skipped",
     Succeeded: "succeeded",
     FailedTerminal: "failed_terminal",
 } as const;
@@ -176,6 +178,7 @@ export const BOOTSTRAP_TASK_STATUSES = [
     BOOTSTRAP_TASK_STATUS.Pending,
     BOOTSTRAP_TASK_STATUS.Retry,
     BOOTSTRAP_TASK_STATUS.Succeeded,
+    BOOTSTRAP_TASK_STATUS.Skipped,
     BOOTSTRAP_TASK_STATUS.FailedTerminal,
 ] as const;
 
@@ -233,6 +236,8 @@ export type BootstrapTaskCounts = {
     retry: number;
     succeeded: number;
     failedTerminal: number;
+    /** Only present for metadata explicitly skipped by the operator. */
+    skipped?: number;
     total: number;
 };
 
@@ -287,6 +292,8 @@ export function mapBootstrapTaskStatusCounts(
             counts.succeeded = value;
         } else if (row.status === BOOTSTRAP_TASK_STATUS.FailedTerminal) {
             counts.failedTerminal = value;
+        } else if (row.status === BOOTSTRAP_TASK_STATUS.Skipped) {
+            counts.skipped = value;
         }
         counts.total += value;
     }
@@ -374,6 +381,42 @@ export function canResumeBootstrapStepStatus(
     return status === BOOTSTRAP_STEP_STATUS.Paused;
 }
 
+// The initial best-effort snapshot may release ownership early. A later
+// manual refresh of a live collection is outside this control.
+export function canSkipRemainingMetadata(
+    run: { status: BootstrapRunStatus; metadataMode: BootstrapMetadataMode },
+    steps: readonly BootstrapStepDependencyRecord[],
+    counts: BootstrapTaskCounts,
+): boolean {
+    const status = steps.find(
+        (step) => step.stepKey === BOOTSTRAP_STEP_KEY.Metadata,
+    )?.status;
+    return (
+        run.status === BOOTSTRAP_RUN_STATUS.Metadata &&
+        run.metadataMode === BOOTSTRAP_METADATA_MODE.BestEffort &&
+        status !== undefined &&
+        (canPauseBootstrapStepStatus(status) ||
+            canResumeBootstrapStepStatus(status)) &&
+        steps.some(
+            (step) =>
+                step.stepKey === BOOTSTRAP_STEP_KEY.Ownership &&
+                step.status === BOOTSTRAP_STEP_STATUS.Pending,
+        ) &&
+        counts.pending + counts.retry > 0
+    );
+}
+
+export function settledBootstrapTaskCount(counts: BootstrapTaskCounts): number {
+    return counts.succeeded + counts.failedTerminal + (counts.skipped ?? 0);
+}
+
+export const BOOTSTRAP_METADATA_SKIPPED_MESSAGE =
+    "Remaining metadata skipped by operator";
+
+export function retryableMetadataCount(counts: BootstrapTaskCounts): number {
+    return counts.failedTerminal + (counts.skipped ?? 0);
+}
+
 // Terminal retry is an explicit operator recovery action, not a resume.
 export function canRetryBootstrapStepStatus(
     status: BootstrapStepStatus,
@@ -409,6 +452,7 @@ export function isBootstrapTaskTerminalStatus(
 ): boolean {
     return (
         status === BOOTSTRAP_TASK_STATUS.Succeeded ||
+        status === BOOTSTRAP_TASK_STATUS.Skipped ||
         status === BOOTSTRAP_TASK_STATUS.FailedTerminal
     );
 }

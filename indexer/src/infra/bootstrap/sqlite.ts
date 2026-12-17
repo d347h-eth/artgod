@@ -133,11 +133,12 @@ export class SqliteBootstrapStorage implements BootstrapSnapshotPort {
             "FROM nft_balance_snapshots " +
             "WHERE run_id = @runId",
     );
-    // A user can already have requeued the failures while ownership was running.
-    // Publish the verified IDs in either state without changing metadata progress.
+    // Verified IDs survive missing metadata, including operator skips and
+    // failures already requeued while ownership was running.
     private insertMissingTokensFromSnapshot = db.prepare<{
         runId: number;
         failedTerminal: BootstrapMetadataTask["status"];
+        skipped: BootstrapMetadataTask["status"];
         retry: BootstrapMetadataTask["status"];
         recordKind: typeof TOKEN_RECORD_KIND.Canonical;
     }>(`
@@ -146,7 +147,7 @@ export class SqliteBootstrapStorage implements BootstrapSnapshotPort {
         FROM bootstrap_metadata_snapshot_tasks m
         JOIN nft_balance_snapshots s
             USING (run_id, chain_id, collection_id, contract_address, token_id, anchor_block)
-        WHERE m.run_id = @runId AND m.status IN (@failedTerminal, @retry)
+        WHERE m.run_id = @runId AND m.status IN (@failedTerminal, @retry, @skipped)
         ON CONFLICT(chain_id, collection_id, token_id) DO NOTHING
     `);
     private resetMetadataTasksStmt = db.prepare<{ runId: number }>(
@@ -591,6 +592,7 @@ export class SqliteBootstrapStorage implements BootstrapSnapshotPort {
                 this.insertMissingTokensFromSnapshot.run({
                     runId: params.runId,
                     failedTerminal: BOOTSTRAP_TASK_STATUS.FailedTerminal,
+                    skipped: BOOTSTRAP_TASK_STATUS.Skipped,
                     retry: BOOTSTRAP_TASK_STATUS.Retry,
                     recordKind: TOKEN_RECORD_KIND.Canonical,
                 });

@@ -13,6 +13,7 @@ export const BOOTSTRAP_RUN_EVENT_CODE = {
     MetadataEnumerationCompleted: "metadata.enumeration.completed",
     MetadataTasksSeeded: "metadata.tasks.seeded",
     MetadataQueued: "metadata.queued",
+    MetadataSkipped: "metadata.skipped",
     MetadataRetryFailedTerminal: "metadata.retry.failed_terminal",
     ImageCacheQueued: "image_cache.queued",
     ImageCacheCompleted: "image_cache.completed",
@@ -22,7 +23,8 @@ export const BOOTSTRAP_RUN_EVENT_CODE = {
     CollectionExtensionArtifactsCompleted:
         "collection_extension_artifacts.completed",
     CollectionExtensionArtifactsFailed: "collection_extension_artifacts.failed",
-    CollectionExtensionArtifactsSkipped: "collection_extension_artifacts.skipped",
+    CollectionExtensionArtifactsSkipped:
+        "collection_extension_artifacts.skipped",
     BackfillQueued: "backfill.queued",
     OpenSeaSkipped: "opensea.skipped",
 } as const;

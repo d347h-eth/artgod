@@ -87,6 +87,8 @@ export class MetadataDomain implements MetadataDomainPort {
 
     async handleMetadataRefresh(
         payload: MetadataRefreshPayload,
+        // Admission and success participate in the respective store transactions.
+        hooks?: { canBegin: () => boolean; afterWrite: () => void },
     ): Promise<MetadataRefreshResult> {
         const target = this.input.store.target(
             payload.chainId,
@@ -107,12 +109,14 @@ export class MetadataDomain implements MetadataDomainPort {
                 blockHash: payload.blockHash,
                 blockTimestamp: payload.blockTimestamp,
             },
+            hooks?.canBegin,
         );
         if (!attempt) return null;
         const updated = await this.fetch(
             attempt,
             payload.metadataUrl,
             payload.blockNumber,
+            hooks?.afterWrite,
         );
         if (updated)
             logger.debug("Metadata refresh applied", {

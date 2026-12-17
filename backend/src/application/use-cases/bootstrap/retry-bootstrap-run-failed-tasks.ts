@@ -4,6 +4,7 @@ import {
     BOOTSTRAP_RUN_STATUS,
     BOOTSTRAP_STEP_KEY,
     BOOTSTRAP_STEP_STATUS,
+    retryableMetadataCount,
     isBootstrapStepTerminalStatus,
     type BootstrapRunStatus,
 } from "@artgod/shared/bootstrap/pipeline";
@@ -74,7 +75,7 @@ export class RetryBootstrapRunFailedTasksUseCase {
             );
         }
         const counts = this.bootstrapRunsPort.getRunTaskCounts(run.runId);
-        if (counts.failedTerminal <= 0) {
+        if (retryableMetadataCount(counts) <= 0) {
             return {
                 runId: run.runId,
                 updatedCount: 0,
@@ -143,7 +144,7 @@ export class RetryBootstrapRunFailedTasksUseCase {
             collectionId: run.collectionId,
             eventCode: BOOTSTRAP_RUN_EVENT_CODE.MetadataRetryFailedTerminal,
             eventLevel: "info",
-            message: "Failed metadata tasks moved back to retry",
+            message: "Metadata tasks moved back to retry",
             payloadJson: JSON.stringify({
                 updatedCount: retry.updatedCount,
                 imageCacheStepReset: retry.imageCacheStepReset,

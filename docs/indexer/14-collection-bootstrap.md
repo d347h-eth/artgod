@@ -591,7 +591,7 @@ The first embedded extension, Terraforms, uses this shadow path to cache version
 - verify the fresh anchor header and complete balance coverage, then publish
   `nft_balances`, collection progress and step success in one transaction
 - in that same transaction, insert missing canonical `tokens` rows for verified
-  IDs whose metadata failed, including failures already requeued during
+  IDs whose metadata failed or was skipped, including tasks already requeued during
   ownership. Existing rows are preserved. No `token_metadata` or traits are
   invented. The original failures remain visible
   and retryable, and `metadata_pending` continues normal recovery after go-live.
@@ -899,7 +899,13 @@ collection liveness, and the actions valid for its current state.
   failed. Completed runs also prevent creating another run. Admission is checked
   before changing the collection definition and again in the run-creation write
   transaction;
-- run-level `retry-failed` is metadata-specific: it requeues eligible terminal
+- `skip` on the latest run's active or paused best-effort metadata step settles
+  pending and retry tasks as `skipped` before ownership starts. One transaction
+  revokes the current batch lease, removes pending metadata work for those IDs
+  and readies the step. The worker retains the normal stats follow-up, records
+  the step as skipped and releases its dependencies. Successful tasks and
+  existing terminal failures retain their outcomes. Strict mode is unchanged.
+- run-level `retry-failed` is metadata-specific. It requeues failed and skipped
   metadata tasks and, when image caching is configured, resets the image-cache
   step and removes its old tasks so they can be regenerated; other terminal
   step failures use explicit step-level retry;

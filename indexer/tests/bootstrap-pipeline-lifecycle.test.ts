@@ -1,3 +1,9 @@
+import { SqliteBootstrapRunsRepository } from "../../backend/src/infra/bootstrap/sqlite-bootstrap-runs.js";
+import { ApplyBootstrapRunStepActionUseCase } from "../../backend/src/application/use-cases/bootstrap/apply-bootstrap-run-step-action.js";
+import { SqliteChainsReadModel } from "@artgod/shared/read-models";
+import { bootstrapSnapshotClaim } from "../src/ports/bootstrap-steps.js";
+import { processBootstrapMetadataBatch } from "../src/application/bootstrap-metadata-snapshot.js";
+import { BootstrapOwnershipExecutor } from "../src/application/bootstrap-ownership-executor.js";
 import { SqliteBootstrapInventory } from "../src/infra/bootstrap/sqlite-inventory.js";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createMigrationRunner } from "@artgod/shared/migrations";
@@ -7,6 +13,7 @@ import {
     BOOTSTRAP_METADATA_MODE,
     BOOTSTRAP_RUN_STATUS,
     BOOTSTRAP_STEP_KEY,
+    BOOTSTRAP_STEP_ACTION,
     BOOTSTRAP_STEP_STATUS,
     serializeBootstrapStepDependencies,
     type BootstrapStepKey,
@@ -92,6 +99,8 @@ describe("bootstrap pipeline lifecycle", () => {
                 "DELETE FROM bootstrap_ownership_snapshot_tasks;",
                 "DELETE FROM nft_balance_snapshots;",
                 "DELETE FROM bootstrap_runs;",
+                "DELETE FROM tokens;",
+                "DELETE FROM nft_balances;",
                 "DELETE FROM collections;",
             ].join("\n"),
         );
@@ -320,7 +329,7 @@ describe("bootstrap pipeline lifecycle", () => {
         ]);
     });
 
-    it("drives the blocking lane through the step scheduler", async () => {
+    it.each([false, true])("runs through go-live (skip: %s)", async (skip) => {
         const collectionId = seedCollection();
         const runId = seedBootstrapRun(collectionId);
         seedBootstrapStep(runId, BOOTSTRAP_STEP_KEY.Anchor);
@@ -423,27 +432,65 @@ describe("bootstrap pipeline lifecycle", () => {
                             metadataBatchSize: 1,
                             traceId,
                         });
+                        if (skip) {
+                            bootstrapSteps.markStepReady(
+                                runId,
+                                BOOTSTRAP_STEP_KEY.Metadata,
+                            );
+                            await new ApplyBootstrapRunStepActionUseCase(
+                                1,
+                                new SqliteChainsReadModel(),
+                                new SqliteBootstrapRunsRepository(),
+                                {
+                                    publishBootstrapStart: async () => {},
+                                    publishBootstrapImageCacheProcess:
+                                        async () => {},
+                                    publishBootstrapMetadataProcess:
+                                        async () => {},
+                                },
+                            ).applyStepAction({
+                                chainRef: "1",
+                                runId,
+                                stepKey: BOOTSTRAP_STEP_KEY.Metadata,
+                                action: BOOTSTRAP_STEP_ACTION.Skip,
+                            });
+                        }
                     } else if (step.stepKey === BOOTSTRAP_STEP_KEY.Metadata) {
-                        bootstrapStorage.markMetadataTaskSucceeded(
-                            run.runId,
-                            "1",
-                            1,
-                        );
-                        bootstrapStorage.markMetadataTaskSucceeded(
-                            run.runId,
-                            "2",
-                            1,
-                        );
-                        bootstrapSteps.markStepSucceeded(
-                            run.runId,
-                            BOOTSTRAP_STEP_KEY.Metadata,
-                            { completed: 2, total: 2 },
-                        );
+                        await processBootstrapMetadataBatch({
+                            claim: bootstrapSnapshotClaim(run, leaseOwner)!,
+                            storage: bootstrapStorage,
+                            steps: bootstrapSteps,
+                            metadata: {
+                                handleMetadataRefresh: async (
+                                    target,
+                                    hooks,
+                                ) => {
+                                    hooks!.afterWrite();
+                                    return {
+                                        ...target,
+                                        contract: TEST_CONTRACT_ADDRESS,
+                                        image: null,
+                                    };
+                                },
+                            },
+                            batchSize: 2,
+                            concurrency: 1,
+                            retry: TEST_RETRY_POLICY,
+                            onSettled: () => {},
+                        });
                     } else if (step.stepKey === BOOTSTRAP_STEP_KEY.Ownership) {
-                        bootstrapSteps.markStepSucceeded(
-                            run.runId,
-                            BOOTSTRAP_STEP_KEY.Ownership,
-                            { completed: 2, total: 2 },
+                        await new BootstrapOwnershipExecutor(
+                            { readOwner: async () => "0x" + "22".repeat(20) },
+                            { getBlock: async (n) => buildBlock(n) },
+                            bootstrapStorage,
+                            bootstrapSteps,
+                            bootstrapRuns,
+                            collections,
+                            1,
+                        ).process(
+                            bootstrapSnapshotClaim(run, leaseOwner)!,
+                            2,
+                            TEST_RETRY_POLICY,
                         );
                     } else if (step.stepKey === BOOTSTRAP_STEP_KEY.Backfill) {
                         if (run.anchorBlock === null) {
@@ -495,6 +542,25 @@ describe("bootstrap pipeline lifecycle", () => {
         });
 
         expect(result.claimedStepKeys).toEqual(TEST_MAIN_LANE_STEP_KEYS);
+        if (skip) {
+            expect(bootstrapStorage.getMetadataTaskCounts(runId)).toMatchObject(
+                { total: 2, skipped: 2, succeeded: 0 },
+            );
+            expect(
+                db
+                    .prepare(
+                        "SELECT count(*) n FROM tokens WHERE collection_id=?",
+                    )
+                    .get(collectionId),
+            ).toEqual({ n: 2 });
+            expect(
+                db
+                    .prepare(
+                        "SELECT count(*) n FROM metadata_pending WHERE collection_id=?",
+                    )
+                    .get(collectionId),
+            ).toEqual({ n: 0 });
+        }
         expect(bootstrapRuns.getRun(runId)?.status).toBe(
             BOOTSTRAP_RUN_STATUS.Completed,
         );

@@ -255,8 +255,10 @@ export class SqliteMetadataStore implements MetadataStorePort {
         options: MetadataFetchOptions,
         now: number,
         attribution?: MetadataAttribution,
+        canBegin?: () => boolean,
     ): MetadataAttempt | null {
         return db.writeTransaction(() => {
+            if (canBegin && !canBegin()) return null;
             const status = this.status(target);
             if (!status || this.burned(target)) return null;
             // Fresh notifications may reassess exhausted work. Coalesced active

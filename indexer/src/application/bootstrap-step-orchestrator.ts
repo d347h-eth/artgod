@@ -392,6 +392,7 @@ export class BootstrapStepOrchestrator {
     ): void {
         if (
             step.stepKey === BOOTSTRAP_STEP_KEY.Enumeration ||
+            step.stepKey === BOOTSTRAP_STEP_KEY.Metadata ||
             step.stepKey === BOOTSTRAP_STEP_KEY.Ownership
         ) {
             const claim = bootstrapSnapshotClaim(run, input.leaseOwner);

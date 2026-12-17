@@ -8563,6 +8563,154 @@ describe("backend api routes", () => {
         ).toBe(false);
     });
 
+    it.each([BOOTSTRAP_STEP_STATUS.Running, BOOTSTRAP_STEP_STATUS.Paused])(
+        "skips only unfinished metadata on the latest best-effort run (%s)",
+        async (status) => {
+            const collectionId = insertPreparedBootstrapCollectionFixture();
+            try {
+                const runId = insertBootstrapRun({
+                    chainId: 1,
+                    collectionAddress: PREPARED_BOOTSTRAP_ADDRESS,
+                    status: BOOTSTRAP_RUN_STATUS.Metadata,
+                    metadataMode: BOOTSTRAP_METADATA_MODE.BestEffort,
+                    anchorBlock: 24500123,
+                    anchorBlockHash: "0x" + "bb".repeat(32),
+                    anchorBlockTimestamp: 1726000123,
+                });
+                insertBootstrapRunStep({
+                    runId,
+                    stepKey: BOOTSTRAP_STEP_KEY.Metadata,
+                    status,
+                    blocking: true,
+                    dependsOn: [BOOTSTRAP_STEP_KEY.Enumeration],
+                    progressTotal: 4,
+                });
+                insertBootstrapRunStep({
+                    runId,
+                    stepKey: BOOTSTRAP_STEP_KEY.Ownership,
+                    status: BOOTSTRAP_STEP_STATUS.Pending,
+                    blocking: true,
+                    dependsOn: [BOOTSTRAP_STEP_KEY.Metadata],
+                });
+                insertBootstrapMetadataTask(
+                    runId,
+                    "1",
+                    BOOTSTRAP_TASK_STATUS.Succeeded,
+                );
+                insertBootstrapMetadataTask(
+                    runId,
+                    "2",
+                    BOOTSTRAP_TASK_STATUS.Retry,
+                );
+                insertBootstrapMetadataTask(
+                    runId,
+                    "3",
+                    BOOTSTRAP_TASK_STATUS.Pending,
+                );
+                insertBootstrapMetadataTask(
+                    runId,
+                    "4",
+                    BOOTSTRAP_TASK_STATUS.FailedTerminal,
+                );
+                const origin = {
+                    host: "127.0.0.1:42710",
+                    origin: "http://127.0.0.1:42701",
+                };
+                const csrf = await resolve(
+                    "GET",
+                    "/api/security/csrf",
+                    undefined,
+                    origin,
+                );
+                const headers = {
+                    ...origin,
+                    cookie: csrf.headers["set-cookie"] as string,
+                    "x-artgod-csrf": csrf.payload.token as string,
+                    "content-type": "application/json",
+                };
+                const path = "/api/ethereum/bootstrap-runs/" + runId;
+                const skip = (key: BootstrapStepKey) =>
+                    resolve(
+                        "POST",
+                        path +
+                            "/steps/" +
+                            key +
+                            "/" +
+                            BOOTSTRAP_STEP_ACTION.Skip,
+                        {},
+                        headers,
+                    );
+                const metadataStep = async () =>
+                    (await resolve("GET", path)).payload.flow.steps.find(
+                        (s: { key: string }) =>
+                            s.key === BOOTSTRAP_STEP_KEY.Metadata,
+                    );
+                expect((await metadataStep()).availableActions).toContain(
+                    BOOTSTRAP_STEP_ACTION.Skip,
+                );
+                expect(
+                    (await skip(BOOTSTRAP_STEP_KEY.Ownership)).statusCode,
+                ).toBe(422);
+                db.prepare(
+                    "UPDATE bootstrap_runs SET metadata_mode=? WHERE run_id=?",
+                ).run(BOOTSTRAP_METADATA_MODE.Strict, runId);
+                expect((await metadataStep()).availableActions).not.toContain(
+                    BOOTSTRAP_STEP_ACTION.Skip,
+                );
+                expect(
+                    (await skip(BOOTSTRAP_STEP_KEY.Metadata)).statusCode,
+                ).toBe(409);
+                db.prepare(
+                    "UPDATE bootstrap_runs SET metadata_mode=? WHERE run_id=?",
+                ).run(BOOTSTRAP_METADATA_MODE.BestEffort, runId);
+                const before = bootstrapStartInputs.length;
+                expect(
+                    (await skip(BOOTSTRAP_STEP_KEY.Metadata)).statusCode,
+                ).toBe(200);
+                expect(
+                    (await skip(BOOTSTRAP_STEP_KEY.Metadata)).statusCode,
+                ).toBe(409);
+                expect(bootstrapStartInputs.length).toBe(before + 1);
+                const detail = await resolve("GET", path);
+                expect(detail.payload.metadataTasks).toEqual({
+                    pending: 0,
+                    retry: 0,
+                    succeeded: 1,
+                    skipped: 2,
+                    failedTerminal: 1,
+                    total: 4,
+                });
+                expect(
+                    detail.payload.failedMetadataTasksPreview.map(
+                        (t: { tokenId: string }) => t.tokenId,
+                    ),
+                ).toEqual(["4"]);
+                expect((await metadataStep()).detailText).toContain(
+                    "skipped 2",
+                );
+                db.prepare(
+                    "UPDATE bootstrap_run_steps SET status=? WHERE run_id=? AND step_key=?",
+                ).run(
+                    BOOTSTRAP_STEP_STATUS.Skipped,
+                    runId,
+                    BOOTSTRAP_STEP_KEY.Metadata,
+                );
+                const retried = await resolve(
+                    "POST",
+                    path + "/retry-failed",
+                    {},
+                    headers,
+                );
+                expect(retried.payload.updatedCount).toBe(3);
+                expect(
+                    (await resolve("GET", path)).payload.metadataTasks,
+                ).toMatchObject({ succeeded: 1, retry: 3, failedTerminal: 0 });
+            } finally {
+                deleteCollectionFixture(collectionId);
+            }
+        },
+    );
+
     it("retries settled failed metadata tasks for a specific run", async () => {
         const runId = insertBootstrapRun({
             chainId: 1,
