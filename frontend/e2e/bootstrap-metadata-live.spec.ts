@@ -1,3 +1,7 @@
+import { readFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { BOOTSTRAP_PROBE_CONTRACTS } from './helpers/bootstrap-probe-api';
 import { db, setDbPath } from '@artgod/shared/database';
 import { createMigrationRunner } from '@artgod/shared/migrations';
 import { COLLECTION_STANDARD } from '@artgod/shared/types';
@@ -28,21 +32,64 @@ import {
 	BOOTSTRAP_PROBE_E2E_CHAIN
 } from '../src/lib/e2e/bootstrap-probe-fixtures';
 
-const address = '0xf1f036cebb4b64f138e4f57754edbceb64fb80fc';
 const tokenId = '1';
-for (const override of ['https://arweave.net', 'https://ardrive.net', 'https://ardrive.net/raw/']) {
-	const base = override.replace(/\/$/, '');
-	const { origin, hostname } = new URL(override);
-	const image = base + '/J_DOWB2v2mTdcJ8O32OIvBiR-wxi0iJSbL_HXhNuyAA';
-	const animation = base + '/mAWv8hy7lbznxCVhL_xu5L7VnuXob4a8o8q-Lxwm_FU';
+const aeonMetadata = 'bafybeie63jlvjy46pnltbkkytjsi5r6fsmimvlmdmtxhyntprjhsjdrqvi/1';
+const aeonImage = 'bafybeie7t5ehlwnhs5jh3r5pbqx7q2gvjpvzgm3zsftxxwrupzsaiemlpq/1.png';
+const fixtureAnimation = 'QmAnimation/1.html';
 
-	test('Amazônia #1 with ' + override, async ({ page }, info) => {
+// Real AEON tokenURI, with a local HTTP mirror fixture for unavailable content.
+// Serve only the exact CID paths so fallback or an extra /ipfs/ cannot pass.
+async function startMirror() {
+	const png = await readFile(new URL('../static/favicon.png', import.meta.url));
+	const mirror = createServer((req, res) => {
+		switch (req.url) {
+			case '/static/' + aeonMetadata:
+				return res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+					JSON.stringify({
+						image: 'ipfs://' + aeonImage,
+						animation_url: 'ipfs://' + fixtureAnimation
+					})
+				);
+			case '/static/' + aeonImage:
+				return res.writeHead(200, { 'Content-Type': 'image/png' }).end(png);
+			case '/static/' + fixtureAnimation:
+				return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<p>Mirror fixture</p>');
+			default:
+				return res.writeHead(404).end();
+		}
+	});
+	mirror.listen(0, '127.0.0.1');
+	await once(mirror, 'listening');
+	const bound = mirror.address();
+	if (!bound || typeof bound === 'string') throw new Error('Expected a loopback port');
+	return { base: 'http://127.0.0.1:' + bound.port + '/static', close: () => mirror.close() };
+}
+
+for (const gateway of [
+	'https://arweave.net',
+	'https://ardrive.net',
+	'https://ardrive.net/raw/',
+	null
+]) {
+	const title = gateway ? 'Amazônia #1 with ' + gateway : 'AEON #1 with a collection IPFS mirror';
+	test(title, async ({ page }, info) => {
 		test.setTimeout(180_000);
 		const [endpoint] = parseRpcEndpointConfigList(process.env[RPC_ENDPOINT_LIST_ENV_KEY]);
 		const app = await createBootstrapLiveHttp({
 			rpcUrl: endpoint.url,
 			ipfsGatewayOrigin: DEFAULT_IPFS_GATEWAY_ORIGIN
 		});
+		const mirror = gateway ? null : await startMirror();
+		const address = mirror
+			? BOOTSTRAP_PROBE_CONTRACTS.Aeon
+			: '0xf1f036cebb4b64f138e4f57754edbceb64fb80fc';
+		const slug = mirror ? 'aeon' : 'amazonia';
+		const override = mirror ? mirror.base + '/' : gateway!;
+		const base = override.replace(/\/$/, '');
+		const { origin, hostname } = new URL(override);
+		const image = base + '/' + (mirror ? aeonImage : 'J_DOWB2v2mTdcJ8O32OIvBiR-wxi0iJSbL_HXhNuyAA');
+		const animation =
+			base + '/' + (mirror ? fixtureAnimation : 'mAWv8hy7lbznxCVhL_xu5L7VnuXob4a8o8q-Lxwm_FU');
 		try {
 			await page.route('**/api/**', async (route) => {
 				const req = route.request();
@@ -62,11 +109,13 @@ for (const override of ['https://arweave.net', 'https://ardrive.net', 'https://a
 				});
 			});
 			page.on('response', (r) => {
-				if (new URL(r.url()).hostname.endsWith(hostname))
+				if (mirror ? r.url().startsWith(base + '/') : new URL(r.url()).hostname.endsWith(hostname))
 					console.log('media', r.status(), r.url(), r.headers()['content-type']);
 			});
 			page.on('requestfailed', (req) => {
-				if (new URL(req.url()).hostname.endsWith(hostname))
+				if (
+					mirror ? req.url().startsWith(base + '/') : new URL(req.url()).hostname.endsWith(hostname)
+				)
 					console.log('media failure', req.url(), req.failure()?.errorText);
 			});
 			await page.goto(BOOTSTRAP_PROBE_E2E_ROUTE_PATH + '?opensea=disabled');
@@ -74,7 +123,7 @@ for (const override of ['https://arweave.net', 'https://ardrive.net', 'https://a
 				.getByRole('checkbox', { name: BOOTSTRAP_CONTRACT_ADDRESS_SAFETY_ACKNOWLEDGEMENT })
 				.check();
 			await page.locator('#bootstrap-address').fill(address);
-			await page.locator('#bootstrap-slug').fill('amazonia');
+			await page.locator('#bootstrap-slug').fill(slug);
 			await page.locator('#bootstrap-metadata-url').fill(override);
 			await page.locator('#bootstrap-sample').fill(tokenId);
 			await page.locator('#bootstrap-range-start').fill(tokenId);
@@ -83,19 +132,38 @@ for (const override of ['https://arweave.net', 'https://ardrive.net', 'https://a
 			await page
 				.locator('#bootstrap-animation-field')
 				.fill(TOKEN_METADATA_ANIMATION_SOURCE_FIELD.AnimationUrl);
-			const inspection = page.waitForResponse(
-				(r) =>
-					new URL(r.url()).pathname ===
-					buildInspectBootstrapSamplePath(BOOTSTRAP_PROBE_E2E_CHAIN.slug),
-				{ timeout: 120_000 }
-			);
-			await page.getByRole('button', { name: BOOTSTRAP_ACTION_LABEL.Probe, exact: true }).click();
+			const waitForInspection = () =>
+				page.waitForResponse(
+					(r) =>
+						new URL(r.url()).pathname ===
+						buildInspectBootstrapSamplePath(BOOTSTRAP_PROBE_E2E_CHAIN.slug),
+					{ timeout: 120_000 }
+				);
+			const probe = page.getByRole('button', { name: BOOTSTRAP_ACTION_LABEL.Probe, exact: true });
+			if (mirror) {
+				// This mirror does not serve /ipfs/. Changing the base must allow a
+				// fresh inspection without changing the Admin gateway or restarting.
+				await page.locator('#bootstrap-metadata-url').fill(origin + '/ipfs/');
+				const failed = waitForInspection();
+				await probe.click();
+				await failed;
+				await expect(page.locator('#bootstrap-sample-help')).toContainText('HTTP 404');
+				await page.screenshot({ path: info.outputPath('mirror-recovery.png') });
+				await page.locator('#bootstrap-metadata-url').fill(override);
+			}
+			const inspection = waitForInspection();
+			if (mirror)
+				await page
+					.getByRole('button', { name: BOOTSTRAP_ACTION_LABEL.Inspect, exact: true })
+					.click();
+			else await probe.click();
 			const response = await inspection;
 			const result = await readBootstrapStream<BootstrapSampleInspectionResponse>(
 				new Response(await response.text()),
 				(record) => console.log(record.step, record.message, record.url ?? '')
 			);
 			expect(result.sample.ownership?.exists).toBe(true);
+			if (mirror) expect(result.sample.tokenUri).toBe('ipfs://' + aeonMetadata);
 			expect(result.sample.tokenUriPayloadError).toBeNull();
 			expect(JSON.parse(result.sample.tokenUriPayload!)).toMatchObject({
 				image,
@@ -110,7 +178,7 @@ for (const override of ['https://arweave.net', 'https://ardrive.net', 'https://a
 			const { chainId, collectionId } =
 				new SqliteBootstrapRunsRepository().upsertCollectionForBootstrap({
 					chainId: result.chain.publicChainId,
-					slug: 'amazonia',
+					slug,
 					address,
 					standard: COLLECTION_STANDARD.Erc721,
 					openseaSlug: null,
@@ -172,13 +240,15 @@ for (const override of ['https://arweave.net', 'https://ardrive.net', 'https://a
 					: null;
 			await page.getByRole('button', { name: 'animation', exact: true }).click();
 			await expect(preview.locator('iframe')).toHaveAttribute('src', animation);
-			expect([200, 206, 302]).toContain((await mediaRequest).status());
+			if (mirror) expect((await mediaRequest).status()).toBe(200);
+			else expect([200, 206, 302]).toContain((await mediaRequest).status());
 			if (video) {
 				const response = await video;
 				expect(response.ok()).toBe(true);
 				expect(response.headers()['content-type']).toContain('video/mp4');
 			}
 		} finally {
+			mirror?.close();
 			await app.close();
 		}
 	});
