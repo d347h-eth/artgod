@@ -1,3 +1,4 @@
+import type { BlockExplorerConfig } from '@artgod/shared/config/block-explorer';
 import type { Component } from 'svelte';
 import type { ApiChain, ApiCollection, ApiCollectionMediaState } from '$lib/api-types';
 
@@ -16,6 +17,7 @@ export type CollectionExtensionPageActionScope = {
 // Generic context passed from the core collection page route into extension pages.
 export type CollectionExtensionPageProps = {
 	chain: ApiChain;
+	blockExplorer: BlockExplorerConfig;
 	collection: ApiCollection;
 	media: ApiCollectionMediaState;
 	basePath: string;
