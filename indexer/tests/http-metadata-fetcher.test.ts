@@ -57,6 +57,29 @@ describe("HttpMetadataFetcher", () => {
         }
     });
 
+    it("stores the mirror URLs of selected IPFS fields while preserving raw JSON", async () => {
+        const data = {
+            cover: "ipfs://QmImage/1.png",
+            interactive: "ipfs://QmVideo/1",
+        };
+        const http = new HttpMetadataFetcher({
+            ipfsGateway: "https://admin.example",
+        });
+        const result = await http.fetchMetadata(buildMetadataDataUri(data), {
+            mediaOverride: {
+                source: null,
+                destination: "https://mirror.example/static",
+            },
+            imageSourceField: "cover",
+            animationSourceField: "interactive",
+        });
+        expect(result).toMatchObject({
+            image: "https://mirror.example/static/QmImage/1.png",
+            animationUrl: "https://mirror.example/static/QmVideo/1",
+            rawJson: JSON.stringify(data),
+        });
+    });
+
     it("preserves every attribute in captured Cambria metadata with multiple values for one key", async () => {
         // Public tokenURI metadata captured on 2026-10-17. Affinity is multivalued.
         const metadata = await new HttpMetadataFetcher().fetchMetadata(

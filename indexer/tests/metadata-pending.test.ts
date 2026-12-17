@@ -823,6 +823,12 @@ describe("durable metadata pending backlog", () => {
     it.each([
         ["https://mirror.example", "https://mirror.example/1.json", 4],
         [
+            "https://mirror.example/static",
+            "https://mirror.example/static/QmMeta/1",
+            4,
+            "ipfs://QmMeta/1",
+        ],
+        [
             "http://mirror.example/static",
             "http://mirror.example/static/1.json",
             4,
@@ -834,8 +840,9 @@ describe("durable metadata pending backlog", () => {
         ],
     ] as const)(
         "uses collection override %s for sync, bootstrap, pending retries and marketplace events",
-        async (override, expected, reads) => {
+        async (override, expected, reads, uri = URI) => {
             const f = fixture(false);
+            f.state.uri = uri;
             db.prepare(
                 "UPDATE collections SET metadata_url_override=? WHERE collection_id=?",
             ).run(override, COLLECTION);

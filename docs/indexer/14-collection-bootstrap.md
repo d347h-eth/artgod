@@ -181,9 +181,9 @@ that ID and is preserved; failed ownership never silently selects a different
 token. The separate inspect action is disabled while the input is empty.
 
 The desktop setup output includes `sample.tokenUriPayload` from inspection:
-the metadata text from HTTP/IPFS or a decoded JSON data URI. For an origin
-override, the sample and setup output show the effective same-origin image
-and animation URLs. The contract URI remains visible separately. Both the
+the metadata text from HTTP/IPFS or a decoded JSON data URI. With a base URL
+override, the sample and setup output show the effective IPFS and matching
+HTTP image and animation URLs. The contract URI remains visible separately. Both the
 download and displayed text are bounded by `BOOTSTRAP_TOKEN_URI_MAX_BYTES`
 (10 MiB). Invalid JSON remains inspectable;
 unavailable or oversized responses return null with a separate download/parse
@@ -435,8 +435,10 @@ New bootstrap forms and generic probe suggestions default to
 `refresh_on_metadata`. Explicit `off` and `cache_once` selections remain
 available and are preserved when probing or submitting the form.
 
-For IPFS download failures, check `COMMON_IPFS_GATEWAY_ORIGIN` in Admin config,
-restart infra after changing it, and repeat **inspect**/**estimate**. Metadata and image
+For IPFS download failures, check the collection base URL first. It must include
+`/ipfs/` if the mirror requires it. Without a base URL, check
+`COMMON_IPFS_GATEWAY_ORIGIN` in Admin config and restart infra after changing it.
+Repeat **inspect**/**estimate**. Metadata and image
 objects may have different availability even through the same gateway. Use a
 gateway that serves HTTP clients; a successful browser view alone does not prove
 backend access. No gateway is switched automatically. Both operations use the existing configured
@@ -537,7 +539,7 @@ metadata fetching intentionally skips animation capture for the collection.
 - bootstrap run detail keeps image-cache progress visible from the
   `bootstrap_run_steps` journal and task counts while work is still retained
 - the cache uses canonical `image`, not `animation_url`
-- IPFS image refs are resolved through `COMMON_IPFS_GATEWAY_ORIGIN`
+- IPFS images use the collection base URL when set, otherwise `COMMON_IPFS_GATEWAY_ORIGIN`
 - metadata and image HTTP fetches use shared `COMMON_HTTP_FETCH_*` timeout and
   bounded retry settings
 - files are written under `COMMON_MEDIA_CACHE_DIR`, or beside the SQLite DB when unset

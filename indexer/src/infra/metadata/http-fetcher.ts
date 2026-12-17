@@ -4,7 +4,10 @@ import type {
     MetadataFetcherPort,
     MetadataRequestOptions,
 } from "../../ports/metadata.js";
-import { overrideMetadataMedia } from "@artgod/shared/media/metadata-url-override";
+import {
+    overrideIpfsUri,
+    overrideMetadataMedia,
+} from "@artgod/shared/media/metadata-url-override";
 import {
     TOKEN_METADATA_ATTRIBUTE_CONTAINER_FIELD,
     TOKEN_METADATA_ATTRIBUTE_CONTAINER_FIELD_FRAGMENT,
@@ -155,12 +158,15 @@ function normalizeMetadata(
                   ipfsGatewayOrigin: options.ipfsGatewayOrigin,
               });
 
+    // Custom fields can still contain IPFS references after the standard fields are rewritten.
+    const mediaUrl = (value?: string) =>
+        value && overrideIpfsUri(value, options.mediaOverride?.destination);
     return {
         uri,
         name: asString(data.name),
         description: asString(data.description),
-        image: imageSource?.value,
-        animationUrl: animationSource?.value,
+        image: mediaUrl(imageSource?.value),
+        animationUrl: mediaUrl(animationSource?.value),
         externalUrl: asString(data.external_url ?? data.externalUrl),
         attributes,
         rawJson: JSON.stringify(raw),

@@ -640,6 +640,31 @@ describe("sample metadata and the standard HTTP retry policy", () => {
         ).toBe(result.tokenUriPayload);
     });
 
+    it("uses a collection mirror instead of the configured gateway for distinct IPFS CIDs", async () => {
+        const uri = "ipfs://QmMetadata/7";
+        const fetcher = vi.fn(async () =>
+            Response.json({
+                image: "ipfs://QmImage/7.png",
+                animation_url: "ipfs://QmVideo/7",
+            }),
+        );
+        vi.stubGlobal("fetch", fetcher);
+        const result = await fixture({ uri }).adapter.readMetadata({
+            ...metadataInput,
+            tokenId: "7",
+            metadataUrlOverride: "https://mirror.example/static",
+        });
+        expect(result.tokenUri).toBe(uri);
+        expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+            "https://mirror.example/static/QmMetadata/7",
+            expect.anything(),
+        );
+        expect(JSON.parse(result.tokenUriPayload!)).toEqual({
+            image: "https://mirror.example/static/QmImage/7.png",
+            animation_url: "https://mirror.example/static/QmVideo/7",
+        });
+    });
+
     it("inspects a template even without a working tokenURI method", async () => {
         const fetcher = vi.fn(async () => new Response("{}"));
         vi.stubGlobal("fetch", fetcher);

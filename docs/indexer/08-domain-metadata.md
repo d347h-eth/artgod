@@ -133,11 +133,14 @@ An HTTP(S) base URL replaces the original origin and can add a path prefix.
 For example, `https://mirror.example/static/` and `https://mirror.example/static`
 both map `https://old.example/items/7?v=1` to
 `https://mirror.example/static/items/7?v=1`.
-Inline and IPFS references retain their normal handling. A template
-substitutes the decimal `{tokenId}` in the path or query and skips the URI
-call. Only base URL replacement also rewrites recognized top-level image and
-animation fields from that exact original origin. Paths, queries and media
-fragments survive. Other origins, inline media and IPFS references stay intact.
+A base URL also replaces the Admin IPFS gateway for `ipfs://` metadata and
+media. The base receives each CID and path directly, including when images or
+animations use different CIDs. Only the default gateway resolver adds `/ipfs/`
+automatically. A base ending in `/ipfs/` supplies that prefix explicitly.
+HTTP media matching the original metadata origin use the same base. Other
+HTTP origins and inline media stay intact. Paths, queries and media fragments
+survive. A template substitutes the decimal `{tokenId}` in the path or query
+and skips the URI call. Templates affect only the metadata URL.
 Raw debug JSON keeps its source URLs. Pending retries read the setting from
 the collection when claimed.
 

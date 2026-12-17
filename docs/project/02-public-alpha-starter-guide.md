@@ -210,7 +210,9 @@ manually even when optional network checks fail.
    If the metadata host fails, enter a trusted **Metadata URL override** and
    press **inspect token**. Enter a base URL such as `https://arweave.net`
    to keep the original path and query. A base such as `https://example.org/static/`
-   adds `/static/` before the original path. A template such as
+   adds `/static/` before the original path. For IPFS metadata and media, this
+   base takes precedence over the Admin gateway. ArtGod appends each CID and
+   path directly. Include `/ipfs/` in the base if needed. A template such as
    `https://example.org/{tokenId}.json` builds a URL from each decimal ID.
    Check the result before queueing. The override stays fixed for this
    collection, including retries and later refreshes. A base URL override also

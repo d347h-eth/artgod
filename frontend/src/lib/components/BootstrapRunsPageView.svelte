@@ -153,7 +153,7 @@
 		animationSourceField:
 			'Optional metadata property used for animation, for example animation_url. Leave blank to skip animation.',
 		metadataUrlOverride:
-			`Leave blank to use the contract URL. A base like https://example.org/static/ keeps the original path and query after /static/. Use https://example.org/${METADATA_TOKEN_ID_PLACEHOLDER}.json to build a URL from each decimal token ID. This choice also applies to future fetches.`,
+			`Leave blank for defaults. A base like https://example.org/static/ keeps the path and query. For IPFS it overrides the Admin gateway and keeps each CID. Include /ipfs/ if needed. Use https://example.org/${METADATA_TOKEN_ID_PLACEHOLDER}.json for a metadata-only template.`,
 		sampleTokenId:
 			'One existing token for optional metadata checks, previews, estimates and OpenSea lookup. It does not define the collection scope.',
 		slug: 'Required local collection slug used in ArtGod URLs.',
@@ -264,12 +264,14 @@
 	let metadataSuggestions = $derived(
 		inspectBootstrapMetadata({
 			text: sampleResult?.sample.tokenUriPayload ?? null,
+			metadataUrlOverride: override.value,
 			ipfsGatewayOrigin: sampleResult?.ipfsGatewayOrigin ?? ''
 		})
 	);
 	let selectedMetadata = $derived(
 		inspectBootstrapMetadata({
 			text: sampleResult?.sample.tokenUriPayload ?? null,
+			metadataUrlOverride: override.value,
 			ipfsGatewayOrigin: sampleResult?.ipfsGatewayOrigin ?? '',
 			imageSourceField,
 			animationSourceField

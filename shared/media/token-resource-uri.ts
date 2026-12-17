@@ -14,12 +14,12 @@ export function resolveTokenResourceUri(
         return null;
     }
 
-    if (normalized.startsWith("ipfs://")) {
+    const ipfsPath = ipfsResourcePath(normalized);
+    if (ipfsPath !== null) {
         const gateway = normalizeIpfsGatewayOrigin(
             options.ipfsGatewayOrigin ?? DEFAULT_IPFS_GATEWAY_ORIGIN,
         );
-        const parsed = parseIpfsUri(normalized);
-        return `${gateway}/ipfs/${normalizeIpfsPath(parsed.path)}${parsed.suffix}`;
+        return `${gateway}/ipfs/${ipfsPath}`;
     }
 
     if (
@@ -113,8 +113,12 @@ export function buildImageDataUri(input: {
     return `data:${contentType};base64,${input.buffer.toString("base64")}`;
 }
 
-function parseIpfsUri(uri: string): { path: string; suffix: string } {
-    let path = uri.slice("ipfs://".length).trim();
+/** Gateway-independent CID, path and suffix. Keep case-sensitive CIDv0 intact. */
+export function ipfsResourcePath(value: string): string | null {
+    const uri = value.trim();
+    const scheme = "ipfs://";
+    if (!uri.startsWith(scheme)) return null;
+    let path = uri.slice(scheme.length).trim();
     while (path.startsWith("/")) {
         path = path.slice(1);
     }
@@ -129,20 +133,12 @@ function parseIpfsUri(uri: string): { path: string; suffix: string } {
             ? Math.min(queryIndex, fragmentIndex)
             : Math.max(queryIndex, fragmentIndex);
 
-    if (suffixIndex < 0) {
-        return { path, suffix: "" };
-    }
-
-    return {
-        path: path.slice(0, suffixIndex),
-        suffix: path.slice(suffixIndex),
-    };
+    const suffix = suffixIndex < 0 ? "" : path.slice(suffixIndex);
+    if (suffixIndex >= 0) path = path.slice(0, suffixIndex);
+    return path ? normalizeIpfsPath(path) + suffix : null;
 }
 
 function normalizeIpfsPath(path: string): string {
-    if (!path) {
-        throw new Error("Invalid IPFS URI");
-    }
     return path
         .split("/")
         .map((segment) => encodeURIComponent(decodeSegment(segment)))

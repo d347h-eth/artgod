@@ -111,7 +111,7 @@ The indexer reads these variables from the root `.env`:
     - Set to `true` only when source-normalization debugging needs those payloads retained in SQLite.
     - Does not control `offchain_order_observations.payload_json`; that append-only offchain audit table remains controlled by `OFFCHAIN_PERSIST_RAW_OBSERVATIONS`.
 - `COMMON_IPFS_GATEWAY_ORIGIN` (default: `https://ipfs.io`)
-    - Dedicated origin used when resolving `ipfs://` metadata and token-image references.
+    - Default origin for `ipfs://` metadata and media. A collection base URL overrides it for that collection.
     - `/ipfs` suffixes are accepted in config but normalized away before requests are built.
 - `COMMON_MEDIA_CACHE_DIR` (optional)
     - Filesystem root for locally cached token images.

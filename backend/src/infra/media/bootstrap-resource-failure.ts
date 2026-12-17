@@ -33,7 +33,7 @@ function bootstrapResourceFailureMessage(
     const retry = resource === "Metadata" ? Action.Inspect : "estimate";
     const ipfs = sourceUri.startsWith("ipfs://") || isIpfsGatewayUrl(sourceUri);
     const recovery = ipfs
-        ? `Check the IPFS gateway in Admin config, restart infra after changes, then press ${retry}.`
+        ? `Check the collection base URL or, if unset, the IPFS gateway in Admin config. Restart infra after Admin changes. Press ${Action.Inspect} to retry.`
         : `Press ${retry} to retry, or choose another sample token ID and press ${Action.Inspect}.`;
     return `${failure} ${recovery}`;
 }

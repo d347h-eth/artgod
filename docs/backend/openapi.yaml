@@ -6846,6 +6846,9 @@ components:
                 and fragments are rejected. Blank uses the default source.
                 A base URL prepends its path to the original path and keeps
                 the original query, including for matching images and animations.
+                For ipfs:// metadata and media a base URL takes precedence over
+                the Admin gateway. Each CID and path follows the base directly.
+                Include /ipfs/ in the base only if the mirror requires it.
                 Fixed per collection when the bootstrap is submitted.
 
         BootstrapSampleInspectionRequest:

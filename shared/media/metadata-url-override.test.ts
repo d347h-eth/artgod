@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { resolveTokenResourceUri } from "./token-resource-uri.js";
 import { EVM_TOKEN_ID_MAX } from "../evm/token-id.js";
 import {
     overrideMetadataMedia,
@@ -49,10 +50,73 @@ it("replaces only the origin and cannot turn a path into a new authority", async
         uri: "https://mirror.example:8443//other.example/a%2Fb?x=1&x=2",
         mediaOverride: { source: "https://old.example", destination: value },
     });
-    for (const uri of ["ipfs://cid/1", "data:application/json,%7B%7D", null])
+    expect(
+        await resolveMetadataSource(value, "1", async () => null),
+    ).toBeNull();
+});
+
+it.each([
+    "https://mirror.example",
+    "https://mirror.example/static",
+    "https://mirror.example/ipfs",
+])(
+    "uses the exact collection base %s for independent IPFS CIDs",
+    async (base) => {
+        const source = await resolveMetadataSource(
+            base,
+            "1",
+            async () => "ipfs://ipfs/QmMeta/folder 1/1?raw=1",
+        );
+        expect(source?.uri).toBe(base + "/QmMeta/folder%201/1?raw=1");
         expect(
-            await resolveMetadataSource(value, "1", async () => uri),
-        ).toEqual(uri ? { uri } : null);
+            overrideMetadataMedia(
+                {
+                    image: "ipfs://QmImage/1.png",
+                    animation_url: "ipfs://QmVideo/play%20here#start",
+                    image_url: "https://other.example/image",
+                    external_url: "ipfs://QmLink",
+                },
+                source?.mediaOverride,
+            ),
+        ).toEqual({
+            image: base + "/QmImage/1.png",
+            animation_url: base + "/QmVideo/play%20here#start",
+            image_url: "https://other.example/image",
+            external_url: "ipfs://QmLink",
+        });
+    },
+);
+
+it.each(["https://mirror.example/1", "data:application/json,%7B%7D"])(
+    "keeps %s and routes embedded IPFS media to the collection base",
+    async (uri) => {
+        const source = await resolveMetadataSource(
+            "https://mirror.example",
+            "1",
+            async () => uri,
+        );
+        expect(source?.uri).toBe(uri);
+        expect(
+            overrideMetadataMedia(
+                { image: "ipfs://QmImage" },
+                source?.mediaOverride,
+            ),
+        ).toEqual({ image: "https://mirror.example/QmImage" });
+    },
+);
+
+it("keeps the Admin gateway for IPFS without a collection override", async () => {
+    const source = await resolveMetadataSource(
+        null,
+        "1",
+        async () => "ipfs://QmMeta/1",
+    );
+    expect(source).toEqual({ uri: "ipfs://QmMeta/1" });
+    expect(
+        resolveTokenResourceUri(source?.uri, {
+            ipfsGatewayOrigin: "https://global.example",
+        }),
+    ).toBe("https://global.example/ipfs/QmMeta/1");
 });
 
 it.each(["/static/", "/static", "/old/v2/"])(
