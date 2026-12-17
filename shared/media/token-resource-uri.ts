@@ -9,6 +9,23 @@ export type TokenResourceUriOptions = {
     ipfsGatewayOrigin?: string;
 };
 
+/** Preserve the source reference independently of gateway and cache settings.
+ * Inline payloads and URLs with embedded credentials are not public links. */
+export function externalTokenResourceUri(
+    value: string | null | undefined,
+): string | null {
+    const uri = value?.trim();
+    if (!uri) return null;
+    if (ipfsResourcePath(uri) !== null) return uri;
+    if (!/^https?:\/\//i.test(uri)) return null;
+    try {
+        const url = new URL(uri);
+        return url.username || url.password ? null : uri;
+    } catch {
+        return null;
+    }
+}
+
 // Resolves token metadata/media refs into fetchable URLs without changing stored raw values.
 export function resolveTokenResourceUri(
     value: string | null | undefined,

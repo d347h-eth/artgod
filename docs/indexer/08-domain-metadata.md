@@ -182,9 +182,13 @@ jobs, and existing order token-set links are not automatically rematerialized;
 see [order token sets](07-domain-orders.md#token-set-materialization).
 
 Results are stored in `token_metadata`, and normalized traits are stored in `token_attributes`.
-Large debug-only metadata fields are controlled separately:
+Each successful write replaces the previous metadata source in `token_metadata.uri`.
+Token detail links to that reference and the selected `image` and `animation_url`
+sources, resolving IPFS through the current gateway. Cached images still display
+locally. Redirect destinations are not recorded. Existing missing references
+remain absent until a successful refresh.
 
-- with `PERSIST_RAW_DEBUG_PAYLOADS=false` (default), canonical metadata still writes token identity, name/description/media fields, attribution, and normalized `token_attributes`, but omits raw URI, raw JSON, and attributes JSON retention; `token_metadata.uri` stays `NULL` rather than a placeholder value
+- with `PERSIST_RAW_DEBUG_PAYLOADS=false` (default), only external HTTP(S) references without embedded credentials and IPFS references are retained in `uri`. Inline data, raw JSON and attributes JSON are omitted.
 - with `PERSIST_RAW_DEBUG_PAYLOADS=true`, `token_metadata.uri`, `token_metadata.raw_json`, and `token_metadata.attributes_json` retain the fetched source payload data for source-normalization debugging
 
 Bootstrap token-image caching is intentionally downstream from this metadata write:

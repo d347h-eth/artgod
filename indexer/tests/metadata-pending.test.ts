@@ -659,7 +659,7 @@ describe("durable metadata pending backlog", () => {
                         "SELECT uri,raw_json FROM token_metadata WHERE collection_id=? AND token_id='1'",
                     )
                     .get(COLLECTION),
-            ).toEqual({ uri: null, raw_json: null });
+            ).toEqual({ uri: metadataUrl, raw_json: null });
         } finally {
             log.mockRestore();
         }

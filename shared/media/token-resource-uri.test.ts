@@ -3,12 +3,31 @@ import { describe, expect, it } from "vitest";
 import {
     DEFAULT_IPFS_GATEWAY_ORIGIN,
     buildImageDataUri,
+    externalTokenResourceUri,
     parseImageDataUriBuffer,
     parseJsonDataUriText,
     resolveTokenResourceUri,
 } from "./token-resource-uri.js";
 
 describe("token resource URI helpers", () => {
+    it("retains external references without pinning an IPFS gateway", () => {
+        const ipfs = "ipfs://QmHash/metadata 1.json";
+        expect(externalTokenResourceUri(ipfs)).toBe(ipfs);
+        const http = "https://example.org/a?token=1#content";
+        expect(externalTokenResourceUri(http)).toBe(http);
+    });
+
+    it.each([
+        "data:application/json;base64,e30=",
+        "javascript:alert(1)",
+        "/media/token-images/1.webp",
+        "ipfs://",
+        "http://",
+        "https://user:secret@example.org/file",
+    ])("omits non-linkable sources (%s)", (uri) => {
+        expect(externalTokenResourceUri(uri)).toBeNull();
+    });
+
     it.each([undefined, ""])(
         "uses the manifest gateway for an unset or blank origin (%j)",
         (ipfsGatewayOrigin) => {

@@ -2,6 +2,7 @@ import type { CanonicalTraitCatalogSink } from "../../application/collection-ext
 import { randomUUID } from "node:crypto";
 import { zeroAddress } from "viem";
 import { db } from "@artgod/shared/database";
+import { externalTokenResourceUri } from "@artgod/shared/media/token-resource-uri";
 import { COLLECTION_STATUS } from "@artgod/shared/types";
 import {
     getDefaultDebugPayloadPersistenceConfig,
@@ -603,7 +604,7 @@ export class SqliteMetadataStore implements MetadataStorePort {
                 tokenId,
                 uri: this.debugPayloads.persistRawDebugPayloads
                     ? metadata.uri
-                    : null,
+                    : externalTokenResourceUri(metadata.uri),
                 name: metadata.name ?? null,
                 description: metadata.description ?? null,
                 image: metadata.image ?? null,

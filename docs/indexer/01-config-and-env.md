@@ -107,7 +107,8 @@ The indexer reads these variables from the root `.env`:
     - Controls whether `offchain-ingest-worker` persists raw OpenSea payloads into `offchain_order_observations`.
     - Set to `true` when raw audit payload history is needed.
 - `PERSIST_RAW_DEBUG_PAYLOADS` (default: `false`)
-    - Controls whether runtime writers persist large raw/debug payload columns such as `token_metadata.uri`, `token_metadata.raw_json`, `token_metadata.attributes_json`, `token_extension_artifacts.uri`, `token_extension_artifacts.raw_json`, `token_extension_artifacts.attributes_json`, `orders.raw_rest_data`, and `orders.raw_stream_data`.
+    - Controls whether runtime writers persist large raw/debug payload columns such as inline data in `token_metadata.uri`, `token_metadata.raw_json`, `token_metadata.attributes_json`, `token_extension_artifacts.uri`, `token_extension_artifacts.raw_json`, `token_extension_artifacts.attributes_json`, `orders.raw_rest_data`, and `orders.raw_stream_data`.
+    - Token detail retains external HTTP(S) and IPFS metadata references even with debug persistence disabled.
     - Set to `true` only when source-normalization debugging needs those payloads retained in SQLite.
     - Does not control `offchain_order_observations.payload_json`; that append-only offchain audit table remains controlled by `OFFCHAIN_PERSIST_RAW_OBSERVATIONS`.
 - `COMMON_IPFS_GATEWAY_ORIGIN` (default: `https://ipfs.filebase.io`)
