@@ -249,10 +249,14 @@ scope and media fields are used even if metadata is rate-limited, missing, or
 could not be checked. Worker chain checks still apply, and unavailable metadata
 or images may remain missing. Optional checks do not promise a successful run.
 
+If the metadata source is unavailable, choose **skip remaining metadata** on
+the run's active or paused metadata step to continue to ownership. This keeps
+successful downloads and stops automatic retries for the skipped IDs. You can
+retry skipped and failed metadata together from the same page.
+
 Once bootstrap verifies ownership, tokens with missing metadata appear by ID.
 You can select them for item bids even without names or images. Trait filters
-and trait-based offer matching need the missing traits. Use **retry failed
-metadata** on the bootstrap run to try again with the same source.
+and trait-based offer matching need the missing traits. Retries use the same source.
 
 For a partially minted collection, use the intended published range rather
 than shortening it to the current minted count. For example, first ID `1`

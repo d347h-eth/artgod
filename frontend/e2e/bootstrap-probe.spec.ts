@@ -2610,6 +2610,39 @@ async function expectFormLocked(page: Page) {
 	await expect(contractAddressSafetyAcknowledgement(page)).toBeEnabled();
 }
 test.describe('bootstrap run detail UI', () => {
+	test('skips remaining metadata and explicitly retries the skipped IDs', async ({
+		page
+	}, info) => {
+		const api = await installBootstrapRunDetailApiMock(
+			page,
+			BOOTSTRAP_STEP_STATUS.Ready,
+			BOOTSTRAP_RUN_STATUS.Metadata
+		);
+		await page.goto(
+			BOOTSTRAP_RUN_DETAIL_E2E_ROUTE_PATH +
+				'?' +
+				BOOTSTRAP_RUN_DETAIL_E2E_SCENARIO_QUERY_PARAM +
+				'=' +
+				BOOTSTRAP_RUN_DETAIL_E2E_SCENARIO.Metadata
+		);
+		const skip = page.getByRole('button', { name: 'skip remaining metadata', exact: true });
+		await expect(skip).toBeEnabled();
+		await page.screenshot({ path: info.outputPath('metadata-active.png'), fullPage: true });
+		await skip.click();
+		await expect(page.getByText('skipped 1000', { exact: true })).toBeVisible();
+		expect(api.actions).toMatchObject([
+			{ stepKey: BOOTSTRAP_STEP_KEY.Metadata, action: BOOTSTRAP_STEP_ACTION.Skip }
+		]);
+		await expect(skip).toBeHidden();
+		const retry = page.getByRole('button', { name: 'retry skipped metadata', exact: true });
+		await expect(retry).toBeEnabled();
+		await page.screenshot({ path: info.outputPath('metadata-skipped.png'), fullPage: true });
+		await retry.click();
+		await expect(page.getByText('retry 1000', { exact: true })).toBeVisible();
+		await expect(retry).toBeHidden();
+		await page.screenshot({ path: info.outputPath('metadata-retry.png'), fullPage: true });
+	});
+
 	test('keeps extension progress in the optional row', async ({ page }, info) => {
 		await page.goto(
 			`${BOOTSTRAP_RUN_DETAIL_E2E_ROUTE_PATH}?${BOOTSTRAP_RUN_DETAIL_E2E_SCENARIO_QUERY_PARAM}=${BOOTSTRAP_RUN_DETAIL_E2E_SCENARIO.Extension}`

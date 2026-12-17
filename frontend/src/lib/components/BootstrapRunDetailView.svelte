@@ -19,6 +19,7 @@
 		BOOTSTRAP_RUN_STATUS,
 		BOOTSTRAP_STEP_ACTION,
 		BOOTSTRAP_STEP_KEY,
+		retryableMetadataCount,
 		isBootstrapStepKey,
 		isBootstrapSingleTaskStep,
 		type BootstrapStepAction
@@ -50,6 +51,13 @@
 	let loadError = $state<string | null>(null);
 	let stepActionPending = $state<string | null>(null);
 	let stepActionError = $state<string | null>(null);
+	let metadataRetryLabel = $derived(
+		detail?.metadataTasks.skipped
+			? detail.metadataTasks.failedTerminal
+				? 'retry failed and skipped metadata'
+				: 'retry skipped metadata'
+			: 'retry failed metadata'
+	);
 	let failedMetadataRetryPending = $state(false);
 	let failedMetadataRetryError = $state<string | null>(null);
 	let nextRefreshAtMs = $state<number | null>(null);
@@ -148,7 +156,7 @@
 			await refreshRunDetail();
 		} catch (error) {
 			failedMetadataRetryError =
-				error instanceof Error ? error.message : 'failed metadata retry request failed';
+				error instanceof Error ? error.message : 'Could not retry metadata. Refresh the run and try again.';
 		} finally {
 			failedMetadataRetryPending = false;
 		}
@@ -171,7 +179,10 @@
 	function metadataFailedTasksSettled(): boolean {
 		if (!detail) return false;
 		return (
-			detail.metadataTasks.failedTerminal > 0 &&
+			retryableMetadataCount(detail.metadataTasks) > 0 &&
+			detail.flow.steps.some(
+				(step) => step.key === BOOTSTRAP_STEP_KEY.Metadata && step.state === BOOTSTRAP_FLOW_STEP_STATE.Completed
+			) &&
 			detail.metadataTasks.pending === 0 &&
 			detail.metadataTasks.retry === 0
 		);
@@ -191,6 +202,7 @@
 	}
 
 	function stepActionLabel(action: BootstrapStepAction): string {
+		if (action === BOOTSTRAP_STEP_ACTION.Skip) return 'skip remaining metadata';
 		if (action === BOOTSTRAP_STEP_ACTION.Pause) return 'pause';
 		if (action === BOOTSTRAP_STEP_ACTION.Resume) return 'resume';
 		return 'retry';
@@ -319,7 +331,7 @@
 											class="bootstrap-flow-step-action"
 											onclick={() => void onStepAction(step, action)}
 											disabled={stepActionPending !== null}
-											aria-label={`${stepActionLabel(action)} ${step.label}`}
+											aria-label={action === BOOTSTRAP_STEP_ACTION.Skip ? stepActionLabel(action) : `${stepActionLabel(action)} ${step.label}`}
 										>
 											{#if stepActionPending === stepActionKey(step, action)}
 												{stepActionLabel(action)}...
@@ -336,27 +348,23 @@
 			{/each}
 		</section>
 
-		{#if detail.failedMetadataTasksPreview.length > 0}
+		{#if detail.failedMetadataTasksPreview.length > 0 || detail.metadataTasks.skipped}
 			<section class="bootstrap-failed-tasks">
 				<div class="panel-header bootstrap-failed-tasks-header">
 					<div class="bootstrap-failed-tasks-heading">
-						<h2 class="panel-title">Failed Metadata Tasks</h2>
-						<span class="muted"
-							>first {detail.failedMetadataTasksPreviewLimit} failed_terminal tasks in this run</span
-						>
+						<h2 class="panel-title">{detail.metadataTasks.skipped ? 'Metadata tasks' : 'Failed Metadata Tasks'}</h2>
+						{#if detail.failedMetadataTasksPreview.length > 0}
+							<span class="muted">showing {detail.failedMetadataTasksPreview.length} of {detail.metadataTasks.failedTerminal} failed tasks</span>
+						{/if}
 						{#if metadataFailedTasksSettled()}
 							<button
 								type="button"
 								class="facet-panel-action-button"
 								onclick={() => void onFailedMetadataRetry()}
 								disabled={failedMetadataRetryPending || !canRetryFailedMetadataTasks()}
-								aria-label="retry failed metadata"
+								aria-label={metadataRetryLabel}
 							>
-								{#if failedMetadataRetryPending}
-									retry failed metadata...
-								{:else}
-									retry failed metadata
-								{/if}
+								{metadataRetryLabel}{failedMetadataRetryPending ? '...' : ''}
 							</button>
 						{/if}
 						{#if failedMetadataRetryWaitMessage()}
@@ -364,30 +372,32 @@
 						{/if}
 					</div>
 				</div>
-				<div class="table-wrap">
-					<table>
-						<thead>
-							<tr>
-								<th>token id</th>
-								<th>status</th>
-								<th>attempts</th>
-								<th>next attempt</th>
-								<th>last error</th>
-							</tr>
-						</thead>
-						<tbody>
-							{#each detail.failedMetadataTasksPreview as task}
+				{#if detail.failedMetadataTasksPreview.length > 0}
+					<div class="table-wrap">
+						<table>
+							<thead>
 								<tr>
-									<td class="mono">{task.tokenId}</td>
-									<td>{task.status}</td>
-									<td class="mono">{task.attempts}</td>
-									<td class="mono">{task.nextAttemptAt}</td>
-									<td class="mono">{task.lastError ?? '-'}</td>
+									<th>token id</th>
+									<th>status</th>
+									<th>attempts</th>
+									<th>next attempt</th>
+									<th>last error</th>
 								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
+							</thead>
+							<tbody>
+								{#each detail.failedMetadataTasksPreview as task}
+									<tr>
+										<td class="mono">{task.tokenId}</td>
+										<td>{task.status}</td>
+										<td class="mono">{task.attempts}</td>
+										<td class="mono">{task.nextAttemptAt}</td>
+										<td class="mono">{task.lastError ?? '-'}</td>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+				{/if}
 			</section>
 		{/if}
 	{:else}

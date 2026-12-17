@@ -23,6 +23,7 @@ export const BOOTSTRAP_RUN_DETAIL_E2E_RUN_ID = 77;
 export const BOOTSTRAP_RUN_DETAIL_E2E_DEPLOYMENT_BLOCK = 13_090_020;
 export const BOOTSTRAP_RUN_DETAIL_E2E_SCENARIO_QUERY_PARAM = 'scenario';
 export const BOOTSTRAP_RUN_DETAIL_E2E_SCENARIO = {
+	Metadata: 'metadata',
 	Pending: 'pending',
 	Completed: 'completed',
 	Paused: 'paused',
@@ -39,6 +40,10 @@ export const BOOTSTRAP_RUN_DETAIL_E2E_EXPLORER_URL = 'https://explorer.example';
 
 export type BootstrapRunDetailE2eState = {
 	imageCachePaused: boolean;
+	metadataState?:
+		| typeof BOOTSTRAP_STEP_STATUS.Running
+		| typeof BOOTSTRAP_STEP_STATUS.Skipped
+		| typeof BOOTSTRAP_STEP_STATUS.Ready;
 	shouldPoll?: boolean;
 	deploymentStatus?: BootstrapStepStatus;
 	openSeaEnabled?: boolean;
@@ -60,6 +65,10 @@ export function buildBootstrapRunDetailE2ePageData(runId: number, scenario?: str
 		runStatus:
 			scenario === BOOTSTRAP_RUN_DETAIL_E2E_SCENARIO.RunFailed
 				? BOOTSTRAP_RUN_STATUS.Failed
+				: undefined,
+		metadataState:
+			scenario === BOOTSTRAP_RUN_DETAIL_E2E_SCENARIO.Metadata
+				? BOOTSTRAP_STEP_STATUS.Running
 				: undefined,
 		imageCachePaused: scenario === BOOTSTRAP_RUN_DETAIL_E2E_SCENARIO.Paused,
 		deploymentStatus:
@@ -240,6 +249,48 @@ export function buildBootstrapRunDetailE2eDetail(
 		failedMetadataTasksPreviewLimit: 50,
 		isLatestForCollection: true
 	};
+	if (state.metadataState) {
+		const skipped = state.metadataState === BOOTSTRAP_STEP_STATUS.Skipped;
+		const retrying = state.metadataState === BOOTSTRAP_STEP_STATUS.Ready;
+		detail.run.status = BOOTSTRAP_RUN_STATUS.Metadata;
+		detail.run.finishedAt = null;
+		detail.run.imageCacheMode = IMAGE_CACHE_MODE.Off;
+		detail.collection.status = COLLECTION_STATUS.Bootstrapping;
+		detail.metadataTasks = {
+			pending: skipped || retrying ? 0 : 325,
+			retry: skipped ? 0 : retrying ? 1000 : 675,
+			succeeded: 0,
+			failedTerminal: 0,
+			skipped: skipped ? 1000 : 0,
+			total: 1000
+		};
+		detail.flow.steps = detail.flow.steps
+			.filter((step) => step.blocking)
+			.map((step) => {
+				if (step.key === BOOTSTRAP_STEP_KEY.Metadata)
+					return {
+						...step,
+						state: skipped ? BOOTSTRAP_FLOW_STEP_STATE.Completed : BOOTSTRAP_FLOW_STEP_STATE.Active,
+						progress: { completed: skipped ? 1000 : 0, total: 1000 },
+						detailText: skipped ? 'skipped 1000' : 'retry ' + detail.metadataTasks.retry,
+						availableActions: skipped
+							? []
+							: retrying
+								? [BOOTSTRAP_STEP_ACTION.Pause]
+								: [BOOTSTRAP_STEP_ACTION.Pause, BOOTSTRAP_STEP_ACTION.Skip]
+					};
+				if (step.key === BOOTSTRAP_STEP_KEY.Anchor || step.key === BOOTSTRAP_STEP_KEY.Enumeration)
+					return step;
+				return {
+					...step,
+					state:
+						(skipped || retrying) && step.key === BOOTSTRAP_STEP_KEY.Ownership
+							? BOOTSTRAP_FLOW_STEP_STATE.Active
+							: BOOTSTRAP_FLOW_STEP_STATE.Pending,
+					progress: null
+				};
+			});
+	}
 	if (state.runStatus === BOOTSTRAP_RUN_STATUS.Failed) {
 		detail.flow.shouldPoll = false;
 		detail.flow.isTerminal = true;

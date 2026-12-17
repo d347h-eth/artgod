@@ -967,13 +967,7 @@ export type BootstrapStatusApiResponse = {
 		bootstrapLastSyncedBlock: number | null;
 	};
 	latestRun: ApiBootstrapRun | null;
-	metadataTasks: {
-		pending: number;
-		retry: number;
-		succeeded: number;
-		failedTerminal: number;
-		total: number;
-	};
+	metadataTasks: BootstrapTaskCounts;
 };
 
 export type ApiBootstrapRunCollectionSummary = {

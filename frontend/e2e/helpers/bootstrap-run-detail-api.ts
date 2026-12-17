@@ -2,7 +2,8 @@ import type { Page, Request, Route } from 'playwright/test';
 import {
 	BOOTSTRAP_RUN_DETAIL_E2E_ROUTE_PATH,
 	BOOTSTRAP_RUN_DETAIL_E2E_RUN_ID,
-	buildBootstrapRunDetailE2eDetail
+	buildBootstrapRunDetailE2eDetail,
+	type BootstrapRunDetailE2eState
 } from '../../src/lib/e2e/bootstrap-run-detail-fixtures';
 import { BOOTSTRAP_PROBE_E2E_CHAIN } from '../../src/lib/e2e/bootstrap-probe-fixtures';
 import {
@@ -37,6 +38,8 @@ export async function installBootstrapRunDetailApiMock(
 ): Promise<BootstrapRunDetailApiMock> {
 	const actions: CapturedBootstrapStepAction[] = [];
 	let detailRequests = 0;
+	let metadataState: BootstrapRunDetailE2eState['metadataState'] =
+		runStatus === BOOTSTRAP_RUN_STATUS.Metadata ? BOOTSTRAP_STEP_STATUS.Running : undefined;
 	let imageCachePaused = false;
 	let deploymentStatus = initialDeploymentStatus;
 	const detailPath = `/api/${BOOTSTRAP_PROBE_E2E_CHAIN.slug}/bootstrap-runs/${BOOTSTRAP_RUN_DETAIL_E2E_RUN_ID}`;
@@ -54,7 +57,12 @@ export async function installBootstrapRunDetailApiMock(
 			detailRequests += 1;
 			await fulfillJson(
 				route,
-				buildBootstrapRunDetailE2eDetail({ imageCachePaused, deploymentStatus, runStatus })
+				buildBootstrapRunDetailE2eDetail({
+					imageCachePaused,
+					deploymentStatus,
+					runStatus,
+					metadataState
+				})
 			);
 			return;
 		}
@@ -70,7 +78,9 @@ export async function installBootstrapRunDetailApiMock(
 				return;
 			}
 			const { stepKey, action } = stepAction;
-			if (stepKey === BOOTSTRAP_STEP_KEY.ImageCache)
+			if (stepKey === BOOTSTRAP_STEP_KEY.Metadata && action === BOOTSTRAP_STEP_ACTION.Skip)
+				metadataState = BOOTSTRAP_STEP_STATUS.Skipped;
+			else if (stepKey === BOOTSTRAP_STEP_KEY.ImageCache)
 				imageCachePaused = action === BOOTSTRAP_STEP_ACTION.Pause;
 			else
 				deploymentStatus =
@@ -86,20 +96,23 @@ export async function installBootstrapRunDetailApiMock(
 				runId: BOOTSTRAP_RUN_DETAIL_E2E_RUN_ID,
 				stepKey,
 				status:
-					stepKey === BOOTSTRAP_STEP_KEY.DeploymentBlock
-						? deploymentStatus
-						: imageCachePaused
-							? BOOTSTRAP_STEP_STATUS.Paused
-							: BOOTSTRAP_STEP_STATUS.Ready
+					stepKey === BOOTSTRAP_STEP_KEY.Metadata
+						? BOOTSTRAP_STEP_STATUS.Ready
+						: stepKey === BOOTSTRAP_STEP_KEY.DeploymentBlock
+							? deploymentStatus
+							: imageCachePaused
+								? BOOTSTRAP_STEP_STATUS.Paused
+								: BOOTSTRAP_STEP_STATUS.Ready
 			});
 			return;
 		}
 
 		if (request.method() === 'POST' && url.pathname === `${detailPath}/retry-failed`) {
+			if (metadataState) metadataState = BOOTSTRAP_STEP_STATUS.Ready;
 			await fulfillJson(route, {
 				runId: BOOTSTRAP_RUN_DETAIL_E2E_RUN_ID,
-				updatedCount: 0,
-				status: BOOTSTRAP_RUN_STATUS.Completed
+				updatedCount: metadataState ? 1000 : 0,
+				status: metadataState ? BOOTSTRAP_RUN_STATUS.Metadata : BOOTSTRAP_RUN_STATUS.Completed
 			});
 			return;
 		}
@@ -126,7 +139,11 @@ function parseStepAction(
 	pathname: string,
 	detailPath: string
 ): { stepKey: BootstrapStepKey; action: BootstrapStepAction } | null {
-	for (const stepKey of [BOOTSTRAP_STEP_KEY.ImageCache, BOOTSTRAP_STEP_KEY.DeploymentBlock]) {
+	for (const stepKey of [
+		BOOTSTRAP_STEP_KEY.Metadata,
+		BOOTSTRAP_STEP_KEY.ImageCache,
+		BOOTSTRAP_STEP_KEY.DeploymentBlock
+	]) {
 		for (const action of Object.values(BOOTSTRAP_STEP_ACTION)) {
 			if (pathname === `${detailPath}/steps/${stepKey}/${action}`) return { stepKey, action };
 		}

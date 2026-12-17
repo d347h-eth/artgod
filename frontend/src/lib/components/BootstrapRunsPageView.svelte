@@ -89,7 +89,7 @@
 	} from '$lib/token-media';
 	import { APP_VERSION } from '$lib/runtime/app-version';
 	import { TEST_IDS } from '$lib/test-ids';
-	import { BOOTSTRAP_ENUMERATION_MODE } from '@artgod/shared/bootstrap/pipeline';
+	import { BOOTSTRAP_ENUMERATION_MODE, settledBootstrapTaskCount } from '@artgod/shared/bootstrap/pipeline';
 
 	type BootstrapManualEnumerationMode =
 		| typeof BOOTSTRAP_ENUMERATION_MODE.ManualTokenIds
@@ -1582,7 +1582,10 @@
 							<td>{item.run.status}</td>
 							<td>{item.run.enumerationMode}</td>
 							<td class="mono">
-								{item.metadataTasks.succeeded}/{item.metadataTasks.total}
+								{settledBootstrapTaskCount(item.metadataTasks)}/{item.metadataTasks.total}
+								{#if item.metadataTasks.skipped}
+									<span class="muted"> skipped {item.metadataTasks.skipped}</span>
+								{/if}
 								{#if item.metadataTasks.failedTerminal > 0}
 									<span class="muted"> failed:{item.metadataTasks.failedTerminal}</span>
 								{/if}
