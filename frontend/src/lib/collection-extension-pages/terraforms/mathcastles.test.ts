@@ -32,6 +32,15 @@ describe('Mathcastles deployer history', () => {
 		}
 	});
 
+	it('opens the same airdrop entry from both original links and keeps both Ethereum records', () => {
+		const url = new URL('https://artgod.test/extensions/terraforms/mathcastles');
+		url.searchParams.set(MATHCASTLES_BURST_PARAM, '2024-04-10');
+		const april = selectedBurst(url);
+		url.searchParams.set(MATHCASTLES_BURST_PARAM, '2024-07-13');
+		expect(selectedBurst(url)).toBe(april);
+		expect(april.transactions.map((tx) => tx.nonce)).toEqual([151, 152]);
+	});
+
 	it('round trips every selection on the current route without dropping media preferences', () => {
 		const current = new URL('https://artgod.test/extensions/terraforms/mathcastles');
 		current.searchParams.set(COLLECTION_MEDIA_QUERY_PARAMS.MediaPreference, 'disabled');

@@ -21,6 +21,7 @@
 	const active = $derived(selectedBurst(url));
 	const totalCreated = DEPLOYER_TRANSACTIONS.filter((tx) => tx.contract).length;
 	const day = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+	const month = new Intl.DateTimeFormat('en-GB', { month: 'short', timeZone: 'UTC' });
 	const yearStart = Number(MATHCASTLES_BURSTS[0].date.slice(0, 4));
 	const years = Array.from(
 		{ length: Number(MATHCASTLES_THROUGH_DATE.slice(0, 4)) - yearStart + 1 },
@@ -79,7 +80,14 @@
 				<div class="year">{year}</div>
 				{#each bursts as burst (burst.date)}
 					{#snippet entry()}
-						<time datetime={burst.date}>{dateLabel(burst.date)}</time>
+						{#if burst.date.slice(0, 7) === burst.endDate.slice(0, 7)}
+							<time datetime={burst.date}>{dateLabel(burst.date)}</time>
+						{:else}
+							<span>
+								<time datetime={burst.date}>{month.format(new Date(burst.date))}</time>–<time
+									datetime={burst.endDate}>{month.format(new Date(burst.endDate))}</time>
+							</span>
+						{/if}
 						<span>{burst.name}</span>
 						<span class="marks" aria-hidden="true">
 							{#each burst.transactions as tx (tx.nonce)}
@@ -197,7 +205,7 @@
 	.entry {
 		display: grid;
 		align-items: center;
-		grid-template-columns: 7ch 1fr 12.2rem 2ch;
+		grid-template-columns: 8ch 1fr 12.2rem 2ch;
 		gap: 0.75rem;
 		min-height: 2.1rem;
 	}
@@ -282,7 +290,7 @@
 			font-size: 0.8rem;
 		}
 		.entry {
-			grid-template-columns: 7ch 1fr 2ch;
+			grid-template-columns: 8ch 1fr 2ch;
 			gap: 0.1rem 0.65rem;
 			min-height: 2.9rem;
 			align-content: center;

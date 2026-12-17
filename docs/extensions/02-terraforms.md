@@ -115,10 +115,15 @@ Each mark represents one transaction. The 56 direct contract creations include
 implementations and proxies. Incoming transfers, internal calls and activity on
 other networks are outside the count.
 
-The eleven groups are editorial. For example, the September 2022 group pairs
-the storage deployment with the next day’s p5.js and three.js uploads. The
-`burst` query value is the first UTC date in the group, such as
-`burst=2023-12-29` for Angelus. A missing or unknown date opens the first group.
+The ten groups are editorial. For example, the September 2022 group pairs
+the storage deployment with the next day’s p5.js and three.js uploads.
+The April and July 2024 transfers share one OP airdrop entry. Optimism
+receipts connect the claim, OP transfer and swaps to the address that bridged
+USDC back to Ethereum. Only the two Ethereum transactions count toward the total.
+
+Links use the first UTC date in the group for `burst`, such as
+`burst=2023-12-29` for Angelus. The last date also resolves to the same group,
+preserving the original July link. A missing or unknown date opens the first group.
 Expanding a group of transactions is temporary. Timestamps link to transactions
 and contract names link to deployed addresses using the configured explorer.
 

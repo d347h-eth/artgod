@@ -155,18 +155,11 @@ const stories = [
 		steps: [step('First contract', 149), step('Second contract', 150)]
 	},
 	{
-		name: 'Optimism bridge',
-		title: 'A deposit to Optimism',
+		name: 'OP airdrop',
+		title: 'Optimism’s airdrop for creators',
 		story:
-			'The deployer sent 0.02 ETH through the Optimism bridge. The deposit names the same address on the other side. Only the Ethereum deposit appears here.',
-		steps: [step('Deposit 0.02 ETH', 151)]
-	},
-	{
-		name: 'ETH transfer',
-		title: 'The last send for two years',
-		story:
-			'A transfer of 0.1 ETH with no message was the last outgoing transaction until July 2026. The transfer alone gives no indication of its purpose.',
-		steps: [step('Send 0.1 ETH', 152)]
+			'The deployer sent the claimed OP to a second address, which swapped it for USDC on Optimism and bridged the proceeds to Ethereum.',
+		steps: [step('Fund the deployer on Optimism', 151), step('Send ETH to the OP recipient', 152)]
 	},
 	{
 		name: 'TD(R)unes',
@@ -204,7 +197,11 @@ export const MATHCASTLES_BURSTS = stories.map((story) => {
 
 export function selectedBurst(url: URL) {
 	const date = url.searchParams.get(MATHCASTLES_BURST_PARAM);
-	return MATHCASTLES_BURSTS.find((burst) => burst.date === date) ?? MATHCASTLES_BURSTS[0];
+	// Keep links to either event working when two entries are combined.
+	return (
+		MATHCASTLES_BURSTS.find((burst) => burst.date === date || burst.endDate === date) ??
+		MATHCASTLES_BURSTS[0]
+	);
 }
 
 export function burstHref(url: URL, date: string): string {

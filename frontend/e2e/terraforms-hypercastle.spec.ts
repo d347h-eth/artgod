@@ -539,6 +539,19 @@ test('Mathcastles timeline links each burst to its onchain evidence', async ({
 		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
 			true
 		);
+		if (burst.date.slice(0, 7) !== burst.endDate.slice(0, 7)) {
+			const dates = timeline.locator('[aria-current="date"] time');
+			await expect(dates).toHaveCount(2);
+			const [start, end] = await dates.evaluateAll((nodes) =>
+				nodes.map((node) => node.getBoundingClientRect().top)
+			);
+			expect(end).toBe(start);
+			await page.screenshot({
+				path: testInfo.outputPath('month-range.png'),
+				fullPage: true,
+				scale: 'css'
+			});
+		}
 		if (burst === libraries) {
 			await article.getByText(libraries.steps[2].label, { exact: false }).click();
 			const tx = libraries.steps[2].transactions[0];
