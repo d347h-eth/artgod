@@ -14,6 +14,7 @@ import {
     resolveNatsJobSubject,
 } from "@artgod/shared/queue/nats-job-stream";
 import { parseRequiredString } from "@artgod/shared/utils/env";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { createBackendApp } from "../../backend/src/index.js";
 import { loadBackendConfig } from "../../backend/src/config.js";
 import { createBaseEnv } from "../../backend/src/config.test-fixture.js";
@@ -80,6 +81,8 @@ it(
             ...parseEnv(
                 await readFile(resolve("../.env.deploy.example"), "utf8"),
             ),
+            [RUNTIME_SECURITY.env.runtimeMode]:
+                RUNTIME_SECURITY.modes.development,
             NATS_URL: "nats://127.0.0.1:" + port,
             ARTGOD_DB_PATH: fixture.path,
             ARTGOD_WORKSPACE_ROOT: resolve(".."),

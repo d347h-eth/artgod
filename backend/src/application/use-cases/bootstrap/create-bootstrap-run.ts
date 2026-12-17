@@ -6,6 +6,10 @@ import {
     type BootstrapScope,
 } from "@artgod/shared/bootstrap/scope";
 import {
+    DIRECT_MUTATION_UNIT,
+    type MutationUnitOfWorkPort,
+} from "../../security/mutation-unit-of-work.js";
+import {
     BootstrapConflictError,
     BOOTSTRAP_NON_FAILED_RUN_CONFLICT_MESSAGE,
     BootstrapValidationError,
@@ -83,12 +87,20 @@ export class CreateBootstrapRunUseCase {
             }): ImageCachePolicyFeatureState;
         },
         private readonly bootstrapQueuePort: BootstrapCommandQueuePort,
+        private readonly mutationUnit: MutationUnitOfWorkPort = DIRECT_MUTATION_UNIT,
     ) {}
 
     async createRun(
         input: CreateBootstrapRunInput,
         report?: BootstrapOutputReporter,
     ): Promise<CreateBootstrapRunOutput> {
+        return this.mutationUnit.run(() => this.applyMutation(input, report));
+    }
+
+    private applyMutation(
+        input: CreateBootstrapRunInput,
+        report?: BootstrapOutputReporter,
+    ): CreateBootstrapRunOutput {
         report?.({
             step: Step.Definition,
             status: Status.Started,
@@ -259,7 +271,7 @@ export class CreateBootstrapRunUseCase {
             status: Status.Started,
             message: `Queue bootstrap run #${run.runId}`,
         });
-        await this.bootstrapQueuePort.publishBootstrapStart({
+        this.bootstrapQueuePort.publishBootstrapStart({
             chainId: run.chainId,
             runId: run.runId,
             collectionId: run.collectionId,

@@ -19,6 +19,8 @@ import { openSeaEncodedTokenIdsContain } from "@artgod/shared/trading/open-sea-b
 import { OPEN_SEA_ONCHAIN_CANCEL_WINDOW_MS } from "@artgod/shared/trading/open-sea-offer-price";
 import { db } from "@artgod/shared/database";
 import type { BetterSqlite3NamedStatement } from "@artgod/shared/database";
+import { getRuntimeBootstrap } from "@artgod/shared/security/runtime-bootstrap";
+import { SqliteBiddingPolicy } from "../security/sqlite-bidding-policy.js";
 import {
     NOOP_APM,
     type ApmPort,
@@ -991,10 +993,38 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
         );
         return {
             lifecycleStatus,
-            authorization: resolveBiddingAuthorization(
-                runtimeState,
-                lifecycleStatus,
-            ),
+            authorization: getRuntimeBootstrap()
+                ? this.resolveCanonicalAuthorization(params, lifecycleStatus)
+                : resolveBiddingAuthorization(runtimeState, lifecycleStatus),
+        };
+    }
+
+    private resolveCanonicalAuthorization(
+        params: { chainId: number; collectionId: number },
+        lifecycleStatus: TradingBotLifecycleStatus,
+    ): TradingBiddingAuthorization {
+        if (lifecycleStatus === TRADING_BOT_LIFECYCLE_STATUS.Inactive)
+            return emptyBiddingAuthorization(
+                TRADING_BIDDING_AUTHORIZATION_STATUS.Inactive,
+            );
+        const policy = new SqliteBiddingPolicy().collectionAuthorization(
+            params.chainId,
+            getRuntimeBootstrap()!.epoch,
+            params.collectionId,
+        );
+        const { collection } = policy;
+        if (!collection)
+            return emptyBiddingAuthorization(
+                TRADING_BIDDING_AUTHORIZATION_STATUS.NotIncluded,
+            );
+        return {
+            status:
+                lifecycleStatus === TRADING_BOT_LIFECYCLE_STATUS.Active &&
+                policy.effectiveRevision === policy.requestedRevision
+                    ? TRADING_BIDDING_AUTHORIZATION_STATUS.Included
+                    : TRADING_BIDDING_AUTHORIZATION_STATUS.UpdateRequired,
+            maxUnitBidWei: collection.maxUnitBidWei,
+            maxQuantity: collection.maxQuantity,
         };
     }
 

@@ -54,7 +54,15 @@ What is explicit here:
 
 Supervisor uses these lists to spawn, monitor, and log runtime processes.
 
-OpenSea indexer workers are still part of this registry and staged artifacts, but their launch is capability-gated by `OPENSEA_INTEGRATION_MODE` + `OPENSEA_API_KEY`. Keep registry membership separate from launch eligibility: removing a worker from the registry means it cannot run; disabling OpenSea means the supervisor intentionally skips that worker at startup.
+The supervisor uses the role names in `shared/security/runtime-contract.json`.
+An installed entrypoint must accept only its own role during native bootstrap.
+Declare broker access in `scripts/security/generate-nats-role-permissions.ts`
+using the queue and consumer owners. Run `yarn security:generate` and review the
+resulting grants, including delivery subjects and any outbox notifications.
+
+The OpenSea stream and bootstrap workers require an enabled OpenSea integration.
+The reconciliation scheduler and worker also serve VVV, so both start when
+OpenSea is disabled. All four remain in the build and process registries.
 
 If a worker is missing here, desktop app will not start it even if artifact exists.
 
@@ -161,9 +169,10 @@ entrypoints and the deterministic simulation. Keep a runtime's existing label
 there when adding it to the simulation; the simulation acknowledges its actual
 structured `info` readiness log after normal startup.
 
-`scripts/simulation/guest/runtime-manifest.mjs` selects the production artifacts
-used by each simulation journey. Its actor aliases belong to the harness and do
-not replace the explicit desktop, build, or observability registries above.
+`scripts/simulation/guest/runtime-manifest.mjs` selects the production entrypoints
+used by each simulation journey. The guest builds these under a separate
+`simulation` profile with development transport and desktop exporter limits.
+Actor aliases belong to the harness.
 
 ## Add Runtime Checklist
 
@@ -182,7 +191,9 @@ When adding a new indexer runtime (example `foo-worker`):
    : Validate `scripts/build/prepare-desktop-runtime-resources.mjs` copies `indexer/dist-desktop/*` (all workers are included by directory copy), stages bundled Node+NATS runtimes (`resources/runtime/node/node(.exe)`, `resources/runtime/nats/nats-server(.exe)`), and materializes only the indexer's reviewed package-local native dependency closure.
 
 5. Add supervisor launch mapping.
-   : Add `("indexer-foo-worker", "indexer/dist-desktop/foo-worker.mjs")` in `INDEXER_WORKERS`.
+   Use the generated `runtime_roles` constant and the artifact path in
+   `INDEXER_WORKERS`. Use the matching shared role for the worker’s bootstrap
+   check. Regenerate the contract and broker permissions with `yarn security:generate`.
 
 6. Add dev launcher wiring (optional but expected).
    : Add `start_worker "indexer-foo-worker" "dev:foo-worker"` in `scripts/indexer-dev.sh`.
@@ -221,8 +232,9 @@ When adding a new trading bot runtime (example `foo-bot`):
    : Validate `scripts/build/prepare-desktop-runtime-resources.mjs` copies `trading/dist-desktop/*`.
 
 4. Add supervisor bot spec.
-   : Add the process name, artifact path, and critical dependency list in `src-tauri/src/runtime/bot_runtime.rs`.
-   : The app-data log file is provisioned automatically from `BOT_RUNTIME_SPECS`.
+   Add the generated process role, artifact path and critical dependencies in
+   `src-tauri/src/runtime/bot_runtime.rs`. Bind the same role to the recipient
+   of the native secret envelope. `BOT_RUNTIME_SPECS` provisions the app-data log.
 
 5. Sync admin/UI contracts if needed.
    : Update `src-tauri/src/wallet/tauri/bot_commands.rs` and `frontend/src/lib/admin/bots/**` if the new bot kind must be operator-visible.
@@ -274,7 +286,10 @@ rg -n "INDEXER_METRICS_PORT_|metrics\\.ports" indexer/src/config/observability-e
 rg -n '"runtime"|427' observability/prometheus/targets.json
 ```
 
-`yarn config:check` guards generated settings artifacts; `yarn check:runtime-registry` is the canonical automated guard for runtime topology and is also run in CI (`.github/workflows/tauri-build-check.yml`).
+`yarn config:check` guards generated settings artifacts. The desktop CI lanes
+run `yarn check:runtime-registry` to check runtime topology. That command also
+runs `yarn check:runtime-security` to catch stale generated contracts and
+broker permissions.
 
 ## Current Limitation
 

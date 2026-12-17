@@ -1,54 +1,104 @@
 # Userland Browser Request Path
 
-Userland browser flow for page load, API reads, and guarded local mutations in
-the standard desktop deployment mode.
+Installed desktop flow for trusted assets, native browser admission, protected
+reads and durable commands. Native gateway and authority run in the Rust desktop
+process; backend and broker are separate managed services.
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant U as User
-    participant A as Admin UI / Tray Action
+    participant A as Admin UI
+    participant N as Native gateway / authority
     participant BR as System Browser
-    participant BE as Backend HTTP
+    participant BE as Private backend HTTPS
     participant DB as SQLite
-    participant NATS as NATS JetStream
+    participant Q as NATS JetStream
 
-    U->>A: Trigger the userland-open action from admin shell or tray
-    A->>BR: Open http://127.0.0.1:<backend-port>
+    U->>A: Open Userland
+    A->>N: Native IPC: open canonical workspace
+    N->>BR: Open installation HTTPS origin
+    BR->>N: GET /connect and trusted assets
+    N->>BE: Fetch assets over private mutual TLS
+    BE-->>N: Built Userland assets
+    N-->>BR: HTTPS response
 
-    BR->>BE: GET /
-    BE-->>BR: userland static index/assets
+    BR->>N: Create pairing proof
+    N-->>BR: HttpOnly proof cookie and displayed challenge
+    U->>A: Approve challenge with permissions
+    A->>N: Native IPC: admit browser session
+    N->>BR: Open proof-bound ticket in URL fragment
+    Note over A,N: Ticket never enters Admin JavaScript
+    BR->>N: Redeem ticket and pairing cookie
+    N-->>BR: Secure HttpOnly session cookie
 
-    BR->>BE: GET /api/chains/default
-    BE->>DB: Query read models
-    DB-->>BE: rows
-    BE-->>BR: JSON response
+    BR->>N: HTTPS application read
+    N->>BE: Mutual TLS with actual session identity
+    BE->>N: Private mutual TLS: scope / operation acceptance
+    N-->>BE: Accepted caller and operation provenance
+    BE->>DB: Read domain state
+    DB-->>BE: Result
+    BE-->>N: Application response
+    N-->>BR: HTTPS response
 
-    BR->>BE: GET /api/:chain_ref/collections
-    BE->>DB: Query read models
-    DB-->>BE: rows
-    BE-->>BR: JSON response
-
-    opt Supported local mutation
-        BR->>BE: GET /api/security/csrf
-        BE-->>BR: Token body + HttpOnly SameSite cookie
-        U->>BR: Change a supported local setting or bidding job
-        BR->>BE: Mutating /api request with matching header and cookie
-        BE->>DB: Validate and commit local state
-        DB-->>BE: committed result
-        opt Use case emits asynchronous work or a wake-up
-            BE->>NATS: Publish after the durable commit
+    opt Supported admitted command
+        BR->>N: Fetch CSRF token
+        N->>BE: Private authenticated request
+        BE-->>N: CSRF token and cookie
+        N-->>BR: HTTPS response
+        U->>BR: Change collection or bidding configuration
+        BR->>N: Command with session, CSRF and stable operation ID
+        N->>BE: Strip supplied authority and forward actual caller
+        BE->>N: Accept scope, resource, ID and payload digest
+        N-->>BE: Accepted provenance
+        BE->>DB: Atomically commit desired state, receipt and command
+        DB-->>BE: Commit
+        BE-->>N: Final response or replayed receipt
+        N-->>BR: HTTPS response
+        opt Reply lost or incomplete
+            BR->>N: Confirm lookup support and refresh CSRF
+            N->>BE: Authenticated CSRF request
+            BE-->>N: Token and lookup support
+            N-->>BR: HTTPS response
+            BR->>N: Lookup only, original method, input and ID
+            N->>BE: Forward lookup with actual session
+            BE->>N: Recheck permission for original command
+            N-->>BE: Admission result
+            BE->>DB: Read matching receipt if admitted
+            DB-->>BE: Stored result or absent
+            BE-->>N: Committed result, pending, unknown or rejection
+            N-->>BR: Show confirmed result or recovery action
         end
-        BE-->>BR: Sanitized API response
+        opt Independent asynchronous outbox publication
+            BE->>Q: Role-authenticated publication
+            Q-->>BE: Broker acknowledgement
+        end
+        Note over BE,Q: Publication can precede or follow the HTTP response
     end
+
+    U->>A: Revoke browser access
+    A->>N: Native IPC: revoke session
+    Note over N,DB: Later admissions fail; previously accepted work may finish
 ```
 
 ## Boundary
 
-- Userland browser UI does not use Tauri command bridge.
-- Standard mode permits only the backend mutations that are explicitly
-  registered and protected by host, origin, and double-submit CSRF checks.
-- Public single-collection mode does not register the CSRF issuer or mutation
-  routes.
-- Wallet secrets, native authorization, bot process start/stop, and desktop
-  runtime control remain in the Admin/Rust boundary.
+- Userland has no Tauri bridge. Native Admin controls trust, session admission,
+  runtime lifecycle and wallet custody; backend owns permissioned domain behavior.
+- Native gateway validates browser ingress and removes supplied authority headers.
+  Backend independently requires its allowed private TLS peer and native
+  acceptance for protected application operations. CSRF remains an extra control.
+- Stable browser identity is separate from private per-epoch service credentials.
+  Runtime restart invalidates prior credentials and interactive sessions.
+- Durable receipt replay, outbox delivery, downstream effect and external
+  settlement have separate contracts. Broker deduplication is not exactly-once
+  external execution; session revocation is not automation stop or order retraction.
+- Cached images remain passive under direct navigation. Script-enabled artwork
+  uses an opaque renderer; ordinary app-origin script remains command-authorizing.
+- Public single-collection web uses SSR and its edge proxy with a read-only API
+  surface. It does not use native trust/admission. Source development is another
+  explicit composition.
+- See [runtime trust](../desktop/07-local-runtime-trust.md#current-limits-and-future-direction)
+  for outstanding resource-fetch and consumer-delivery
+  limits, and the [implementation record](../desktop/trusted-userland/06-production-implementation.md)
+  for dated execution and platform qualification.

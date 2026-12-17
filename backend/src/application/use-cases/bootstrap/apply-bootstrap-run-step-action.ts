@@ -1,3 +1,7 @@
+import {
+    DIRECT_MUTATION_UNIT,
+    type MutationUnitOfWorkPort,
+} from "../../security/mutation-unit-of-work.js";
 import { ReadModelNotFoundError } from "@artgod/shared/read-models/errors";
 import { BOOTSTRAP_RUN_EVENT_CODE } from "@artgod/shared/bootstrap/run-events";
 import {
@@ -43,11 +47,18 @@ export class ApplyBootstrapRunStepActionUseCase {
         private readonly chainRefResolverPort: ChainRefResolverPort,
         private readonly bootstrapRunsPort: BootstrapRunsWritePort,
         private readonly bootstrapQueuePort: BootstrapCommandQueuePort,
+        private readonly mutationUnit: MutationUnitOfWorkPort = DIRECT_MUTATION_UNIT,
     ) {}
 
     async applyStepAction(
         input: ApplyBootstrapRunStepActionInput,
     ): Promise<ApplyBootstrapRunStepActionOutput> {
+        return this.mutationUnit.run(() => this.applyMutation(input));
+    }
+
+    private applyMutation(
+        input: ApplyBootstrapRunStepActionInput,
+    ): ApplyBootstrapRunStepActionOutput {
         const chain = this.chainRefResolverPort.resolveChainRef(
             input.chainRef,
             this.defaultChainId,
@@ -137,10 +148,10 @@ export class ApplyBootstrapRunStepActionUseCase {
         return this.resumeStep(run, step);
     }
 
-    private async retryStep(
+    private retryStep(
         run: BootstrapRunRow,
         step: BootstrapRunStepRecord,
-    ): Promise<ApplyBootstrapRunStepActionOutput> {
+    ): ApplyBootstrapRunStepActionOutput {
         if (!isBootstrapStepTerminalRetryable(step.stepKey)) {
             throw new BootstrapValidationError(
                 "Bootstrap step does not support terminal retry",
@@ -174,7 +185,7 @@ export class ApplyBootstrapRunStepActionUseCase {
                 taskUpdatedCount: retry.taskUpdatedCount,
             },
         );
-        await this.publishStepWork(run, step.stepKey);
+        this.publishStepWork(run, step.stepKey);
         return buildOutput(
             run.runId,
             step.stepKey,
@@ -217,10 +228,10 @@ export class ApplyBootstrapRunStepActionUseCase {
         );
     }
 
-    private async resumeStep(
+    private resumeStep(
         run: BootstrapRunRow,
         step: BootstrapRunStepRecord,
-    ): Promise<ApplyBootstrapRunStepActionOutput> {
+    ): ApplyBootstrapRunStepActionOutput {
         if (canResumeBootstrapStepStatus(step.status)) {
             const resumed = this.bootstrapRunsPort.resumeRunStep({
                 runId: run.runId,
@@ -237,7 +248,7 @@ export class ApplyBootstrapRunStepActionUseCase {
                 step.stepKey,
                 BOOTSTRAP_STEP_ACTION.Resume,
             );
-            await this.publishStepWork(run, step.stepKey);
+            this.publishStepWork(run, step.stepKey);
             return buildOutput(
                 run.runId,
                 step.stepKey,
@@ -249,7 +260,7 @@ export class ApplyBootstrapRunStepActionUseCase {
             step.status === BOOTSTRAP_STEP_STATUS.Ready ||
             step.status === BOOTSTRAP_STEP_STATUS.FailedRetry
         ) {
-            await this.publishStepWork(run, step.stepKey);
+            this.publishStepWork(run, step.stepKey);
             return buildOutput(run.runId, step.stepKey, step.status);
         }
 
@@ -280,14 +291,14 @@ export class ApplyBootstrapRunStepActionUseCase {
         });
     }
 
-    private async publishStepWork(
+    private publishStepWork(
         run: BootstrapRunRow,
         stepKey: BootstrapStepKey,
-    ): Promise<void> {
+    ): void {
         // The independent deployment lane discovers durable ready steps itself.
         if (stepKey === BOOTSTRAP_STEP_KEY.DeploymentBlock) return;
         if (stepKey !== BOOTSTRAP_STEP_KEY.ImageCache) {
-            await this.bootstrapQueuePort.publishBootstrapStart({
+            this.bootstrapQueuePort.publishBootstrapStart({
                 chainId: run.chainId,
                 runId: run.runId,
                 collectionId: run.collectionId,
@@ -296,7 +307,7 @@ export class ApplyBootstrapRunStepActionUseCase {
         }
 
         assertRunAnchorReady(run);
-        await this.bootstrapQueuePort.publishBootstrapImageCacheProcess(
+        this.bootstrapQueuePort.publishBootstrapImageCacheProcess(
             buildAnchoredStepPayload(run),
         );
     }

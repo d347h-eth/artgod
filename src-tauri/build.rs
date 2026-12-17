@@ -18,6 +18,7 @@ fn main() {
     resource_contract::local::validate_build_inputs().expect("invalid local desktop build inputs");
     let cargo_output_dir =
         PathBuf::from(env::var(CARGO_OUTPUT_DIR_ENV_KEY).expect("Cargo OUT_DIR is unavailable"));
+    generate_runtime_roles(&cargo_output_dir);
     let profile_output_dir = tauri_runtime_output::profile_output_dir(&cargo_output_dir)
         .expect("Cargo profile output directory is unavailable");
 
@@ -52,4 +53,32 @@ fn main() {
         )
         .expect("failed to copy staged runtime beside the Linux executable");
     }
+}
+
+/// Const users (process specifications and recovery tasks) consume the same
+/// semantic role owner as Node and the native authority, with no second registry.
+fn generate_runtime_roles(output: &Path) {
+    let contract_path = Path::new("../shared/security/runtime-contract.json");
+    println!("cargo:rerun-if-changed={}", contract_path.display());
+    let contract: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(contract_path).expect("runtime contract is readable"),
+    )
+    .expect("runtime contract is JSON");
+    let mut generated = String::new();
+    for (name, value) in contract["roles"].as_object().expect("runtime roles exist") {
+        assert!(
+            name.bytes().all(|byte| byte.is_ascii_alphanumeric()),
+            "invalid role key"
+        );
+        let mut constant = String::new();
+        for (index, character) in name.chars().enumerate() {
+            if index > 0 && character.is_ascii_uppercase() {
+                constant.push('_');
+            }
+            constant.push(character.to_ascii_uppercase());
+        }
+        let value = value.as_str().expect("runtime role is a string");
+        generated.push_str(&format!("pub const {constant}: &str = {value:?};\n"));
+    }
+    std::fs::write(output.join("runtime_roles.rs"), generated).expect("runtime roles generated");
 }

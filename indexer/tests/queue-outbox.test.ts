@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { db, setDbPath } from "@artgod/shared/database";
@@ -11,7 +12,13 @@ import {
     type MetadataStatsRecomputePayload,
 } from "../src/domain/domain-jobs.js";
 import type { JobEnvelope } from "../src/domain/jobs.js";
-import { QUEUE_OUTBOX_STATUS } from "../src/domain/queue-outbox.js";
+import {
+    QUEUE_OUTBOX_PUBLICATION_QUEUES,
+    QUEUE_OUTBOX_STATUS,
+} from "../src/domain/queue-outbox.js";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { resolveNatsJobSubject } from "@artgod/shared/queue/nats-job-stream";
+import { SYNC_WORK_CLASS } from "@artgod/shared/types/sync-work-class";
 import { QUEUE_NAMES, type QueueName } from "../src/domain/queues.js";
 import { SqliteQueueOutbox } from "../src/infra/queue/sqlite-queue-outbox.js";
 import type {
@@ -33,6 +40,58 @@ describe("queue outbox drainer", () => {
     beforeEach(async () => {
         setDbPath(await createTempDbPath());
         await createMigrationRunner().runMigrations();
+    });
+
+    it("persists only queue and work-class pairs the domain drainer can publish", () => {
+        const outbox = new SqliteQueueOutbox();
+        const permissions = JSON.parse(
+            readFileSync(
+                new URL(
+                    "../../shared/security/nats-role-permissions.json",
+                    import.meta.url,
+                ),
+                "utf8",
+            ),
+        ) as { roles: Record<string, { publish: string[] }> };
+        const publish =
+            permissions.roles[RUNTIME_SECURITY.roles.indexerDomain].publish;
+        const mainOnly = new Set<QueueName>([
+            QUEUE_NAMES.ActivityUpsert,
+            QUEUE_NAMES.OffchainOrdersRaw,
+            QUEUE_NAMES.OrdersUpsert,
+            QUEUE_NAMES.DeadLetter,
+        ]);
+        for (const queue of QUEUE_OUTBOX_PUBLICATION_QUEUES) {
+            // Existing rows can omit the work class.
+            const job = { ...buildStatsJob(), queue, jobId: queue };
+            outbox.enqueueJob(job);
+            expect(publish).toContain(resolveNatsJobSubject("{prefix}", queue));
+            const workClass = SYNC_WORK_CLASS.GapRepair;
+            const gap = { ...job, jobId: `${queue}-gap`, workClass };
+            const subject = resolveNatsJobSubject("{prefix}", queue, workClass);
+            if (mainOnly.has(queue)) {
+                expect(() => outbox.enqueueDisposable(gap)).toThrow(
+                    "not an outbox publication destination",
+                );
+                expect(publish).not.toContain(subject);
+            } else {
+                outbox.enqueueJob(gap);
+                expect(publish).toContain(subject);
+            }
+        }
+
+        const rows = outbox.listDue(Date.now(), 100);
+        expect(rows).toHaveLength(
+            2 * QUEUE_OUTBOX_PUBLICATION_QUEUES.length - mainOnly.size,
+        );
+
+        expect(() =>
+            outbox.enqueueJob({
+                ...buildStatsJob(),
+                queue: QUEUE_NAMES.RealtimeSync,
+            }),
+        ).toThrow("not an outbox publication destination");
+        expect(outbox.listDue(Date.now(), 100)).toHaveLength(rows.length);
     });
 
     it("publishes due rows and marks them sent", async () => {

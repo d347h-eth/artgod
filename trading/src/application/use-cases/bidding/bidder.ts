@@ -14,7 +14,7 @@ import {
     TRADING_BIDDING_POLICY_DEFERRAL_REASON,
     type TradingBiddingCancelOrigin,
     type TradingBiddingCancellationMethod,
-    type TradingBiddingJobPolicyDeferral,
+    type BiddingJobRuntimeStateSnapshot,
     type TradingBiddingPolicyDeferralReason,
     type TradingBiddingJobRuntimeBidPosition,
     type TradingBiddingJobRuntimeConstraint,
@@ -218,22 +218,7 @@ export interface BidderObservabilityPort extends BiddingWorkObservabilityPort {
     }): void;
 }
 
-export type BiddingJobRuntimeStateSnapshot = {
-    jobId: string;
-    jobRevision: number;
-    currentPriceWei: string | null;
-    activeOrderId: string | null;
-    activeProtocolAddress: string | null;
-    activeOrderPlacedAt: string | null;
-    activeOrderVerifiedAt: string | null;
-    activeExpirationTimeMs: number | null;
-    bidPosition: TradingBiddingJobRuntimeBidPosition | null;
-    bidConstraints: TradingBiddingJobRuntimeConstraint[];
-    competitorPriceWei: string | null;
-    lastRunAt: string | null;
-    lastError: string | null;
-    policyDeferral?: TradingBiddingJobPolicyDeferral | null;
-};
+export type { BiddingJobRuntimeStateSnapshot } from "@artgod/shared/types";
 
 export type BiddingJobOfferCancellationSnapshot = {
     jobId: string;
@@ -488,6 +473,10 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
 
     public getJob(jobId: string): BidderJob | undefined {
         return this.jobs.get(jobId);
+    }
+
+    public get jobCount(): number {
+        return this.jobs.size;
     }
 
     // Stream the current schedule at the health-sampling cadence; never allocate per-job time series.

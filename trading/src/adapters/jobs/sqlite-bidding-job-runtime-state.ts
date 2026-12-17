@@ -1,4 +1,5 @@
 import { db } from "@artgod/shared/database";
+import { createBiddingJobRuntimeStateWriter } from "@artgod/shared/database/bidding-job-runtime-state";
 import type { BetterSqlite3NamedStatement } from "@artgod/shared/database";
 import {
     TRADING_BIDDING_CANCEL_ORIGIN,
@@ -15,7 +16,6 @@ import {
 import type {
     BiddingJobOfferCancellationSnapshot,
     BiddingJobRuntimeStatePort,
-    BiddingJobRuntimeStateSnapshot,
 } from "../../application/use-cases/bidding/bidder.js";
 import type { OfferPolicyGateSeedData } from "../../application/use-cases/bidding/offer-policy-gate.js";
 import type {
@@ -28,14 +28,6 @@ import type {
     SettledCancellationPolicyContext,
     FailedOfferCancellationRepositoryPort,
 } from "../../application/use-cases/bidding/failed-offer-cancellation-reconciler.js";
-
-type PersistRuntimeStateParams = BiddingJobRuntimeStateSnapshot & {
-    bidConstraintsJson: string;
-    policyDeferralReason: string | null;
-    policyDeferralUntil: string | null;
-    policyDeferralBlockedPriceWei: string | null;
-    updatedAt: string;
-};
 
 type PersistOfferCancellationParams = BiddingJobOfferCancellationSnapshot & {
     cancelOrigin: TradingBiddingCancelOrigin;
@@ -118,7 +110,7 @@ export class SqliteBiddingJobRuntimeState
         BiddingOfferCancellationLifecyclePort,
         FailedOfferCancellationRepositoryPort
 {
-    private readonly upsertRuntimeState: BetterSqlite3NamedStatement<PersistRuntimeStateParams>;
+    readonly persistJobRuntimeState = createBiddingJobRuntimeStateWriter();
     private readonly upsertOfferCancellation: BetterSqlite3NamedStatement<PersistOfferCancellationParams>;
     private readonly selectRecoverableOfferCancellations: BetterSqlite3NamedStatement<ListRecoverableOfferCancellationsParams>;
     private readonly markOfferCancellationFailedStatement: BetterSqlite3NamedStatement<MarkOfferCancellationFailedParams>;
@@ -143,29 +135,6 @@ export class SqliteBiddingJobRuntimeState
     }>;
 
     constructor() {
-        this.upsertRuntimeState = db.prepare<PersistRuntimeStateParams>(
-            "INSERT INTO trading_bidding_job_runtime_state " +
-                "(job_id, job_revision, current_price_wei, active_order_id, active_protocol_address, active_order_placed_at, active_order_verified_at, active_expiration_time_ms, bid_position, bid_constraints_json, competitor_price_wei, last_run_at, last_error, policy_deferral_reason, policy_deferral_until, policy_deferral_blocked_price_wei, updated_at) " +
-                "VALUES (@jobId, @jobRevision, @currentPriceWei, @activeOrderId, @activeProtocolAddress, @activeOrderPlacedAt, @activeOrderVerifiedAt, @activeExpirationTimeMs, @bidPosition, @bidConstraintsJson, @competitorPriceWei, @lastRunAt, @lastError, @policyDeferralReason, @policyDeferralUntil, @policyDeferralBlockedPriceWei, @updatedAt) " +
-                "ON CONFLICT(job_id) DO UPDATE SET " +
-                "job_revision = excluded.job_revision, " +
-                "current_price_wei = excluded.current_price_wei, " +
-                "active_order_id = excluded.active_order_id, " +
-                "active_protocol_address = excluded.active_protocol_address, " +
-                "active_order_placed_at = excluded.active_order_placed_at, " +
-                "active_order_verified_at = excluded.active_order_verified_at, " +
-                "active_expiration_time_ms = excluded.active_expiration_time_ms, " +
-                "bid_position = excluded.bid_position, " +
-                "bid_constraints_json = excluded.bid_constraints_json, " +
-                "competitor_price_wei = excluded.competitor_price_wei, " +
-                "last_run_at = excluded.last_run_at, " +
-                "last_error = excluded.last_error, " +
-                "policy_deferral_reason = excluded.policy_deferral_reason, " +
-                "policy_deferral_until = excluded.policy_deferral_until, " +
-                "policy_deferral_blocked_price_wei = excluded.policy_deferral_blocked_price_wei, " +
-                "updated_at = excluded.updated_at",
-        ) as BetterSqlite3NamedStatement<PersistRuntimeStateParams>;
-
         this.upsertOfferCancellation =
             db.prepare<PersistOfferCancellationParams>(
                 "INSERT INTO trading_bidding_order_cancellations " +
@@ -343,20 +312,6 @@ export class SqliteBiddingJobRuntimeState
             botKind: typeof TRADING_BOT_KIND.Bidding;
             nowIso: string;
         }>;
-    }
-
-    persistJobRuntimeState(snapshot: BiddingJobRuntimeStateSnapshot): void {
-        const updatedAt = new Date().toISOString();
-        const deferral = snapshot.policyDeferral ?? null;
-        // Upsert the latest bot-owned order state so backend bid-book reads can render in-flight own intent.
-        this.upsertRuntimeState.run({
-            ...snapshot,
-            bidConstraintsJson: JSON.stringify(snapshot.bidConstraints),
-            policyDeferralReason: deferral?.reason ?? null,
-            policyDeferralUntil: deferral?.until ?? null,
-            policyDeferralBlockedPriceWei: deferral?.blockedPriceWei ?? null,
-            updatedAt,
-        });
     }
 
     recordJobOfferCancellation(

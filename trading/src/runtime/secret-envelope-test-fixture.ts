@@ -27,6 +27,7 @@ type SecretEnvelopeTestFrameOptions = {
     botKind?: TradingBotKind;
     biddingMandate?: unknown;
     privateKeyBytes?: Buffer;
+    runtimeBootstrap?: unknown;
 };
 
 type SecretEnvelopeTestFrame = {
@@ -60,6 +61,9 @@ export function createSecretEnvelopeTestFrame(
             address,
             botKind: options.botKind ?? TRADING_BOT_KIND.Bidding,
             chainId: fixture.chainId,
+            ...(options.runtimeBootstrap === undefined
+                ? {}
+                : { runtimeBootstrap: options.runtimeBootstrap }),
             biddingMandate:
                 options.biddingMandate === undefined
                     ? fixture.biddingMandate

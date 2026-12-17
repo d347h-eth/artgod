@@ -116,8 +116,8 @@
 </script>
 
 <AdminSectionFrame>
-	<div class="admin-wallet-body">
-		<div class="admin-wallet-inlay">
+	<div class="admin-panel-body">
+		<div class="admin-panel-inlay">
 			<section class="runtime-section">
 				<div class="runtime-controls">
 					<button
@@ -197,18 +197,6 @@
 </AdminSectionFrame>
 
 <style>
-	.admin-wallet-body {
-		height: 100%;
-		display: grid;
-		align-content: start;
-	}
-
-	.admin-wallet-inlay {
-		display: grid;
-		gap: 0.85rem;
-		width: min(48rem, 100%);
-	}
-
 	.admin-wallet-list {
 		display: grid;
 		gap: 0.85rem;

@@ -1,5 +1,15 @@
 import type { FastifyInstance } from "fastify";
 import {
+    ApplicationAuthorizationError,
+    ApplicationOperationConflictError,
+} from "@artgod/shared/security/application-authority";
+import { BiddingPolicyConflictError } from "@artgod/shared/security/bidding-policy";
+import { OpenSeaCollectionVerificationTimeoutError } from "../../application/open-sea/open-sea-collection-identity-verifier.js";
+import {
+    CommandInProgressError,
+    CommandResultUnavailableError,
+} from "../../application/security/installed-command-executor.js";
+import {
     ReadModelBadRequestError,
     ReadModelNotFoundError,
 } from "@artgod/shared/read-models/errors";
@@ -7,7 +17,10 @@ import {
     BootstrapConflictError,
     BootstrapValidationError,
 } from "../../application/use-cases/bootstrap/types.js";
-import { PurgeCollectionValidationError } from "../../application/use-cases/collections/purge-collection.js";
+import {
+    PurgeCollectionConflictError,
+    PurgeCollectionValidationError,
+} from "../../application/use-cases/collections/purge-collection.js";
 import { TradingValidationError } from "../../application/use-cases/trading/types.js";
 import { logger } from "@artgod/shared/utils";
 import { toErrorMessage } from "../../utils/error-message.js";
@@ -44,6 +57,55 @@ export function mapApiError(
         return {
             statusCode: 503,
             error: PUBLIC_BLOCKSPACE_UNAVAILABLE_ERROR,
+            message: error.message,
+        };
+    }
+    if (error instanceof BiddingPolicyConflictError) {
+        return {
+            statusCode: 409,
+            error: "bidding_policy_conflict",
+            message: error.message,
+        };
+    }
+    if (error instanceof OpenSeaCollectionVerificationTimeoutError) {
+        return {
+            statusCode: 504,
+            error: "opensea_verification_timeout",
+            message: error.message,
+        };
+    }
+    if (error instanceof CommandInProgressError) {
+        return {
+            statusCode: 409,
+            error: "operation_in_progress",
+            message: error.message,
+        };
+    }
+    if (error instanceof CommandResultUnavailableError) {
+        return {
+            statusCode: 404,
+            error: "operation_result_unavailable",
+            message: error.message,
+        };
+    }
+    if (error instanceof ApplicationOperationConflictError) {
+        return {
+            statusCode: 409,
+            error: "operation_conflict",
+            message: error.message,
+        };
+    }
+    if (error instanceof ApplicationAuthorizationError) {
+        return {
+            statusCode: error.statusCode,
+            error: "authorization_required",
+            message: error.message,
+        };
+    }
+    if (error instanceof PurgeCollectionConflictError) {
+        return {
+            statusCode: 409,
+            error: "collection_purge_conflict",
             message: error.message,
         };
     }

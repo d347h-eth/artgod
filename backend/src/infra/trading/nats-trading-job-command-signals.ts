@@ -1,3 +1,6 @@
+import { resolveNatsConnectionOptions } from "@artgod/shared/security/nats-runtime";
+import { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";
+import { NATS_TRADING_SIGNAL_MAX_AGE_NANOS } from "@artgod/shared/queue/nats-trading-signals";
 import {
     JSONCodec,
     RetentionPolicy,
@@ -17,9 +20,7 @@ import {
 import { logger } from "@artgod/shared/utils";
 import type { TradingJobCommandSignalPort } from "../../application/use-cases/trading/trading-job-command-signal-port.js";
 
-export class NatsTradingJobCommandSignalPublisher
-    implements TradingJobCommandSignalPort
-{
+export class NatsTradingJobCommandSignalPublisher implements TradingJobCommandSignalPort {
     private readonly streamName: string;
     private readonly subject: string;
     private connectionReady?: Promise<{
@@ -45,7 +46,8 @@ export class NatsTradingJobCommandSignalPublisher
 
         void this.publish(commands).catch((error: unknown) => {
             this.connectionReady = undefined;
-            const message = error instanceof Error ? error.message : String(error);
+            const message =
+                error instanceof Error ? error.message : String(error);
             logger.warn("Trading job command wake-up publish failed", {
                 error: message,
                 commandIds: commands.map((command) => command.commandId),
@@ -65,7 +67,9 @@ export class NatsTradingJobCommandSignalPublisher
         const signal: TradingBiddingJobsChangedSignal = {
             kind: TRADING_JOB_SIGNAL_KIND.BiddingJobsChanged,
             commandIds: commands.map((command) => command.commandId),
-            jobIds: Array.from(new Set(commands.map((command) => command.jobId))),
+            jobIds: Array.from(
+                new Set(commands.map((command) => command.jobId)),
+            ),
             publishedAt: new Date().toISOString(),
         };
         const msgID = `bidding-jobs-changed:${signal.commandIds.join(",")}`;
@@ -81,7 +85,9 @@ export class NatsTradingJobCommandSignalPublisher
     }> {
         if (!this.connectionReady) {
             this.connectionReady = (async () => {
-                const connection = await connect({ servers: this.natsUrl });
+                const connection = await connect(
+                    resolveNatsConnectionOptions(this.natsUrl),
+                );
                 return {
                     connection,
                     js: connection.jetstream(),
@@ -102,13 +108,15 @@ async function ensureTradingSignalStream(
     try {
         await jsm.streams.info(streamName);
         return;
-    } catch {}
+    } catch (error) {
+        if (runtimeSecurityRequired()) throw error;
+    }
 
     await jsm.streams.add({
         name: streamName,
         subjects: [subject],
         retention: RetentionPolicy.Limits,
         storage: StorageType.File,
-        max_age: 24 * 60 * 60 * 1_000_000_000,
+        max_age: NATS_TRADING_SIGNAL_MAX_AGE_NANOS,
     });
 }

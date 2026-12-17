@@ -18,6 +18,7 @@ import {
     copyReviewedPackageFiles,
     resolveDesktopRuntimePackageSource,
     stageDesktopRuntimeDependencies,
+    stageSimulationRuntimeDependencies,
     validateExactRegularFileTree,
 } from "./desktop-runtime-dependency-staging.mjs";
 import {
@@ -266,10 +267,15 @@ test("staging materializes isolated reviewed dependency trees", async (t) => {
     );
 });
 
-test("desktop profile markers reject full artifacts before staging", async (t) => {
+test("desktop and simulation reject mixed profile markers before staging", async (t) => {
     const temporaryRoot = await createTemporaryRoot(t);
     await createRuntimeArtifacts(temporaryRoot, RUNTIME_BUILD_PROFILE.DESKTOP);
     await assertDesktopRuntimeBuildProfileMarkers(temporaryRoot);
+    const options = { destinationRootDir: temporaryRoot, pnpApi: {} };
+    await assert.rejects(
+        stageSimulationRuntimeDependencies(options),
+        /desktop profile; expected simulation/,
+    );
 
     const tradingMarkerPath = path.join(
         temporaryRoot,
@@ -284,6 +290,14 @@ test("desktop profile markers reject full artifacts before staging", async (t) =
     await assert.rejects(
         assertDesktopRuntimeBuildProfileMarkers(temporaryRoot),
         /Refusing to stage trading runtime artifacts built with the full profile/,
+    );
+    await writeFile(
+        tradingMarkerPath,
+        runtimeBuildProfileMarkerSource(RUNTIME_BUILD_PROFILE.SIMULATION),
+    );
+    await assert.rejects(
+        stageDesktopRuntimeDependencies(options),
+        /simulation profile; expected desktop/,
     );
 });
 

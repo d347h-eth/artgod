@@ -3,6 +3,9 @@ import { flushPendingLogReports } from "@artgod/shared/observability/log-reporti
 import { GAP_FILL_MODE } from "@artgod/shared/evm/rpc-budget";
 import { SqliteCanonicalChecks } from "../infra/storage/sqlite-canonical-checks.js";
 import { connectIndexerRpcBudget } from "./rpc-budget.js";
+import { natsJobConsumerName } from "../domain/nats-consumers.js";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-bootstrap";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -56,6 +59,7 @@ const BACKFILL_LEASE_EXTENSION_MS = 10_000;
 
 async function main() {
     try {
+        await initializeRuntimeSecurity(RUNTIME_SECURITY.roles.indexerSync);
         const config = loadConfig();
         setDbPath(config.dbPath);
         const runtimeApm = await initRuntimeApm({
@@ -174,7 +178,10 @@ async function main() {
             queue,
             {
                 queue: QUEUE_NAMES.RealtimeSync,
-                consumerName: `sync-realtime-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.RealtimeSync,
+                    config.chainId,
+                ),
                 maxInFlight: 1,
                 maxAttempts: 5,
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
@@ -242,7 +249,10 @@ async function main() {
             queue,
             {
                 queue: QUEUE_NAMES.BackfillSync,
-                consumerName: `sync-backfill-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.BackfillSync,
+                    config.chainId,
+                ),
                 maxInFlight: config.sync.backfillWorkerCount,
                 extendLeaseMs: BACKFILL_LEASE_EXTENSION_MS,
                 maxAttempts: 5,

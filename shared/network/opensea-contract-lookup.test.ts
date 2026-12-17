@@ -8,6 +8,64 @@ import {
 const CONTRACT_ADDRESS = "0x1111111111111111111111111111111111111111";
 
 describe("OpenSeaContractLookupClient", () => {
+    it("aborts a pending NFT response body without retrying the lookup", async () => {
+        const controller = new AbortController();
+        const config = makeConfig();
+        config.retryPolicy.maxAttempts = 3;
+        let attempts = 0;
+        let start!: () => void;
+        const reading = new Promise<void>((resolve) => {
+            start = resolve;
+        });
+        const client = new OpenSeaContractLookupClient(config, {
+            fetch: async (_url, init) => {
+                attempts++;
+                return new Response(
+                    new ReadableStream({
+                        start: (body) => {
+                            init?.signal?.addEventListener(
+                                "abort",
+                                () => body.error(init.signal?.reason),
+                                { once: true },
+                            );
+                            start();
+                        },
+                    }),
+                );
+            },
+        });
+        const lookup = client.resolveCollectionByToken({
+            address: CONTRACT_ADDRESS,
+            tokenId: "42",
+            signal: controller.signal,
+        });
+        await reading;
+        controller.abort(new Error("probe expired"));
+        await expect(lookup).rejects.toThrow("probe expired");
+        expect(attempts).toBe(1);
+    });
+    it("cancels a rate-limited NFT lookup before it issues any request", async () => {
+        const config = makeConfig();
+        config.rateLimiter.getMax = 1;
+        config.rateLimiter.getRefillPerSecond = 0;
+        let attempts = 0;
+        const client = new OpenSeaContractLookupClient(config, {
+            fetch: async () => {
+                attempts++;
+                return Response.json({ nft: { collection: "fixture" } });
+            },
+        });
+        const input = { address: CONTRACT_ADDRESS, tokenId: "42" };
+        await client.resolveCollectionByToken(input);
+        const controller = new AbortController();
+        const lookup = client.resolveCollectionByToken({
+            ...input,
+            signal: controller.signal,
+        });
+        controller.abort();
+        await expect(lookup).rejects.toThrow();
+        expect(attempts).toBe(1);
+    });
     it("reports exact NFT URLs and normal retries without exposing the API key", async () => {
         const output: HttpFetchObservation[] = [];
         let attempts = 0;

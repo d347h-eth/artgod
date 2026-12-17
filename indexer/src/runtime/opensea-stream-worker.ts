@@ -1,5 +1,7 @@
 import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
 import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-bootstrap";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -23,6 +25,9 @@ type SubscriptionRecord = {
 
 async function main() {
     try {
+        await initializeRuntimeSecurity(
+            RUNTIME_SECURITY.roles.indexerOpenSeaStream,
+        );
         const config = loadOpenSeaConfig();
         setDbPath(config.dbPath);
         const runtimeApm = await initRuntimeApm({

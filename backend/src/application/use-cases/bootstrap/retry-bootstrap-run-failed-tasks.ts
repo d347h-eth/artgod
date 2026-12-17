@@ -1,3 +1,7 @@
+import {
+    DIRECT_MUTATION_UNIT,
+    type MutationUnitOfWorkPort,
+} from "../../security/mutation-unit-of-work.js";
 import { ReadModelNotFoundError } from "@artgod/shared/read-models/errors";
 import { BOOTSTRAP_RUN_EVENT_CODE } from "@artgod/shared/bootstrap/run-events";
 import {
@@ -33,11 +37,18 @@ export class RetryBootstrapRunFailedTasksUseCase {
         private readonly chainRefResolverPort: ChainRefResolverPort,
         private readonly bootstrapRunsPort: BootstrapRunsWritePort,
         private readonly bootstrapQueuePort: BootstrapCommandQueuePort,
+        private readonly mutationUnit: MutationUnitOfWorkPort = DIRECT_MUTATION_UNIT,
     ) {}
 
     async retryFailedTasks(
         input: RetryBootstrapRunFailedTasksInput,
     ): Promise<RetryBootstrapRunFailedTasksOutput> {
+        return this.mutationUnit.run(() => this.applyMutation(input));
+    }
+
+    private applyMutation(
+        input: RetryBootstrapRunFailedTasksInput,
+    ): RetryBootstrapRunFailedTasksOutput {
         const chain = this.chainRefResolverPort.resolveChainRef(
             input.chainRef,
             this.defaultChainId,
@@ -152,7 +163,7 @@ export class RetryBootstrapRunFailedTasksUseCase {
             }),
         });
 
-        await this.bootstrapQueuePort.publishBootstrapStart({
+        this.bootstrapQueuePort.publishBootstrapStart({
             chainId: run.chainId,
             runId: run.runId,
             collectionId: run.collectionId,

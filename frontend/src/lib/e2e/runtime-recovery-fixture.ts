@@ -253,6 +253,9 @@ export function createRuntimeRecoveryFixture(
 			holdProbe = waitForProbe;
 			publish({ state: RUNTIME_STATUS_STATES.running, startup: null });
 		},
+		stopped() {
+			publish({ state: RUNTIME_STATUS_STATES.stopped, startup: null });
+		},
 		cleanup() {
 			publish({
 				startup: {

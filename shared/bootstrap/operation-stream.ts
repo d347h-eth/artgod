@@ -8,11 +8,13 @@ import {
     type BootstrapStreamRecord,
 } from "./operation-output.js";
 import { normalizeEvmTokenId } from "../evm/token-id.js";
+import type { OperationOutcome } from "../security/runtime-contract.js";
 
 export class BootstrapStreamError extends Error {
     constructor(
         message: string,
         readonly status: number,
+        readonly operationOutcome?: OperationOutcome,
     ) {
         super(message);
     }
@@ -121,7 +123,11 @@ export async function readBootstrapStream<T>(
     }
     const completed = terminal as BootstrapStreamRecord<T>;
     if (completed.type === RecordType.Error)
-        throw new BootstrapStreamError(completed.message, completed.statusCode);
+        throw new BootstrapStreamError(
+            completed.message,
+            completed.statusCode,
+            completed.operationOutcome,
+        );
     if (completed.type !== RecordType.Result)
         throw new BootstrapStreamError(
             "Operation did not finish. Retry the action.",

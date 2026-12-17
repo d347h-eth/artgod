@@ -1,74 +1,74 @@
 use super::bot_runtime::BOT_RUNTIME_SPECS;
+use super::runtime_roles;
 
 /// Desktop backend child-process name used for supervision and app-data logs.
-pub(crate) const BACKEND_PROCESS_NAME: &str = "backend";
+pub(crate) const BACKEND_PROCESS_NAME: &str = runtime_roles::BACKEND;
 /// Bundled backend runtime artifact relative to the desktop runtime resource dir.
 pub(crate) const BACKEND_ARTIFACT: &str = "backend/dist-desktop/server.mjs";
 /// Local NATS child-process name used for supervision and app-data logs.
-pub(crate) const NATS_PROCESS_NAME: &str = "nats";
+pub(crate) const NATS_PROCESS_NAME: &str = runtime_roles::NATS;
 /// Short-lived startup process that reconciles and verifies the jobs stream.
-pub(crate) const NATS_JOB_STREAM_MAINTENANCE_PROCESS_NAME: &str =
-    "indexer-nats-job-stream-maintenance";
+pub(crate) const NATS_JOB_STREAM_MAINTENANCE_PROCESS_NAME: &str = runtime_roles::MAINTENANCE;
 /// Bundled startup maintenance artifact that runs before normal queue producers.
 pub(crate) const NATS_JOB_STREAM_MAINTENANCE_ARTIFACT: &str =
     "indexer/dist-desktop/nats-job-stream-maintenance.mjs";
 /// Short-lived SQLite prerequisite; never a normal worker or wallet-bearing process.
 pub(crate) const SQLITE_MARKET_DATA_MAINTENANCE_PROCESS_NAME: &str =
-    "indexer-sqlite-market-data-maintenance";
+    runtime_roles::SQLITE_MAINTENANCE;
 pub(crate) const SQLITE_MARKET_DATA_MAINTENANCE_ARTIFACT: &str =
     "indexer/dist-desktop/sqlite-market-data-maintenance.mjs";
-pub(crate) const SQLITE_COMPACTION_PROCESS_NAME: &str = "indexer-sqlite-compaction";
+pub(crate) const SQLITE_COMPACTION_PROCESS_NAME: &str = runtime_roles::SQLITE_COMPACTION;
 /// Supervisor-owned log process name for desktop runtime lifecycle messages.
 pub(crate) const SUPERVISOR_PROCESS_NAME: &str = "desktop-supervisor";
 
 /// Desktop-managed indexer workers and their bundled runtime artifacts.
 pub(crate) const INDEXER_WORKERS: &[(&str, &str)] = &[
     (
-        "indexer-scheduler-worker",
+        runtime_roles::INDEXER_SCHEDULER,
         "indexer/dist-desktop/scheduler-worker.mjs",
     ),
     (
-        "indexer-sync-worker",
+        runtime_roles::INDEXER_SYNC,
         "indexer/dist-desktop/sync-worker.mjs",
     ),
     (
-        "indexer-reorg-worker",
+        runtime_roles::INDEXER_REORG,
         "indexer/dist-desktop/reorg-worker.mjs",
     ),
     (
-        "indexer-domain-worker",
+        runtime_roles::INDEXER_DOMAIN,
         "indexer/dist-desktop/domain-worker.mjs",
     ),
     (
-        "indexer-offchain-ingest-worker",
+        runtime_roles::INDEXER_OFFCHAIN_INGEST,
         "indexer/dist-desktop/offchain-ingest-worker.mjs",
     ),
     (
-        "indexer-opensea-stream-worker",
+        runtime_roles::INDEXER_OPEN_SEA_STREAM,
         "indexer/dist-desktop/opensea-stream-worker.mjs",
     ),
     (
-        "indexer-opensea-bootstrap-worker",
+        runtime_roles::INDEXER_OPEN_SEA_BOOTSTRAP,
         "indexer/dist-desktop/opensea-bootstrap-worker.mjs",
     ),
     (
-        "indexer-opensea-reconcile-worker",
+        runtime_roles::INDEXER_OPEN_SEA_RECONCILE,
         "indexer/dist-desktop/opensea-reconcile-worker.mjs",
     ),
     (
-        "indexer-opensea-reconcile-scheduler-worker",
+        runtime_roles::INDEXER_OPEN_SEA_RECONCILE_SCHEDULER,
         "indexer/dist-desktop/opensea-reconcile-scheduler-worker.mjs",
     ),
     (
-        "indexer-bootstrap-worker",
+        runtime_roles::INDEXER_BOOTSTRAP,
         "indexer/dist-desktop/bootstrap-worker.mjs",
     ),
     (
-        "indexer-collection-extension-worker",
+        runtime_roles::INDEXER_COLLECTION_EXTENSION,
         "indexer/dist-desktop/collection-extension-worker.mjs",
     ),
     (
-        "indexer-dead-letter-worker",
+        runtime_roles::INDEXER_DEAD_LETTER,
         "indexer/dist-desktop/dead-letter-worker.mjs",
     ),
 ];
@@ -105,8 +105,8 @@ mod tests {
         assert!(names.contains(&NATS_JOB_STREAM_MAINTENANCE_PROCESS_NAME));
         assert!(names.contains(&SQLITE_MARKET_DATA_MAINTENANCE_PROCESS_NAME));
         assert!(names.contains(&BACKEND_PROCESS_NAME));
-        assert!(names.contains(&"indexer-sync-worker"));
-        assert!(names.contains(&"trading-bidding-bot"));
-        assert!(names.contains(&"trading-sniping-bot"));
+        assert!(names.contains(&runtime_roles::INDEXER_SYNC));
+        assert!(names.contains(&runtime_roles::TRADING_BIDDING));
+        assert!(names.contains(&runtime_roles::TRADING_SNIPING));
     }
 }

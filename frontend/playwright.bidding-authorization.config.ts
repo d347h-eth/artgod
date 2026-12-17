@@ -1,10 +1,15 @@
 import { defineConfig } from 'playwright/test';
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 
 const baseURL = process.env.ARTGOD_E2E_BASE_URL?.trim() || 'http://127.0.0.1:42706';
+const temporaryRoot = fileURLToPath(new URL('../tmp/', import.meta.url));
+mkdirSync(temporaryRoot, { recursive: true });
 
 export default defineConfig({
 	testDir: './e2e',
-	outputDir: './test-results/playwright-bidding-authorization',
+	outputDir: mkdtempSync(path.join(temporaryRoot, 'bidding-policy-ui-')),
 	timeout: 45_000,
 	expect: { timeout: 10_000 },
 	fullyParallel: false,

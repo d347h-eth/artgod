@@ -21,7 +21,7 @@ export const RUNTIME_PROCESS = Object.freeze({
     NatsStartupMaintenance: "nats-startup-maintenance",
 });
 
-// These are the production build artifacts, rather than test-owned worker compositions.
+// Build the production entrypoints with the guest's standalone transport policy.
 export const PRODUCTION_RUNTIME_PROCESSES = Object.freeze([
     {
         id: RUNTIME_PROCESS.Scheduler,

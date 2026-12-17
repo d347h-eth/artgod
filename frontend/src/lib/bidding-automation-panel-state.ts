@@ -67,20 +67,19 @@ export function resolveBiddingAutomationPanelRuntimeKey(job: ApiBiddingJob | nul
 	].join(':');
 }
 
-// Guards background runtime sync from stepping currentJob backward to a stale pre-mutation revision.
+// Only refresh runtime for the same declaration. Until its parent catches up,
+// a freshly saved job can coexist with a previous lookup result (or none).
 export function shouldSyncBiddingAutomationPanelRuntime(params: {
 	currentJob: ApiBiddingJob | null;
 	nextJob: ApiBiddingJob | null;
 }): boolean {
 	const { currentJob, nextJob } = params;
-	if (currentJob && nextJob && currentJob.jobId === nextJob.jobId) {
-		if (nextJob.revision < currentJob.revision) {
-			return false;
-		}
-	}
+	if (!currentJob || !nextJob) return false;
 	return (
+		currentJob.jobId === nextJob.jobId &&
+		currentJob.revision === nextJob.revision &&
 		resolveBiddingAutomationPanelRuntimeKey(currentJob) !==
-		resolveBiddingAutomationPanelRuntimeKey(nextJob)
+			resolveBiddingAutomationPanelRuntimeKey(nextJob)
 	);
 }
 

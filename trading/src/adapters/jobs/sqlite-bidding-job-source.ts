@@ -1,4 +1,5 @@
 import { db } from "@artgod/shared/database";
+import { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";
 import {
     BIDDING_COMPETITION_PRESET_SQL,
     mapBiddingCompetitionPresetRow,
@@ -15,6 +16,7 @@ import {
 import type {
     BiddingJobSource,
     BiddingJobSourceRecord,
+    BiddingJobPolicyReadPort,
 } from "../../application/use-cases/bidding/bidding-job-source.js";
 import {
     BIDDER_TARGET_TYPE,
@@ -23,6 +25,7 @@ import {
     type TraitTarget,
 } from "../../domain/market/strategy/job.js";
 import { BiddingMandate } from "../../domain/bidding-mandate.js";
+import { canonicalBiddingJobIdentityMatches } from "../../domain/canonical-bidding-policy.js";
 
 type BiddingJobRow = BiddingCompetitionPresetRow & {
     job_id: string;
@@ -68,7 +71,10 @@ export class SqliteBiddingJobSource implements BiddingJobSource {
         jobId: string;
     }>;
 
-    constructor(private readonly biddingMandate: BiddingMandate) {
+    constructor(
+        private readonly biddingMandate: BiddingMandate,
+        private readonly canonicalPolicy?: BiddingJobPolicyReadPort,
+    ) {
         this.chainId = biddingMandate.chainId;
         const selectFields =
             "SELECT j.job_id, j.status, j.revision, c.collection_id, c.slug AS collection_slug, c.opensea_slug AS collection_opensea_slug, c.address AS collection_address, " +
@@ -111,6 +117,7 @@ export class SqliteBiddingJobSource implements BiddingJobSource {
     }
 
     async loadEnabledJobs(): Promise<BidderJob[]> {
+        const admitted = await this.workloadAdmission();
         const rows = this.selectEnabledJobs.iterate({
             botKind: TRADING_BOT_KIND.Bidding,
             chainId: this.chainId,
@@ -121,7 +128,7 @@ export class SqliteBiddingJobSource implements BiddingJobSource {
         const jobs: BidderJob[] = [];
         for (const value of rows) {
             const row = value as BiddingJobRow;
-            if (this.isCollectionAuthorized(row)) {
+            if (admitted(row)) {
                 jobs.push(this.mapJobRow(row, true));
             }
         }
@@ -139,23 +146,48 @@ export class SqliteBiddingJobSource implements BiddingJobSource {
     }
 
     async loadEnabledJobById(jobId: string): Promise<BidderJob | null> {
+        const admitted = await this.workloadAdmission(jobId);
         const row = this.selectJobById.get({
             botKind: TRADING_BOT_KIND.Bidding,
             chainId: this.chainId,
             jobId,
         }) as BiddingJobRow | undefined;
-        return row?.status === TRADING_JOB_STATUS.Enabled &&
-            this.isCollectionAuthorized(row)
+        return row?.status === TRADING_JOB_STATUS.Enabled && admitted(row)
             ? this.mapJobRow(row, true)
             : null;
     }
 
-    private isCollectionAuthorized(row: BiddingJobRow): boolean {
-        return this.biddingMandate.authorizesCollection({
-            collectionId: row.collection_id,
-            collectionAddress: row.collection_address,
-            collectionSlug: row.collection_opensea_slug,
-        });
+    private async workloadAdmission(
+        jobId?: string,
+    ): Promise<(row: BiddingJobRow) => boolean> {
+        if (!this.canonicalPolicy && runtimeSecurityRequired())
+            throw new Error(
+                "Installed bidding workload requires current canonical policy",
+            );
+        if (!this.canonicalPolicy)
+            return (row) =>
+                this.biddingMandate.authorizesCollection({
+                    collectionId: row.collection_id,
+                    collectionAddress: row.collection_address,
+                    collectionSlug: row.collection_opensea_slug,
+                });
+        const policy =
+            jobId === undefined
+                ? await this.canonicalPolicy.readWorkload()
+                : await this.canonicalPolicy.readJob(jobId);
+        if (policy.chain.chainId !== this.chainId)
+            throw new Error("Bidding workload policy chain changed");
+        return (row) =>
+            canonicalBiddingJobIdentityMatches(
+                "job" in policy ? policy.job : policy.jobs.get(row.job_id),
+                {
+                    id: row.job_id,
+                    revision: row.revision,
+                    collectionId: row.collection_id,
+                    collectionAddress: row.collection_address,
+                    collectionSlug: row.collection_opensea_slug,
+                },
+            );
     }
 
     private mapJobRecord(row: BiddingJobRow): BiddingJobSourceRecord {

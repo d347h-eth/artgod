@@ -47,11 +47,12 @@ handling, see:
 
 ## Native HTTP Certificate Trust
 
-Native HTTP consumers share `runtime/http_client.rs` for TLS. RPC probes,
-Chainlist downloads, the backend collection catalog and native readiness
-diagnostics use the same explicit Rustls provider and reviewed Mozilla roots.
-Their existing timeout, retry, proxy and redirect policies remain at each
-consumer. Diagnostics still accept only numeric IPv4 loopback HTTP targets.
+Public native HTTP consumers share `runtime/http_client.rs` for TLS. RPC probes,
+Chainlist downloads and development catalog requests use the same explicit Rustls
+provider and reviewed Mozilla roots. Their existing timeout, retry, proxy and
+redirect policies remain at each consumer. Installed backend clients and native
+readiness instead authenticate the private runtime epoch with its dedicated CA,
+service identity and readiness nonce.
 
 The locked `rustls-webpki` 0.103.16 verifier blocks compromised eMudhra
 intermediate public keys, including cross-signs. `webpki-roots` 1.0.11 removes
@@ -205,22 +206,24 @@ contract rather than combining independently distributed package trees with
 3. Admin UI runs in the native Tauri window and exposes the privileged desktop
    control plane: `config`, `system`, `wallets`, `bots`, and header
    logs/open/stop/shutdown actions.
-4. Userland UI runs in a regular browser tab and is served by the local backend
-   origin.
+4. Userland runs in a regular browser tab. Native serves the installation’s
+   HTTPS origin and proxies requests to the private backend.
 5. Frontend boot lifecycle orchestrator initializes, waits for Tauri bridge
    readiness, then invokes `runtime_auto_start`; unconfigured installs and
    installs with `autostart infra` disabled stay stopped behind the Admin header
    action sequence.
-6. When startup is requested, the supervisor runs a native store-preservation
-   child, starts bundled NATS, then runs the jobs-stream maintenance artifact.
+6. The supervisor starts a fresh runtime epoch with a native gateway and
+   private service identities. It runs a native store-preservation child,
+   starts bundled NATS, then runs the jobs-stream maintenance artifact.
    Preparation disables a saved age limit before NATS can expire valid jobs
    during restore. Maintenance removes only retained records below a fully
    acknowledged consumer position and verifies a publish/delete before normal
    producers start. Healthy pending work is preserved regardless of age; an
-   unrecoverable full store fails startup instead of dropping jobs. The backend
-   and enabled indexer workers then start from bundled resources with their
-   isolated dependencies. OpenSea workers are skipped when disabled, and
-   wallet-bound bots start only on explicit operator action after unlock.
+   unrecoverable full store fails startup instead of dropping jobs. SQLite recovery
+   runs next. The supervisor authenticates backend health before starting
+   workers. Stream and bootstrap workers for OpenSea require a key. Shared
+   orderbook reconciliation remains available for VVV. Wallet-bound bots
+   start only on explicit operator action after unlock.
 7. Boot lifecycle console stays visible until lifecycle backend readiness probe
    succeeds, not merely until process state is `running`.
 8. Any core composition process exit triggers fail-fast full stack restart.
@@ -337,7 +340,7 @@ What each command does:
   : Requires already staged runtime resources. Exercises the supervisor's environment setup with an injected build loader, then imports staged Sharp and verifies a real WebP conversion under bundled Node. The supervisor removes `NODE_OPTIONS` and `NODE_PATH` from packaged children so `yarn dev:desktop` cannot redirect their dependency resolution through the development workspace.
 
 - `yarn test:desktop:listener-boundaries`
-  : Runs the exact Rust config and supervisor argument tests that require numeric IPv4 loopback for the installed backend and NATS processes, then starts the backend on an OS-assigned port and verifies Fastify bound the configured IPv4 interface.
+  : Tests the native IPv4 loopback configuration and the supervisor’s generated NATS TLS configuration. A separate Fastify smoke test verifies the configured interface on an OS-assigned port.
 
 - `yarn check:desktop-no-bundle-runtime`
   : Compares the complete staged runtime with the adjacent runtime produced by the preceding debug no-bundle build, including entry types, executable modes, and SHA-256 bytes.
@@ -449,10 +452,10 @@ Responsibilities:
 
 Responsibilities:
 
-- cleans old runtime outputs
+- cleans old full or desktop outputs, and requires fresh scratch for simulation
 - builds backend/indexer/trading runtime entrypoints with `esbuild`
-- writes a versioned full/desktop profile marker into every artifact directory
-- validates the desktop metafile before artifacts can be staged
+- writes a versioned `full`, `desktop` or `simulation` profile marker into every artifact directory
+- validates the pruned profiles' dependency and security policies before marking artifacts
 - writes:
     - `backend/dist-desktop/server.mjs`
     - `indexer/dist-desktop/*.mjs` (startup maintenance and all worker entrypoints)
@@ -461,8 +464,11 @@ Responsibilities:
 Current build strategy details:
 
 - `bundle: true`, `format: "esm"`, `platform: "node"`
-- native packages declared by `scripts/build/native-runtime-dependencies.mjs` are externalized (`better-sqlite3`, `sharp`)
+- packages declared by `scripts/build/native-runtime-dependencies.mjs` are externalized (`better-sqlite3`, `sharp`, `playwright-core`)
 - the default full profile retains optional metrics/tracing/profiling exporters for local and deploy runtimes
+- the desktop profile requires native admission. The simulation guest uses
+  the same exporter limits with standalone development transport and builds
+  under its own scratch directory. Desktop staging rejects simulation markers
 - the explicit desktop profile resolves backend/indexer metrics and all APM to
   no-op adapters. The trading artifact alone may include `prom-client` and its
   exact OpenTelemetry API dependency when they are reachable through
@@ -799,15 +805,18 @@ Desktop executable resources are not operator configuration:
 - Installed desktop listener ownership is Rust-side and fail-closed. Both
   `BACKEND_HOST` and the host in `NATS_URL` must be the numeric IPv4 loopback
   address `127.0.0.1`; hostnames, IPv6, wildcard, LAN, and public addresses are
-  rejected before child-process startup. Rust rewrites both child values to
-  their canonical loopback form.
+  rejected before child-process startup. The configured backend port belongs
+  to the native HTTPS gateway. The backend and authority receive separate
+  private HTTPS ports for each runtime epoch.
 - The optional bidding metrics listener is also Rust-owned at the network
   boundary. Admin exposes its enable toggle and TCP port, while Rust always
   rewrites `TRADING_METRICS_HOST` to `127.0.0.1` before a bot launch.
-- JetStream storage is not left to the NATS default temp path. The desktop
-  supervisor always passes `--addr 127.0.0.1` and starts bundled NATS with its
-  store root at `<app-data>/nats`; JetStream files live under the NATS-created
-  `jetstream` child.
+- The native guard starts NATS with an epoch-specific configuration that binds
+  numeric loopback, requires mutual TLS and maps client identities to broker
+  permissions. The supervisor removes the new credential directory on failed
+  setup or after it reaps the NATS guard. It never scans older directories for
+  deletion. An abrupt supervisor exit can leave that launch's files behind.
+  JetStream files live separately under `<app-data>/nats/jetstream`.
 
 Userland link settings:
 
@@ -837,7 +846,7 @@ OpenSea capability keys:
 
 - `OPENSEA_INTEGRATION_MODE=auto|enabled|disabled` controls OpenSea workers and bot admission. A missing key or invalid OpenSea setting disables that venue and reports the reason. The app and other orderbook readers can start in all three modes.
 - `OPENSEA_API_KEY` enables OpenSea integration in `auto` mode. OpenSea workers and bot starts require the key in `enabled` mode as well.
-- With `auto` and no `OPENSEA_API_KEY`, desktop startup continues; the supervisor skips OpenSea indexer workers, backend/userland report OpenSea disabled, and Admin bots show the disabled reason instead of starting.
+- With `auto` and no `OPENSEA_API_KEY`, the supervisor skips the OpenSea stream and bootstrap workers. The reconciliation worker and scheduler still start for other venues. Backend and Userland report OpenSea disabled, and Admin shows the disabled reason for bots.
 - Bidding additionally requires `OPENSEA_STREAM_SECRET_KEY`, `OPENSEA_BIDDING_SECRET_KEY`, `OPENSEA_SNAPSHOT_SECRET_KEY`, and `BIDDING_ENABLED=true`.
 
 Core runtime keys are also validated (for backend/indexer startup), for example:
@@ -870,7 +879,7 @@ Important:
 - desktop runtime sets `ARTGOD_ENV_FILE` for child processes, so backend/indexer read this desktop config path explicitly
 - runtime artifact paths are resolved from bundled app resources, not from a workspace root path
 
-Startup-critical config remains env-file based at the child-process boundary. Do not move supervisor bootstrap config into the main SQLite database until Rust-owned startup and TS migrations have a shared ordering contract; the backend/indexer still own DB migrations. The Admin settings JSON is Rust-owned app-data, and the rendered `.env` must stay sufficient to start NATS, backend, indexer, and userland.
+Startup-critical config remains env-file based at the child-process boundary. Do not move supervisor bootstrap config into the main SQLite database until Rust-owned startup and TS migrations have a shared ordering contract; the backend/indexer still own DB migrations. The Admin settings JSON is Rust-owned app-data. The rendered `.env` supplies application settings. Native passes private endpoints and credentials separately through inherited channels and guarded NATS configuration.
 
 ## Supervisor Runtime Composition
 
@@ -888,11 +897,13 @@ Startup trigger:
 4. If no settings exist, or if `autostart infra` is disabled, runtime remains cleanly `stopped` and the Admin header action sequence guides `config` -> `start infra` -> `enter the userland`.
 5. If `autostart infra` is enabled, Rust renders/loads the desktop `.env`, validates runtime config, and starts the supervisor thread.
 
-Supervisor startup order:
+Each start rotates the private service identities, invalidates earlier sessions
+and binds the native gateway at the stable installation origin. The supervisor
+then runs the following steps.
 
 1. acquire the runtime's exclusive store lease and publish the NATS recovery activity
 2. run the native store-preservation child before NATS opens its files
-3. start bundled NATS with `--addr 127.0.0.1` and wait for its listener within the recovery deadline
+3. start bundled NATS with the generated TLS configuration and require an authenticated PONG within the recovery deadline
 4. run the jobs-stream maintenance artifact and require success: inspect stream/account/consumer state, reconcile disabled age expiry, remove only proven acknowledged leftovers, and verify a publish/delete
 5. run bundled SQLite market-data recovery before any database writers: migrate,
    resume copying/pruning, reset legacy listing history, remove obsolete
@@ -900,9 +911,10 @@ Supervisor startup order:
 6. run a separately presented best-effort compaction task, sharing the SQLite
    work deadline; insufficient headroom or a failed shrink does not undo logical
    readiness, and the task journals its one automatic VACUUM attempt
-7. start the backend and wait for its listener
-8. start enabled indexer workers; skip disabled OpenSea workers
-9. wait for backend semantic readiness via `GET /health/runtime`
+7. start the private backend and verify its certificate, epoch, nonce and
+   semantic health over mutual TLS
+8. start enabled indexer workers with role-specific identities
+9. repeat the authenticated `GET /health/runtime` check after spawning workers
 10. set runtime status to `running` only after semantic readiness succeeds
 
 The NATS task shares one deadline across native preparation, broker restore,
@@ -940,7 +952,10 @@ dependency stabilization, native policy review/unlock, and one exact framed
 stdin secret handoff. Desktop composition shares one prompt coordinator across
 wallet import, export, remove, and bot unlock operations, so only one native
 wallet prompt may be active.
-For bidding, Admin proposes collection ids and caps, Rust re-resolves each id through the canonical backend collection read model, and the native prompt reviews the exact identity and caps that enter the bot's immutable mandate.
+For bidding, Rust reads the current collection identities and caps from the
+private backend. The native prompt reviews those limits and the startup policy,
+including the onchain cancellation gas cap. Trading checks the current accepted
+job and policy again immediately before each offer signature.
 During long bidder warmup, bots move from `starting` to `bootstrapping`; the supervisor treats that as a live runtime phase and expects periodic bootstrap progress before final `running`.
 
 Each bot start reserves a monotonic lifecycle generation before dependency
@@ -986,8 +1001,8 @@ The top-level status remains `starting` or `restarting` during recovery.
 - Stop cancels recovery and cleans up without presenting a recovery error.
   The task deadline initiates cleanup, which retains the existing 30-second
   graceful-stop allowance per child (maintenance and NATS stop serially).
-- After recovery, a fresh 90-second service budget covers the serial backend
-  port and semantic-health waits (30 seconds each), with an allowance for
+- After recovery, a fresh 90-second service budget covers the two authenticated
+  backend health waits (30 seconds each), with an allowance for
   worker spawning. NATS preparation/restore uses the recovery budget above.
 - Later service startup failures and unexpected core-process exits retain the existing
   restart/backoff policy. No wallet-bound bot starts as a recovery task.
@@ -1003,7 +1018,7 @@ Frontend readiness behavior:
 - system tab exposes the lifecycle stream while the header action sequence remains the primary launch path
 - lifecycle reaches `ready` only after lifecycle orchestrator backend readiness probe succeeds, not merely when runtime status becomes `running`
 - admin UI does not execute userland collection/token route loads
-- userland browser UI uses `backend-api.ts` directly against backend localhost origin (`/api/*`)
+- Userland uses `backend-api.ts` for same-origin `/api/*` requests through the native gateway
 - runtime readiness uses events and bounded status polling through one reconciliation path;
   older revisions cannot replace a newer phase or operation
 - confirmed recovery uses the supervisor phase deadline instead of the ordinary
@@ -1018,7 +1033,7 @@ Frontend readiness behavior:
   while Start and Userland remain gated
 - both embedded Admin and the standalone lifecycle drawer expose cancellation;
   failure offers `retry start` after cleanup
-- userland product UI is served by backend static hosting at `backend_http_base_url` and opened in system browser via admin UI/tray action
+- the Admin or tray action opens the native HTTPS origin in the system browser. The gateway obtains static assets from the private backend
 
 ## Process Start Details
 
@@ -1038,9 +1053,14 @@ The wallet-bound Node command clears the parent process environment before it
 applies that frozen, Rust-resolved ArtGod map. Ambient launcher values such as
 Node startup options or dynamic-loader controls therefore cannot execute code
 in the key-bearing process before the stdin envelope is consumed.
-The fixed Node arguments place `--disable-sigusr1` exactly once before the
-trading artifact, so `SIGUSR1` cannot open a debugging session in the
-key-bearing process.
+All native-owned Node children use the shared protected argument policy in
+`artgod-sensitive-process`: `--disable-sigusr1` appears once before the artifact.
+This covers backend, workers, NATS maintenance and trading. The native SQLite
+lifetime guard preserves its outer protocol and applies the policy to its inner
+maintenance/compaction Node child. Signal-started inspection cannot open a second
+unauthenticated control path into those credential-bearing services. The maintained
+synthetic Node gate checks the pinned binary's argument placement, continued child
+liveness and absent inspector after signalling only its own fixture children.
 
 `src-tauri/crates/artgod-sensitive-process` owns sensitive-process startup and
 child containment. At Tauri-core and native-prompt startup, Unix lowers both
@@ -1200,16 +1220,19 @@ Matching `connect-src` security-policy events are saved as `api.request.csp`,
 including delayed events after a failed fetch. A generic fetch rejection alone
 does not establish a CORS or CSP cause.
 
+Admin readiness invokes the native `runtime_probe_backend` command and does not
+require an admitted Userland browser session. Native checks private HTTPS with
+the expected service certificate, runtime epoch and readiness nonce, and rejects
+a result from an operation that changed during the request. Userland/source web
+probes retain their ordinary HTTP and CSP diagnostics.
+
 The first retry and final failure request a separate native comparison, recorded
-as `api.request.native-check` and linked by session/event ID. It sends two
-concurrent GETs to the supervisor's numeric IPv4 loopback backend: runtime health
-and default chain. Both use the reported frontend Origin, bypass proxies, refuse
-redirects and retries, and have a two-second timeout. Results include status,
-CORS allow-origin/credentials, content type, timing and the health `ok` flag.
-The comparison is skipped if the runtime operation changed or is no longer
-running, and snapshots before/after the comparison expose a concurrent Stop.
-These checks never control readiness or start/recover services. Route data in
-`shared/http/runtime-routes.json` is shared by backend, frontend and Rust.
+as `api.request.native-check` and linked by session/event ID. It uses the same
+bounded authenticated health client and records the result and timing. The
+comparison is skipped if the runtime operation changed or is no longer running,
+and snapshots before/after expose a concurrent Stop. Diagnostic comparison does
+not start or recover services. Route data in `shared/http/runtime-routes.json`
+is shared by backend, frontend and Rust.
 
 Diagnostic writes do not gate readiness, Stop or shutdown. Boot records are
 buffered until the bridge loads; pending/in-flight writes are bounded, and the
@@ -1239,7 +1262,7 @@ To collect a reproduction:
 Desktop UI is split into:
 
 - admin UI (native Tauri WebView)
-- userland UI (regular browser tab at backend localhost origin)
+- Userland UI (regular browser tab at the installation’s HTTPS origin)
 
 Admin UI mounts a dedicated shell in root layout (`frontend/src/routes/+layout.svelte`):
 

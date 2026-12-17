@@ -256,11 +256,19 @@ assertion is waived and no production hardening is included.
 
 ## Execution Boundary
 
-The running guest contains the production headless runtime closure, real NATS
-and native SQLite, plus the coordinator and fake external services. It has no
+The guest runs the production backend, indexer workers and maintenance entrypoints
+with real NATS and native SQLite, plus the coordinator and fake external services. It has no
 host-mounted state or external network device. The VM backend uses fixed
 single-vCPU TCG execution, a pinned CPU/machine/epoch, an explicit kernel and
 firmware, and replay-aware block devices.
+
+The builder selects the `simulation` runtime profile in fresh per-run scratch.
+It uses the desktop exporter limits and a separate artifact marker. The guest
+starts each actor directly with `ARTGOD_RUNTIME_MODE=development` and
+`PUBLIC_APP_DEPLOYMENT_MODE=standard` for guest-local NATS and CSRF-protected
+HTTP writes. Desktop packaging rejects these artifacts. Replay covers the data
+plane only. Supervisor admission, installed TLS and Userland session security
+need separate desktop verification. Build a fresh guest after a profile change.
 
 The builder copies the pinned SQLite source without the host build directory
 and compiles only that copy in the builder container. It checks the guest

@@ -14,7 +14,21 @@ export type GetPriceChartContextRoute = {
     Params: { chain_ref: string; collection_ref: string };
 };
 export class GetPriceChartContextHttpAdapter {
-    constructor(private readonly context: GetPriceChartContextPort) {}
+    constructor(
+        private readonly context: {
+            getPriceChartContext(
+                ...args: Parameters<
+                    GetPriceChartContextPort["getPriceChartContext"]
+                >
+            ):
+                | ReturnType<GetPriceChartContextPort["getPriceChartContext"]>
+                | Promise<
+                      ReturnType<
+                          GetPriceChartContextPort["getPriceChartContext"]
+                      >
+                  >;
+        },
+    ) {}
     readonly handle = async (
         request: FastifyRequest<GetPriceChartContextRoute>,
     ) => {

@@ -11,8 +11,9 @@ flowchart LR
     RT[Rust Runtime Commands + Supervisor]
     KS[Rust Keystore Service]
     SP[Secret Prompt Helper<br/>Rust sidecar]
-    NATS[NATS]
-    BE[Backend HTTP]
+    G[Native HTTPS gateway<br/>and session authority]
+    NATS[NATS JetStream<br/>TLS and role permissions]
+    BE[Private backend HTTPS]
     IDX[Indexer Workers]
     BOT[Trading Bot Runtimes]
     B[Userland Browser UI]
@@ -32,6 +33,7 @@ flowchart LR
     RT --> SP
     KS --> WS
 
+    RT --> G
     RT --> NATS
     RT --> BE
     RT --> IDX
@@ -43,16 +45,19 @@ flowchart LR
     IDX <--> NATS
     NATS --> BOT
     BOT --> DB
+    BOT -->|bidding policy and leases| BE
 
     U --> B
-    B --> BE
+    B -->|installation HTTPS origin| G
+    G <-->|mutual TLS| BE
 ```
 
 ## Notes
 
 - Admin UI is privileged through Tauri command bridge.
-- Userland browser UI has no Tauri bridge. It accesses the backend over
-  localhost HTTP for reads and CSRF-guarded local mutations.
+- The browser pairs through the [native gateway](04-desktop-userland-request-path.md).
+  Backend operations check the admitted session and its permissions. Browser
+  writes also require CSRF protection. Userland has no Tauri bridge.
 - Admin-managed application settings cross the Tauri command boundary before
   Rust writes app-data JSON and renders the runtime `.env` for child-process
   startup.

@@ -245,7 +245,7 @@ export interface BootstrapCommandQueuePort {
         chainId: number;
         runId: number;
         collectionId: number;
-    }): Promise<void>;
+    }): void;
     publishBootstrapMetadataProcess(input: {
         chainId: number;
         runId: number;
@@ -256,7 +256,7 @@ export interface BootstrapCommandQueuePort {
         anchorBlock: number;
         anchorHash: string;
         anchorTimestamp: number;
-    }): Promise<void>;
+    }): void;
     publishBootstrapImageCacheProcess(input: {
         chainId: number;
         runId: number;
@@ -266,5 +266,5 @@ export interface BootstrapCommandQueuePort {
         anchorBlock: number;
         anchorHash: string;
         anchorTimestamp: number;
-    }): Promise<void>;
+    }): void;
 }

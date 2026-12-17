@@ -1,188 +1,194 @@
 # Local Runtime Trust
 
-ArtGod runs the backend, frontend, workers, database, and broker on the user's
-machine. Loopback reduces network exposure, but it does not prove which local
-process owns a port or which browser session belongs to the supervised desktop
-composition.
+ArtGod's installed desktop keeps its backend, workers, broker, database and native
+services on the user's machine. Native owns installation identity, browser
+admission, service identity, runtime lifecycle and wallet custody. Userland
+configures collections and bidding; backend use cases own domain validation and
+durable state.
 
-This document states the current guarantee and the separate authenticated-local-
-runtime direction. It does not claim that future identity work is already
-implemented.
+The [implementation record](trusted-userland/06-production-implementation.md)
+describes current source and dated evidence. Earlier
+[discovery and experiments](trusted-userland/README.md) preserve design history;
+their pre-implementation inventories are not the current transport contract.
+[BKL-052](../planning/01-unified-backlog.md) remains partial. This document does
+not establish merge or release readiness.
 
 ## Current Boundary
 
-Installed Userland is served by the local backend at the configured loopback
-origin. The Admin development/Vite origin is a separate listener. Exact values
-and modes are owned by the [port catalog](../ports/01-port-catalog.md) and
-settings manifest.
+The browser connects to the native HTTPS gateway at a stable, installation-specific
+hostname. Its listener binds numeric IPv4 loopback. Native provisions separate
+private HTTPS listeners for backend/authority traffic and a role-authenticated
+NATS TLS listener. The [port catalog](../ports/01-port-catalog.md) and settings
+manifest own configured ports; private endpoints come from native bootstrap.
 
-Current backend mutations require:
+There are two distinct identity lifetimes:
 
-- an allowed normalized `Host`;
-- an allowed normalized browser `Origin`;
-- an `X-ArtGod-CSRF` token matching the `HttpOnly`, `SameSite=Strict` CSRF
-  cookie.
+- The browser identity persists in application data. Explicit native trust controls
+  enroll its constrained issuer; normal leaf renewal preserves hostname and trust.
+  Repair/removal/replacement identify the exact issuer and retain cleanup evidence.
+- A new private CA and service identities belong to each runtime epoch. Gateway,
+  backend, supervisor, workers and broker authenticate permitted peers. Restart
+  invalidates old service credentials and interactive admission. This CA is never
+  enrolled in browsers or OS trust stores.
 
-Those checks protect normal cross-site request paths. They do not authenticate
-the process serving an allowed loopback origin. A process that legitimately
-controls that origin can obtain a CSRF response and send same-origin writes.
+The [identity contract](../../src-tauri/crates/artgod-runtime-identity/README.md)
+owns constraints, storage, renewal and supported trust adapters.
 
-The desktop supervisor also checks listener/process health and owns child
-lifecycle. A successful port or HTTP health probe proves responsiveness, not
-cryptographic runtime identity.
+### Startup and browser operations
 
-## Security Claims and Non-Claims
+Only the supervisor starts the HTTPS gateway and private authority. While
+infra is stopped, Browser settings can inspect or replace the installation
+identity and manage trust. Status shows the configured address, an empty epoch
+and no sessions. Opening Userland and issuing bot credentials require a live
+runtime. A failed startup also closes the gateway before a retry.
 
-The public-alpha boundary assumes the user-selected RPC endpoints report chain
-state truthfully and treats ordinary Userland/browser input as untrusted
-proposals.
+1. Native launches the current epoch in dependency order. Node children receive
+   bounded bootstrap over inherited channels; NATS uses native-owned guarded
+   configuration. Credentials do not enter browser JavaScript, argv or child
+   environment values.
+2. Supervisor checks backend TLS identity, epoch, nonce and semantic health before
+   starting normal workers. An open port alone is insufficient.
+3. Native approval binds a short-lived, single-use ticket to a browser pairing
+   proof and selected permissions. The native command opens the return URL without
+   exposing its ticket to Admin JavaScript. Userland removes the fragment before
+   redemption. The workspace starts with collection discovery, which requires
+   View collections. Admin warns before granting API access without it.
+   Userland shows the granted permissions and offers reconnection in that case.
+   Granting another permission never adds View collections implicitly.
+4. The gateway owns Secure, HttpOnly, host-only, SameSite Strict session cookies.
+   It preserves CSRF/operation identity, strips supplied authority headers and
+   forwards the actual caller over private mutual TLS.
+5. Backend application ports request native scope/operation acceptance and enforce
+   domain rules. Accepted writes, final receipts and queued commands share their
+   owning transaction. Publication and downstream effects have separate
+   acknowledgement and recovery contracts.
 
-For bidding, this means:
+The [request diagram](../diagrams/04-desktop-userland-request-path.md) shows this
+flow. The [backend guide](../backend/02-http-security-and-deployment-modes.md)
+distinguishes transport authentication from API deployment scope.
 
-- a browser can propose, revise, pause, or archive jobs through backend use
-  cases;
-- native review grants an immutable per-process authorization for exact
-  collection identity and per-offer limits;
-- the restricted signer validates marketplace payloads against that
-  authorization before signing or sending the one allowed approval transaction;
-- there is no aggregate spend/job/open-order budget within those per-offer caps.
+### Evidence and authority inventory
 
-Wallet passphrases and private keys do not cross HTTP. Rust owns encrypted
-keystores, the native prompt, authorization review, one-shot secret handoff, and
-parent-liveness containment. See
-[Wallet Keystore and Bot Unlock](03-wallet-keystore-and-bot-unlock.md).
+| Boundary                | Current owner and behavior                                                                                                                                                                                                                     |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Browser ingress         | Native authority/gateway owns HTTPS, pairing, admission, expiry, revocation and bounded streaming connections. Backend operations enforce admitted permissions.                                                                                |
+| Private HTTP            | Exact epoch and permitted client/server identities protect backend, native authority, readiness and signing-policy reads.                                                                                                                      |
+| NATS/RPC                | Generated permissions consume queue/consumer contracts. The domain worker's actual global outbox destinations determine its concrete publication rights, including main/gap work. Consumer payload isolation has the limitation below.         |
+| Process launch/lifetime | Native containment and parent channels fence managed children. Shared protected Node arguments disable signal-started inspection for backend, workers, maintenance and bots. Packaged child environments remove ambient Node loader variables. |
+| Admin/native            | Local Tauri capabilities govern trust, admission, runtime and wallet actions. Browser Userland has no generic native bridge.                                                                                                                   |
+| Signing                 | Rust retains keystores, unlock and recipient integrity. The signer checks canonical job/revision/policy and the final typed order before acquiring a durable lease.                                                                            |
+| Images/artwork          | Cached originals carry a passive response sandbox and no-sniff header, including direct SVG navigation. Script-enabled artwork uses a separate opaque renderer. Passive resource loading is not a blanket egress sandbox.                      |
+| Build policy            | Installed artifacts select immutable native authentication. Full/public artifacts have a separate policy and explicit mode. Child environment changes cannot downgrade installed authentication.                                               |
 
-The current model does not protect against arbitrary code execution in Tauri
-core or the privileged Admin WebView, same-user process-memory access, or direct
-writes to app-data, SQLite, or keystore files. Those are host-compromise
-capabilities outside the public-alpha threat model. Release builds do separately
-fail closed when the staged key-bearing runtime file set, hashes, or path types
-differ from the manifest embedded in the desktop executable; that check does not
-defeat an attacker able to replace both the trusted executable and runtime
-closure.
+Implementation owners include the [shared contract](../../shared/security/runtime-contract.json),
+[supervisor](../../src-tauri/src/runtime/supervisor.rs),
+[application authority](../../backend/src/application/security/authorized-application.ts)
+and [broker renderer](../../scripts/security/generate-nats-role-permissions.ts).
+Release signatures authenticate distributed artifacts; service identities
+separately authenticate live endpoints.
 
-## Local Port Impersonation
+## Wallet and Durable-Work Semantics
 
-The unresolved threat is a stale or hostile local process that:
+Userland saves canonical bidding jobs/policy through backend use cases. Admin does
+not maintain a duplicate job manifest. Native startup still owns wallet unlock,
+approved recipients and native startup limits. The
+[wallet threat model](03-wallet-keystore-and-bot-unlock.md) and
+[bidding runtime](../trading/01-bidding-runtime-and-jobs.md) own those limits.
 
-- binds an expected backend/frontend port before ArtGod starts;
-- keeps serving an old composition after the supervisor expects a fresh one;
-- returns a healthy-looking response from the wrong runtime;
-- serves browser content from an allowed origin and submits same-origin writes.
+Native acceptance serializes with revocation. A command accepted first may finish
+its database transaction afterward. Revocation rejects later admissions; it does
+not retract accepted work, signatures/orders or establish settlement. Interactive
+expiry is distinct from stopping durable automation. Requested/effective policy
+revisions preserve unresolved signing/submission obligations.
 
-CSRF, CORS, and same-origin policy do not solve this because the impersonator
-owns the already-trusted origin. Process-name checks and response-body magic
-strings are similarly weak identity signals.
+Direct app-data/SQLite and process-memory access are separate capabilities from an
+unauthorized loopback client. File permissions do not isolate arbitrary same-user
+processes. Broker credentials do not restrict a trusted child's direct database
+or filesystem authority. A stolen valid session is a bearer; arbitrary script in
+the authenticated origin can use its scopes. HttpOnly does not prevent session
+riding.
 
-## Why A Browser Bearer Secret Is Insufficient
+## Other Compositions
 
-A per-run or per-install secret helps only while arbitrary JavaScript on the
-trusted origin cannot read or replay it. These shapes do not add meaningful
-identity:
+Public hosted web uses the SSR web frontend and full runtime with explicit public
+mode. Its edge proxy owns ordinary public HTTPS. Public single-collection scope
+omits operator/CSRF routes and private bidding context; visitors do not enroll an
+installation issuer or pair with native. Private Compose networking does not
+inherit native epoch PKI merely by using the same packages.
 
-- returning the secret to browser JavaScript;
-- embedding it in static Userland assets;
-- sending it over ordinary browser-visible loopback HTTP;
-- asking an unauthenticated local frontend proxy to inject it.
+The [hosted runbook](../deploy/01-web-hosted-read-only.md) still requires closing
+public ingress during standard-mode bootstrap and rebuilding both mode-specific
+artifacts before reopening it. A permanent private operator adapter is separate
+work. Enabled metrics also need actual per-network listener checks; attaching an
+observability network alone does not isolate a wildcard container listener.
 
-A supervisor-owned credential can still authenticate child-to-child calls when
-it never enters the browser. That secures a process channel; it does not by
-itself tell a system browser that the peer is the intended signed ArtGod app.
-
-## Transport Identity
-
-Loopback HTTPS is useful when the client authenticates the exact peer. Encryption
-alone does not solve port ownership.
-
-Weak shapes include unpinned self-signed certificates, click-through browser
-warnings, or one broadly shared certificate/private key. A useful supervisor
-channel would instead:
-
-1. let Rust create/load per-install identity material in app-data;
-2. give derived certificate material only to the expected child runtimes;
-3. make those runtimes fail closed when identity is missing or malformed;
-4. pin the expected certificate or local CA in supervisor health checks;
-5. classify a responding wrong certificate as port impersonation, not ordinary
-   startup delay;
-6. rotate/remove identity material through an explicit desktop lifecycle.
-
-This establishes supervisor-to-runtime identity. Browser-to-runtime trust is a
-different problem because executable code signing and browser TLS trust stores
-are separate systems.
-
-## Browser Trust Options
-
-### Per-install local trust root
-
-An installer or explicitly approved native flow can install a narrowly scoped
-local CA and issue runtime certificates. Browsers receive normal TLS identity,
-but installation, removal, rotation, Linux distribution variance, and Firefox
-trust-store behavior create significant security and support burden.
-
-### Public hostname and certificate
-
-A public ArtGod-controlled name can resolve to loopback and use a publicly
-trusted certificate. Browser UX is simpler, but the private key is not naturally
-per-install; any holder can impersonate the local endpoint. Supervisor pinning
-would still be required.
-
-### Authenticated supervisor channel, browser HTTP unchanged
-
-The supervisor can detect stale/wrong runtime owners while Userland keeps the
-current HTTP origin. This improves composition integrity but does not give the
-browser transport identity. It is useful only if privileged browser writes stay
-bounded by other native policy.
-
-### Move privileged writes behind native commands
-
-System-browser Userland can remain read-mostly while sensitive writes enter
-through the signed Tauri/native boundary. This avoids browser trust-store
-distribution for those actions but changes product flows and does not remove the
-need to authenticate supervised runtime listeners.
-
-## Decision Boundary
-
-Current policy is:
-
-- keep CSRF focused on browser cross-site protection;
-- keep the installed Userland origin allowed while the current desktop serving
-  model exists;
-- keep secrets and final signer authority outside HTTP;
-- treat local port ownership/authenticated runtime identity as a dedicated
-  desktop security feature, not a CSRF tweak;
-- do not install a local trust root or expose a browser bearer secret without a
-  cross-platform lifecycle and threat-model review.
-
-A future implementation must decide:
-
-- which production listeners need cryptographic identity;
-- whether the browser calls the backend directly or through an authenticated
-  local server component;
-- which writes, if any, move behind native commands;
-- whether local trust-root installation is acceptable on Linux, macOS, Windows,
-  and Firefox;
-- backup, rotation, revocation, uninstall, and wrong-runtime recovery UX.
-
-## Required Verification For A Future Identity Layer
-
-The maintained desktop harness must cover:
-
-- expected process and certificate identity;
-- port already owned by a fake responder;
-- stale ArtGod process on an expected port;
-- wrong, expired, rotated, missing, and malformed certificate material;
-- supervisor restart and identity preservation/rotation;
-- clear fail-closed user recovery without weakening listener boundaries;
-- removal of trust material during uninstall or explicit reset.
-
-Do not improvise system display automation for this work. Native rendered states
-need a maintained native harness or explicit user QA; listener/certificate state
-can be tested through repository-owned process and network fixtures.
+Source development is selected separately. Neither its debugging surface nor
+public routing can disable installed authentication. Collection count, URL layout
+and public authorization must remain distinct in the separate multi-collection
+follow-up.
 
 ## Current Limits and Future Direction
 
-Authenticated local runtime identity is not implemented. The outcome is tracked
-as `BKL-052` in the [unified backlog](../planning/01-unified-backlog.md). Until it
-lands, loopback exposure, desktop child ownership, backend request checks, and
-native signer policy are complementary defenses, not proof of browser/runtime
-identity.
+The November 10 review identified source defects and evidence gaps. Narrow
+remediation covers passive cached SVG responses, protected Node arguments, the
+actual outbox publisher's rights and the hosted Node pin. The
+[implementation record](trusted-userland/06-production-implementation.md) records
+verification separately from historical gates.
+
+The [policy and recovery contracts](trusted-userland/06-production-implementation.md#canonical-bidding-and-recovery)
+address SL-003 and SL-004. The bot reads individual jobs before signing and
+uses bounded pages for synchronization. Userland releases confirmed rejections
+and checks for a committed receipt when a response is lost.
+
+Two high-priority findings remain open.
+
+- **SL-005** tracks [untrusted resource fetching](#untrusted-resource-fetching).
+- **SL-007** tracks [NATS consumer provisioning](#nats-consumer-provisioning).
+
+Installed purge remains hidden/rejected until producer/effect quiescence is
+proven. BKL-064/065 remain partial. Credential theft, same-origin script and
+trusted-core compromise retain the stated threat-model limits; no full-machine
+compromise prevention is claimed.
+
+Local checks do not establish live bidding, full worker crash/redelivery,
+existing SQLite/JetStream upgrades, exact-commit CI or packaged trust/Admin/browser
+journeys. macOS adapters need qualification on both architectures. Windows/Safari
+and real wallet extensions retain their support/evidence limits. Text-chat
+fixtures are an adapter proof, not a shipped namespace-chat product.
+
+### Untrusted resource fetching
+
+[BKL-083](../planning/01-unified-backlog.md#correctness-and-safety) tracks SL-005.
+Backend collection inspection and indexer metadata and image fetching accept
+collection-supplied URLs. Direct requests and redirects can reach local or
+private services. The current timeout ends at response headers, and metadata
+JSON decoding lacks a byte limit.
+
+Use a shared policy for untrusted resources in desktop and hosted deployments.
+Validate the connected address on every attempt and redirect, including IPv6
+and DNS changes. Bound redirects, streamed and decoded bytes, total time and
+idle time, and cancel stalled reads. Cover oversized data URIs and JSON as well
+as normal artwork. Preserve local RPC and private gateway access through
+explicit operator configuration. Collection input must never grant that access.
+
+### NATS consumer provisioning
+
+[BKL-084](../planning/01-unified-backlog.md#correctness-and-safety) tracks SL-007.
+An installed worker's current credential can use an allowed JetStream consumer
+API with a delivery destination outside its role. The review demonstrated
+delivery to a different role's inbox. The broker checks the API subject and
+filter, while the client chooses the delivery destination inside the payload.
+
+Enforce the destination even when a caller uses the credential directly.
+Consider having native-supervised maintenance provision consumers and letting
+workers attach to their assigned consumers. Verify denied cross-role, management
+and job destinations alongside successful delivery and acknowledgement. Preserve
+main and gap consumers, bidding signals, pending work and acknowledgement
+progress across reconnects, runtime epoch changes and existing-store upgrades.
+
+## Verification
+
+Use maintained commands in the implementation/build records. Distinguish source,
+real browser/broker fixtures, installed/staged resources, native packages and CI.
+Record pinned inputs, exact sources, ignored/skipped cases and unexecuted gates.
+Documentation checks remain `yarn check:docs` and `yarn test:docs`.

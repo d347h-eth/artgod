@@ -612,9 +612,10 @@ yarn cargo:age-gate
   steers each locked crates.io package toward the newest non-yanked,
   Cargo-caret-compatible version that is at least the configured age.
 - `yarn cargo:age-gate` is read-only and checks every independent Cargo root in
-  `scripts/build/cargo-projects.mjs`: the desktop, native secret prompt and
-  standalone sensitive-process tests. Their lockfiles are tracked; a missing
-  lockfile fails admission. Shared crate versions are checked once.
+  `scripts/build/cargo-projects.mjs`: desktop, native secret prompt, sensitive
+  process, runtime authority and runtime identity. Their lockfiles are tracked;
+  a missing lockfile fails admission. Shared crate versions are checked once,
+  after conflicting locked checksums have been rejected.
 - The age gate prints one line per checked package version with the completed
   count, selected total, percentage, and admission result. Fresh-version
   exceptions and violations include their details on that same line; the final
@@ -650,6 +651,21 @@ yarn cargo:age-gate
   Run standalone invocations through `yarn node` to load the locked dependencies.
   The Linux bundle
   wrapper retains its additional pinned packaging-input controls.
+- If crates.io metadata is rate-limited, `yarn cargo:age-gate --sparse-index
+  "$CARGO_SPARSE_INDEX"` checks an existing official Cargo sparse-index cache.
+  Set that variable to the registry directory containing `.cache` under your
+  Cargo home. Its configuration must name the official crates.io download and API
+  endpoints. Use the official index previously populated by Cargo; the caller
+  selects and trusts this local provenance. Checksums bind crate content, not the
+  cached publication timestamp. The offline check requires each locked crate's
+  checksum and valid immutable publication time; missing or mismatched records
+  fail closed. It uses
+  the same age policy and dated exceptions, and does not refresh advisory or yank
+  status. The default checks all five maintained roots. Use `--lockfile` only
+  when intentionally limiting a diagnostic to one root.
+- Run `node --test scripts/security/cargo-age-gate.test.mjs
+  scripts/security/cargo-age-gate-utils.test.mjs` for registry transport, progress
+  and offline-cache policy regressions.
 - CI runs `yarn install --immutable --mode=skip-build` before this alias for
   the same fresh-checkout package-script install-state reason.
 
@@ -1200,16 +1216,22 @@ export SQLITE_TMPDIR="$TMPDIR"
 # Staged resources must already have been prepared through the normal build.
 yarn test:sqlite:recovery-runtime
 
+# Compiled installed artifact with existing project-local dependencies, without
+# claiming staged or packaged coverage. Native bootstrap remains mandatory.
+yarn test:sqlite:recovery-runtime \
+  --artifact indexer/dist-desktop/sqlite-market-data-maintenance.mjs \
+  --node "$ARTGOD_TEST_NODE_BINARY"
+
 # Explicit disposable COPY only; originals and any WAL must first be copied
 # together while quiescent. No command here chooses a real app-data path.
 yarn node --import tsx indexer/scripts/verify-sqlite-market-data-recovery.ts \
-  tmp/sqlite-storage-qa/copied-db --mutate-copy --skip-read-baseline --compact \
+  tmp/sqlite-storage-qa/copy/db --mutate-copy --skip-read-baseline --compact \
   --chain-id 1 --weth-address 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2 \
   --runtime-root src-tauri/resources/runtime
 
 # EXPLAIN the actual current collection read-model statements without running them.
 yarn node --import tsx indexer/scripts/profile-collection-storage.ts \
-  tmp/sqlite-storage-qa/copied-db 1 --copied-db --plan-only \
+  tmp/sqlite-storage-qa/copy/db 1 --copied-db --plan-only \
   --chain-id 1 --weth-address 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2
 
 # Listing-history UI coverage is separate from runtime lifecycle coverage.
@@ -1221,6 +1243,12 @@ Supply the chain, WETH address and collection appropriate to your copy. These
 inputs are required; neither script derives market configuration from environment
 settings or database contents. The verifier's chain selects read measurements,
 not the scope of recovery: recovery and preservation checks still cover the whole copy.
+
+For `--runtime-root`, place each copied database and its WAL in a dedicated
+directory below `tmp/sqlite-storage-qa/`. Use independent regular files.
+Both bundled checks build the native SQLite guard with locked, offline Cargo.
+The guard supplies a private startup frame and holds the maintenance process
+open while the verifier runs. No wallet or trust enrollment is involved.
 
 The runtime harness creates only synthetic data under `tmp/sqlite-storage-qa/`.
 It kills its own fixture writer to leave a committed WAL, interrupts bundled

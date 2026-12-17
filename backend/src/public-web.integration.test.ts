@@ -13,6 +13,7 @@ import { NFT111K_EXTENSION_KEY } from "@artgod/shared/extensions/111k";
 import { buildCollectionViewsPath } from "@artgod/shared/http/collection-routes";
 import { createPublicWebFixture } from "./testing/public-web-fixture.js";
 import { createBackendApp } from "./index.js";
+import { TOKEN_IMAGE_CACHE_CONTENT_SECURITY_POLICY } from "./http/common/userland-content-security.js";
 import { ViemBackendRpcClient } from "./infra/rpc/viem-backend-rpc.js";
 import { SqlitePublicBlockspaceCoverage } from "./infra/sync-backfill/sqlite-public-blockspace-coverage.js";
 import {
@@ -107,6 +108,10 @@ describe("multi-site public production composition", () => {
                 const media = await app.inject({ url: scope.image });
                 expect(media.statusCode).toBe(200);
                 expect(media.body).toContain(scope.slug);
+                expect(media.headers["content-security-policy"]).toBe(
+                    TOKEN_IMAGE_CACHE_CONTENT_SECURITY_POLICY,
+                );
+                expect(media.headers["x-content-type-options"]).toBe("nosniff");
             }
             for (const suffix of [
                 "",

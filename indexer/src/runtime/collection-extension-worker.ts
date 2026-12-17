@@ -6,6 +6,9 @@ import {
 import { SqliteTraitCatalog } from "../infra/metadata/sqlite-trait-catalog.js";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import { connectIndexerRpcBudget } from "./rpc-budget.js";
+import { natsJobConsumerName } from "../domain/nats-consumers.js";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-bootstrap";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -51,6 +54,9 @@ const COLLECTION_EXTENSION_ARTIFACT_MAX_ATTEMPTS = 5;
 
 async function main() {
     try {
+        await initializeRuntimeSecurity(
+            RUNTIME_SECURITY.roles.indexerCollectionExtension,
+        );
         const config = loadConfig();
         setDbPath(config.dbPath);
         const runtimeApm = await initRuntimeApm({
@@ -113,7 +119,10 @@ async function main() {
             {
                 acceptGapWork: true,
                 queue: QUEUE_NAMES.CollectionExtensionArtifacts,
-                consumerName: `collection-extension-artifacts-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.CollectionExtensionArtifacts,
+                    config.chainId,
+                ),
                 maxInFlight:
                     config.bootstrap.collectionExtensionArtifactConcurrency,
                 extendLeaseMs: resolveCollectionExtensionArtifactLeaseRenewMs(

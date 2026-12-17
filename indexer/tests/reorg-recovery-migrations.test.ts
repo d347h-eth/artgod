@@ -54,7 +54,12 @@ const FEATURE_MIGRATIONS = new Set([
     NEWEST_GAP_MIGRATION,
     LEGACY_HEADER_CLEANUP_MIGRATION,
 ]);
-const MAIN_MIGRATION = "062_trait_competition_presets.sql";
+// A recovery-only installation predates the preset tables and the generation
+// triggers that depend on them. Apply both together in the upgrade phase.
+const PRESET_MIGRATIONS = new Set([
+    "062_trait_competition_presets.sql",
+    "077_bidding_policy_generation.sql",
+]);
 
 describe("integrated reorg recovery migration upgrades", () => {
     loadTestEnv();
@@ -204,7 +209,7 @@ describe("integrated reorg recovery migration upgrades", () => {
             const initial = filenames.filter((file) =>
                 first === "main"
                     ? !FEATURE_MIGRATIONS.has(file)
-                    : file !== MAIN_MIGRATION,
+                    : !PRESET_MIGRATIONS.has(file),
             );
             for (const file of initial)
                 await copyFile(

@@ -23,6 +23,11 @@ export function resolveNatsJobSubjectPrefix(streamPrefix: string): string {
     return `${streamPrefix}.${NATS_JOB_SUBJECT_TOKEN}`;
 }
 
+/** Core NATS hint outside JetStream. SQLite owns the pending jobs. */
+export function resolveNatsOutboxWakeSubject(streamPrefix: string): string {
+    return `artgod.outbox-wake.${streamPrefix}`;
+}
+
 // Resolves the wildcard subject owned by the shared jobs stream.
 export function resolveNatsJobStreamSubjectFilter(
     streamPrefix: string,

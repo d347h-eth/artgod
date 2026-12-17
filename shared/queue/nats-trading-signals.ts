@@ -1,0 +1,4 @@
+/** Wake-ups are hints; the durable command outbox remains authoritative. */
+export const NATS_TRADING_SIGNAL_MAX_AGE_NANOS = 24 * 60 * 60 * 1_000_000_000;
+export const NATS_BIDDING_SIGNAL_CONSUMER =
+    "trading-bidding-bot-command-signals";

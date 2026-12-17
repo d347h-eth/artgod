@@ -12,26 +12,22 @@ and `.env.observability.example`. The tables below list default ports.
 
 ## Installed Desktop Binding Scope
 
-The installed desktop composition owns two persistent inbound TCP listeners:
+Native owns the installation’s browser-facing HTTPS origin on
+`127.0.0.1:42710` by default. The configured hostname remains stable across
+launches. The private backend and native authority each use a separate
+OS-assigned IPv4 loopback port. Native passes those endpoints to the services
+with their credentials for the current runtime epoch.
 
-- backend API and userland static content on `127.0.0.1:42710` by default
-- bundled NATS clients on `127.0.0.1:42720` by default
+Bundled NATS uses `127.0.0.1:42720` by default. Native generates a loopback-only
+configuration that requires TLS and maps authenticated client identities to
+their role permissions. The desktop does not start the NATS monitoring listener.
 
-When the operator enables bidding metrics, the running bidding bot adds one
-optional listener on `127.0.0.1:42753` by default.
-
-Rust requires the numeric IPv4 loopback address `127.0.0.1` for both listeners
-before it starts child processes. It passes NATS an explicit address flag and
-rebuilds the backend child value from validated config. Custom ports remain
-supported, but desktop wildcard, hostname, IPv6, LAN, and public bind addresses
-are rejected. Rust also forces the optional bidding metrics host to numeric
-IPv4 loopback and does not expose that host in Admin. `42701` is a
-development/Admin Vite port, not the installed userland origin. The installed
-desktop does not start the `42723` NATS monitor. In the production profile,
-backend/indexer metrics and all APM/profile implementations remain compile-time
-no-ops; the bidding Prometheus endpoint is its only exporter exception.
-Compose and deploy binding
-requirements remain separate.
+The gateway and NATS ports are configurable. Rust requires the numeric IPv4
+loopback address before launching children. The optional bidding metrics endpoint
+also binds `127.0.0.1`, on `42753` by default, with only its port configurable.
+Production desktop builds omit backend and indexer metrics and all profiling
+and tracing exporters. Compose and hosted deployments configure their own
+listeners.
 
 The opt-in [local desktop build](../desktop/01-tauri-build-and-runtime.md#local-desktop-build-contract)
 also includes the existing backend/indexer metrics endpoints on `42740`–`42752`
@@ -52,7 +48,9 @@ profile exporters use the configured Tempo and Pyroscope URLs.
 | `42707` | Supervisor recovery E2E app        | Synthetic Admin runtime harness                                   | `frontend/package.json`                                  |
 | `42708` | Admin observability E2E app        | Vite E2E server                                                   | `frontend/e2e/config-observability-harness.mjs`          |
 | `42709` | Two-host public web E2E edge       | Built SSR handler and production backend with disposable fixtures | `shared/testing/public-web.ts`                           |
-| `42710` | Backend HTTP API                   | Backend runtime, deploy Caddy proxy, frontend dev proxy           | `config/settings.manifest.toml`, `backend/src/config.ts` |
+| `42710` | Desktop HTTPS or backend HTTP      | Native desktop gateway, or the development and hosted backend     | `config/settings.manifest.toml`, `backend/src/config.ts` |
+| `42711` | Browser session E2E app            | Isolated browser and Admin UI harness                             | `frontend/src/lib/e2e/browser-session-fixtures.ts`       |
+| `42712` | Collection views E2E app           | Built Userland collection and token preview fixtures              | `frontend/playwright.collection-views.config.ts`         |
 
 ## Local Infra
 

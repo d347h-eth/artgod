@@ -1,14 +1,20 @@
 import { escapeHtml } from '$lib/html';
+import { IS_INSTALLED_USERLAND_TARGET } from '$lib/runtime/frontend-target';
+import { notifyBrowserSessionRejected } from '$lib/session/browser-session-rejection';
+import {
+	isAllowedTokenMediaUrl,
+	TOKEN_MEDIA_FRAME,
+	type TokenMediaFrameSource
+} from '@artgod/shared/media/token-media-frame';
+import {
+	isTokenImageCachePublicPath,
+	tokenImageCachePathScope,
+	TOKEN_IMAGE_CACHE_PUBLIC_PATH_PREFIX
+} from '@artgod/shared/media/token-image-cache-paths';
 
 export type TokenMediaIframeSource =
-	| {
-			kind: 'src';
-			value: string;
-	  }
-	| {
-			kind: 'srcdoc';
-			value: string;
-	  };
+	| TokenMediaFrameSource
+	| { kind: typeof TOKEN_MEDIA_FRAME.cachedImage; value: string; title: string };
 
 export function tokenMediaTitle(tokenId: string): string {
 	return `token ${tokenId}`;
@@ -19,19 +25,60 @@ export function resolveTokenMediaIframeSource(
 	imageUrl: string | null,
 	title: string
 ): TokenMediaIframeSource | null {
-	if (animationUrl) {
+	if (animationUrl && isAllowedTokenMediaUrl(animationUrl)) {
 		return {
 			kind: 'src',
 			value: animationUrl
 		};
 	}
 	if (imageUrl) {
+		if (isTokenImageCachePublicPath(imageUrl) && IS_INSTALLED_USERLAND_TARGET)
+			return { kind: TOKEN_MEDIA_FRAME.cachedImage, value: imageUrl, title };
 		return {
 			kind: 'srcdoc',
 			value: buildImagePreviewDocument(imageUrl, title)
 		};
 	}
 	return null;
+}
+
+/** Opaque frames have no session. Only fetch a canonical cache entry here and
+ * send its bounded image bytes, never an authenticated URL or credentials. */
+export async function loadCachedTokenImage(path: string, signal: AbortSignal): Promise<Blob> {
+	const relative = path.slice(TOKEN_IMAGE_CACHE_PUBLIC_PATH_PREFIX.length + 1);
+	if (
+		!isTokenImageCachePublicPath(path) ||
+		new URL(path, location.origin).pathname !== path ||
+		!tokenImageCachePathScope(decodeURIComponent(relative))
+	) {
+		throw new Error('Invalid cached token image path');
+	}
+	const response = await fetch(path, {
+		mode: 'same-origin',
+		credentials: 'same-origin',
+		redirect: 'error',
+		cache: 'no-store',
+		signal
+	});
+	if (response.status === 401) notifyBrowserSessionRejected();
+	const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+	const original = path.endsWith('.bin') && type === TOKEN_MEDIA_FRAME.binaryImageType;
+	if (!response.ok || !type || (!type.startsWith('image/') && !original) || !response.body) {
+		throw new Error('Cached token image unavailable');
+	}
+	// Count decoded bytes even if Content-Length is absent or describes compressed data.
+	let bytes = 0;
+	const limited = response.body.pipeThrough(
+		new TransformStream<Uint8Array, Uint8Array>({
+			transform(chunk, controller) {
+				bytes += chunk.byteLength;
+				if (bytes > TOKEN_MEDIA_FRAME.maxImageBytes)
+					throw new Error('Cached token image too large');
+				controller.enqueue(chunk);
+			}
+		})
+	);
+	return new Response(limited, { headers: { 'content-type': type } }).blob();
 }
 
 export function resolveTokenMediaAspectRatio(
@@ -51,8 +98,12 @@ export function resolveTokenMediaAspectRatio(
 // existing fallback when an image is absent or cannot be decoded.
 export function observeTokenImageAspectRatio(
 	imageUrl: string | null | undefined,
-	onRatio: (ratio: number) => void
+	onRatio: (ratio: number) => void,
+	frameSource?: TokenMediaIframeSource | null
 ): (() => void) | undefined {
+	// The isolated renderer already decodes this exact cached image. Reading
+	// its URL again here would duplicate an authenticated, no-store download.
+	if (frameSource?.kind === TOKEN_MEDIA_FRAME.cachedImage) return;
 	const url = imageUrl?.trim();
 	if (!url || typeof Image === 'undefined') return;
 	const probe = new Image();

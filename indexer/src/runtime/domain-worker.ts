@@ -20,6 +20,9 @@ import {
     bindRpcValidationFactory,
     connectIndexerRpcBudget,
 } from "./rpc-budget.js";
+import { natsJobConsumerName } from "../domain/nats-consumers.js";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-bootstrap";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { db, setDbPath } from "@artgod/shared/database";
 import { zeroAddress } from "viem";
@@ -133,6 +136,7 @@ const ORDER_UPDATE_BY_MAKER_LEASE_EXTENSION_MS = 10_000;
 async function main() {
     let stopping = false;
     try {
+        await initializeRuntimeSecurity(RUNTIME_SECURITY.roles.indexerDomain);
         const config = loadConfig();
         setDbPath(config.dbPath);
         const runtimeApm = await initRuntimeApm({
@@ -367,7 +371,10 @@ async function main() {
             {
                 acceptGapWork: true,
                 queue: QUEUE_NAMES.OrdersDomain,
-                consumerName: `orders-domain-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.OrdersDomain,
+                    config.chainId,
+                ),
                 maxInFlight: 1,
                 maxAttempts: 5,
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
@@ -518,7 +525,10 @@ async function main() {
             {
                 acceptGapWork: true,
                 queue: QUEUE_NAMES.OrdersUpsert,
-                consumerName: `orders-upsert-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.OrdersUpsert,
+                    config.chainId,
+                ),
                 maxInFlight: 1,
                 maxAttempts: 5,
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
@@ -556,7 +566,10 @@ async function main() {
             {
                 acceptGapWork: true,
                 queue: QUEUE_NAMES.MetadataDomain,
-                consumerName: `metadata-domain-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.MetadataDomain,
+                    config.chainId,
+                ),
                 maxInFlight: 1,
                 maxAttempts: 5,
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
@@ -615,7 +628,10 @@ async function main() {
             {
                 acceptGapWork: true,
                 queue: QUEUE_NAMES.MetadataRefresh,
-                consumerName: `metadata-refresh-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.MetadataRefresh,
+                    config.chainId,
+                ),
                 maxInFlight: 1,
                 maxAttempts: 5,
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
@@ -676,7 +692,10 @@ async function main() {
             {
                 acceptGapWork: true,
                 queue: QUEUE_NAMES.MetadataStats,
-                consumerName: `metadata-stats-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.MetadataStats,
+                    config.chainId,
+                ),
                 maxInFlight: 1,
                 maxAttempts: 5,
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
@@ -698,7 +717,10 @@ async function main() {
             {
                 acceptGapWork: true,
                 queue: QUEUE_NAMES.TokenImageCache,
-                consumerName: `token-image-cache-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.TokenImageCache,
+                    config.chainId,
+                ),
                 maxInFlight: 1,
                 maxAttempts: 5,
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
@@ -744,7 +766,10 @@ async function main() {
             {
                 acceptGapWork: true,
                 queue: QUEUE_NAMES.ActivityDomain,
-                consumerName: `activity-domain-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.ActivityDomain,
+                    config.chainId,
+                ),
                 maxInFlight: 1,
                 maxAttempts: 5,
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,
@@ -765,7 +790,10 @@ async function main() {
             {
                 acceptGapWork: true,
                 queue: QUEUE_NAMES.ActivityUpsert,
-                consumerName: `activity-upsert-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.ActivityUpsert,
+                    config.chainId,
+                ),
                 maxInFlight: 1,
                 maxAttempts: 5,
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,

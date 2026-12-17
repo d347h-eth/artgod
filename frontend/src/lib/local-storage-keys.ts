@@ -1,5 +1,7 @@
 // Central registry for frontend localStorage keys; keep key literals searchable here only.
 export const LOCAL_STORAGE_KEYS = {
+	// Non-secret pending mutation IDs allow safe retry after a lost HTTP response.
+	pendingBrowserOperations: 'artgod.pendingBrowserOperations.v1',
 	// Remembers the last selected bidding scope, ownership and own-state filters globally.
 	collectionBiddingNavigationPreferences: 'artgod.collectionBidding.navigationPreferences.v1',
 	// Remembers whether the reusable trait facet panel is collapsed.

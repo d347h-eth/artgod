@@ -1,6 +1,10 @@
 import { Buffer } from "node:buffer";
 import { TRADING_BOT_KIND, type TradingBotKind } from "@artgod/shared/types";
 import { BiddingMandate } from "../domain/bidding-mandate.js";
+import {
+    parseRuntimeBootstrap,
+    type RuntimeBootstrap,
+} from "@artgod/shared/security/runtime-bootstrap";
 
 export type { TradingBotKind } from "@artgod/shared/types";
 
@@ -34,6 +38,8 @@ export type TradingSecretEnvelopeMetadata = {
 export type TradingSecretEnvelope = {
     metadata: TradingSecretEnvelopeMetadata;
     privateKeyBytes: Buffer;
+    /** Process credentials stay separate from public lifecycle metadata. */
+    runtimeBootstrap?: RuntimeBootstrap;
 };
 
 /** Resolves the exact v4 frame length once the complete header is available. */
@@ -87,7 +93,13 @@ export function parseSecretEnvelope(buffer: Buffer): TradingSecretEnvelope {
         SECRET_ENVELOPE_HEADER_LENGTH,
         SECRET_ENVELOPE_HEADER_LENGTH + metadataLength,
     );
-    const metadata = JSON.parse(metadataBytes.toString("utf8")) as unknown;
+    let metadata: unknown;
+    try {
+        metadata = JSON.parse(metadataBytes.toString("utf8"));
+    } catch {
+        // JSON parser excerpts may contain a private runtime key.
+        throw new Error("Secret envelope metadata JSON is invalid");
+    }
     if (
         !isRecord(metadata) ||
         typeof metadata.walletId !== "string" ||
@@ -122,6 +134,13 @@ export function parseSecretEnvelope(buffer: Buffer): TradingSecretEnvelope {
             biddingMandate,
         },
         privateKeyBytes,
+        ...(metadata.runtimeBootstrap === undefined
+            ? {}
+            : {
+                  runtimeBootstrap: parseRuntimeBootstrap(
+                      metadata.runtimeBootstrap,
+                  ),
+              }),
     };
 }
 

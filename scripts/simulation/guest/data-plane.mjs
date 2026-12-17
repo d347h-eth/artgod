@@ -43,6 +43,12 @@ import {
 import { db, setDbPath } from "../../../shared/database/db.ts";
 import { MigrationRunner } from "../../../shared/database/migrations.ts";
 import {
+    APP_DEPLOYMENT_MODE,
+    PUBLIC_APP_DEPLOYMENT_ENV_KEY,
+} from "../../../shared/config/deployment.ts";
+import { NATS_ENV_KEY } from "../../../shared/config/nats.ts";
+import { RUNTIME_SECURITY } from "../../../shared/security/runtime-contract.ts";
+import {
     COLLECTION_STANDARD,
     COLLECTION_STATUS,
     OPENSEA_COLLECTION_STATUS,
@@ -150,8 +156,12 @@ export function runtimeFixtureEnvironment({
         COMMON_MEDIA_CACHE_DIR: path.join(root, "state/media"),
         TMPDIR: path.join(root, "state/tmp"),
         NODE_EXTRA_CA_CERTS: path.join(root, "certs/ca.pem"),
-        NATS_URL: natsUrl,
-        NATS_STREAM_PREFIX: SIMULATION_STREAM_PREFIX,
+        // The guest launches actors directly. Operator scenarios need the
+        // standard backend's CSRF-protected writes over guest loopback.
+        [RUNTIME_SECURITY.env.runtimeMode]: RUNTIME_SECURITY.modes.development,
+        [PUBLIC_APP_DEPLOYMENT_ENV_KEY.Mode]: APP_DEPLOYMENT_MODE.Standard,
+        [NATS_ENV_KEY.Url]: natsUrl,
+        [NATS_ENV_KEY.StreamPrefix]: SIMULATION_STREAM_PREFIX,
         CHAIN_ID: "1",
         RPC_URL_LIST: JSON.stringify(
             rpcEndpoints ?? [{ url: rpcUrl, weight: 1 }],
@@ -563,7 +573,7 @@ export async function runDataPlane(
         const permitEvidence = scenario.verifyBudget
             ? await observeRpcPermits(
                   broker.connection,
-                  env.NATS_STREAM_PREFIX,
+                  SIMULATION_STREAM_PREFIX,
                   ledger.chainId,
                   server.rpcUrls[primary],
               )
@@ -766,7 +776,7 @@ export async function runDataPlane(
             queueState(input) {
                 return observeRetainedRawInput(
                     broker.connection,
-                    env.NATS_STREAM_PREFIX,
+                    SIMULATION_STREAM_PREFIX,
                     input,
                 );
             },
@@ -912,7 +922,7 @@ export async function runDataPlane(
                             assertOriginalLive();
                             const stream = await manager.streams.info(
                                 resolveNatsJobStreamName(
-                                    env.NATS_STREAM_PREFIX,
+                                    SIMULATION_STREAM_PREFIX,
                                 ),
                             );
                             return (
@@ -1199,7 +1209,9 @@ export async function runDataPlane(
             activeCheck = CHECK.EventHeight;
             checks[activeCheck] = false;
             const manager = await broker.connection.jetstreamManager();
-            const streamName = resolveNatsJobStreamName(env.NATS_STREAM_PREFIX);
+            const streamName = resolveNatsJobStreamName(
+                SIMULATION_STREAM_PREFIX,
+            );
             eventHeight = await prepareEventHeight(
                 {
                     ...faultContext,
@@ -1289,7 +1301,7 @@ export async function runDataPlane(
                     async () => {
                         const current = snapshot();
                         const stream = await manager.streams.info(
-                            resolveNatsJobStreamName(env.NATS_STREAM_PREFIX),
+                            resolveNatsJobStreamName(SIMULATION_STREAM_PREFIX),
                         );
                         return publishedBusinessWorkDrained(
                             current,
@@ -1760,7 +1772,7 @@ export async function runDataPlane(
                     async () => {
                         const current = snapshot();
                         const stream = await manager.streams.info(
-                            resolveNatsJobStreamName(env.NATS_STREAM_PREFIX),
+                            resolveNatsJobStreamName(SIMULATION_STREAM_PREFIX),
                         );
                         return (
                             current.owners.some(
@@ -1946,7 +1958,7 @@ export async function runDataPlane(
             async () => {
                 const current = snapshot();
                 const stream = await manager.streams.info(
-                    resolveNatsJobStreamName(env.NATS_STREAM_PREFIX),
+                    resolveNatsJobStreamName(SIMULATION_STREAM_PREFIX),
                 );
                 const head = server.world.providerView(primary).head;
                 const businessDrained = publishedBusinessWorkDrained(

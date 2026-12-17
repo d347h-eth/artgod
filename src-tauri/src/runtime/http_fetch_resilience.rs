@@ -30,12 +30,25 @@ struct HttpFetchRetryPolicy {
 pub(crate) enum HttpFetchError {
     Transport(reqwest::Error),
     Status(reqwest::Error),
-    Decode(reqwest::Error),
+    Decode(serde_json::Error),
+    ResponseTooLarge,
     RetryDelay(String),
+}
+
+impl std::fmt::Display for HttpFetchError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport(error) | Self::Status(error) => error.fmt(formatter),
+            Self::Decode(error) => error.fmt(formatter),
+            Self::ResponseTooLarge => formatter.write_str("JSON response exceeds its byte limit"),
+            Self::RetryDelay(error) => error.fmt(formatter),
+        }
+    }
 }
 
 /// Reqwest adapter that applies the manifest-owned ordinary-HTTP resilience policy.
 pub(crate) struct HttpFetchClient {
+    request_timeout: Duration,
     client: Client,
     retry_policy: HttpFetchRetryPolicy,
 }
@@ -77,6 +90,7 @@ impl HttpFetchResilienceConfig {
 
 impl HttpFetchClient {
     /// Builds a client whose timeout covers headers and complete response-body consumption.
+    #[cfg(test)]
     pub(crate) fn new(config: &HttpFetchResilienceConfig) -> Result<Self, String> {
         let client = super::native_http_client_builder()?
             .timeout(Duration::from_millis(config.request_timeout_ms))
@@ -86,18 +100,40 @@ impl HttpFetchClient {
         Ok(Self {
             client,
             retry_policy: config.retry_policy.clone(),
+            request_timeout: Duration::from_millis(config.request_timeout_ms),
         })
     }
 
+    /// Uses a native-authenticated service client with the ordinary bounded policy.
+    pub(crate) fn with_client(config: &HttpFetchResilienceConfig, client: Client) -> Self {
+        Self {
+            client,
+            retry_policy: config.retry_policy.clone(),
+            request_timeout: Duration::from_millis(config.request_timeout_ms),
+        }
+    }
+
     /// Fetches one retry-safe JSON resource through the shared timeout and retry policy.
-    pub(crate) async fn get_json<T, Q>(&self, url: &str, query: &Q) -> Result<T, HttpFetchError>
+    pub(crate) async fn get_json<T, Q>(
+        &self,
+        url: &str,
+        query: &Q,
+        max_response_bytes: usize,
+    ) -> Result<T, HttpFetchError>
     where
         T: DeserializeOwned,
         Q: Serialize + ?Sized,
     {
         let mut attempt = 1;
         loop {
-            let response = match self.client.get(url).query(query).send().await {
+            let response = match self
+                .client
+                .get(url)
+                .timeout(self.request_timeout)
+                .query(query)
+                .send()
+                .await
+            {
                 Ok(response) => response,
                 Err(error) => {
                     if is_retryable_transport_error(&error)
@@ -106,7 +142,7 @@ impl HttpFetchClient {
                         attempt += 1;
                         continue;
                     }
-                    return Err(HttpFetchError::Transport(error));
+                    return Err(HttpFetchError::Transport(error.without_url()));
                 }
             };
 
@@ -118,22 +154,15 @@ impl HttpFetchClient {
 
             let response = response
                 .error_for_status()
-                .map_err(HttpFetchError::Status)?;
-            match response.json::<T>().await {
-                Ok(payload) => return Ok(payload),
-                Err(error) => {
+                .map_err(|error| HttpFetchError::Status(error.without_url()))?;
+            match read_bounded_json(response, max_response_bytes).await {
+                Err(HttpFetchError::Transport(error))
                     if is_retryable_transport_error(&error)
-                        && self.wait_for_next_attempt(attempt).await?
-                    {
-                        attempt += 1;
-                        continue;
-                    }
-                    return if is_retryable_transport_error(&error) {
-                        Err(HttpFetchError::Transport(error))
-                    } else {
-                        Err(HttpFetchError::Decode(error))
-                    };
+                        && self.wait_for_next_attempt(attempt).await? =>
+                {
+                    attempt += 1;
                 }
+                result => return result,
             }
         }
     }
@@ -152,6 +181,32 @@ impl HttpFetchClient {
         })?;
         Ok(true)
     }
+}
+
+// Enforce the bound while reading even when Content-Length is absent. The
+// request deadline remains in force across headers and every response chunk.
+async fn read_bounded_json<T: DeserializeOwned>(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<T, HttpFetchError> {
+    if response
+        .content_length()
+        .is_some_and(|size| size > max_bytes as u64)
+    {
+        return Err(HttpFetchError::ResponseTooLarge);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| HttpFetchError::Transport(error.without_url()))?
+    {
+        if chunk.len() > max_bytes - body.len() {
+            return Err(HttpFetchError::ResponseTooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(HttpFetchError::Decode)
 }
 
 fn parse_positive_u64(values: &HashMap<String, String>, key: &str) -> Result<u64, String> {
@@ -199,14 +254,7 @@ fn retry_delay_ms(attempt: u64, policy: &HttpFetchRetryPolicy) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
-    use std::io::{ErrorKind, Read, Write};
-    use std::net::{TcpListener, TcpStream};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::thread::{self, JoinHandle};
-    use std::time::{Duration, Instant};
-
+    use super::test_server::{TestHttpServer, TestResponse};
     use super::*;
 
     const HTTP_OK_JSON: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"value\":\"ok\"}";
@@ -267,9 +315,11 @@ mod tests {
         ]);
         let client = HttpFetchClient::new(&test_config(500, 3)).unwrap();
 
-        let payload = tauri::async_runtime::block_on(
-            client.get_json::<TestPayload, _>(&server.url, &[] as &[(&str, &str)]),
-        )
+        let payload = tauri::async_runtime::block_on(client.get_json::<TestPayload, _>(
+            &server.url,
+            &[] as &[(&str, &str)],
+            14,
+        ))
         .unwrap();
 
         assert_eq!(payload.value, "ok");
@@ -284,9 +334,11 @@ mod tests {
         ]);
         let client = HttpFetchClient::new(&test_config(500, 2)).unwrap();
 
-        let error = tauri::async_runtime::block_on(
-            client.get_json::<TestPayload, _>(&server.url, &[] as &[(&str, &str)]),
-        )
+        let error = tauri::async_runtime::block_on(client.get_json::<TestPayload, _>(
+            &server.url,
+            &[] as &[(&str, &str)],
+            14,
+        ))
         .unwrap_err();
 
         assert!(matches!(error, HttpFetchError::Status(_)));
@@ -298,9 +350,11 @@ mod tests {
         let server = TestHttpServer::start(vec![TestResponse::Reply(HTTP_NOT_FOUND)]);
         let client = HttpFetchClient::new(&test_config(500, 3)).unwrap();
 
-        let error = tauri::async_runtime::block_on(
-            client.get_json::<TestPayload, _>(&server.url, &[] as &[(&str, &str)]),
-        )
+        let error = tauri::async_runtime::block_on(client.get_json::<TestPayload, _>(
+            &server.url,
+            &[] as &[(&str, &str)],
+            14,
+        ))
         .unwrap_err();
 
         assert!(matches!(error, HttpFetchError::Status(_)));
@@ -312,9 +366,11 @@ mod tests {
         let server = TestHttpServer::start(vec![TestResponse::StallBody]);
         let client = HttpFetchClient::new(&test_config(100, 1)).unwrap();
 
-        let error = tauri::async_runtime::block_on(
-            client.get_json::<TestPayload, _>(&server.url, &[] as &[(&str, &str)]),
-        )
+        let error = tauri::async_runtime::block_on(client.get_json::<TestPayload, _>(
+            &server.url,
+            &[] as &[(&str, &str)],
+            14,
+        ))
         .unwrap_err();
 
         let HttpFetchError::Transport(error) = error else {
@@ -322,6 +378,23 @@ mod tests {
         };
         assert!(error.is_timeout());
         assert_eq!(server.request_count(), 1);
+    }
+
+    #[test]
+    fn rejects_oversized_declared_and_chunked_json_without_retry() {
+        const CHUNKED: &str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n7\r\n{\"value\r\n7\r\n\":\"ok\"}\r\n0\r\n\r\n";
+        for response in [HTTP_OK_JSON, CHUNKED] {
+            let server = TestHttpServer::start(vec![TestResponse::Reply(response)]);
+            let client = HttpFetchClient::new(&test_config(500, 3)).unwrap();
+            let error = tauri::async_runtime::block_on(client.get_json::<TestPayload, _>(
+                &server.url,
+                &[] as &[(&str, &str)],
+                13,
+            ))
+            .unwrap_err();
+            assert!(matches!(error, HttpFetchError::ResponseTooLarge));
+            assert_eq!(server.request_count(), 1);
+        }
     }
 
     fn policy_values(
@@ -360,22 +433,37 @@ mod tests {
             },
         }
     }
+}
 
-    enum TestResponse {
+#[cfg(test)]
+pub(super) mod test_server {
+    use std::collections::VecDeque;
+    use std::io::{BufRead, BufReader, ErrorKind, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::thread::{self, JoinHandle};
+    use std::time::{Duration, Instant};
+
+    pub enum TestResponse {
+        Json {
+            target: String,
+            body: serde_json::Value,
+        },
         Close,
         Reply(&'static str),
         StallBody,
     }
 
-    struct TestHttpServer {
-        url: String,
+    pub struct TestHttpServer {
+        pub url: String,
         request_count: Arc<AtomicUsize>,
         stop: Arc<AtomicBool>,
         thread: Option<JoinHandle<()>>,
     }
 
     impl TestHttpServer {
-        fn start(responses: Vec<TestResponse>) -> Self {
+        pub fn start(responses: Vec<TestResponse>) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind test HTTP server");
             listener
                 .set_nonblocking(true)
@@ -391,8 +479,17 @@ mod tests {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
                             thread_request_count.fetch_add(1, Ordering::SeqCst);
-                            read_request(&mut stream);
+                            let request = read_request(&mut stream);
                             match responses.pop_front() {
+                                Some(TestResponse::Json { target, body }) => {
+                                    let payload = body.to_string();
+                                    let status = if request == format!("GET {target} HTTP/1.1") {
+                                        "200 OK"
+                                    } else {
+                                        "400 Unexpected test request"
+                                    };
+                                    write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len()).unwrap();
+                                }
                                 Some(TestResponse::Close) | None => {}
                                 Some(TestResponse::Reply(response)) => {
                                     stream
@@ -417,14 +514,14 @@ mod tests {
                 }
             });
             Self {
-                url: format!("http://{address}/catalog"),
+                url: format!("http://{address}"),
                 request_count,
                 stop,
                 thread: Some(thread),
             }
         }
 
-        fn request_count(&self) -> usize {
+        pub fn request_count(&self) -> usize {
             let deadline = Instant::now() + Duration::from_millis(200);
             loop {
                 let count = self.request_count.load(Ordering::SeqCst);
@@ -445,11 +542,17 @@ mod tests {
         }
     }
 
-    fn read_request(stream: &mut TcpStream) {
+    fn read_request(stream: &mut TcpStream) -> String {
         stream
             .set_read_timeout(Some(Duration::from_millis(200)))
             .expect("set test request read timeout");
-        let mut request = [0u8; 4096];
-        let _ = stream.read(&mut request);
+        let mut lines = BufReader::new(stream).lines().map_while(Result::ok);
+        let request = lines.next().unwrap_or_default();
+        for line in lines {
+            if line.is_empty() {
+                break;
+            }
+        }
+        request
     }
 }

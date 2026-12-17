@@ -4,7 +4,9 @@ mod private_file;
 mod runtime;
 mod wallet;
 
+pub use runtime::run_nats_guard_child;
 pub use runtime::run_preparation_child as run_nats_store_preparation_child;
+pub use runtime::run_sqlite_guard_child;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, OpenOptions};
@@ -108,6 +110,16 @@ fn runtime_status(state: State<'_, DesktopState>) -> Result<RuntimeStatus, Strin
 }
 
 #[tauri::command]
+async fn runtime_probe_backend(
+    state: State<'_, DesktopState>,
+) -> Result<runtime::BackendReadiness, String> {
+    let runtime = state.runtime.clone();
+    tauri::async_runtime::spawn_blocking(move || runtime.probe_backend_readiness())
+        .await
+        .map_err(|_| "Native readiness task stopped".to_owned())?
+}
+
+#[tauri::command]
 async fn runtime_restart(
     app: AppHandle,
     state: State<'_, DesktopState>,
@@ -189,9 +201,138 @@ fn runtime_open_logs_path(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn runtime_open_userland_ui(app: AppHandle, state: State<'_, DesktopState>) -> Result<(), String> {
-    let url = resolve_userland_ui_url(&app, &state)?;
+fn runtime_open_userland_ui(state: State<'_, DesktopState>) -> Result<(), String> {
+    let url = resolve_userland_ui_url(&state)?;
     open_url(&url)
+}
+
+#[tauri::command]
+async fn userland_get_status(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<runtime::UserlandStatus, String> {
+    let manager = state.runtime.userland.clone();
+    tauri::async_runtime::spawn_blocking(move || manager.status(&app))
+        .await
+        .map_err(|_| "Native session task stopped")?
+}
+
+#[tauri::command]
+async fn userland_admit_session(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    input: artgod_runtime_authority::AdmissionInput,
+) -> Result<runtime::UserlandStatus, String> {
+    let manager = state.runtime.userland.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let url = manager.admit_url(input)?;
+        // Never return or log the ticket-bearing URL through the Admin WebView.
+        open_url(&url)
+            .map_err(|_| "Open the same browser profile and request another approval".to_owned())?;
+        manager.status(&app)
+    })
+    .await
+    .map_err(|_| "Native session task stopped")?
+}
+
+#[tauri::command]
+async fn userland_revoke_session(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    session_id: String,
+) -> Result<runtime::UserlandStatus, String> {
+    let manager = state.runtime.userland.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager.revoke(&session_id)?;
+        manager.status(&app)
+    })
+    .await
+    .map_err(|_| "Native session task stopped")?
+}
+
+#[tauri::command]
+async fn userland_revoke_all_sessions(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<runtime::UserlandStatus, String> {
+    let manager = state.runtime.userland.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager.revoke_all()?;
+        manager.status(&app)
+    })
+    .await
+    .map_err(|_| "Native session task stopped")?
+}
+
+#[tauri::command]
+async fn userland_enroll_trust(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    target: String,
+    expected_fingerprint: String,
+) -> Result<artgod_runtime_identity::trust::TrustStatus, String> {
+    let manager = state.runtime.userland.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager
+            .trust_manager(&app)?
+            .enroll(&target, &expected_fingerprint)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "Native trust task stopped")?
+}
+
+#[tauri::command]
+async fn userland_repair_trust(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    target: String,
+    expected_fingerprint: String,
+) -> Result<artgod_runtime_identity::trust::TrustStatus, String> {
+    let manager = state.runtime.userland.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager
+            .trust_manager(&app)?
+            .repair(&target, &expected_fingerprint)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "Native trust task stopped")?
+}
+
+#[tauri::command]
+async fn userland_replace_identity(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    expected_fingerprint: String,
+) -> Result<runtime::UserlandStatus, String> {
+    let runtime = state.runtime.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        runtime.stop(app.clone())?;
+        runtime
+            .userland
+            .replace_identity(&app, &expected_fingerprint)
+    })
+    .await
+    .map_err(|_| "Native identity task stopped")?
+}
+
+#[tauri::command]
+async fn userland_remove_trust(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    target: String,
+    expected_fingerprint: String,
+) -> Result<artgod_runtime_identity::trust::TrustStatus, String> {
+    let manager = state.runtime.userland.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager
+            .trust_manager(&app)?
+            .remove(&target, &expected_fingerprint)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "Native trust task stopped")?
 }
 
 #[tauri::command]
@@ -494,6 +635,7 @@ pub fn run() {
             runtime_shutdown,
             runtime_restart,
             runtime_status,
+            runtime_probe_backend,
             runtime_get_endpoints,
             runtime_log_lifecycle,
             runtime_get_config_path,
@@ -502,6 +644,14 @@ pub fn run() {
             runtime_open_logs_path,
             runtime_open_userland_ui,
             runtime_get_logs_tail,
+            userland_get_status,
+            userland_admit_session,
+            userland_revoke_session,
+            userland_revoke_all_sessions,
+            userland_enroll_trust,
+            userland_repair_trust,
+            userland_remove_trust,
+            userland_replace_identity,
             runtime_list_log_processes,
             runtime_preflight,
             app_config_get,
@@ -644,7 +794,7 @@ fn show_admin_window(app_handle: &AppHandle) {
 
 fn open_userland_ui(app_handle: &AppHandle) {
     let state = app_handle.state::<DesktopState>();
-    match resolve_userland_ui_url(app_handle, &state) {
+    match resolve_userland_ui_url(&state) {
         Ok(url) => {
             if let Err(error) = open_url(&url) {
                 append_desktop_log(
@@ -662,16 +812,11 @@ fn open_userland_ui(app_handle: &AppHandle) {
     }
 }
 
-fn resolve_userland_ui_url(app: &AppHandle, state: &DesktopState) -> Result<String, String> {
-    if let Ok(endpoints) = state.runtime.endpoints() {
-        let url = endpoints.backend_http_base_url.trim();
-        if !url.is_empty() {
-            return Ok(url.to_owned());
-        }
+fn resolve_userland_ui_url(state: &DesktopState) -> Result<String, String> {
+    if state.runtime.status()?.state != "running" {
+        return Err("Start infra before opening Userland".to_owned());
     }
-
-    let config = DesktopRuntimeConfig::load_or_create(app)?;
-    Ok(config.backend_http_base_url())
+    Ok(state.runtime.userland.current()?.origin().to_owned())
 }
 
 fn resolve_logs_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {

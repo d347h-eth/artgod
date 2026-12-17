@@ -3,27 +3,16 @@
 	import { TRADING_BOT_KIND } from '@artgod/shared/types';
 	import AdminSectionFrame from '$lib/admin/components/AdminSectionFrame.svelte';
 	import { createTauriAdminBotPort } from '$lib/admin/bots/adapters/tauri-admin-bot-port';
-	import { BIDDING_AUTHORIZATION_CAP_COPY } from '$lib/admin/bots/bidding-authorization-copy';
+	import CanonicalBiddingPolicyPanel from '$lib/admin/bots/CanonicalBiddingPolicyPanel.svelte';
+	import type { CanonicalBiddingPolicy } from '@artgod/shared/security/bidding-policy';
 	import InfoTooltip from '$lib/components/InfoTooltip.svelte';
 	import type {
-		AdminBiddingCollectionCatalog,
-		AdminBiddingCollectionCandidate,
 		AdminBotKind,
 		AdminBotPort,
 		AdminBotRecord
 	} from '$lib/admin/bots/ports';
 	import { formatAdminBotState, isAdminBotActive } from '$lib/admin/bots/ports';
-	import {
-		buildBiddingMandateDraft,
-		formatBiddingChainIdentity,
-		formatBiddingMandateTokenScope,
-		formatBiddingMandateWeiAsEth,
-		isBiddingMandateDraftReady,
-		sortBiddingCollectionCandidatesByMaxUnitBid,
-		syncBiddingMandateSelections,
-		type BiddingCollectionMandateSelection,
-		type BiddingMandateSelections
-	} from '$lib/admin/bots/bidding-mandate-draft';
+	import { formatBiddingChainIdentity } from '$lib/admin/bots/bidding-policy-display';
 	import {
 		buildActiveBiddingPolicySummary,
 		buildBiddingSettingsSummary,
@@ -68,17 +57,10 @@
 
 	let bots = $state<AdminBotRecord[]>([]);
 	let wallets = $state<AdminWalletRecord[]>([]);
-	let biddingCollectionCatalog = $state<AdminBiddingCollectionCatalog | null>(null);
-	let biddingCollectionCatalogError = $state<string | null>(null);
-	let biddingCollectionCatalogLoading = $state(true);
-	let biddingCollections: AdminBiddingCollectionCandidate[] = $derived(
-		sortBiddingCollectionCandidatesByMaxUnitBid(biddingCollectionCatalog?.collections ?? [])
-	);
-	let biddingMandateSelections = $state<BiddingMandateSelections>({});
+	let biddingPolicy = $state<CanonicalBiddingPolicy | null>(null);
+	let biddingPolicyError = $state<string | null>(null);
+	let biddingPolicyLoading = $state(true);
 	let baseStateCurrent = $state(false);
-	let biddingMandateReady = $derived(
-		isBiddingMandateDraftReady(biddingCollections, biddingMandateSelections)
-	);
 	let biddingSettingsProjection = $derived.by((): {
 		entries: BiddingSettingEntry[];
 		error: string | null;
@@ -192,10 +174,10 @@
 			bot.assignedWallet !== null &&
 			!isAdminBotActive(bot.state) &&
 			baseStateCurrent &&
-			biddingCollectionCatalog !== null &&
-			!biddingCollectionCatalogLoading &&
-			biddingCollectionCatalogError === null &&
-			biddingMandateReady
+			biddingPolicy !== null &&
+			!biddingPolicyLoading &&
+			biddingPolicyError === null &&
+			(biddingPolicy.collections.length > 0 || biddingPolicy.unresolvedLeases.length > 0)
 		);
 	}
 
@@ -206,18 +188,6 @@
 		};
 	}
 
-	function updateBiddingMandateSelection(
-		collectionId: number,
-		update: Partial<BiddingCollectionMandateSelection>
-	): void {
-		const key = String(collectionId);
-		const current = biddingMandateSelections[key];
-		if (!current) return;
-		biddingMandateSelections = {
-			...biddingMandateSelections,
-			[key]: { ...current, ...update }
-		};
-	}
 
 	async function refreshState(
 		options: { initialLoad?: boolean; clearActionErrorOnSuccess?: boolean } = {}
@@ -234,11 +204,11 @@
 			refreshing = true;
 		}
 
-		biddingCollectionCatalog = null;
-		biddingCollectionCatalogError = null;
-		biddingCollectionCatalogLoading = true;
+		biddingPolicy = null;
+		biddingPolicyError = null;
+		biddingPolicyLoading = true;
 		baseStateCurrent = false;
-		void refreshBiddingCollectionCatalog(refreshRequest);
+		void refreshBiddingPolicy(refreshRequest);
 
 		try {
 			const [nextBots, nextWallets] = await Promise.all([
@@ -269,29 +239,23 @@
 		}
 	}
 
-	async function refreshBiddingCollectionCatalog(
+	async function refreshBiddingPolicy(
 		refreshRequest: AdminBotRefreshRequest
 	): Promise<void> {
 		try {
-			const nextCatalog = await botPort.loadBiddingCollectionCatalog();
-			if (!isCurrentAdminBotRefresh(viewState, refreshRequest)) {
-				return;
-			}
-			biddingCollectionCatalog = nextCatalog;
-			biddingMandateSelections = syncBiddingMandateSelections(
-				nextCatalog.collections,
-				biddingMandateSelections
-			);
+			const nextPolicy = await botPort.loadBiddingPolicy();
+			if (!isCurrentAdminBotRefresh(viewState, refreshRequest)) return;
+			biddingPolicy = nextPolicy;
 		} catch (error) {
 			if (isCurrentAdminBotRefresh(viewState, refreshRequest)) {
-				biddingCollectionCatalogError = toErrorMessage(
+				biddingPolicyError = toErrorMessage(
 					error,
 					'Bidding authorization could not be prepared. Use refresh to try again.'
 				);
 			}
 		} finally {
 			if (isCurrentAdminBotRefresh(viewState, refreshRequest)) {
-				biddingCollectionCatalogLoading = false;
+				biddingPolicyLoading = false;
 			}
 		}
 	}
@@ -334,11 +298,7 @@
 		botActionState = started.state;
 		viewState = beginAdminBotViewAction(viewState);
 		try {
-			const biddingMandate =
-				botKind === TRADING_BOT_KIND.Bidding
-					? buildBiddingMandateDraft(biddingCollections, biddingMandateSelections)
-					: null;
-			await botPort.startBot(botKind, biddingMandate);
+			await botPort.startBot(botKind);
 			if (isCurrentAdminBotAction(botActionState, started.request)) {
 				await refreshState({ clearActionErrorOnSuccess: true });
 			}
@@ -390,8 +350,8 @@
 </script>
 
 <AdminSectionFrame>
-	<div class="admin-bots-body">
-		<div class="admin-bots-inlay">
+	<div class="admin-panel-body">
+		<div class="admin-panel-inlay">
 			<section class="runtime-section">
 				<div class="runtime-controls">
 					<button
@@ -456,24 +416,27 @@
 
 							{#if bot.botKind === TRADING_BOT_KIND.Bidding && bot.biddingMandate}
 								<section
-									class="runtime-section active-bidding-mandate"
+									class="runtime-section bidding-start-policy"
 									aria-label="Active bidding authorization"
 								>
 									<h3>
 										active bidding authorization
-										{#if biddingCollectionCatalog}
+										{#if biddingPolicy}
 											· {formatBiddingChainIdentity(
-												biddingCollectionCatalog.chain,
+												biddingPolicy.chain,
 												bot.biddingMandate.chainId
 											)}
 										{:else}
 											· chain ID #{bot.biddingMandate.chainId}
 										{/if}
 									</h3>
+									{#if bot.biddingMandate.collections.length === 0}
+										<p class="runtime-warn" role="status">Checking pending offers only. To resume bidding, enable a job in Userland and restart this bot.</p>
+									{/if}
 									{#if activePolicyProjection.error}
 										<p class="runtime-error" role="alert">{activePolicyProjection.error}</p>
 									{:else}
-										<dl class="admin-setting-list active-bidding-policy">
+										<dl class="admin-setting-list">
 											{#each activePolicyProjection.entries as entry (entry.key)}
 												<div class="admin-setting-row">
 													<dt class="admin-setting-label-cell">
@@ -488,51 +451,11 @@
 											{/each}
 										</dl>
 									{/if}
-									{#each bot.biddingMandate.collections as collection (collection.collectionId)}
-										<div class="bootstrap-form-section">
-											<span class="runtime-v">
-												<strong>{collection.artgodSlug}</strong>
-												<span class="mono">· ArtGod collection ID #{collection.collectionId}</span>
-											</span>
-											<div class="runtime-kv-grid bidding-mandate-identity">
-												<div>
-													<span class="runtime-k">OpenSea slug</span>
-													<span class="runtime-v mono">{collection.openseaSlug}</span>
-												</div>
-												<div>
-													<span class="runtime-k">contract address</span>
-													<span class="runtime-v mono">{collection.contractAddress}</span>
-												</div>
-												<div>
-													<span class="runtime-k">token scope</span>
-													<span class="runtime-v">{formatBiddingMandateTokenScope(collection.tokenScope)}</span>
-												</div>
-												<div>
-													<span class="runtime-k bidding-mandate-cap-summary-label">
-														<span>{BIDDING_AUTHORIZATION_CAP_COPY.maxUnitBid.label}</span>
-														<InfoTooltip text={BIDDING_AUTHORIZATION_CAP_COPY.maxUnitBid.help} />
-													</span>
-													<span class="runtime-v mono bid-book-price"
-														>{formatBiddingMandateWeiAsEth(collection.maxUnitBidWei)}</span
-													>
-												</div>
-												<div>
-													<span class="runtime-k bidding-mandate-cap-summary-label">
-														<span>{BIDDING_AUTHORIZATION_CAP_COPY.maxQuantity.label}</span>
-														<InfoTooltip text={BIDDING_AUTHORIZATION_CAP_COPY.maxQuantity.help} />
-													</span>
-													<span class="runtime-v">{collection.maxQuantity}</span>
-												</div>
-											</div>
-										</div>
-									{/each}
 								</section>
 							{/if}
 
 							{#if bot.botKind === TRADING_BOT_KIND.Bidding}
-								{@const mandateEditingDisabled = assigningBotKind !== null ||
-									isAdminBotLifecycleActionPending(botActionState, bot.botKind) ||
-									botActive}
+
 								<section
 									class="runtime-section bidding-start-policy"
 									aria-label="Bidding settings"
@@ -561,113 +484,13 @@
 									</dl>
 								</section>
 
-								<section
-									class="runtime-section bidding-mandate-editor"
-									aria-label="Bidding authorization request"
-								>
-									<h3>
-										{bot.biddingMandate
-											? 'next-start bidding authorization request'
-											: 'bidding authorization request'}
-										{#if biddingCollectionCatalog}
-											· {formatBiddingChainIdentity(biddingCollectionCatalog.chain)}
-										{/if}
-									</h3>
-									{#if biddingCollectionCatalogLoading}
-										<span class="muted">Loading bidding authorization…</span>
-									{:else if biddingCollectionCatalogError}
-										<p class="runtime-error" role="alert">{biddingCollectionCatalogError}</p>
-									{:else if biddingCollections.length === 0}
-										<div class="bidding-mandate-empty-state muted">
-											<span>no collections ready for bidding authorization</span>
-											<span>A collection appears here when it:</span>
-											<ul class="bidding-mandate-requirements">
-												<li>is live in ArtGod</li>
-												<li>has an OpenSea slug</li>
-												<li>has completed its first OpenSea snapshot</li>
-												<li>has at least one enabled or paused bidding job</li>
-											</ul>
-										</div>
-									{:else}
-										<div class="bidding-mandate-collections">
-											{#each biddingCollections as collection (collection.collectionId)}
-												{@const selection = biddingMandateSelections[String(collection.collectionId)]}
-												{#if selection}
-													<div class="bootstrap-form-section bidding-mandate-row">
-														<label class="bidding-mandate-choice">
-															<input
-																type="checkbox"
-																class="bootstrap-checkbox"
-																checked={selection.selected}
-																disabled={mandateEditingDisabled}
-																onchange={(event) =>
-																	updateBiddingMandateSelection(collection.collectionId, {
-																		selected: event.currentTarget.checked
-																	})}
-															/>
-															<span class="runtime-v">
-																<strong>{collection.artgodSlug}</strong>
-																<span class="mono">· ArtGod collection ID #{collection.collectionId}</span>
-															</span>
-														</label>
-														<div class="runtime-kv-grid bidding-mandate-identity">
-															<div>
-																<span class="runtime-k">OpenSea slug</span>
-																<span class="runtime-v mono">{collection.openseaSlug}</span>
-															</div>
-															<div>
-																<span class="runtime-k">contract address</span>
-																<span class="runtime-v mono">{collection.contractAddress}</span>
-															</div>
-															<div>
-																<span class="runtime-k">token scope</span>
-																<span class="runtime-v">{formatBiddingMandateTokenScope(collection.tokenScope)}</span>
-															</div>
-														</div>
-														<div class="bootstrap-form bidding-mandate-caps">
-															<label class="bootstrap-form-row">
-																<span class="bootstrap-form-label-cell">
-																	<span>{BIDDING_AUTHORIZATION_CAP_COPY.maxUnitBid.label}</span>
-																	<InfoTooltip
-																		text={BIDDING_AUTHORIZATION_CAP_COPY.maxUnitBid.help}
-																		className="bootstrap-form-label-tooltip"
-																	/>
-																</span>
-																<input
-																	type="text"
-																	class="bootstrap-control mono bid-book-price"
-																	inputmode="decimal"
-																	value={selection.maxUnitBidEth}
-																	disabled={mandateEditingDisabled || !selection.selected}
-																	oninput={(event) =>
-																		updateBiddingMandateSelection(collection.collectionId, {
-																			maxUnitBidEth: event.currentTarget.value,
-																			maxUnitBidEthEdited: true
-																		})}
-																/>
-															</label>
-															<label class="bootstrap-form-row">
-																<span class="bootstrap-form-label-cell">
-																	<span>{BIDDING_AUTHORIZATION_CAP_COPY.maxQuantity.label}</span>
-																	<InfoTooltip
-																		text={BIDDING_AUTHORIZATION_CAP_COPY.maxQuantity.help}
-																		className="bootstrap-form-label-tooltip"
-																	/>
-																</span>
-																<input
-																	type="text"
-																	class="bootstrap-control"
-																	inputmode="numeric"
-																	value={biddingCollectionCatalog?.maxOfferQuantity ?? ''}
-																	readonly
-																	aria-readonly="true"
-																/>
-															</label>
-														</div>
-													</div>
-												{/if}
-											{/each}
-										</div>
+								<section class="runtime-section bidding-start-policy" aria-label="Userland bidding policy">
+									{#if biddingPolicyLoading}
+										<p class="muted">Loading Userland bidding policy…</p>
+									{:else if biddingPolicyError}
+										<p class="runtime-error" role="alert">{biddingPolicyError}</p>
+									{:else if biddingPolicy}
+										<CanonicalBiddingPolicyPanel policy={biddingPolicy} {botActive} />
 									{/if}
 								</section>
 							{/if}
@@ -742,16 +565,7 @@
 </AdminSectionFrame>
 
 <style>
-	.admin-bots-body {
-		height: 100%;
-		display: grid;
-		align-content: start;
-	}
-
-	.admin-bots-inlay {
-		display: grid;
-		gap: 0.85rem;
-		width: min(48rem, 100%);
+	.admin-panel-inlay {
 		padding-bottom: 1rem;
 	}
 
@@ -795,137 +609,8 @@
 		max-width: 100%;
 	}
 
-	.bidding-start-policy dl {
-		display: grid;
-		gap: 0.72rem;
-		margin: 0;
-	}
-
-	.bidding-start-policy dt,
-	.bidding-start-policy dd {
-		margin: 0;
-	}
-
 	.bidding-start-policy :global(.admin-setting-label-tooltip .info-tooltip-popup) {
 		/* Keep Config-owned help readable inside narrow Admin panels. */
 		max-width: min(18rem, 50vw);
-	}
-
-	.bidding-mandate-editor {
-		display: grid;
-		gap: 0.55rem;
-		width: min(40.15rem, 100%);
-		max-width: 100%;
-		margin: 0;
-	}
-
-	.bidding-mandate-empty-state {
-		display: grid;
-		gap: 0.35rem;
-	}
-
-	.bidding-mandate-requirements {
-		display: grid;
-		gap: 0.2rem;
-		margin: 0;
-		padding-left: 1.2rem;
-	}
-
-	.bidding-mandate-collections,
-	.active-bidding-mandate {
-		display: grid;
-		gap: 0.55rem;
-	}
-
-	.bidding-mandate-row {
-		gap: 0.65rem;
-	}
-
-	.bidding-mandate-choice {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.45rem;
-		width: fit-content;
-		max-width: 100%;
-	}
-
-	.bidding-mandate-choice .runtime-v {
-		display: inline-flex;
-		align-items: baseline;
-		gap: 0.35rem;
-		min-width: 0;
-	}
-
-	.bidding-mandate-choice .bootstrap-checkbox:disabled {
-		cursor: not-allowed;
-		opacity: 0.55;
-	}
-
-	.bidding-mandate-identity {
-		display: grid;
-		gap: 0.25rem;
-		width: 100%;
-		max-width: 100%;
-		overflow-wrap: anywhere;
-	}
-
-	.bidding-mandate-identity > div {
-		display: grid;
-		grid-template-columns: 8.75rem minmax(0, 1fr);
-		align-items: baseline;
-		gap: 0.7rem;
-	}
-
-	.bidding-mandate-identity .runtime-v {
-		min-width: 0;
-		overflow-wrap: anywhere;
-	}
-
-	.bidding-mandate-caps {
-		display: grid;
-		gap: 0.35rem;
-		width: fit-content;
-		max-width: 100%;
-		padding: 0;
-	}
-
-	.bidding-mandate-caps .bootstrap-form-row {
-		grid-template-columns: 13.75rem 11ch;
-		gap: 0.7rem;
-		width: fit-content;
-	}
-
-	.bidding-mandate-caps .bootstrap-form-row > span {
-		justify-self: end;
-		text-align: right;
-	}
-
-	.bidding-mandate-cap-summary-label {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.35rem;
-		min-width: 0;
-	}
-
-	.bidding-mandate-caps input {
-		width: 100%;
-		justify-self: stretch;
-	}
-
-	.bidding-mandate-caps .bootstrap-control.bid-book-price:disabled {
-		color: var(--c-yellow);
-	}
-
-	.active-bidding-mandate {
-		width: min(40.15rem, 100%);
-		max-width: 100%;
-	}
-
-	.active-bidding-mandate > .bootstrap-form-section {
-		gap: 0.65rem;
-	}
-
-	.active-bidding-mandate .bidding-mandate-identity > div {
-		grid-template-columns: 13.75rem minmax(0, 1fr);
 	}
 </style>

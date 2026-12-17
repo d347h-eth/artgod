@@ -155,7 +155,7 @@ describe('backend api observability', () => {
 		vi.spyOn(logger, 'info').mockImplementation(() => {});
 		const fetchMock = vi
 			.spyOn(globalThis, 'fetch')
-			.mockResolvedValue(new Response(JSON.stringify({})));
+			.mockImplementation(async () => new Response(JSON.stringify({})));
 		const requestTimeParams = new URLSearchParams({
 			[COLLECTION_MEDIA_QUERY_PARAMS.MediaMode]: TEST_EXTENSION_MEDIA_SOURCE.RequestTime
 		});

@@ -1,3 +1,4 @@
+import { setTimeout as sleepMs } from "node:timers/promises";
 import {
     type OpenSeaHttpRateLimiterConfig,
     type OpenSeaHttpRetryPolicy,
@@ -17,6 +18,7 @@ export type OpenSeaApiRetryOptions<T> = {
         error: unknown;
     }) => void;
     sleep?: (ms: number) => Promise<void>;
+    signal?: AbortSignal;
 };
 
 // Token-bucket limiter shared by OpenSea REST adapters.
@@ -36,8 +38,12 @@ export class OpenSeaApiRateLimiter {
         ]);
     }
 
-    async wait(getCost: number, postCost: number): Promise<void> {
-        return this.buckets.wait([getCost, postCost]);
+    async wait(
+        getCost: number,
+        postCost: number,
+        signal?: AbortSignal,
+    ): Promise<void> {
+        return this.buckets.wait([getCost, postCost], signal);
     }
 }
 
@@ -45,18 +51,22 @@ export class OpenSeaApiRateLimiter {
 export async function retryOpenSeaApiCall<T>(
     options: OpenSeaApiRetryOptions<T>,
 ): Promise<T> {
-    const sleep = options.sleep ?? sleepMs;
+    const sleep =
+        options.sleep ??
+        ((ms: number) => sleepMs(ms, undefined, { signal: options.signal }));
     const maxAttempts = Math.max(1, options.retryPolicy.maxAttempts);
     let attempt = 0;
     let lastError: unknown;
 
     while (attempt < maxAttempts) {
+        options.signal?.throwIfAborted();
         try {
             return await options.call();
         } catch (error) {
             lastError = error;
             attempt += 1;
             if (
+                options.signal?.aborted ||
                 attempt >= maxAttempts ||
                 options.shouldRetry?.(error) === false
             ) {
@@ -92,8 +102,4 @@ export function getOpenSeaApiRetryDelayMs(
     );
     const jitter = baseDelay * policy.jitterRatio * (Math.random() * 2 - 1);
     return Math.max(0, baseDelay + jitter);
-}
-
-function sleepMs(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
 }

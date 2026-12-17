@@ -621,6 +621,51 @@ describe("BiddingJobCommandReconciler", () => {
         }
     });
 
+    it("installs the whole schedule before the first strategy refresh without blocking the next command", async () => {
+        const a = makeJob("job-first");
+        const b = makeJob("job-next");
+        b.target = { type: BIDDER_TARGET_TYPE.Token, tokenId: "2" };
+        const repository = new FakeCommandRepository(
+            [a, b].map((job, i) =>
+                makeCommand(i + 1, job.id, TRADING_JOB_COMMAND_KIND.JobUpdated),
+            ),
+        );
+        const source = new FakeJobSource(
+            new Map(
+                [a, b].map((job) => [
+                    job.id,
+                    makeRecord(job, TRADING_JOB_STATUS.Enabled),
+                ]),
+            ),
+        );
+        const service = new FakeBiddingService();
+        const bidder = new Bidder(service, makerAddress, 60_000, {
+            dryRun: true,
+        });
+        const counts: number[] = [];
+        const reconciler = new BiddingJobCommandReconciler(
+            repository,
+            source,
+            bidder,
+            {
+                prepareEnabledJob: async () => {},
+                reconcileEnabledJobs: async () => {},
+                acknowledgeSchedule: async () => {
+                    assert.equal(service.activeOfferReads, 0);
+                    counts.push(bidder.jobCount);
+                    return bidder.jobCount === 2;
+                },
+            },
+            { batchSize: 10, claimTimeoutMs: 300_000, maxAttempts: 3 },
+        );
+        await reconciler.processPendingCommands(
+            BIDDING_COMMAND_TRIGGER.Startup,
+        );
+        assert.deepEqual(counts, [1, 2]);
+        assert.deepEqual(repository.completed, [1, 2]);
+        assert.equal(service.activeOfferReads, 1);
+    });
+
     it("loads enabled job commands, prepares runtime dependencies, and refreshes the bidder", async () => {
         const job = makeJob("job-enabled");
         const command = makeCommand(

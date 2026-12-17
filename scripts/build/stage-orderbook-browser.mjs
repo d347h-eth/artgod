@@ -3,13 +3,14 @@ import { promisify } from "node:util";
 import { cp, mkdir, readFile, access } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { createRequire } from "node:module";
+import { resolveDesktopRuntimePackageSource } from "./desktop-runtime-dependency-staging.mjs";
 import {
     DESKTOP_NODE_DIST_TARGET,
     DESKTOP_RUNTIME_DEPENDENCY_ROOTS,
     DESKTOP_RUNTIME_NODE_MODULES_DIRECTORY_NAME,
     MACOS_UNIVERSAL_NATIVE_ARCHITECTURES,
     NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES,
+    getDesktopRuntimePackageSourceIssuer,
 } from "./native-runtime-dependencies.mjs";
 
 const shellName = "chromium-headless-shell";
@@ -68,19 +69,18 @@ export async function readPackagedMacOrderbookBrowsers(resourcesRoot) {
 
 // Only the headless shell selected by the locked driver enters runtime resources.
 // Each target uses the matching Playwright distribution and its own build cache.
-export async function stageOrderbookBrowser(root, destination, target) {
-    const require = createRequire(
-        path.join(
-            root,
-            DESKTOP_RUNTIME_DEPENDENCY_ROOTS.Indexer.directoryName,
-            "package.json",
-        ),
+export async function stageOrderbookBrowser(root, destination, target, pnpApi) {
+    // Stage the exact driver selected for the indexer in the packaged closure.
+    const packageName = NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES.PlaywrightCore;
+    const issuer = getDesktopRuntimePackageSourceIssuer(
+        packageName,
+        DESKTOP_RUNTIME_DEPENDENCY_ROOTS.Indexer,
     );
-    const driver = path.dirname(
-        require.resolve(
-            `${NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES.PlaywrightCore}/package.json`,
-        ),
-    );
+    const driver = await resolveDesktopRuntimePackageSource({
+        packageName,
+        issuerPath: path.join(root, issuer.workspaceRelativePath),
+        pnpApi,
+    });
     const dir = await lockedShellDirectory(driver);
     const hostCache =
         process.env.PLAYWRIGHT_BROWSERS_PATH ||

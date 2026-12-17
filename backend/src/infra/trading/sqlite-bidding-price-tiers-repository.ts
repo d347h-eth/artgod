@@ -1,3 +1,4 @@
+import { acceptedSubtransaction } from "../security/sqlite-accepted-operation.js";
 import { randomUUID } from "node:crypto";
 import { db, type BetterSqlite3NamedStatement } from "@artgod/shared/database";
 import {
@@ -236,7 +237,7 @@ export class SqliteBiddingPriceTiersRepository implements BiddingPriceTiersRepos
     upsertPriceTier(
         input: UpsertBiddingPriceTierRecordInput,
     ): PersistedBiddingPriceTierRecord {
-        return db.writeTransaction(
+        return acceptedSubtransaction(
             (transactionInput: UpsertBiddingPriceTierRecordInput) => {
                 const tierId = transactionInput.tierId ?? randomUUID();
                 const payload = {
@@ -278,7 +279,7 @@ export class SqliteBiddingPriceTiersRepository implements BiddingPriceTiersRepos
     }
 
     archivePriceTier(tierId: string): PersistedBiddingPriceTierRecord | null {
-        return db.writeTransaction((transactionTierId: string) => {
+        return acceptedSubtransaction((transactionTierId: string) => {
             const existing = this.getPriceTierById(transactionTierId);
             if (!existing || existing.status === TRADING_JOB_STATUS.Archived) {
                 return existing;
@@ -291,7 +292,7 @@ export class SqliteBiddingPriceTiersRepository implements BiddingPriceTiersRepos
     updatePriceTierResolutions(
         resolutions: BiddingPriceTierResolutionUpdate[],
     ): void {
-        db.writeTransaction(
+        acceptedSubtransaction(
             (transactionResolutions: BiddingPriceTierResolutionUpdate[]) => {
                 for (const resolution of transactionResolutions) {
                     this.updatePriceTierResolution.run(resolution);

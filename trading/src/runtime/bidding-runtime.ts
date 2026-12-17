@@ -1,4 +1,10 @@
 import { setDbPath } from "@artgod/shared/database";
+import { getRuntimeBootstrap } from "@artgod/shared/security/runtime-bootstrap";
+import {
+    canonicalBiddingWorkloadMatches,
+    type CanonicalBiddingWorkload,
+} from "../domain/canonical-bidding-policy.js";
+import { NATS_BIDDING_SIGNAL_CONSUMER } from "@artgod/shared/queue/nats-trading-signals";
 import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import { OPEN_SEA_REPOST_COOLDOWN_MS } from "@artgod/shared/trading/open-sea-offer-price";
 import {
@@ -52,6 +58,14 @@ import {
 } from "../adapters/opensea/open-sea-policy-wallet.js";
 import { TokenBucketRateLimiter } from "../adapters/support/token-bucket-rate-limiter.js";
 import { SqliteBiddingBotRuntimeState } from "../adapters/runtime/sqlite-bidding-bot-runtime-state.js";
+import { MtlsBiddingSigningPolicy } from "../adapters/runtime/mtls-bidding-signing-policy.js";
+import { AuthorizeBiddingSignature } from "../application/use-cases/bidding/bidding-signing-authority.js";
+import { SynchronizeBiddingPolicy } from "../application/use-cases/bidding/synchronize-bidding-policy.js";
+import { ViemBiddingOrderFinality } from "../adapters/wallet/viem-bidding-order-finality.js";
+import {
+    startBiddingPolicyRefreshLoop,
+    type BiddingPolicyRefreshLoop,
+} from "./bidding-policy-refresh-loop.js";
 import { ViemWethAllowanceApprovalService } from "../adapters/wallet/viem-weth-allowance-approval-service.js";
 import { ViemSeaportOrderCancelService } from "../adapters/wallet/viem-seaport-order-cancel-service.js";
 import { ViemMakerWethBalanceService } from "../adapters/wallet/viem-maker-weth-balance-service.js";
@@ -442,8 +456,15 @@ export async function startBiddingRuntime(
     biddingJobRuntimeState.invalidateEnabledActiveOrderVerification({
         chainId: params.config.chainId,
     });
-    const biddingJobSource = new SqliteBiddingJobSource(params.biddingMandate);
-    // The immutable boot mandate limits every startup and command admission to authorized collections.
+    const runtimeBootstrap = getRuntimeBootstrap();
+    const signingPolicy = runtimeBootstrap
+        ? new MtlsBiddingSigningPolicy(runtimeBootstrap)
+        : undefined;
+    const biddingJobSource = new SqliteBiddingJobSource(
+        params.biddingMandate,
+        signingPolicy,
+    );
+    // Every installed workload admission reads current accepted jobs. Native global policy stays fixed.
     log.info("loadJobs", "Loading bidding jobs from SQLite", {
         dbPath: params.config.dbPath,
         chainId: params.config.chainId,
@@ -491,11 +512,94 @@ export async function startBiddingRuntime(
         signTypedData: async (input) =>
             await params.signingAccount.signTypedData(input as never),
     };
+    const signingAuthority = signingPolicy
+        ? new AuthorizeBiddingSignature(
+              signingPolicy,
+              params.config.chainId,
+              params.biddingMandate.startPolicy,
+              (leaseId, error) =>
+                  log.warn(
+                      "signatureReceiptUnsettled",
+                      "Signature result remains unresolved in local policy status",
+                      { leaseId, ...toErrorLogFields(error) },
+                  ),
+          )
+        : undefined;
+    // Recovery may run before the offer runtime exists. Only a runtime with its
+    // workload applied can acknowledge an enabled policy as effective.
+    let policyIsApplied = (policy: CanonicalBiddingWorkload): boolean =>
+        !params.biddingMandate.hasOfferAuthority() && policy.jobs.size === 0;
+    const synchronizePolicy = signingPolicy
+        ? new SynchronizeBiddingPolicy(
+              signingPolicy,
+              new ViemBiddingOrderFinality(
+                  readOnlyPublicClient,
+                  params.config.chainId,
+              ),
+              params.config.chainId,
+              makerAddress,
+              (policy) => policyIsApplied(policy),
+          )
+        : undefined;
+    const refreshPolicy = async () => {
+        await signingAuthority?.flushCompletions();
+        await synchronizePolicy?.execute();
+    };
+    if (runtimeBootstrap && !params.biddingMandate.hasOfferAuthority()) {
+        // No transaction-capable client, allowance change, SDK, cancellation or
+        // command consumer exists in recovery-only mode. A new native start is
+        // required to activate bidding after the user enables a canonical job.
+        params.lifecycle.bootstrapping({
+            phase: BIDDING_RUNTIME_BOOTSTRAP_PHASE.CommandReconciliation,
+            completed: 1,
+            total: 1,
+            detail: "Checking pending offer results; no new offers are authorized",
+        });
+        runtimeState.startHeartbeat(
+            runtimeStateIdentity,
+            TRADING_BOT_RUNTIME_STATE.Running,
+        );
+        observability.observeTimeToReady(Date.now() - runtimeStartedAt);
+        observability.setRuntimeState(BIDDING_RUNTIME_METRIC_STATE.Running);
+        // Startup already checked the authenticated workload and chain. Let
+        // the joined loop own even the first finality read so a slow or failing
+        // RPC cannot block readiness and reset the recovery cursor on every boot.
+        const recovery = startBiddingPolicyRefreshLoop(
+            refreshPolicy,
+            params.biddingConfig.commandPollMs,
+            (error) =>
+                log.warn(
+                    "policyRefreshFailed",
+                    "Bidding policy recovery remains pending",
+                    toErrorLogFields(error),
+                ),
+        );
+        return {
+            async shutdown() {
+                observability.setRuntimeState(
+                    BIDDING_RUNTIME_METRIC_STATE.ShuttingDown,
+                );
+                try {
+                    await recovery.shutdown();
+                } finally {
+                    runtimeState.stopHeartbeat();
+                    runtimeState.markState(
+                        runtimeStateIdentity,
+                        TRADING_BOT_RUNTIME_STATE.Stopped,
+                    );
+                }
+            },
+        };
+    }
+    // An offer-capable start must settle its initial policy check before
+    // constructing any transaction-capable clients.
+    await refreshPolicy();
     const openSeaPolicyWallet = new OpenSeaPolicyWallet(
         openSeaSigningCapability,
         {
             wethAddress: params.config.tokens.wethAddress,
             biddingMandate: params.biddingMandate,
+            signingAuthority,
         },
     );
     const writeCapableRpcTransport = createWeightedRpcTransport(
@@ -737,6 +841,7 @@ export async function startBiddingRuntime(
         : undefined;
     let ready = false;
     let stopDurationLimitsSync: (() => void) | undefined;
+    let policyRefreshLoop: BiddingPolicyRefreshLoop | undefined;
     try {
         // Seed live OpenSea duration bounds before startup command replay or scans place offers.
         await biddingService.syncOfferDurationLimits();
@@ -951,11 +1056,19 @@ export async function startBiddingRuntime(
             await reconcileBidStreams(Array.from(desiredCollections));
         };
 
+        // Startup replay may immediately evaluate an enabled job. Acknowledge
+        // the warmed schedule before either replay or the scan can place orders.
+        policyIsApplied = (policy) =>
+            canonicalBiddingWorkloadMatches(policy, bidder);
+        await synchronizePolicy?.acknowledgeSchedule();
         const commandReconciler = new BiddingJobCommandReconciler(
             commandRepository,
             biddingJobSource,
             bidder,
             {
+                acknowledgeSchedule: synchronizePolicy
+                    ? () => synchronizePolicy.acknowledgeSchedule()
+                    : undefined,
                 prepareEnabledJob: async (job) => {
                     log.info(
                         BIDDING_RUNTIME_LOG_ACTION.CommandJobPreparationStarted,
@@ -1088,6 +1201,8 @@ export async function startBiddingRuntime(
         });
 
         const startupEnabledJobs = await biddingJobSource.loadEnabledJobs();
+        // A pause or archive can complete the schedule without a job refresh.
+        await synchronizePolicy?.acknowledgeSchedule();
         await enableBidStreams(
             collectWatchedCollectionSlugs(startupEnabledJobs),
         );
@@ -1133,6 +1248,18 @@ export async function startBiddingRuntime(
             params.config.queue.streamPrefix,
             commandReconciler,
         );
+        if (synchronizePolicy) {
+            policyRefreshLoop = startBiddingPolicyRefreshLoop(
+                refreshPolicy,
+                params.biddingConfig.commandPollMs,
+                (error) =>
+                    log.warn(
+                        "policyRefreshFailed",
+                        "Bidding policy recovery remains pending",
+                        toErrorLogFields(error),
+                    ),
+            );
+        }
 
         log.info("bidderStarted", "Started bidder", {
             jobCount: jobs.length,
@@ -1151,6 +1278,8 @@ export async function startBiddingRuntime(
 
         return {
             async shutdown(): Promise<void> {
+                ready = false;
+                policyIsApplied = () => false;
                 await shutdownBiddingRuntime({
                     closeBidderBackgroundAdmission: () =>
                         bidder.closeBackgroundRefreshAdmission(),
@@ -1173,6 +1302,8 @@ export async function startBiddingRuntime(
                         () => stopDurationLimitsSync?.(),
                         () => failedCancellationLoop.shutdown(),
                         () => healthLoop?.shutdown(),
+                        () => policyRefreshLoop?.shutdown(),
+                        () => signingAuthority?.flushCompletions(),
                     ],
                     bidStreams,
                     // Disconnect the shared OpenSea socket after every per-collection handler settles.
@@ -1195,6 +1326,7 @@ export async function startBiddingRuntime(
         if (!ready) {
             stopDurationLimitsSync?.();
             await healthLoop?.shutdown();
+            await policyRefreshLoop?.shutdown();
         }
     }
 }
@@ -1476,7 +1608,7 @@ async function startBiddingJobCommandSignalListener(
     const listener = new NatsBiddingJobCommandSignalListener({
         natsUrl,
         streamPrefix,
-        consumerName: "trading-bidding-bot-command-signals",
+        consumerName: NATS_BIDDING_SIGNAL_CONSUMER,
     });
     try {
         return await listener.start(async () => {

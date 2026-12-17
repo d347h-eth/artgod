@@ -1,6 +1,8 @@
 import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import { connectIndexerRpcBudget } from "./rpc-budget.js";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-bootstrap";
 import { logger } from "@artgod/shared/utils";
 import { setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
@@ -19,6 +21,9 @@ import { initRuntimeApm } from "@artgod/shared/observability/apm";
 
 async function main() {
     try {
+        await initializeRuntimeSecurity(
+            RUNTIME_SECURITY.roles.indexerScheduler,
+        );
         const config = loadConfig();
         setDbPath(config.dbPath);
         await createMigrationRunner().runMigrations();

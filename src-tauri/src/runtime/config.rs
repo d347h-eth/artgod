@@ -8,7 +8,7 @@ use tauri::{AppHandle, Manager};
 use super::app_config::{ensure_desktop_config_paths, load_or_materialize_process_env};
 use super::bot_runtime::BotRuntimeSpec;
 use super::env_keys::{
-    BACKEND_HOST_ENV_KEY, COMMON_MEDIA_CACHE_DIR_ENV_KEY, NATS_URL_ENV_KEY,
+    BACKEND_HOST_ENV_KEY, BACKEND_PORT_ENV_KEY, COMMON_MEDIA_CACHE_DIR_ENV_KEY, NATS_URL_ENV_KEY,
     RPC_ENDPOINT_LIST_ENV_KEY, TRADING_METRICS_HOST_ENV_KEY,
 };
 use super::http_fetch_resilience::HttpFetchResilienceConfig;
@@ -21,6 +21,7 @@ use super::resource_contract::{
 use super::runtime_integrity::verify_wallet_recipient_runtime;
 
 pub struct DesktopRuntimeConfig {
+    pub(crate) runtime_security: Option<std::sync::Arc<artgod_runtime_authority::NativeRuntime>>,
     pub env_file_path: PathBuf,
     pub node_bin: PathBuf,
     pub nats_bin: PathBuf,
@@ -126,7 +127,7 @@ impl DesktopRuntimeConfig {
             get_required(&process_env, BACKEND_HOST_ENV_KEY)?,
             BACKEND_HOST_ENV_KEY,
         )?;
-        let backend_port = parse_port(get_required(&process_env, "BACKEND_PORT")?)?;
+        let backend_port = userland_port(&process_env)?;
         let chain_id = parse_u64(get_required(&process_env, "CHAIN_ID")?)?;
         let auto_start = parse_bool(get_required(&process_env, "DESKTOP_AUTO_START")?)?;
         let restart_backoff_ms =
@@ -201,11 +202,12 @@ impl DesktopRuntimeConfig {
             userland_ui_dist_dir.to_string_lossy().into_owned(),
         );
         merged_env.insert(BACKEND_HOST_ENV_KEY.to_owned(), backend_host);
-        merged_env.insert("BACKEND_PORT".to_owned(), backend_port.to_string());
+        merged_env.insert(BACKEND_PORT_ENV_KEY.to_owned(), backend_port.to_string());
         merged_env.insert(NATS_URL_ENV_KEY.to_owned(), nats_url.clone());
         enforce_desktop_metrics_loopback(&mut merged_env);
 
         Ok(Self {
+            runtime_security: None,
             env_file_path,
             node_bin,
             nats_bin,
@@ -227,7 +229,10 @@ impl DesktopRuntimeConfig {
     }
 
     pub fn backend_http_base_url(&self) -> String {
-        format!("http://{DESKTOP_IPV4_LOOPBACK_HOST}:{}", self.backend_port)
+        self.runtime_security
+            .as_ref()
+            .map(|runtime| runtime.origin().to_owned())
+            .unwrap_or_default()
     }
 
     pub fn nats_url(&self) -> String {
@@ -403,6 +408,10 @@ fn get_required<'a>(values: &'a HashMap<String, String>, key: &str) -> Result<&'
         return Err(format!("Desktop config key is empty but required: {key}"));
     }
     Ok(trimmed)
+}
+
+pub(super) fn userland_port(values: &HashMap<String, String>) -> Result<u16, String> {
+    parse_port(get_required(values, BACKEND_PORT_ENV_KEY)?)
 }
 
 fn parse_port(raw: &str) -> Result<u16, String> {
@@ -658,6 +667,7 @@ mod tests {
         let app_data_dir = runtime_dir.join("app-data");
 
         DesktopRuntimeConfig {
+            runtime_security: None,
             env_file_path: app_data_dir.join("config/.env"),
             node_bin,
             nats_bin,

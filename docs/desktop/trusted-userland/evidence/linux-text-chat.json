@@ -1,0 +1,40 @@
+{
+  "node": "v24.3.0",
+  "tls": "TLSv1.3",
+  "assertions": 16,
+  "checks": [
+    "Real TLS peers deliver command-shaped content as plain text only",
+    "Native authority rejects send from a read-only session",
+    "Native authority rejects read from a send-only session",
+    "Private native validation rejects forged browser sessions",
+    "Native revocation closes an idle application subscription over an established peer transport",
+    "Messages on the existing TLS peer connection are not delivered after read revocation",
+    "Peer server rejects a client without a certificate",
+    "Peer server rejects a different certificate signed by the allowed issuer",
+    "Peer server rejects a certificate from a different issuer",
+    "Peer protocol rejects command variants",
+    "Peer protocol rejects unknown fields on text frames",
+    "Peer protocol closes oversized frames before allocating their payload",
+    "Peer protocol rejects invalid UTF-8",
+    "Hostile peer frames caused no additional application text delivery",
+    "Outbound peer connection rejects a wrong exact server certificate pin",
+    "Revocation prevents later send admission on an existing transport"
+  ],
+  "sources": {
+    "backend/src/domain/text-chat.ts": "a3240b478490502f9338da33912be5eec615d865fbbe0812a7f2a445492a1f9f",
+    "backend/src/application/use-cases/chat/text-chat.ts": "e426c2cf484386c31da94f26c446e0902f1417a11f7f6857dae7eafd90686003",
+    "backend/src/infra/chat/pinned-tls-text-transport.ts": "83af3baa4b25cf9902e9ee251539e6e4837d16073ba28d8c7212185addf68092",
+    "backend/src/infra/security/native-application-authority.ts": "682526ebdf1498bfee14b2b9cdbb9621c4dbdf6e76cc8e40e7ef8f7451f15c46",
+    "shared/security/application-authority.ts": "9f1bcf2051d10112b33df420e8e97a698dffbd591a8d8a9bb3b56ab53bca638c",
+    "src-tauri/crates/artgod-runtime-authority/Cargo.toml": "f6ae06e4aceb2c73480e07be55024e6df9ee0a59360464a3126cd2f38a770695",
+    "src-tauri/crates/artgod-runtime-authority/Cargo.lock": "f3771281e2c751032b58d6f577e6102f710dcdc82ffd8a0d034beddd84e56cd2",
+    "src-tauri/crates/artgod-runtime-authority/examples/text_chat_fixture.rs": "fb5575907862fc74bc0b2dfe19b7f769253223f3ce4043fd63578efd70773aac",
+    "backend/scripts/verify-text-chat-security.ts": "777a9329cb0508681a5c7d468691b6fc62c40dd319a965fb876f26459a440964"
+  },
+  "nativeFixtureBinarySha256": "660798caf4a7dae17794cc5e10ea8be6453c8e1c8166d2ba6f54304e4bfb76f8",
+  "boundaries": [
+    "Two loopback peers with synthetic independent PKIs; no public service or real user peer",
+    "Actual production native authority and its private mTLS validation/admission endpoint",
+    "No chat UI, production chat scope composition, peer discovery or durable delivery claim"
+  ]
+}

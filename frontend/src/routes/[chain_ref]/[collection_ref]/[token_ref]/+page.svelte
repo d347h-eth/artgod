@@ -442,11 +442,12 @@
 		return candidate;
 	}
 
+	const iframeSource = $derived(displayedToken && tokenMediaSource(displayedToken));
 	$effect(() => {
 		displayedMediaAspectRatio = null;
 		return observeTokenImageAspectRatio(displayedToken?.image, (ratio) => {
 			displayedMediaAspectRatio = ratio;
-		});
+		}, iframeSource);
 	});
 
 	function tokenMediaSource(token: ApiTokenDetail): TokenMediaIframeSource | null {
@@ -662,13 +663,17 @@
 			displayedMedia = response.media;
 		} catch {
 			if (activeRequestId !== tokenDetailRequestId) return;
-			failedTokenDetailMediaRequest = { mediaMode, mediaVariant };
-			tokenDetailMediaError = 'Unable to load media.';
+			tokenMediaFailed(mediaMode, mediaVariant);
 		} finally {
 			if (activeRequestId === tokenDetailRequestId) {
 				tokenDetailMediaPending = false;
 			}
 		}
+	}
+
+	function tokenMediaFailed(mediaMode: string, mediaVariant: string | null): void {
+		failedTokenDetailMediaRequest = { mediaMode, mediaVariant };
+		tokenDetailMediaError = 'Unable to load media.';
 	}
 
 	function markTokenDetailMediaRequestPending(
@@ -770,7 +775,6 @@
 
 <section class="panel token-detail-panel" bind:this={tokenBiddingContentElement}>
 	{#if displayedToken}
-		{@const iframeSource = tokenMediaSource(displayedToken)}
 		<div class="token-detail-media-region">
 			<div class="token-detail-media-wrap" style={tokenDetailMediaStyle()}>
 				{#if iframeSource}
@@ -778,6 +782,13 @@
 						className="token-detail-media-frame"
 						{iframeSource}
 						title={tokenMediaTitle(displayedToken.tokenId)}
+						onload={(ratio) => {
+							if (ratio !== undefined) displayedMediaAspectRatio = ratio;
+						}}
+						onerror={() => {
+							if (!tokenDetailMediaPending)
+								tokenMediaFailed(displayedMedia.selectedMode, displayedMedia.selectedVariant);
+						}}
 					/>
 				{:else}
 					<div class="token-detail-empty muted">no media available</div>

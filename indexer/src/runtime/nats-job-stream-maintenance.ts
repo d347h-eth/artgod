@@ -1,3 +1,8 @@
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import {
+    initializeRuntimeSecurity,
+    releaseRuntimeParentChannel,
+} from "@artgod/shared/security/runtime-bootstrap";
 import { logger } from "@artgod/shared/utils";
 import {
     MaintainNatsJobStream,
@@ -31,6 +36,7 @@ const NATS_JOB_STREAM_MAINTENANCE_MESSAGE = {
 } as const;
 
 async function main(): Promise<void> {
+    await initializeRuntimeSecurity(RUNTIME_SECURITY.roles.maintenance);
     const config = loadNatsJobStreamMaintenanceConfig();
     const adapter = await NatsJobStreamMaintenanceAdapter.connect(config);
     try {
@@ -87,11 +93,13 @@ function summarizeSnapshot(
     };
 }
 
-main().catch((error) => {
-    logger.error("Jobs stream startup maintenance failed", {
-        component: NATS_JOB_STREAM_MAINTENANCE_LOG_COMPONENT,
-        action: NATS_JOB_STREAM_MAINTENANCE_EVENT.Failed,
-        error: String(error),
+main()
+    .finally(releaseRuntimeParentChannel)
+    .catch((error) => {
+        logger.error("Jobs stream startup maintenance failed", {
+            component: NATS_JOB_STREAM_MAINTENANCE_LOG_COMPONENT,
+            action: NATS_JOB_STREAM_MAINTENANCE_EVENT.Failed,
+            error: String(error),
+        });
+        process.exitCode = 1;
     });
-    process.exitCode = 1;
-});

@@ -9,7 +9,8 @@ wallet custody, desktop logging, and release packaging.
 2. [Runtime registry maintenance](02-runtime-registry-maintenance.md)
 3. [Adding a startup recovery task](08-startup-recovery-tasks.md)
 4. [Settings manifest process](04-settings-manifest-process.md)
-5. [Local runtime trust](07-local-runtime-trust.md)
+5. [Local runtime trust](07-local-runtime-trust.md), including the
+   [trusted writable Userland discovery](trusted-userland/README.md)
 
 ## Wallet and Release Security
 
