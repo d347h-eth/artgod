@@ -5,10 +5,7 @@ Notable changes for ArtGod users, following
 Earlier releases are available in
 [GitHub Releases](https://github.com/d347h-eth/artgod/releases).
 
-## 0.1.3-alpha - 2026-12-12 (pre-release)
-
-Changes since
-[v0.1.1-alpha.3](https://github.com/d347h-eth/artgod/releases/tag/v0.1.1-alpha.3).
+## 0.1.3-alpha - 2026-12-17
 
 ### Release summary
 
