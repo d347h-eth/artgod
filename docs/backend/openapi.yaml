@@ -6840,11 +6840,12 @@ components:
             nullable: true
             maxLength: 2048
             description: >-
-                Optional HTTP(S) origin to replace the contract URL origin, or
+                Optional HTTP(S) base URL with an optional path prefix, or
                 an HTTP(S) URL containing {tokenId} in its path or query.
                 Templates use decimal IDs without calling tokenURI. Credentials
                 and fragments are rejected. Blank uses the default source.
-                An origin replaces matching image and animation origins too.
+                A base URL prepends its path to the original path and keeps
+                the original query, including for matching images and animations.
                 Fixed per collection when the bootstrap is submitted.
 
         BootstrapSampleInspectionRequest:

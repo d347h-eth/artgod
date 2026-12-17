@@ -6,7 +6,7 @@ export const METADATA_TOKEN_ID_PLACEHOLDER = "{tokenId}";
 const METADATA_URL_OVERRIDE_MAX_LENGTH = 2048;
 const INVALID_OVERRIDE = {
     value: null,
-    error: `Enter an HTTP(S) origin or a URL with ${METADATA_TOKEN_ID_PLACEHOLDER} in the path or query. Omit credentials and fragments.`,
+    error: `Enter an HTTP(S) base URL or a template with ${METADATA_TOKEN_ID_PLACEHOLDER} in the path or query. Omit credentials and fragments.`,
 };
 
 /** Only the operator chooses the destination. Token IDs may never change its origin. */
@@ -32,12 +32,17 @@ export function parseMetadataUrlOverride(input: unknown): {
     } catch {
         return INVALID_OVERRIDE;
     }
-    if (!suffix || suffix === "/") return { value: parsed.origin, error: null };
-    if (
-        !suffix.includes(METADATA_TOKEN_ID_PLACEHOLDER) ||
-        /[{}]/.test(suffix.replaceAll(METADATA_TOKEN_ID_PLACEHOLDER, ""))
-    )
+    if (/[{}]/.test(suffix.replaceAll(METADATA_TOKEN_ID_PLACEHOLDER, "")))
         return INVALID_OVERRIDE;
+    if (!suffix.includes(METADATA_TOKEN_ID_PLACEHOLDER)) {
+        if (suffix.includes("?")) return INVALID_OVERRIDE;
+        // Both metadata and same-origin media append an absolute path and
+        // their own query. Keep the operator's directory prefix exactly once.
+        return {
+            value: parsed.origin + suffix.replace(/\/+$/, ""),
+            error: null,
+        };
+    }
     // URL parsing normalizes dot segments, which can silently erase the ID.
     const template = new URL(
         value.replaceAll(METADATA_TOKEN_ID_PLACEHOLDER, "0"),

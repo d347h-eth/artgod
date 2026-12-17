@@ -823,6 +823,11 @@ describe("durable metadata pending backlog", () => {
     it.each([
         ["https://mirror.example", "https://mirror.example/1.json", 4],
         [
+            "http://mirror.example/static",
+            "http://mirror.example/static/1.json",
+            4,
+        ],
+        [
             "https://mirror.example/archive/" + METADATA_TOKEN_ID_PLACEHOLDER,
             "https://mirror.example/archive/1",
             0,

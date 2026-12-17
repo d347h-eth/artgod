@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { EVM_TOKEN_ID_MAX } from "../evm/token-id.js";
 import {
+    overrideMetadataMedia,
     parseMetadataUrlOverride,
     resolveMetadataSource,
 } from "./metadata-url-override.js";
@@ -19,7 +20,7 @@ it.each([null, undefined, "", "   "])(
 
 it.each([
     123,
-    "https://host.example/fixed.json",
+    "https://host.example/static/?key=fixed",
     "file:///tmp/{tokenId}",
     "https://{tokenId}.example",
     "https://user:pass@example.org",
@@ -53,6 +54,40 @@ it("replaces only the origin and cannot turn a path into a new authority", async
             await resolveMetadataSource(value, "1", async () => uri),
         ).toEqual(uri ? { uri } : null);
 });
+
+it.each(["/static/", "/static", "/old/v2/"])(
+    "prepends the base path %s to metadata and matching media without requiring an ID template",
+    async (path) => {
+        const { value, error } = parseMetadataUrlOverride(
+            "http://working.hostname.network" + path,
+        );
+        expect(error).toBeNull();
+        const base = path.startsWith("/old")
+            ? "http://working.hostname.network/old/v2"
+            : "http://working.hostname.network/static";
+        expect(value).toBe(base);
+        const source = await resolveMetadataSource(
+            value,
+            "7",
+            async () => "https://old.example/nft/a%2Fb.json?version=1",
+        );
+        expect(source?.uri).toBe(base + "/nft/a%2Fb.json?version=1");
+        expect(
+            overrideMetadataMedia(
+                {
+                    image: "https://old.example/art/7.jpg?size=l",
+                    animation_url: "https://old.example/play/7#frame",
+                    image_url: "https://other.example/7.jpg",
+                },
+                source?.mediaOverride,
+            ),
+        ).toEqual({
+            image: base + "/art/7.jpg?size=l",
+            animation_url: base + "/play/7#frame",
+            image_url: "https://other.example/7.jpg",
+        });
+    },
+);
 
 it("uses exact decimal IDs in the path and query without an onchain read", async () => {
     const { value } = parseMetadataUrlOverride(

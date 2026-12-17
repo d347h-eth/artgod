@@ -7152,7 +7152,7 @@ describe("backend api routes", () => {
                 { ...input, metadataUrlOverride },
                 headers,
             );
-        const invalid = "https://example.org/fixed.json";
+        const invalid = "https://example.org/{unknown}.json";
         expect((await create(invalid)).statusCode).toBe(422);
         const inspect = await resolve(
             "POST",
@@ -7161,7 +7161,7 @@ describe("backend api routes", () => {
             headers,
         );
         expect(inspect.statusCode).toBe(422);
-        const created = await create("https://mirror.example/");
+        const created = await create("https://mirror.example/static/");
         expect(created.statusCode).toBe(200);
         expect(
             db
@@ -7169,14 +7169,18 @@ describe("backend api routes", () => {
                     "SELECT metadata_url_override FROM collections WHERE collection_id=?",
                 )
                 .get(created.payload.collectionId),
-        ).toEqual({ metadata_url_override: "https://mirror.example" });
+        ).toEqual({ metadata_url_override: "https://mirror.example/static" });
         const repo = new SqliteBootstrapRunsRepository();
         repo.updateRunStatus(
             created.payload.runId,
             BOOTSTRAP_RUN_STATUS.Failed,
         );
-        expect((await create("https://second.example")).statusCode).toBe(409);
-        expect((await create("https://mirror.example")).statusCode).toBe(200);
+        expect((await create("https://mirror.example/other/")).statusCode).toBe(
+            409,
+        );
+        expect((await create("https://mirror.example/static")).statusCode).toBe(
+            200,
+        );
     });
 
     it.each(BOOTSTRAP_RUN_STATUSES)(

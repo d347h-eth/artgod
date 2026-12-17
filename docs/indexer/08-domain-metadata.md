@@ -129,10 +129,13 @@ The optional `metadataUrlOverride` is stored in `collections.metadata_url_overri
 at bootstrap and cannot be changed on a retry or resubmission. Without it,
 the existing marketplace URL and contract URI selection applies. With it,
 marketplace events trigger a fresh resolution under the collection setting.
-An HTTP(S) origin replaces the original HTTP(S) origin, preserving path and
-query. Inline and IPFS references retain their normal handling. A template
+An HTTP(S) base URL replaces the original origin and can add a path prefix.
+For example, `https://mirror.example/static/` and `https://mirror.example/static`
+both map `https://old.example/items/7?v=1` to
+`https://mirror.example/static/items/7?v=1`.
+Inline and IPFS references retain their normal handling. A template
 substitutes the decimal `{tokenId}` in the path or query and skips the URI
-call. Only origin replacement also rewrites recognized top-level image and
+call. Only base URL replacement also rewrites recognized top-level image and
 animation fields from that exact original origin. Paths, queries and media
 fragments survive. Other origins, inline media and IPFS references stay intact.
 Raw debug JSON keeps its source URLs. Pending retries read the setting from

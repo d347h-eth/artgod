@@ -153,7 +153,7 @@
 		animationSourceField:
 			'Optional metadata property used for animation, for example animation_url. Leave blank to skip animation.',
 		metadataUrlOverride:
-			`Leave blank to use the contract URL. Enter https://arweave.net to keep its path and query, or https://example.org/${METADATA_TOKEN_ID_PLACEHOLDER}.json to build a URL from each token’s decimal ID. This applies to future metadata fetches too.`,
+			`Leave blank to use the contract URL. A base like https://example.org/static/ keeps the original path and query after /static/. Use https://example.org/${METADATA_TOKEN_ID_PLACEHOLDER}.json to build a URL from each decimal token ID. This choice also applies to future fetches.`,
 		sampleTokenId:
 			'One existing token for optional metadata checks, previews, estimates and OpenSea lookup. It does not define the collection scope.',
 		slug: 'Required local collection slug used in ArtGod URLs.',

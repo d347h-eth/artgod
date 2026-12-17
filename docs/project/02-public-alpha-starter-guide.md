@@ -208,11 +208,12 @@ manually even when optional network checks fail.
    Probing is optional; progress appears inside the button and errors stay nearby.
    The sample is one existing NFT, not necessarily the first token in the scope.
    If the metadata host fails, enter a trusted **Metadata URL override** and
-   press **inspect token**. An origin such as `https://arweave.net` keeps the
-   HTTP URL's path and query. A template such as
+   press **inspect token**. Enter a base URL such as `https://arweave.net`
+   to keep the original path and query. A base such as `https://example.org/static/`
+   adds `/static/` before the original path. A template such as
    `https://example.org/{tokenId}.json` builds a URL from each decimal ID.
    Check the result before queueing. The override stays fixed for this
-   collection, including retries and later refreshes. An origin override also
+   collection, including retries and later refreshes. A base URL override also
    moves image and animation URLs from the original metadata origin. Other
    hosts keep serving their own media. Templates only set the metadata URL.
 2. **Token scope:** choose a range or token ID list. For a range, set **First

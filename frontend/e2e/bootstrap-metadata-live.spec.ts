@@ -30,11 +30,13 @@ import {
 
 const address = '0xf1f036cebb4b64f138e4f57754edbceb64fb80fc';
 const tokenId = '1';
-for (const origin of ['https://arweave.net', 'https://ardrive.net']) {
-	const image = origin + '/J_DOWB2v2mTdcJ8O32OIvBiR-wxi0iJSbL_HXhNuyAA';
-	const animation = origin + '/mAWv8hy7lbznxCVhL_xu5L7VnuXob4a8o8q-Lxwm_FU';
+for (const override of ['https://arweave.net', 'https://ardrive.net', 'https://ardrive.net/raw/']) {
+	const base = override.replace(/\/$/, '');
+	const { origin, hostname } = new URL(override);
+	const image = base + '/J_DOWB2v2mTdcJ8O32OIvBiR-wxi0iJSbL_HXhNuyAA';
+	const animation = base + '/mAWv8hy7lbznxCVhL_xu5L7VnuXob4a8o8q-Lxwm_FU';
 
-	test('Amazônia #1 with ' + origin, async ({ page }, info) => {
+	test('Amazônia #1 with ' + override, async ({ page }, info) => {
 		test.setTimeout(180_000);
 		const [endpoint] = parseRpcEndpointConfigList(process.env[RPC_ENDPOINT_LIST_ENV_KEY]);
 		const app = await createBootstrapLiveHttp({
@@ -60,11 +62,11 @@ for (const origin of ['https://arweave.net', 'https://ardrive.net']) {
 				});
 			});
 			page.on('response', (r) => {
-				if (new URL(r.url()).hostname.endsWith(new URL(origin).hostname))
+				if (new URL(r.url()).hostname.endsWith(hostname))
 					console.log('media', r.status(), r.url(), r.headers()['content-type']);
 			});
 			page.on('requestfailed', (req) => {
-				if (new URL(req.url()).hostname.endsWith(new URL(origin).hostname))
+				if (new URL(req.url()).hostname.endsWith(hostname))
 					console.log('media failure', req.url(), req.failure()?.errorText);
 			});
 			await page.goto(BOOTSTRAP_PROBE_E2E_ROUTE_PATH + '?opensea=disabled');
@@ -73,7 +75,7 @@ for (const origin of ['https://arweave.net', 'https://ardrive.net']) {
 				.check();
 			await page.locator('#bootstrap-address').fill(address);
 			await page.locator('#bootstrap-slug').fill('amazonia');
-			await page.locator('#bootstrap-metadata-url').fill(origin);
+			await page.locator('#bootstrap-metadata-url').fill(override);
 			await page.locator('#bootstrap-sample').fill(tokenId);
 			await page.locator('#bootstrap-range-start').fill(tokenId);
 			await page.locator('#bootstrap-range-count').fill('1');

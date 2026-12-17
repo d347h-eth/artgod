@@ -1034,7 +1034,7 @@ test.describe('bootstrap setup', () => {
 		await expect(row.getByRole('tooltip')).toBeInViewport({ ratio: 1 });
 		await page.screenshot({ path: info.outputPath('override-help.png') });
 		await page.keyboard.press('Escape');
-		await input.fill('https://example.org/missing-id/');
+		await input.fill('https://example.org/{unknown}/');
 		await expect(row.getByRole('alert')).toBeVisible();
 		await expect(inspect).toBeDisabled();
 		await expect(queueButton(page)).toBeDisabled();
@@ -1044,6 +1044,14 @@ test.describe('bootstrap setup', () => {
 		await inspect.click();
 		await expect(inspect).toBeEnabled();
 		expect(api.sampleRequests.at(-1)?.metadataUrlOverride).toBe(origin);
+		const base = 'http://working.hostname.network/static';
+		await input.fill(base + '/');
+		await expect(row.getByRole('alert')).toBeHidden();
+		await expect(queueButton(page)).toBeEnabled();
+		await inspect.click();
+		await expect(inspect).toBeEnabled();
+		expect(api.sampleRequests.at(-1)?.metadataUrlOverride).toBe(base);
+		await page.screenshot({ path: info.outputPath('override-base.png') });
 		const template = origin + '/tokens/' + METADATA_TOKEN_ID_PLACEHOLDER + '.json';
 		await input.fill(template);
 		await expect(row.getByRole('alert')).toBeHidden();

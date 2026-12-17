@@ -250,7 +250,7 @@ screenshot text.
 ### Live bootstrap metadata check
 
 Run the bootstrap form against Ethereum mainnet and the public media gateway
-for Amazônia #1 on Arweave and ArDrive. Set `RPC_URL_LIST` to a JSON array of HTTP endpoints with
+for Amazônia #1 on Arweave and ArDrive, including the ArDrive `/raw/` base path. Set `RPC_URL_LIST` to a JSON array of HTTP endpoints with
 `url` and `weight`. The test uses the first endpoint for both inspection and
 the worker. It uses the production form and isolated Fastify adapters, with
 local chain routing and CSRF fixtures. It checks the image, cache preview and
