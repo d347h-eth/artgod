@@ -13,7 +13,9 @@ const TERRAFORMS_E2E_FIXTURE_NOW = '2026-05-24T00:00:00Z';
 const TERRAFORMS_E2E_COLLECTION_BASE_PATH = '/e2e-harness/collection';
 
 // Builds deterministic Terraforms extension-page data for the Playwright harness.
-export function buildTerraformsExtensionPageE2eData(): CollectionExtensionPageLoadResult {
+export function buildTerraformsExtensionPageE2eData(
+	pageRef: string = TERRAFORMS_EXTENSION_PAGE_REFS.Hypercastle
+): CollectionExtensionPageLoadResult {
 	return {
 		chain: {
 			id: 1,
@@ -39,10 +41,7 @@ export function buildTerraformsExtensionPageE2eData(): CollectionExtensionPageLo
 		media: {
 			selectedMode: COLLECTION_MEDIA_MODES.Snapshot,
 			defaultMode: COLLECTION_MEDIA_MODES.Snapshot,
-			availableModes: [
-				COLLECTION_MEDIA_MODE_OPTIONS.Snapshot,
-				TERRAFORMS_MEDIA_MODE_OPTIONS.Live
-			],
+			availableModes: [COLLECTION_MEDIA_MODE_OPTIONS.Snapshot, TERRAFORMS_MEDIA_MODE_OPTIONS.Live],
 			preference: {
 				label: TERRAFORMS_MEDIA_PREFERENCE_LABEL,
 				enabled: TERRAFORMS_MEDIA_PREFERENCE_DEFAULT_ENABLED,
@@ -52,7 +51,7 @@ export function buildTerraformsExtensionPageE2eData(): CollectionExtensionPageLo
 		basePath: TERRAFORMS_E2E_COLLECTION_BASE_PATH,
 		page: {
 			extensionKey: TERRAFORMS_EXTENSION_KEY,
-			pageRef: TERRAFORMS_EXTENSION_PAGE_REFS.Hypercastle
+			pageRef
 		},
 		blockExplorer: getDefaultBlockExplorerConfig()
 	};

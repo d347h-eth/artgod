@@ -1,3 +1,12 @@
+import { TERRAFORMS_EXTENSION_PAGE_LABELS } from '../src/lib/collection-extension-pages/terraforms/constants';
+import {
+	MATHCASTLES_BURSTS,
+	MATHCASTLES_BURST_PARAM
+} from '../src/lib/collection-extension-pages/terraforms/mathcastles';
+import {
+	blockExplorerTransactionHref,
+	blockExplorerAddressHref
+} from '../src/lib/marketplace-links';
 import { writeFile } from 'node:fs/promises';
 import { expect, test, type Locator, type Page, type TestInfo } from 'playwright/test';
 import { PAGINATION_QUERY_PARAMS } from '@artgod/shared/config/pagination';
@@ -499,6 +508,72 @@ test.afterEach(async ({}, testInfo) => {
 	await attachDiagnosticsForTestFailure(diagnosticsByTest, testInfo);
 });
 
+test('Mathcastles timeline links each burst to its onchain evidence', async ({
+	page
+}, testInfo) => {
+	const errors = captureBrowserErrors(page);
+	await page.goto(HYPERCASTLE_PATH);
+	await page
+		.getByRole('link', { name: TERRAFORMS_EXTENSION_PAGE_LABELS.Mathcastles, exact: true })
+		.click();
+	const article = page.getByRole('article');
+	const timeline = page.getByRole('navigation', { name: 'Deployer timeline' });
+	const [first, libraries] = MATHCASTLES_BURSTS;
+	await expect(article).toHaveAccessibleName(first.title);
+	await expect(timeline.getByRole('link').filter({ has: page.locator('time') })).toHaveCount(
+		MATHCASTLES_BURSTS.length - 1
+	);
+	await expect(
+		page.getByRole('link', { name: TERRAFORMS_EXTENSION_PAGE_LABELS.Mathcastles, exact: true })
+	).toHaveCount(0);
+	await page.screenshot({
+		path: testInfo.outputPath('mathcastles.png'),
+		fullPage: true,
+		scale: 'css'
+	});
+	for (const burst of MATHCASTLES_BURSTS.slice(1)) {
+		await timeline.getByRole('link').filter({ hasText: burst.name }).first().click();
+		await expect(article).toHaveAccessibleName(burst.title);
+		await expect(article.getByRole('heading', { name: burst.title })).toBeInViewport();
+		expect(new URL(page.url()).searchParams.get(MATHCASTLES_BURST_PARAM)).toBe(burst.date);
+		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+			true
+		);
+		if (burst === libraries) {
+			await article.getByText(libraries.steps[2].label, { exact: false }).click();
+			const tx = libraries.steps[2].transactions[0];
+			await expect(article.locator('a', { hasText: tx.at.slice(11, 19) })).toHaveAttribute(
+				'href',
+				blockExplorerTransactionHref(tx.hash)!
+			);
+			await expect(
+				article.getByRole('link', { name: libraries.steps[0].label, exact: true })
+			).toHaveAttribute('href', blockExplorerAddressHref(libraries.transactions[0].contract!)!);
+			await page.screenshot({
+				path: testInfo.outputPath('uploads.png'),
+				fullPage: true,
+				scale: 'css'
+			});
+		}
+	}
+	await page.reload();
+	await expect(article).toHaveAccessibleName(MATHCASTLES_BURSTS.at(-1)!.title);
+	await page.screenshot({
+		path: testInfo.outputPath('upgrades.png'),
+		fullPage: true,
+		scale: 'css'
+	});
+	await page.goBack();
+	await expect(article).toHaveAccessibleName(MATHCASTLES_BURSTS.at(-2)!.title);
+	await page.goForward();
+	await expect(article).toHaveAccessibleName(MATHCASTLES_BURSTS.at(-1)!.title);
+	await page
+		.getByRole('link', { name: TERRAFORMS_EXTENSION_PAGE_LABELS.Hypercastle, exact: true })
+		.click();
+	await expect(timeline).toHaveCount(0);
+	expect(errors.pageErrors).toEqual([]);
+});
+
 test.describe('Terraforms Hypercastle overview', () => {
 	test('renders the page shell and selectable overview slabs', async ({ page }, testInfo) => {
 		const browserErrors = captureBrowserErrors(page);
@@ -610,17 +685,17 @@ test.describe('Terraforms Hypercastle overview', () => {
 		const originSampleGrid = seedClassesSection
 			.locator(HYPERCASTLE_PROBE_CONTRACT.selectors.seedClassSampleGrid)
 			.first();
-		await expect(originSampleGrid.locator(HYPERCASTLE_PROBE_CONTRACT.selectors.tokenCard)).toHaveCount(
-			3
-		);
+		await expect(
+			originSampleGrid.locator(HYPERCASTLE_PROBE_CONTRACT.selectors.tokenCard)
+		).toHaveCount(3);
 		const originRerollButton = seedClassesSection
 			.locator(HYPERCASTLE_PROBE_CONTRACT.selectors.seedClassRerollButton)
 			.first();
 		await expect(originRerollButton).toBeEnabled();
 		await originRerollButton.click();
-		await expect(originSampleGrid.locator(HYPERCASTLE_PROBE_CONTRACT.selectors.tokenCard)).toHaveCount(
-			3
-		);
+		await expect(
+			originSampleGrid.locator(HYPERCASTLE_PROBE_CONTRACT.selectors.tokenCard)
+		).toHaveCount(3);
 		const seedClassList = page.locator(HYPERCASTLE_PROBE_CONTRACT.selectors.seedClassList);
 		await expect(seedClassList).toBeVisible();
 		const seedClassBlocks = seedClassList.locator(
