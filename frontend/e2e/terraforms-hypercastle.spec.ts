@@ -524,7 +524,10 @@ test('Mathcastles timeline links each burst to its onchain evidence', async ({
 		MATHCASTLES_BURSTS.length - 1
 	);
 	await expect(
-		page.getByRole('link', { name: TERRAFORMS_EXTENSION_PAGE_LABELS.Mathcastles, exact: true })
+		page.getByLabel('Collection sections').getByRole('link', {
+			name: TERRAFORMS_EXTENSION_PAGE_LABELS.Mathcastles,
+			exact: true
+		})
 	).toHaveCount(0);
 	await page.screenshot({
 		path: testInfo.outputPath('mathcastles.png'),

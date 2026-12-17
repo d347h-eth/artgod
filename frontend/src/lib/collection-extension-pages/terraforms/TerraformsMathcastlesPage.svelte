@@ -56,9 +56,12 @@
 
 <section class="panel-content studio" aria-label="Mathcastles">
 	<header>
-		<h1>Mathcastles</h1>
 		<p>
-			Mathcastles is the studio of 0x113d and xaltgeist. Their first collection, Terraforms,
+			<a href="https://x.com/mathcastles" target="_blank" rel="noopener noreferrer">Mathcastles</a>
+			is the studio of
+			<a href="https://x.com/0x113d" target="_blank" rel="noopener noreferrer">0x113d</a> and
+			<a href="https://x.com/xaltgeist" target="_blank" rel="noopener noreferrer">xaltgeist</a>.
+			Their first collection, Terraforms,
 			maps the {TERRAFORMS_HYPERCASTLE_LEVELS.length} levels of the Hypercastle in code that
 			runs on {chain.name}.
 		</p>
@@ -148,11 +151,8 @@
 		font-size: 0.875rem;
 		line-height: 1.5;
 	}
-	h1, h2, h3 {
+	h2, h3 {
 		font-weight: bold;
-	}
-	h1 {
-		font-size: 1.5rem;
 	}
 	header p {
 		color: var(--c-sand);
