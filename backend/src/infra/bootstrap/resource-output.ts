@@ -32,7 +32,7 @@ export function bootstrapResourceObserver(
                 report({
                     step,
                     status:
-                        event.status! >= 400 ? Status.Failed : Status.Succeeded,
+                        event.status! >= 300 ? Status.Failed : Status.Succeeded,
                     url: event.url,
                     message: response,
                 });

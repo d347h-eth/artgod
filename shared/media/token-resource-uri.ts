@@ -1,8 +1,30 @@
-export const DEFAULT_IPFS_GATEWAY_ORIGIN = "https://ipfs.io";
+import { COMMON_MEDIA_ENV_KEY } from "../config/common-media.js";
+import { getSettingDefault } from "../config/generated-settings-defaults.js";
+
+export const DEFAULT_IPFS_GATEWAY_ORIGIN = getSettingDefault(
+    COMMON_MEDIA_ENV_KEY.IpfsGatewayOrigin,
+);
 
 export type TokenResourceUriOptions = {
     ipfsGatewayOrigin?: string;
 };
+
+/** Preserve the source reference independently of gateway and cache settings.
+ * Inline payloads and URLs with embedded credentials are not public links. */
+export function externalTokenResourceUri(
+    value: string | null | undefined,
+): string | null {
+    const uri = value?.trim();
+    if (!uri) return null;
+    if (ipfsResourcePath(uri) !== null) return uri;
+    if (!/^https?:\/\//i.test(uri)) return null;
+    try {
+        const url = new URL(uri);
+        return url.username || url.password ? null : uri;
+    } catch {
+        return null;
+    }
+}
 
 // Resolves token metadata/media refs into fetchable URLs without changing stored raw values.
 export function resolveTokenResourceUri(
@@ -14,12 +36,10 @@ export function resolveTokenResourceUri(
         return null;
     }
 
-    if (normalized.startsWith("ipfs://")) {
-        const gateway = normalizeIpfsGatewayOrigin(
-            options.ipfsGatewayOrigin ?? DEFAULT_IPFS_GATEWAY_ORIGIN,
-        );
-        const parsed = parseIpfsUri(normalized);
-        return `${gateway}/ipfs/${normalizeIpfsPath(parsed.path)}${parsed.suffix}`;
+    const ipfsPath = ipfsResourcePath(normalized);
+    if (ipfsPath !== null) {
+        const gateway = normalizeIpfsGatewayOrigin(options.ipfsGatewayOrigin);
+        return `${gateway}/ipfs/${ipfsPath}`;
     }
 
     if (
@@ -33,8 +53,8 @@ export function resolveTokenResourceUri(
 }
 
 // Normalizes the configured gateway as a host/origin, even if the user includes /ipfs.
-export function normalizeIpfsGatewayOrigin(value: string): string {
-    const trimmed = value.trim();
+export function normalizeIpfsGatewayOrigin(value?: string): string {
+    const trimmed = value?.trim();
     if (!trimmed) {
         return DEFAULT_IPFS_GATEWAY_ORIGIN;
     }
@@ -113,8 +133,12 @@ export function buildImageDataUri(input: {
     return `data:${contentType};base64,${input.buffer.toString("base64")}`;
 }
 
-function parseIpfsUri(uri: string): { path: string; suffix: string } {
-    let path = uri.slice("ipfs://".length).trim();
+/** Gateway-independent CID, path and suffix. Keep case-sensitive CIDv0 intact. */
+export function ipfsResourcePath(value: string): string | null {
+    const uri = value.trim();
+    const scheme = "ipfs://";
+    if (!uri.startsWith(scheme)) return null;
+    let path = uri.slice(scheme.length).trim();
     while (path.startsWith("/")) {
         path = path.slice(1);
     }
@@ -129,20 +153,12 @@ function parseIpfsUri(uri: string): { path: string; suffix: string } {
             ? Math.min(queryIndex, fragmentIndex)
             : Math.max(queryIndex, fragmentIndex);
 
-    if (suffixIndex < 0) {
-        return { path, suffix: "" };
-    }
-
-    return {
-        path: path.slice(0, suffixIndex),
-        suffix: path.slice(suffixIndex),
-    };
+    const suffix = suffixIndex < 0 ? "" : path.slice(suffixIndex);
+    if (suffixIndex >= 0) path = path.slice(0, suffixIndex);
+    return path ? normalizeIpfsPath(path) + suffix : null;
 }
 
 function normalizeIpfsPath(path: string): string {
-    if (!path) {
-        throw new Error("Invalid IPFS URI");
-    }
     return path
         .split("/")
         .map((segment) => encodeURIComponent(decodeSegment(segment)))

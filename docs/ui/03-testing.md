@@ -246,3 +246,26 @@ screenshot text.
   live marketplace or chain state.
 - Marketplace placement, WETH approval, cancellation, and bot reconciliation
   belong to backend/trading tests and native boundary tests, not UI fixtures.
+
+### Live bootstrap metadata check
+
+The live tests use the bootstrap form with Ethereum mainnet RPC. The AEON #1
+case reads the real contract URI and serves fixture metadata, a test PNG and
+an animation from a temporary loopback HTTP mirror under `/static/`. It checks
+that the metadata and media CIDs survive without an extra `/ipfs/` segment.
+Use `--grep AEON` to select this case.
+
+The other cases fetch public metadata and media
+for Amazônia #1 on Arweave and ArDrive, including the ArDrive `/raw/` base path. Set `RPC_URL_LIST` to a JSON array of HTTP endpoints with
+`url` and `weight`. The test uses the first endpoint for both inspection and
+the worker. It uses the production form and isolated Fastify adapters, with
+local chain routing and CSRF fixtures. It checks the image, cache preview and
+animation URL, and checks the MP4 response on ArDrive. The Arweave gateway
+can redirect to an unavailable video. A separate metadata refresh reads
+the same contract and verifies both stored media URLs in a disposable SQLite
+database. No jobs are enqueued and the operator database is never opened.
+
+```sh
+yarn workspace @artgod/frontend prepare
+yarn workspace @artgod/frontend playwright test -c playwright.bootstrap-probe.config.ts e2e/bootstrap-metadata-live.spec.ts --project=desktop-1080p
+```

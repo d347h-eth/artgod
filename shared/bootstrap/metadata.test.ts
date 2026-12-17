@@ -29,6 +29,30 @@ describe("bootstrap metadata selection without network calls", () => {
             error: null,
         });
     });
+    it("uses the collection mirror for locally selected IPFS fields", () => {
+        const input = {
+            text: JSON.stringify({
+                cover: "ipfs://QmImage/1.png",
+                interactive: "ipfs://QmVideo/1",
+            }),
+            imageSourceField: "cover",
+            animationSourceField: "interactive",
+            ipfsGatewayOrigin: gateway,
+        };
+        expect(
+            inspectBootstrapMetadata({
+                ...input,
+                metadataUrlOverride: "https://mirror.example/static",
+            }),
+        ).toMatchObject({
+            image: "https://mirror.example/static/QmImage/1.png",
+            animationUrl: "https://mirror.example/static/QmVideo/1",
+        });
+        expect(inspectBootstrapMetadata(input).image).toBe(
+            gateway + "/ipfs/QmImage/1.png",
+        );
+    });
+
     it("re-selects explicit media fields while retaining original text", () => {
         const text = JSON.stringify({
             name: "art",

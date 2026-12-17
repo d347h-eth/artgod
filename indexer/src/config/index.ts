@@ -146,9 +146,6 @@ const DEFAULT_BOOTSTRAP_METADATA_RETRY_BASE_DELAY_MS = getSettingDefaultNumber(
 const DEFAULT_BOOTSTRAP_METADATA_RETRY_MAX_DELAY_MS = getSettingDefaultNumber(
     "BOOTSTRAP_METADATA_RETRY_MAX_DELAY_MS",
 );
-const DEFAULT_COMMON_IPFS_GATEWAY_ORIGIN = getSettingDefault(
-    COMMON_MEDIA_ENV_KEY.IpfsGatewayOrigin,
-);
 const DEFAULT_COMMON_MEDIA_CACHE_DIR = getSettingDefault(
     COMMON_MEDIA_ENV_KEY.MediaCacheDir,
 );
@@ -265,8 +262,7 @@ export function loadConfig(
         : undefined;
     const openseaIntegration = resolveOpenSeaIntegrationStatus(env);
     const ipfsGatewayOrigin = normalizeIpfsGatewayOrigin(
-        env[COMMON_MEDIA_ENV_KEY.IpfsGatewayOrigin] ??
-            DEFAULT_COMMON_IPFS_GATEWAY_ORIGIN,
+        env[COMMON_MEDIA_ENV_KEY.IpfsGatewayOrigin],
     );
     const tokenImagesDir = resolveTokenImageCacheDir({
         dbPath,

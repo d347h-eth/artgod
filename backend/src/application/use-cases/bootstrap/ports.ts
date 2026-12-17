@@ -137,6 +137,7 @@ export interface BootstrapRunsWritePort {
         tokenScopeKind: EmbeddedCollectionExtensionScopeKind;
         scopeStartTokenId: string | null;
         scopeTotalSupply: number | null;
+        metadataUrlOverride?: string | null;
         explicitTokenIds: string[];
         deploymentBlock: number | null;
     }): CollectionBootstrapState;
@@ -211,6 +212,14 @@ export interface BootstrapRunsWritePort {
         stepUpdated: boolean;
         taskUpdatedCount: number;
     };
+    /** Revoke the active batch and settle only outstanding metadata in one
+     * write with its pending obligations and operator event. */
+    skipRemainingMetadata(input: {
+        chainId: number;
+        runId: number;
+        collectionId: number;
+        event: BootstrapRunEventCreateInput;
+    }): boolean;
     retryFailedMetadataTasks(input: {
         runId: number;
         resetImageCacheStep: boolean;

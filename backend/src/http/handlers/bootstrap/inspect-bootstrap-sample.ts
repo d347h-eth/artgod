@@ -41,6 +41,7 @@ export class InspectBootstrapSampleHttpAdapter {
                     {
                         chainRef: request.params.chain_ref,
                         address: body.address,
+                        metadataUrlOverride: body.metadataUrlOverride,
                         requestedTokenId: body.requestedTokenId,
                         discoveredTokenId: body.discoveredTokenId,
                         observation: body.observation,

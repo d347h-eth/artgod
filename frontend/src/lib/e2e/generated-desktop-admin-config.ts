@@ -529,7 +529,7 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 					inputKind: 'text',
 					secret: false,
 					options: [],
-					help: 'HTTP origin used to resolve ipfs:// token metadata and media URLs.',
+					help: 'Enter the gateway origin only. ArtGod adds /ipfs/ per the IPFS Path Gateway specification. For example, with https://ipfs.filebase.io, ipfs://{CID}/1.png becomes https://ipfs.filebase.io/ipfs/{CID}/1.png.',
 					requiredForLaunch: false,
 					validation: 'url'
 				},
@@ -1545,7 +1545,7 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 		CACHE_TTL_MS: '30000',
 		OFFCHAIN_PERSIST_RAW_OBSERVATIONS: 'false',
 		PERSIST_RAW_DEBUG_PAYLOADS: 'false',
-		COMMON_IPFS_GATEWAY_ORIGIN: 'https://ipfs.io',
+		COMMON_IPFS_GATEWAY_ORIGIN: 'https://ipfs.filebase.io',
 		COMMON_MEDIA_CACHE_DIR: 'media-cache/token-images',
 		COMMON_HTTP_FETCH_TIMEOUT_MS: '10000',
 		COMMON_HTTP_FETCH_RETRY_MAX_ATTEMPTS: '3',

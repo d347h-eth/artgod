@@ -1,3 +1,4 @@
+import { METADATA_TOKEN_ID_PLACEHOLDER } from "@artgod/shared/media/metadata-url-override";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     encodeAbiParameters,
@@ -658,7 +659,7 @@ describe("durable metadata pending backlog", () => {
                         "SELECT uri,raw_json FROM token_metadata WHERE collection_id=? AND token_id='1'",
                     )
                     .get(COLLECTION),
-            ).toEqual({ uri: null, raw_json: null });
+            ).toEqual({ uri: metadataUrl, raw_json: null });
         } finally {
             log.mockRestore();
         }
@@ -818,6 +819,52 @@ describe("durable metadata pending backlog", () => {
         ).toBeNull();
         expect(f.row()!.lease_owner).toBe(third.owner);
     });
+
+    it.each([
+        ["https://mirror.example", "https://mirror.example/1.json", 4],
+        [
+            "https://mirror.example/static",
+            "https://mirror.example/static/QmMeta/1",
+            4,
+            "ipfs://QmMeta/1",
+        ],
+        [
+            "http://mirror.example/static",
+            "http://mirror.example/static/1.json",
+            4,
+        ],
+        [
+            "https://mirror.example/archive/" + METADATA_TOKEN_ID_PLACEHOLDER,
+            "https://mirror.example/archive/1",
+            0,
+        ],
+    ] as const)(
+        "uses collection override %s for sync, bootstrap, pending retries and marketplace events",
+        async (override, expected, reads, uri = URI) => {
+            const f = fixture(false);
+            f.state.uri = uri;
+            db.prepare(
+                "UPDATE collections SET metadata_url_override=? WHERE collection_id=?",
+            ).run(override, COLLECTION);
+            f.state.metadata = null;
+            await ordinarySync(f).run();
+            await f.refresh();
+            f.due();
+            f.state.metadata = document();
+            await f.domain.retryPending(CHAIN, NO_EFFECT);
+            expect(f.row()).toBeUndefined();
+            await f.domain.handleMetadataRefresh({
+                ...TARGET,
+                metadataUrl: "https://marketplace.example/unrelated",
+                reason: "marketplace",
+            });
+            expect(
+                f.fetcher.fetchMetadata.mock.calls.map(([url]) => url),
+            ).toEqual(Array(4).fill(expected));
+            expect(f.resolver.resolveTokenUri).toHaveBeenCalledTimes(reads);
+            expect(f.image()).toBe(IMAGE);
+        },
+    );
 
     it("retains bootstrap failures until live, preserving media selection but dropping historical RPC pinning", async () => {
         const f = fixture();

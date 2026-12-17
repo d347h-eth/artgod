@@ -34,6 +34,7 @@ export type CreateBootstrapRunRoute = {
         slug?: string;
         address?: string;
         openseaSlug?: string;
+        metadataUrlOverride?: string | null;
         imageSourceField?: string;
         animationSourceField?: string | null;
         standard?: string;
@@ -118,6 +119,7 @@ export class CreateBootstrapRunHttpAdapter {
             slug,
             address,
             openseaSlug: openseaSlug ?? undefined,
+            metadataUrlOverride: body.metadataUrlOverride,
             imageSourceField,
             animationSourceField,
             standard: standard as "erc721",

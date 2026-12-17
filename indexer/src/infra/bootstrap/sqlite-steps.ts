@@ -11,6 +11,7 @@ import {
 } from "@artgod/shared/bootstrap/pipeline";
 import type {
     BootstrapSnapshotClaim,
+    BootstrapSnapshotStep,
     BootstrapDueStepRunQuery,
     BootstrapNextDueStepQuery,
     BootstrapStepProgress,
@@ -60,9 +61,7 @@ export class SqliteBootstrapSteps
     // The claim and every synchronous write it authorizes share one SQLite writer.
     writeSnapshotStep(
         claim: BootstrapSnapshotClaim,
-        stepKey:
-            | typeof BOOTSTRAP_STEP_KEY.Enumeration
-            | typeof BOOTSTRAP_STEP_KEY.Ownership,
+        stepKey: BootstrapSnapshotStep,
         write: () => void,
     ): boolean {
         return db.writeTransaction(() => {
@@ -74,9 +73,7 @@ export class SqliteBootstrapSteps
 
     ownsSnapshotLease(
         { run, anchor, leaseOwner }: BootstrapSnapshotClaim,
-        stepKey:
-            | typeof BOOTSTRAP_STEP_KEY.Enumeration
-            | typeof BOOTSTRAP_STEP_KEY.Ownership,
+        stepKey: BootstrapSnapshotStep,
     ): boolean {
         if (
             run.anchorBlock !== anchor.anchorBlock ||

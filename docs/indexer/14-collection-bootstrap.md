@@ -181,8 +181,11 @@ that ID and is preserved; failed ownership never silently selects a different
 token. The separate inspect action is disabled while the input is empty.
 
 The desktop setup output includes `sample.tokenUriPayload` from inspection:
-the original metadata text from HTTP/IPFS or a decoded JSON data URI, bounded by
-`BOOTSTRAP_TOKEN_URI_MAX_BYTES` (10 MiB). Invalid JSON remains inspectable;
+the metadata text from HTTP/IPFS or a decoded JSON data URI. With a base URL
+override, the sample and setup output show the effective IPFS and matching
+HTTP image and animation URLs. The contract URI remains visible separately. Both the
+download and displayed text are bounded by `BOOTSTRAP_TOKEN_URI_MAX_BYTES`
+(10 MiB). Invalid JSON remains inspectable;
 unavailable or oversized responses return null with a separate download/parse
 outcome. No image is downloaded during contract discovery or sample inspection.
 
@@ -195,7 +198,7 @@ Authentication, origin and CSRF checks apply before either representation starts
 
 Each UTF-8 line is one JSON record. A `progress` record carries `operation`,
 request-local ascending `sequence` (starting at 1), UTC `timestamp`, `step`,
-`status`, `message`, and optional exact resource `url` or bounded original `text`.
+`status`, `message`, and optional exact resource `url` or bounded `text`.
 The successful `inspect` / `sample` record also carries the selected `tokenId`
 as a canonical decimal uint256 string, before metadata work starts.
 Statuses are `started`, `succeeded`, `failed`, `skipped`, `retrying`, and
@@ -207,13 +210,13 @@ carries the failure status; the outer HTTP response remains 200. A missing final
 record is an interrupted operation, never a successful check. Partial metadata
 failure can return a result while its individual step reports failure.
 
-| Operation  | Required output                                                                                                                                                                                                                                        |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `probe`    | Finalized block/hash; code and proxy checks; interface support; name; contract-wide supply; enumeration candidate; each ownership candidate; block verification.                                                                                       |
-| `inspect`  | Block and ownership checks; chosen sample; optional recognized project lookup and range/count facts; exact tokenURI; resolved public HTTP URL; each request/status/retry delay; received bytes and original text; JSON validation; block verification. |
-| `estimate` | Exact source URL and HTTP attempts; received bytes/type; processing settings; source/output dimensions and cached bytes; distinct download and processing failures.                                                                                    |
-| `resolve`  | Exact public OpenSea NFT URL and attempts; discovered association and requested-slug verification. API keys and request headers are excluded.                                                                                                          |
-| `queue`    | Definition validation; collection/scope conflict checks; admitted run ID and queue result. Subsequent worker progress belongs to the existing run-detail page.                                                                                         |
+| Operation  | Required output                                                                                                                                                                                                                                       |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `probe`    | Finalized block/hash; code and proxy checks; interface support; name; contract-wide supply; enumeration candidate; each ownership candidate; block verification.                                                                                      |
+| `inspect`  | Block and ownership checks; chosen sample; optional recognized project lookup and range/count facts; exact tokenURI; resolved public HTTP URL; each request/status/retry delay; sample bytes and effective text; JSON validation; block verification. |
+| `estimate` | Exact source URL and HTTP attempts; received bytes/type; processing settings; source/output dimensions and cached bytes; distinct download and processing failures.                                                                                   |
+| `resolve`  | Exact public OpenSea NFT URL and attempts; discovered association and requested-slug verification. API keys and request headers are excluded.                                                                                                         |
+| `queue`    | Definition validation; collection/scope conflict checks; admitted run ID and queue result. Subsequent worker progress belongs to the existing run-detail page.                                                                                        |
 
 Output contracts live in `shared/bootstrap/operation-output.ts`; the form and
 live-check command share the reader in `shared/bootstrap/operation-stream.ts`. Reports are
@@ -432,8 +435,10 @@ New bootstrap forms and generic probe suggestions default to
 `refresh_on_metadata`. Explicit `off` and `cache_once` selections remain
 available and are preserved when probing or submitting the form.
 
-For IPFS download failures, check `COMMON_IPFS_GATEWAY_ORIGIN` in Admin config,
-restart infra after changing it, and repeat **inspect**/**estimate**. Metadata and image
+For IPFS download failures, check the collection base URL first. It must include
+`/ipfs/` if the mirror requires it. Without a base URL, check
+`COMMON_IPFS_GATEWAY_ORIGIN` in Admin config and restart infra after changing it.
+Repeat **inspect**/**estimate**. Metadata and image
 objects may have different availability even through the same gateway. Use a
 gateway that serves HTTP clients; a successful browser view alone does not prove
 backend access. No gateway is switched automatically. Both operations use the existing configured
@@ -534,7 +539,7 @@ metadata fetching intentionally skips animation capture for the collection.
 - bootstrap run detail keeps image-cache progress visible from the
   `bootstrap_run_steps` journal and task counts while work is still retained
 - the cache uses canonical `image`, not `animation_url`
-- IPFS image refs are resolved through `COMMON_IPFS_GATEWAY_ORIGIN`
+- IPFS images use the collection base URL when set, otherwise `COMMON_IPFS_GATEWAY_ORIGIN`
 - metadata and image HTTP fetches use shared `COMMON_HTTP_FETCH_*` timeout and
   bounded retry settings
 - files are written under `COMMON_MEDIA_CACHE_DIR`, or beside the SQLite DB when unset
@@ -585,6 +590,12 @@ The first embedded extension, Terraforms, uses this shadow path to cache version
 - terminal ownership failures block backfill and collection liveness
 - verify the fresh anchor header and complete balance coverage, then publish
   `nft_balances`, collection progress and step success in one transaction
+- in that same transaction, insert missing canonical `tokens` rows for verified
+  IDs whose metadata failed or was skipped, including tasks already requeued during
+  ownership. Existing rows are preserved. No `token_metadata` or traits are
+  invented. The original failures remain visible
+  and retryable, and `metadata_pending` continues normal recovery after go-live.
+  Strict metadata mode still waits for successful metadata before ownership.
 
 ### 7. Schedule short backfill
 
@@ -888,7 +899,13 @@ collection liveness, and the actions valid for its current state.
   failed. Completed runs also prevent creating another run. Admission is checked
   before changing the collection definition and again in the run-creation write
   transaction;
-- run-level `retry-failed` is metadata-specific: it requeues eligible terminal
+- `skip` on the latest run's active or paused best-effort metadata step settles
+  pending and retry tasks as `skipped` before ownership starts. One transaction
+  revokes the current batch lease, removes pending metadata work for those IDs
+  and readies the step. The worker retains the normal stats follow-up, records
+  the step as skipped and releases its dependencies. Successful tasks and
+  existing terminal failures retain their outcomes. Strict mode is unchanged.
+- run-level `retry-failed` is metadata-specific. It requeues failed and skipped
   metadata tasks and, when image caching is configured, resets the image-cache
   step and removes its old tasks so they can be regenerated; other terminal
   step failures use explicit step-level retry;

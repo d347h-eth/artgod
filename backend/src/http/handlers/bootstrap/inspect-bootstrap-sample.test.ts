@@ -1,3 +1,4 @@
+import { DEFAULT_IPFS_GATEWAY_ORIGIN } from "@artgod/shared/media/token-resource-uri";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -67,7 +68,7 @@ describe("sample inspection HTTP mapping", () => {
                 resolveExtensionKey: () => null,
                 resolveImageCachePolicyConfig: () => null,
             },
-            "https://ipfs.io",
+            DEFAULT_IPFS_GATEWAY_ORIGIN,
         );
         app.post(
             BOOTSTRAP_API_ROUTE_TEMPLATE.InspectSample,

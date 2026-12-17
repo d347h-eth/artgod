@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from 'playwright/test';
 import { writeFile } from 'node:fs/promises';
 import { OPENSEA_COLLECTION_SLUG_PROBE_ERROR } from '@artgod/shared/opensea/collection-slug-probe';
+import { METADATA_TOKEN_ID_PLACEHOLDER } from '@artgod/shared/media/metadata-url-override';
 import { IMAGE_CACHE_MODE } from '@artgod/shared/media/token-image-cache';
 import { BOOTSTRAP_IMAGE_CACHE_DEFAULT_DIMENSION } from '@artgod/shared/config/bootstrap';
 import { bootstrapTokenDiscovery } from '@artgod/shared/bootstrap/sample-selection';
@@ -1021,6 +1022,47 @@ test.describe('bootstrap setup', () => {
 			});
 		});
 	}
+
+	test('inspects and queues the chosen metadata URL override', async ({ page }, info) => {
+		const api = await installBootstrapProbeApiMock(page);
+		await stageManualProbeInputs(page, BOOTSTRAP_PROBE_CONTRACTS.Aeon);
+		const row = formRow(page, 'Metadata URL override');
+		const input = row.getByRole('textbox');
+		const inspect = page.getByRole('button', { name: Action.Inspect, exact: true });
+		await row.getByRole('button', { name: 'Help' }).press('Enter');
+		await expect(row.getByRole('tooltip')).toContainText(METADATA_TOKEN_ID_PLACEHOLDER);
+		await expect(row.getByRole('tooltip')).toBeInViewport({ ratio: 1 });
+		await page.screenshot({ path: info.outputPath('override-help.png') });
+		await page.keyboard.press('Escape');
+		await input.fill('https://example.org/{unknown}/');
+		await expect(row.getByRole('alert')).toBeVisible();
+		await expect(inspect).toBeDisabled();
+		await expect(queueButton(page)).toBeDisabled();
+		await page.screenshot({ path: info.outputPath('override-error.png') });
+		const origin = 'https://example.org';
+		await input.fill(origin + '/');
+		await inspect.click();
+		await expect(inspect).toBeEnabled();
+		expect(api.sampleRequests.at(-1)?.metadataUrlOverride).toBe(origin);
+		const base = 'http://working.hostname.network/static';
+		await input.fill(base + '/');
+		await expect(row.getByRole('alert')).toBeHidden();
+		await expect(queueButton(page)).toBeEnabled();
+		await inspect.click();
+		await expect(inspect).toBeEnabled();
+		expect(api.sampleRequests.at(-1)?.metadataUrlOverride).toBe(base);
+		await page.screenshot({ path: info.outputPath('override-base.png') });
+		const template = origin + '/tokens/' + METADATA_TOKEN_ID_PLACEHOLDER + '.json';
+		await input.fill(template);
+		await expect(row.getByRole('alert')).toBeHidden();
+		await inspect.click();
+		await expect(inspect).toBeEnabled();
+		expect(api.sampleRequests.at(-1)?.metadataUrlOverride).toBe(template);
+		await page.screenshot({ path: info.outputPath('override-ready.png'), fullPage: true });
+		await queueButton(page).click();
+		await expect.poll(() => api.mutations.length).toBe(1);
+		expect(api.mutations[0].body).toMatchObject({ metadataUrlOverride: template });
+	});
 
 	test('queues a complete manual definition without probes, sample or estimate', async ({
 		page
@@ -2568,6 +2610,39 @@ async function expectFormLocked(page: Page) {
 	await expect(contractAddressSafetyAcknowledgement(page)).toBeEnabled();
 }
 test.describe('bootstrap run detail UI', () => {
+	test('skips remaining metadata and explicitly retries the skipped IDs', async ({
+		page
+	}, info) => {
+		const api = await installBootstrapRunDetailApiMock(
+			page,
+			BOOTSTRAP_STEP_STATUS.Ready,
+			BOOTSTRAP_RUN_STATUS.Metadata
+		);
+		await page.goto(
+			BOOTSTRAP_RUN_DETAIL_E2E_ROUTE_PATH +
+				'?' +
+				BOOTSTRAP_RUN_DETAIL_E2E_SCENARIO_QUERY_PARAM +
+				'=' +
+				BOOTSTRAP_RUN_DETAIL_E2E_SCENARIO.Metadata
+		);
+		const skip = page.getByRole('button', { name: 'skip remaining metadata', exact: true });
+		await expect(skip).toBeEnabled();
+		await page.screenshot({ path: info.outputPath('metadata-active.png'), fullPage: true });
+		await skip.click();
+		await expect(page.getByText('skipped 1000', { exact: true })).toBeVisible();
+		expect(api.actions).toMatchObject([
+			{ stepKey: BOOTSTRAP_STEP_KEY.Metadata, action: BOOTSTRAP_STEP_ACTION.Skip }
+		]);
+		await expect(skip).toBeHidden();
+		const retry = page.getByRole('button', { name: 'retry skipped metadata', exact: true });
+		await expect(retry).toBeEnabled();
+		await page.screenshot({ path: info.outputPath('metadata-skipped.png'), fullPage: true });
+		await retry.click();
+		await expect(page.getByText('retry 1000', { exact: true })).toBeVisible();
+		await expect(retry).toBeHidden();
+		await page.screenshot({ path: info.outputPath('metadata-retry.png'), fullPage: true });
+	});
+
 	test('keeps extension progress in the optional row', async ({ page }, info) => {
 		await page.goto(
 			`${BOOTSTRAP_RUN_DETAIL_E2E_ROUTE_PATH}?${BOOTSTRAP_RUN_DETAIL_E2E_SCENARIO_QUERY_PARAM}=${BOOTSTRAP_RUN_DETAIL_E2E_SCENARIO.Extension}`

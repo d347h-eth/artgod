@@ -16,9 +16,11 @@ import {
     BOOTSTRAP_RUN_STATUS,
     BOOTSTRAP_STEP_ACTION,
     BOOTSTRAP_STEP_KEY,
+    settledBootstrapTaskCount,
     BOOTSTRAP_STEP_LABEL,
     BOOTSTRAP_STEP_STATUS,
     BOOTSTRAP_TASK_STATUS,
+    canSkipRemainingMetadata,
     canPauseBootstrapStepStatus,
     canRetryBootstrapStepStatus,
     canResumeBootstrapStepStatus,
@@ -435,7 +437,7 @@ function buildBootstrapRunFlowFromSteps(
             availableActions: resolveBootstrapStepActions(
                 key,
                 step.status,
-                input.run.status,
+                input,
             ),
         });
     }
@@ -544,8 +546,9 @@ function isPausableBootstrapStep(key: BootstrapFlowStepKey): boolean {
 function resolveBootstrapStepActions(
     key: BootstrapFlowStepKey,
     status: BootstrapRunStepRecord["status"],
-    runStatus: BootstrapRunRow["status"],
+    input: Parameters<typeof buildBootstrapRunFlow>[0],
 ): BootstrapFlowStep["availableActions"] {
+    const runStatus = input.run.status;
     if (
         runStatus === BOOTSTRAP_RUN_STATUS.Failed &&
         key === BOOTSTRAP_STEP_KEY.DeploymentBlock
@@ -562,13 +565,27 @@ function resolveBootstrapStepActions(
     if (!isPausableBootstrapStep(key)) {
         return [];
     }
-    if (canResumeBootstrapStepStatus(status)) {
-        return [BOOTSTRAP_STEP_ACTION.Resume];
-    }
-    if (canPauseBootstrapStepStatus(status)) {
-        return [BOOTSTRAP_STEP_ACTION.Pause];
-    }
-    return [];
+    // A skip can be committed just before the worker closes the step.
+    if (
+        key === BOOTSTRAP_STEP_KEY.Metadata &&
+        canPauseBootstrapStepStatus(status) &&
+        input.metadataTasks.skipped &&
+        !input.metadataTasks.pending &&
+        !input.metadataTasks.retry
+    )
+        return [];
+    const actions: BootstrapFlowStep["availableActions"] = [];
+    if (canResumeBootstrapStepStatus(status))
+        actions.push(BOOTSTRAP_STEP_ACTION.Resume);
+    if (canPauseBootstrapStepStatus(status))
+        actions.push(BOOTSTRAP_STEP_ACTION.Pause);
+    if (
+        key === BOOTSTRAP_STEP_KEY.Metadata &&
+        input.isLatestForCollection &&
+        canSkipRemainingMetadata(input.run, input.runSteps, input.metadataTasks)
+    )
+        actions.push(BOOTSTRAP_STEP_ACTION.Skip);
+    return actions;
 }
 
 function finalizeBootstrapFlowSteps(
@@ -591,10 +608,7 @@ function finalizeBootstrapFlowSteps(
 function resolveTaskProgress(
     counts: BootstrapRunTaskCounts,
 ): BootstrapFlowStep["progress"] {
-    return normalizeProgress(
-        counts.succeeded + counts.failedTerminal,
-        counts.total,
-    );
+    return normalizeProgress(settledBootstrapTaskCount(counts), counts.total);
 }
 
 function resolveEnumerationProgress(
@@ -676,6 +690,7 @@ function formatMetadataDetail(counts: BootstrapRunTaskCounts): string | null {
 
 function formatTaskDetail(counts: BootstrapRunTaskCounts): string | null {
     const parts: string[] = [];
+    if (counts.skipped) parts.push(`skipped ${counts.skipped}`);
     if (counts.retry > 0) {
         parts.push(`retry ${counts.retry}`);
     }

@@ -123,9 +123,6 @@ const DEFAULT_OBSERVABILITY_PYROSCOPE_URL = getSettingDefault(
     "OBSERVABILITY_PYROSCOPE_URL",
 );
 
-const DEFAULT_COMMON_IPFS_GATEWAY_ORIGIN = getSettingDefault(
-    COMMON_MEDIA_ENV_KEY.IpfsGatewayOrigin,
-);
 const DEFAULT_COMMON_MEDIA_CACHE_DIR = getSettingDefault(
     COMMON_MEDIA_ENV_KEY.MediaCacheDir,
 );
@@ -286,8 +283,7 @@ export function loadBackendConfig(
     const sync = parseBackendSyncConfig(env);
     const bootstrap = parseBackendBootstrapConfig(env);
     const ipfsGatewayOrigin = normalizeIpfsGatewayOrigin(
-        env[COMMON_MEDIA_ENV_KEY.IpfsGatewayOrigin] ??
-            DEFAULT_COMMON_IPFS_GATEWAY_ORIGIN,
+        env[COMMON_MEDIA_ENV_KEY.IpfsGatewayOrigin],
     );
     const tokenImagesDir = resolveTokenImageCacheDir({
         dbPath,

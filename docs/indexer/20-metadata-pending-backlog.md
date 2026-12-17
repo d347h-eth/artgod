@@ -138,7 +138,12 @@ network work and writes.
 
 Paused and disabled collections retain obligations without background fetches.
 Bootstrap obligations become eligible when their collection becomes live and
-ownership is materialized. Missing materialized ownership alone does not erase
+ownership is materialized. An explicit **skip remaining metadata** cancels
+obligations only for the skipped IDs. Admission checks the current step lease
+inside the pending write, so a stale batch cannot recreate those rows. Removing
+the attempt owner also rejects late responses. Successful writes record their
+bootstrap task completion in the same transaction. A later explicit retry or
+a fresh metadata event can request those IDs again. Missing materialized ownership alone does not erase
 known intent: those rows wait for ownership, without RPC, and become eligible
 again after fifteen seconds. An ERC1155 transfer/balance subset is not treated
 as proof that its token ID is extinct. Confirmed ERC721 burns are checked again

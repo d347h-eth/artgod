@@ -124,6 +124,31 @@ For each block range:
 
 Metrics are recorded for latency and failures.
 
+Bootstrap inspection and canonical ingestion share `resolveMetadataSource`.
+The optional `metadataUrlOverride` is stored in `collections.metadata_url_override`
+at bootstrap and cannot be changed on a retry or resubmission. Without it,
+the existing marketplace URL and contract URI selection applies. With it,
+marketplace events trigger a fresh resolution under the collection setting.
+An HTTP(S) base URL replaces the original origin and can add a path prefix.
+For example, `https://mirror.example/static/` and `https://mirror.example/static`
+both map `https://old.example/items/7?v=1` to
+`https://mirror.example/static/items/7?v=1`.
+A base URL also replaces the Admin IPFS gateway for `ipfs://` metadata and
+media. The base receives each CID and path directly, including when images or
+animations use different CIDs. Only the default gateway resolver adds `/ipfs/`
+automatically. A base ending in `/ipfs/` supplies that prefix explicitly.
+HTTP media matching the original metadata origin use the same base. Other
+HTTP origins and inline media stay intact. Paths, queries and media fragments
+survive. A template substitutes the decimal `{tokenId}` in the path or query
+and skips the URI call. Templates affect only the metadata URL.
+Raw debug JSON keeps its source URLs. Pending retries read the setting from
+the collection when claimed.
+
+Inspection and ingestion use the same metadata GET. Fetch follows HTTP
+redirects. If a gateway responds to JSON negotiation with HTTP 302 but omits
+`Location`, repeat the same GET once with `Accept: */*` under the original
+attempt deadline. Redirect destinations are never taken from JSON bodies.
+
 ## Metadata Fetching
 
 Ordinary transfer-driven sync retains image-cache jobs in the same transaction
@@ -157,9 +182,13 @@ jobs, and existing order token-set links are not automatically rematerialized;
 see [order token sets](07-domain-orders.md#token-set-materialization).
 
 Results are stored in `token_metadata`, and normalized traits are stored in `token_attributes`.
-Large debug-only metadata fields are controlled separately:
+Each successful write replaces the previous metadata source in `token_metadata.uri`.
+Token detail links to that reference and the selected `image` and `animation_url`
+sources, resolving IPFS through the current gateway. Cached images still display
+locally. Redirect destinations are not recorded. Existing missing references
+remain absent until a successful refresh.
 
-- with `PERSIST_RAW_DEBUG_PAYLOADS=false` (default), canonical metadata still writes token identity, name/description/media fields, attribution, and normalized `token_attributes`, but omits raw URI, raw JSON, and attributes JSON retention; `token_metadata.uri` stays `NULL` rather than a placeholder value
+- with `PERSIST_RAW_DEBUG_PAYLOADS=false` (default), only external HTTP(S) references without embedded credentials and IPFS references are retained in `uri`. Inline data, raw JSON and attributes JSON are omitted.
 - with `PERSIST_RAW_DEBUG_PAYLOADS=true`, `token_metadata.uri`, `token_metadata.raw_json`, and `token_metadata.attributes_json` retain the fetched source payload data for source-normalization debugging
 
 Bootstrap token-image caching is intentionally downstream from this metadata write:

@@ -2320,7 +2320,7 @@ paths:
     /api/{chain_ref}/bootstrap-runs/{run_id}/retry-failed:
         post:
             tags: [Bootstrap]
-            summary: Retry failed_terminal metadata tasks for a run
+            summary: Retry failed and skipped metadata tasks for a run
             description: |
                 Mutating endpoint protected by host/origin/CSRF checks.
                 Applies only to the targeted run and only when allowed by run state.
@@ -2361,8 +2361,13 @@ paths:
     /api/{chain_ref}/bootstrap-runs/{run_id}/steps/{step_key}/{action}:
         post:
             tags: [Bootstrap]
-            summary: Pause, resume, or retry one durable bootstrap step
-            description: Applies an operator action to the latest run for a collection. Pause and resume are available only on pausable steps; retry requires a terminal-retryable failed step.
+            summary: Pause, resume, retry or skip remaining metadata on a bootstrap run
+            description: >-
+                Apply an action to the latest run for a collection. Pause and resume
+                require a pausable step. Retry requires a retryable failed step.
+                Skip applies only to outstanding tasks during the initial best-effort
+                metadata step before ownership. It returns ready so the worker can
+                finish the step as skipped and continue the run.
             operationId: applyBootstrapRunStepAction
             security:
                 - csrfHeader: []
@@ -2809,7 +2814,7 @@ components:
                 Progress records have type=progress, operation (probe, inspect, estimate, resolve,
                 queue), sequence (ascending from 1), timestamp (UTC), step, status (started,
                 succeeded, failed, skipped, retrying, completed), message, and optional exact public url
-                and bounded original text. A succeeded inspect/sample record carries tokenId
+                and bounded inspection text. A succeeded inspect/sample record carries tokenId
                 as a canonical decimal uint256 string before metadata is downloaded.
                 Exactly one terminal record has type=result and
                 result matching the ordinary response schema, or type=error with statusCode,
@@ -3810,6 +3815,21 @@ components:
                 animationUrl:
                     type: string
                     nullable: true
+                sources:
+                    description: External links from the latest canonical metadata, resolved through the current IPFS gateway when applicable. Omitted when no source is linkable.
+                    type: object
+                    additionalProperties: false
+                    required: [metadata, image, animation]
+                    properties:
+                        metadata:
+                            type: string
+                            nullable: true
+                        image:
+                            type: string
+                            nullable: true
+                        animation:
+                            type: string
+                            nullable: true
                 listingPrice:
                     type: string
                     nullable: true
@@ -6819,7 +6839,7 @@ components:
                     type: string
                     nullable: true
                 tokenUriPayload:
-                    description: Original response text, bounded to 10 MiB; malformed JSON is retained. Treat as untrusted inspection data.
+                    description: Inspection text with effective media URLs, bounded to 10 MiB. Malformed JSON is retained. Treat as untrusted inspection data.
                     type: string
                     nullable: true
                 tokenUriPayloadBytes:
@@ -6835,11 +6855,29 @@ components:
                     type: string
                     nullable: true
 
+        MetadataUrlOverride:
+            type: string
+            nullable: true
+            maxLength: 2048
+            description: >-
+                Optional HTTP(S) base URL with an optional path prefix, or
+                an HTTP(S) URL containing {tokenId} in its path or query.
+                Templates use decimal IDs without calling tokenURI. Credentials
+                and fragments are rejected. Blank uses the default source.
+                A base URL prepends its path to the original path and keeps
+                the original query, including for matching images and animations.
+                For ipfs:// metadata and media a base URL takes precedence over
+                the Admin gateway. Each CID and path follows the base directly.
+                Include /ipfs/ in the base only if the mirror requires it.
+                Fixed per collection when the bootstrap is submitted.
+
         BootstrapSampleInspectionRequest:
             type: object
             required: [address]
             additionalProperties: false
             properties:
+                metadataUrlOverride:
+                    $ref: "#/components/schemas/MetadataUrlOverride"
                 address:
                     type: string
                 requestedTokenId:
@@ -7097,7 +7135,7 @@ components:
 
         BootstrapStepAction:
             type: string
-            enum: [pause, resume, retry]
+            enum: [pause, resume, retry, skip]
 
         BootstrapRunRow:
             type: object
@@ -7217,6 +7255,9 @@ components:
                     type: integer
                 failedTerminal:
                     type: integer
+                skipped:
+                    type: integer
+                    description: Present when the operator skipped outstanding metadata tasks.
                 total:
                     type: integer
 
@@ -7363,7 +7404,7 @@ components:
 
         BootstrapMetadataTaskStatus:
             type: string
-            enum: [pending, retry, succeeded, failed_terminal]
+            enum: [pending, retry, succeeded, failed_terminal, skipped]
 
         BootstrapMetadataTaskListItem:
             type: object
@@ -7530,6 +7571,8 @@ components:
             properties:
                 slug:
                     type: string
+                metadataUrlOverride:
+                    $ref: "#/components/schemas/MetadataUrlOverride"
                 address:
                     type: string
                     description: Lower/upper case accepted, normalized to lowercase by backend

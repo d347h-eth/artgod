@@ -4,6 +4,7 @@ import {
     BOOTSTRAP_RUN_STATUS,
     BOOTSTRAP_STEP_ACTION,
     BOOTSTRAP_STEP_KEY,
+    BOOTSTRAP_METADATA_SKIPPED_MESSAGE,
     BOOTSTRAP_STEP_STATUS,
     canPauseBootstrapStepStatus,
     canRetryBootstrapStepStatus,
@@ -83,6 +84,34 @@ export class ApplyBootstrapRunStepActionUseCase {
         ) {
             throw new BootstrapConflictError(
                 "Run failed; retry the failed bootstrap step first",
+            );
+        }
+
+        if (input.action === BOOTSTRAP_STEP_ACTION.Skip) {
+            if (step.stepKey !== BOOTSTRAP_STEP_KEY.Metadata)
+                throw new BootstrapValidationError(
+                    "Only metadata can be skipped",
+                );
+            const skipped = this.bootstrapRunsPort.skipRemainingMetadata({
+                chainId: run.chainId,
+                collectionId: run.collectionId,
+                runId: run.runId,
+                event: {
+                    eventCode: BOOTSTRAP_RUN_EVENT_CODE.MetadataSkipped,
+                    eventLevel: "info",
+                    message: BOOTSTRAP_METADATA_SKIPPED_MESSAGE,
+                    payloadJson: null,
+                },
+            });
+            if (!skipped)
+                throw new BootstrapConflictError(
+                    "No remaining metadata can be skipped on this run.",
+                );
+            await this.publishStepWork(run, step.stepKey);
+            return buildOutput(
+                run.runId,
+                step.stepKey,
+                BOOTSTRAP_STEP_STATUS.Ready,
             );
         }
 

@@ -1,3 +1,4 @@
+import { METADATA_TOKEN_ID_PLACEHOLDER } from "@artgod/shared/media/metadata-url-override";
 import { RPC_RATE_LIMIT_MODE } from "@artgod/shared/evm/rpc-resilience";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -584,6 +585,105 @@ describe("independent pinned contract discovery", () => {
 
 describe("sample metadata and the standard HTTP retry policy", () => {
     afterEach(() => vi.unstubAllGlobals());
+    it("uses the selected origin for HTTP inspection and keeps the contract URI visible", async () => {
+        const fetcher = vi.fn(async () => new Response("{}"));
+        vi.stubGlobal("fetch", fetcher);
+        const uri = "https://old.example/manifest/0?version=1";
+        const result = await fixture({ uri }).adapter.readMetadata({
+            ...metadataInput,
+            metadataUrlOverride: "https://new.example",
+        });
+        expect(result.tokenUri).toBe(uri);
+        expect(result.tokenUriPayload).toBe("{}");
+        expect(fetcher).toHaveBeenCalledWith(
+            "https://new.example/manifest/0?version=1",
+            expect.anything(),
+        );
+    });
+
+    it("shows the same corrected media in inspection and streamed JSON after a gateway redirect", async () => {
+        const uri = "https://old.example/manifest/0";
+        const json = {
+            image: "https://old.example/content/?size=l",
+            animation_url: "https://old.example/art#play",
+            external_url: uri,
+        };
+        vi.stubGlobal(
+            "fetch",
+            vi
+                .fn()
+                .mockResolvedValueOnce(
+                    Response.json(
+                        { location: "//cdn.example/0" },
+                        { status: 302 },
+                    ),
+                )
+                .mockResolvedValueOnce(Response.json(json)),
+        );
+        const output: BootstrapOutput[] = [];
+        const result = await fixture({ uri }).adapter.readMetadata(
+            { ...metadataInput, metadataUrlOverride: "https://new.example" },
+            (event) => output.push(event),
+        );
+        expect(result.tokenUri).toBe(uri);
+        expect(result.tokenUriPayloadError).toBeNull();
+        expect(JSON.parse(result.tokenUriPayload!)).toEqual({
+            image: "https://new.example/content/?size=l",
+            animation_url: "https://new.example/art#play",
+            external_url: uri,
+        });
+        expect(result.tokenUriPayloadBytes).toBe(
+            Buffer.byteLength(result.tokenUriPayload!),
+        );
+        expect(
+            output.find((e) => e.step === Step.Metadata && e.text)?.text,
+        ).toBe(result.tokenUriPayload);
+    });
+
+    it("uses a collection mirror instead of the configured gateway for distinct IPFS CIDs", async () => {
+        const uri = "ipfs://QmMetadata/7";
+        const fetcher = vi.fn(async () =>
+            Response.json({
+                image: "ipfs://QmImage/7.png",
+                animation_url: "ipfs://QmVideo/7",
+            }),
+        );
+        vi.stubGlobal("fetch", fetcher);
+        const result = await fixture({ uri }).adapter.readMetadata({
+            ...metadataInput,
+            tokenId: "7",
+            metadataUrlOverride: "https://mirror.example/static",
+        });
+        expect(result.tokenUri).toBe(uri);
+        expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+            "https://mirror.example/static/QmMetadata/7",
+            expect.anything(),
+        );
+        expect(JSON.parse(result.tokenUriPayload!)).toEqual({
+            image: "https://mirror.example/static/QmImage/7.png",
+            animation_url: "https://mirror.example/static/QmVideo/7",
+        });
+    });
+
+    it("inspects a template even without a working tokenURI method", async () => {
+        const fetcher = vi.fn(async () => new Response("{}"));
+        vi.stubGlobal("fetch", fetcher);
+        const { adapter, calls } = fixture({ uri: new Error("unsupported") });
+        const result = await adapter.readMetadata({
+            ...metadataInput,
+            metadataUrlOverride:
+                "https://new.example/" +
+                METADATA_TOKEN_ID_PLACEHOLDER +
+                ".json",
+        });
+        expect(calls).toEqual([]);
+        expect(result.tokenUriPayload).toBe("{}");
+        expect(fetcher).toHaveBeenCalledWith(
+            "https://new.example/0.json",
+            expect.anything(),
+        );
+    });
+
     it.each([404, 429, 500, 503])(
         "retains tokenURI and reports HTTP %i after configured attempts",
         async (status) => {

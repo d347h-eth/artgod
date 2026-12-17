@@ -1,3 +1,4 @@
+import { resolveMetadataSource } from "@artgod/shared/media/metadata-url-override";
 import { getRpcBudgetDeferral } from "@artgod/shared/evm/rpc-budget";
 import { logger } from "@artgod/shared/utils";
 import {
@@ -86,6 +87,8 @@ export class MetadataDomain implements MetadataDomainPort {
 
     async handleMetadataRefresh(
         payload: MetadataRefreshPayload,
+        // Admission and success participate in the respective store transactions.
+        hooks?: { canBegin: () => boolean; afterWrite: () => void },
     ): Promise<MetadataRefreshResult> {
         const target = this.input.store.target(
             payload.chainId,
@@ -106,12 +109,14 @@ export class MetadataDomain implements MetadataDomainPort {
                 blockHash: payload.blockHash,
                 blockTimestamp: payload.blockTimestamp,
             },
+            hooks?.canBegin,
         );
         if (!attempt) return null;
         const updated = await this.fetch(
             attempt,
             payload.metadataUrl,
             payload.blockNumber,
+            hooks?.afterWrite,
         );
         if (updated)
             logger.debug("Metadata refresh applied", {
@@ -164,15 +169,25 @@ export class MetadataDomain implements MetadataDomainPort {
         }, POLICY.renewMs);
         timer.unref?.();
         try {
-            const uri =
-                suppliedUri?.trim() ||
-                (await this.input.resolver.resolveTokenUri(
-                    attempt.target.contract,
-                    attempt.target.tokenId,
-                    attempt.target.standard,
-                    blockNumber,
-                ));
-            if (!uri) {
+            const { metadataUrlOverride, tokenId, contract, standard } =
+                attempt.target;
+            // A marketplace notification can trigger a refresh, but its URL must
+            // not replace a configured template or supply a different gateway path.
+            const source =
+                !metadataUrlOverride && suppliedUri?.trim()
+                    ? { uri: suppliedUri.trim() }
+                    : await resolveMetadataSource(
+                          metadataUrlOverride,
+                          tokenId,
+                          () =>
+                              this.input.resolver.resolveTokenUri(
+                                  contract,
+                                  tokenId,
+                                  standard,
+                                  blockNumber,
+                              ),
+                      );
+            if (!source) {
                 this.input.store.defer(
                     attempt,
                     REASON.UriUnavailable,
@@ -181,8 +196,13 @@ export class MetadataDomain implements MetadataDomainPort {
                 return null;
             }
             const metadata = await this.input.fetcher.fetchMetadata(
-                uri,
-                attempt.options,
+                source.uri,
+                source.mediaOverride
+                    ? {
+                          ...attempt.options,
+                          mediaOverride: source.mediaOverride,
+                      }
+                    : attempt.options,
             );
             if (!metadata) {
                 this.input.store.defer(

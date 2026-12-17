@@ -1,7 +1,13 @@
 import { logger } from "@artgod/shared/utils";
 import type { Metrics } from "@artgod/shared/observability/metrics";
-import type { MetadataFetcherPort } from "../../ports/metadata.js";
-import type { MetadataFetchOptions } from "../../domain/metadata-pending.js";
+import type {
+    MetadataFetcherPort,
+    MetadataRequestOptions,
+} from "../../ports/metadata.js";
+import {
+    overrideIpfsUri,
+    overrideMetadataMedia,
+} from "@artgod/shared/media/metadata-url-override";
 import {
     TOKEN_METADATA_ATTRIBUTE_CONTAINER_FIELD,
     TOKEN_METADATA_ATTRIBUTE_CONTAINER_FIELD_FRAGMENT,
@@ -10,6 +16,7 @@ import {
     type TokenMetadata,
 } from "../../domain/metadata.js";
 import {
+    DEFAULT_IPFS_GATEWAY_ORIGIN,
     parseJsonDataUriText,
     resolveTokenResourceUri,
 } from "@artgod/shared/media/token-resource-uri";
@@ -17,7 +24,7 @@ import { selectTokenMetadataAnimationSource } from "@artgod/shared/media/token-m
 import { selectTokenMetadataImageSource } from "@artgod/shared/media/token-metadata-image-source";
 import { getDefaultHttpFetchResilienceConfig } from "@artgod/shared/config/http-fetch-resilience";
 import {
-    fetchWithHttpResilience,
+    fetchTokenMetadataResponse,
     type HttpFetchResilienceConfig,
 } from "@artgod/shared/network/http-fetch-resilience";
 
@@ -40,13 +47,14 @@ export class HttpMetadataFetcher implements MetadataFetcherPort {
             requestTimeoutMs:
                 config.timeoutMs ?? defaultFetchResilience.requestTimeoutMs,
         };
-        this.ipfsGatewayOrigin = config.ipfsGateway ?? "https://ipfs.io";
+        this.ipfsGatewayOrigin =
+            config.ipfsGateway ?? DEFAULT_IPFS_GATEWAY_ORIGIN;
         this.metrics = config.metrics;
     }
 
     async fetchMetadata(
         uri: string,
-        options?: MetadataFetchOptions,
+        options?: MetadataRequestOptions,
     ): Promise<TokenMetadata | null> {
         const resolved = resolveTokenResourceUri(uri, {
             ipfsGatewayOrigin: this.ipfsGatewayOrigin,
@@ -69,6 +77,7 @@ export class HttpMetadataFetcher implements MetadataFetcherPort {
                 ? parseDataUri(resolved)
                 : await fetchJson(resolved, this.fetchResilience);
             const metadata = normalizeMetadata(uri, raw, {
+                mediaOverride: options?.mediaOverride,
                 imageSourceField: options?.imageSourceField ?? null,
                 animationSourceField: options?.animationSourceField,
                 ipfsGatewayOrigin: this.ipfsGatewayOrigin,
@@ -110,12 +119,9 @@ async function fetchJson(
     uri: string,
     fetchResilience: HttpFetchResilienceConfig,
 ): Promise<unknown> {
-    const response = await fetchWithHttpResilience({
+    const response = await fetchTokenMetadataResponse({
         input: uri,
         config: fetchResilience,
-        init: {
-            headers: { accept: "application/json" },
-        },
     });
     if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
@@ -130,14 +136,15 @@ function parseDataUri(uri: string): unknown {
 function normalizeMetadata(
     uri: string,
     raw: unknown,
-    options: {
-        imageSourceField: string | null;
-        animationSourceField?: string | null;
+    options: MetadataRequestOptions & {
         ipfsGatewayOrigin: string;
     },
 ): TokenMetadata | null {
     if (!raw || typeof raw !== "object") return null;
-    const data = raw as Record<string, unknown>;
+    const data = overrideMetadataMedia(
+        raw as Record<string, unknown>,
+        options.mediaOverride,
+    );
     const attributes = normalizeMetadataAttributes(data);
     const imageSource = selectTokenMetadataImageSource({
         metadata: data,
@@ -153,15 +160,18 @@ function normalizeMetadata(
                   ipfsGatewayOrigin: options.ipfsGatewayOrigin,
               });
 
+    // Custom fields can still contain IPFS references after the standard fields are rewritten.
+    const mediaUrl = (value?: string) =>
+        value && overrideIpfsUri(value, options.mediaOverride?.destination);
     return {
         uri,
         name: asString(data.name),
         description: asString(data.description),
-        image: imageSource?.value,
-        animationUrl: animationSource?.value,
+        image: mediaUrl(imageSource?.value),
+        animationUrl: mediaUrl(animationSource?.value),
         externalUrl: asString(data.external_url ?? data.externalUrl),
         attributes,
-        rawJson: JSON.stringify(data),
+        rawJson: JSON.stringify(raw),
     };
 }
 

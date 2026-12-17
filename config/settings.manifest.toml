@@ -609,9 +609,9 @@ help = "Stores large raw metadata/order debug payloads in SQLite; keep disabled 
 key = "COMMON_IPFS_GATEWAY_ORIGIN"
 group = "indexer"
 label = "common ipfs gateway origin"
-default = "https://ipfs.io"
+default = "https://ipfs.filebase.io"
 validation = "url"
-help = "HTTP origin used to resolve ipfs:// token metadata and media URLs."
+help = "Enter the gateway origin only. ArtGod adds /ipfs/ per the IPFS Path Gateway specification. For example, with https://ipfs.filebase.io, ipfs://{CID}/1.png becomes https://ipfs.filebase.io/ipfs/{CID}/1.png."
 
 [[settings]]
 key = "COMMON_MEDIA_CACHE_DIR"

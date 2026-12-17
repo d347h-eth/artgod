@@ -20,17 +20,23 @@ import {
     bootstrapTokenDiscovery,
     BOOTSTRAP_CONVENTIONAL_TOKEN_IDS,
 } from "@artgod/shared/bootstrap/sample-selection";
+import {
+    resolveMetadataSource,
+    overrideMetadataMedia,
+    type MetadataSource,
+} from "@artgod/shared/media/metadata-url-override";
 import { inspectBootstrapMetadata } from "@artgod/shared/bootstrap/metadata";
 import type { CollectionContractProbePort } from "../../application/use-cases/bootstrap/probe-collection-contract.js";
 import type { BootstrapSampleInspectionPort } from "../../application/use-cases/bootstrap/inspect-bootstrap-sample.js";
 import { BootstrapValidationError } from "../../application/use-cases/bootstrap/types.js";
 import {
+    DEFAULT_IPFS_GATEWAY_ORIGIN,
     parseJsonDataUriText,
     resolveTokenResourceUri,
 } from "@artgod/shared/media/token-resource-uri";
 import { getDefaultHttpFetchResilienceConfig } from "@artgod/shared/config/http-fetch-resilience";
 import {
-    fetchWithHttpResilience,
+    fetchTokenMetadataResponse,
     HttpFetchStatusError,
     type HttpFetchResilienceConfig,
 } from "@artgod/shared/network/http-fetch-resilience";
@@ -155,7 +161,6 @@ const ERC721_INTERFACE_ID = "0x80ac58cd";
 // ERC165 interface id for ERC721Enumerable.
 const ERC721_ENUMERABLE_INTERFACE_ID = "0x780e9d63";
 
-const DEFAULT_IPFS_GATEWAY_ORIGIN = "https://ipfs.io";
 export const NON_CONTRACT_ADDRESS_PROBE_ERROR = "address is not a contract";
 
 export class ViemBootstrapContractProbe
@@ -467,6 +472,7 @@ export class ViemBootstrapContractProbe
 
     async readMetadata(
         input: {
+            metadataUrlOverride?: string | null;
             address: string;
             tokenId: string;
             observation: BootstrapProbeObservation;
@@ -474,29 +480,40 @@ export class ViemBootstrapContractProbe
         report?: BootstrapOutputReporter,
     ): Promise<BootstrapSampleMetadata> {
         const result = emptyBootstrapSampleMetadata();
-        report?.({
-            step: Step.TokenUri,
-            status: Status.Started,
-            message: `tokenURI(${input.tokenId})`,
-        });
+        let source: MetadataSource | null;
         try {
-            const uri = await this.rpc.readContract<string>({
-                address: input.address as Hex,
-                abi: ERC721_METADATA_ABI,
-                functionName: ERC721_TOKEN_URI_FUNCTION,
-                args: [BigInt(input.tokenId)],
-                blockNumber: input.observation.blockNumber,
-                retryZeroData: false,
-            });
-            if (typeof uri !== "string" || !uri.trim())
-                throw new Error("tokenURI returned no URI");
-            result.tokenUri = uri;
-            report?.({
-                step: Step.TokenUri,
-                status: Status.Succeeded,
-                message: `Token #${input.tokenId} URI`,
-                ...(uri.startsWith("data:") ? { text: uri } : { url: uri }),
-            });
+            source = await resolveMetadataSource(
+                input.metadataUrlOverride,
+                input.tokenId,
+                async () => {
+                    report?.({
+                        step: Step.TokenUri,
+                        status: Status.Started,
+                        message: `tokenURI(${input.tokenId})`,
+                    });
+                    const uri = await this.rpc.readContract<string>({
+                        address: input.address as Hex,
+                        abi: ERC721_METADATA_ABI,
+                        functionName: ERC721_TOKEN_URI_FUNCTION,
+                        args: [BigInt(input.tokenId)],
+                        blockNumber: input.observation.blockNumber,
+                        retryZeroData: false,
+                    });
+                    if (typeof uri !== "string" || !uri.trim())
+                        throw new Error("tokenURI returned no URI");
+                    result.tokenUri = uri;
+                    report?.({
+                        step: Step.TokenUri,
+                        status: Status.Succeeded,
+                        message: `Token #${input.tokenId} URI`,
+                        ...(uri.startsWith("data:")
+                            ? { text: uri }
+                            : { url: uri }),
+                    });
+                    return uri;
+                },
+            );
+            if (!source) throw new Error("Invalid metadata URI");
         } catch (error) {
             logger.warn("Bootstrap tokenURI read failed", {
                 address: input.address,
@@ -512,14 +529,30 @@ export class ViemBootstrapContractProbe
             });
             return result;
         }
+        const fetchUri = source.uri;
         try {
             const payload = await fetchTokenUriPayload(
-                result.tokenUri,
+                fetchUri,
                 this.ipfsGatewayOrigin,
                 this.fetchResilience,
                 BOOTSTRAP_TOKEN_URI_MAX_BYTES,
                 report,
             );
+            if (source.mediaOverride) {
+                const text = overrideSampleMedia(
+                    payload.text,
+                    source.mediaOverride,
+                );
+                if (text !== payload.text) {
+                    Object.assign(
+                        payload,
+                        boundedTokenUriPayload(
+                            text,
+                            BOOTSTRAP_TOKEN_URI_MAX_BYTES,
+                        ),
+                    );
+                }
+            }
             Object.assign(result, {
                 tokenUriPayload: payload.text,
                 tokenUriPayloadBytes: payload.byteSize,
@@ -548,17 +581,17 @@ export class ViemBootstrapContractProbe
             });
             result.tokenUriPayloadError = bootstrapMetadataFetchFailure(
                 error,
-                result.tokenUri,
+                fetchUri,
             );
             report?.({
                 step: Step.Metadata,
                 status: Status.Failed,
                 message: result.tokenUriPayloadError,
-                url: result.tokenUri.startsWith("data:")
+                url: fetchUri.startsWith("data:")
                     ? undefined
-                    : (resolveTokenResourceUri(result.tokenUri, {
+                    : (resolveTokenResourceUri(fetchUri, {
                           ipfsGatewayOrigin: this.ipfsGatewayOrigin,
-                      }) ?? result.tokenUri),
+                      }) ?? fetchUri),
             });
         }
         return result;
@@ -733,6 +766,21 @@ export class ViemBootstrapContractProbe
     }
 }
 
+function overrideSampleMedia(
+    text: string,
+    override: NonNullable<MetadataSource["mediaOverride"]>,
+): string {
+    try {
+        const raw = JSON.parse(text);
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return text;
+        const updated = overrideMetadataMedia(raw, override);
+        return updated === raw ? text : JSON.stringify(updated);
+    } catch {
+        // Keep malformed metadata available to the existing inspector.
+        return text;
+    }
+}
+
 async function fetchTokenUriPayload(
     uri: string,
     ipfsGatewayOrigin: string,
@@ -750,13 +798,10 @@ async function fetchTokenUriPayload(
         throw new Error("unsupported tokenURI scheme");
     }
 
-    const response = await fetchWithHttpResilience({
+    const response = await fetchTokenMetadataResponse({
         input: resolved,
         config: fetchResilience,
         observe: bootstrapResourceObserver(report, Step.Metadata),
-        init: {
-            headers: { accept: "application/json,text/plain;q=0.9,*/*;q=0.1" },
-        },
     });
     if (!response.ok) {
         throw new HttpFetchStatusError(response.status);

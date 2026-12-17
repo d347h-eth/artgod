@@ -148,6 +148,13 @@
 	let tokenBiddingNextUpdateAtMs = $state<number | null>(null);
 	let tokenDetailRequestId = 0;
 	let tokenBiddingRefreshRequestId = 0;
+	const sourceLinks = $derived(
+		[
+			{ label: 'metadata', href: displayedToken?.sources?.metadata },
+			{ label: 'image', href: displayedToken?.sources?.image },
+			{ label: 'animation', href: displayedToken?.sources?.animation }
+		].filter((source) => source.href)
+	);
 	const tokenBiddingDraft = $derived(resolveTokenBiddingDraft());
 
 	onMount(() => {
@@ -856,6 +863,16 @@
 					<span class="mono token-detail-meta-value">{displayedToken.currentHolder ?? '-'}</span>
 				{/if}
 			</div>
+			{#if sourceLinks.length > 0}
+				<div class="token-detail-sources" role="group" aria-labelledby="token-sources-label">
+					<span class="muted" id="token-sources-label">sources:</span>
+					{#each sourceLinks as source (source.label)}
+						<a href={source.href} target="_blank" rel="noreferrer noopener">
+							{source.label}<span aria-hidden="true">↗</span>
+						</a>
+					{/each}
+				</div>
+			{/if}
 		</section>
 
 		{@const extensionSections = tokenDetailExtensionSections()}

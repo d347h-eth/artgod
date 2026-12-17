@@ -15,6 +15,7 @@ import { db } from "../database/db.js";
 import { MAX_PAGE_LIMIT } from "../config/pagination.js";
 import { isTokenImageCachePublicPath } from "../media/token-image-cache-paths.js";
 import {
+    externalTokenResourceUri,
     resolveTokenResourceUri,
     type TokenResourceUriOptions,
 } from "../media/token-resource-uri.js";
@@ -165,16 +166,9 @@ type HydratedTokenRow = TokenRow & {
     attributes: TokenAttribute[];
 };
 
-type TokenDetailRow = {
-    token_id: string;
-    record_kind: TokenRecordKind;
-    name: string | null;
-    image: string | null;
-    animation_url: string | null;
-    listing_price: string | null;
-    listing_currency: string | null;
-    listing_route?: string | null;
-    metadata_updated_at: string | null;
+type TokenDetailRow = TokenRow & {
+    metadata_uri: string | null;
+    cached_image: string | null;
 };
 
 type TokenPreviewRow = {
@@ -1932,12 +1926,26 @@ export class SqliteCollectionsReadModel {
             ? readCatalogTokenDetailTraits(scope, tokenId)
             : this.readAdditiveTokenTraits(params, tokenId);
 
+        const sources = {
+            metadata: this.resolveMediaPresentation(
+                externalTokenResourceUri(row.metadata_uri),
+            ),
+            image: this.resolveMediaPresentation(
+                externalTokenResourceUri(row.image),
+            ),
+            animation: this.resolveMediaPresentation(
+                externalTokenResourceUri(row.animation_url),
+            ),
+        };
         return {
             tokenId: row.token_id,
             marketplaceBiddingSupported:
                 row.record_kind === TOKEN_RECORD_KIND.Canonical,
             name: row.name ?? null,
-            image: this.resolveImagePresentation(row.image),
+            ...(sources.metadata || sources.image || sources.animation
+                ? { sources }
+                : {}),
+            image: this.resolveImagePresentation(row.cached_image ?? row.image),
             animationUrl: this.resolveMediaPresentation(row.animation_url),
             listingPrice: row.listing_price ?? null,
             listingCurrency: row.listing_currency ?? null,
@@ -2039,7 +2047,7 @@ export class SqliteCollectionsReadModel {
 
         return db.raw
             .prepare(
-                `SELECT t.token_id, t.record_kind, m.name, ${TOKEN_IMAGE_SELECT_SQL}, m.animation_url, l.price AS listing_price, l.currency AS listing_currency, l.listing_route, m.updated_at AS metadata_updated_at ` +
+                `SELECT t.token_id, t.record_kind, m.name, m.uri AS metadata_uri, m.image, ic.public_path AS cached_image, m.animation_url, l.price AS listing_price, l.currency AS listing_currency, l.listing_route, m.updated_at AS metadata_updated_at ` +
                     "FROM tokens t " +
                     "LEFT JOIN token_metadata m ON m.chain_id = t.chain_id " +
                     "AND m.collection_id = t.collection_id " +

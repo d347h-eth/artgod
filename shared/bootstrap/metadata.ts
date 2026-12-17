@@ -1,11 +1,13 @@
 import { BOOTSTRAP_ACTION_LABEL as Action } from "./operation-output.js";
 import { selectTokenMetadataImageSource } from "../media/token-metadata-image-source.js";
 import { selectTokenMetadataAnimationSource } from "../media/token-metadata-animation-source.js";
+import { overrideIpfsUri } from "../media/metadata-url-override.js";
 import { resolveTokenResourceUri } from "../media/token-resource-uri.js";
 
 /** Re-select fields from already bounded text without repeating RPC or downloads. */
 export function inspectBootstrapMetadata(input: {
     text: string | null;
+    metadataUrlOverride?: string | null;
     imageSourceField?: string | null;
     animationSourceField?: string | null;
     ipfsGatewayOrigin: string;
@@ -33,16 +35,23 @@ export function inspectBootstrapMetadata(input: {
             requestedField: input.animationSourceField,
             ipfsGatewayOrigin: input.ipfsGatewayOrigin,
         });
+        // Standard fields are already rewritten in the inspection response.
+        // A custom field can still refer to IPFS when selected locally.
+        const mediaUrl = (value?: string) =>
+            value
+                ? resolveTokenResourceUri(
+                      overrideIpfsUri(value, input.metadataUrlOverride),
+                      {
+                          ipfsGatewayOrigin: input.ipfsGatewayOrigin,
+                      },
+                  )
+                : null;
         return {
             name: typeof metadata.name === "string" ? metadata.name : null,
             imageSourceField: image?.field ?? null,
-            image: resolveTokenResourceUri(image?.value ?? null, {
-                ipfsGatewayOrigin: input.ipfsGatewayOrigin,
-            }),
+            image: mediaUrl(image?.value),
             animationSourceField: animation?.field ?? null,
-            animationUrl: resolveTokenResourceUri(animation?.value ?? null, {
-                ipfsGatewayOrigin: input.ipfsGatewayOrigin,
-            }),
+            animationUrl: mediaUrl(animation?.value),
             error: null,
         };
     } catch {

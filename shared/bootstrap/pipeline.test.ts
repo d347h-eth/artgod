@@ -29,6 +29,7 @@ describe("bootstrap pipeline contract", () => {
         expect(isBootstrapRunStatus(BOOTSTRAP_RUN_STATUS.Metadata)).toBe(true);
         expect(isBootstrapRunStatus("unknown")).toBe(false);
         expect(isBootstrapTaskStatus(BOOTSTRAP_TASK_STATUS.Retry)).toBe(true);
+        expect(isBootstrapTaskStatus(BOOTSTRAP_TASK_STATUS.Skipped)).toBe(true);
         expect(isBootstrapTaskStatus("running")).toBe(false);
     });
 
@@ -37,16 +38,14 @@ describe("bootstrap pipeline contract", () => {
             isBootstrapStepTerminalStatus(BOOTSTRAP_STEP_STATUS.Succeeded),
         ).toBe(true);
         expect(
-            isBootstrapStepTerminalStatus(
-                BOOTSTRAP_STEP_STATUS.FailedTerminal,
-            ),
+            isBootstrapStepTerminalStatus(BOOTSTRAP_STEP_STATUS.FailedTerminal),
         ).toBe(true);
         expect(
             isBootstrapStepTerminalStatus(BOOTSTRAP_STEP_STATUS.Skipped),
         ).toBe(true);
-        expect(isBootstrapStepTerminalStatus(BOOTSTRAP_STEP_STATUS.Running)).toBe(
-            false,
-        );
+        expect(
+            isBootstrapStepTerminalStatus(BOOTSTRAP_STEP_STATUS.Running),
+        ).toBe(false);
         expect(BOOTSTRAP_RECOVERABLE_STEP_STATUSES).toContain(
             BOOTSTRAP_STEP_STATUS.Pending,
         );
@@ -60,13 +59,14 @@ describe("bootstrap pipeline contract", () => {
             isBootstrapTaskTerminalStatus(BOOTSTRAP_TASK_STATUS.Succeeded),
         ).toBe(true);
         expect(
-            isBootstrapTaskTerminalStatus(
-                BOOTSTRAP_TASK_STATUS.FailedTerminal,
-            ),
+            isBootstrapTaskTerminalStatus(BOOTSTRAP_TASK_STATUS.FailedTerminal),
         ).toBe(true);
         expect(
             isBootstrapTaskTerminalStatus(BOOTSTRAP_TASK_STATUS.Pending),
         ).toBe(false);
+        expect(
+            isBootstrapTaskTerminalStatus(BOOTSTRAP_TASK_STATUS.Skipped),
+        ).toBe(true);
         expect(isBootstrapTaskTerminalStatus(BOOTSTRAP_TASK_STATUS.Retry)).toBe(
             false,
         );
@@ -79,13 +79,15 @@ describe("bootstrap pipeline contract", () => {
                 { status: BOOTSTRAP_TASK_STATUS.Retry, count: 3 },
                 { status: BOOTSTRAP_TASK_STATUS.Succeeded, count: 5n },
                 { status: BOOTSTRAP_TASK_STATUS.FailedTerminal, count: 7 },
+                { status: BOOTSTRAP_TASK_STATUS.Skipped, count: 4 },
             ]),
         ).toEqual({
             pending: 2,
             retry: 3,
             succeeded: 5,
             failedTerminal: 7,
-            total: 17,
+            skipped: 4,
+            total: 21,
         });
     });
 
@@ -103,13 +105,10 @@ describe("bootstrap pipeline contract", () => {
                     BOOTSTRAP_STEP_KEY.Enumeration,
                 ]),
             ),
-        ).toEqual([
+        ).toEqual([BOOTSTRAP_STEP_KEY.Anchor, BOOTSTRAP_STEP_KEY.Enumeration]);
+        expect(parseBootstrapStepDependencies('["anchor","unknown"]')).toEqual([
             BOOTSTRAP_STEP_KEY.Anchor,
-            BOOTSTRAP_STEP_KEY.Enumeration,
         ]);
-        expect(
-            parseBootstrapStepDependencies('["anchor","unknown"]'),
-        ).toEqual([BOOTSTRAP_STEP_KEY.Anchor]);
         expect(parseBootstrapStepDependencies("{")).toEqual([]);
     });
 
@@ -154,6 +153,7 @@ describe("bootstrap pipeline contract", () => {
         expect(isBootstrapStepKey("queued")).toBe(false);
         expect(isBootstrapStepAction(BOOTSTRAP_STEP_ACTION.Pause)).toBe(true);
         expect(isBootstrapStepAction(BOOTSTRAP_STEP_ACTION.Retry)).toBe(true);
+        expect(isBootstrapStepAction(BOOTSTRAP_STEP_ACTION.Skip)).toBe(true);
         expect(isBootstrapStepAction("restart")).toBe(false);
         expect(isBootstrapStepPausable(BOOTSTRAP_STEP_KEY.Metadata)).toBe(true);
         expect(isBootstrapStepPausable(BOOTSTRAP_STEP_KEY.Ownership)).toBe(

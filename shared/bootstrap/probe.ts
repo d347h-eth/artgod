@@ -123,6 +123,7 @@ export type BootstrapProjectScopeSuggestion = BootstrapProjectScope & {
 };
 export type BootstrapSampleInspectionRequest = {
     address: string;
+    metadataUrlOverride?: string | null;
     requestedTokenId?: string | null;
     discoveredTokenId?: string | null;
     observation?: BootstrapProbeObservation | null;

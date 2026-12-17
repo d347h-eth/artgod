@@ -37,19 +37,19 @@ export function bootstrapSnapshotClaim(
         },
     };
 }
+export type BootstrapSnapshotStep =
+    | typeof BOOTSTRAP_STEP_KEY.Enumeration
+    | typeof BOOTSTRAP_STEP_KEY.Metadata
+    | typeof BOOTSTRAP_STEP_KEY.Ownership;
 export interface BootstrapSnapshotLeasePort {
     ownsSnapshotLease(
         claim: BootstrapSnapshotClaim,
-        stepKey:
-            | typeof BOOTSTRAP_STEP_KEY.Enumeration
-            | typeof BOOTSTRAP_STEP_KEY.Ownership,
+        stepKey: BootstrapSnapshotStep,
     ): boolean;
     /** Check run, anchor, current lease owner and expiry inside the writer that performs these synchronous effects. */
     writeSnapshotStep(
         claim: BootstrapSnapshotClaim,
-        stepKey:
-            | typeof BOOTSTRAP_STEP_KEY.Enumeration
-            | typeof BOOTSTRAP_STEP_KEY.Ownership,
+        stepKey: BootstrapSnapshotStep,
         write: () => void,
     ): boolean;
 }
