@@ -502,6 +502,27 @@ describe("SqliteCollectionsReadModel observability", () => {
         expect(page.totalItems).toBe(1);
     });
 
+    it("omits sources for blank tokens and inline or unsupported references", () => {
+        insertBareToken("1");
+        insertToken("2", "100");
+        db.prepare(
+            "UPDATE token_metadata SET uri = ?, image = ?, animation_url = ? WHERE token_id = '2'",
+        ).run(
+            "data:application/json,e30=",
+            "data:image/png;base64,AA==",
+            "javascript:alert(1)",
+        );
+        const reader = new SqliteCollectionsReadModel([ZERO_ADDRESS]);
+        for (const tokenId of ["1", "2"]) {
+            const detail = reader.getCollectionTokenDetail({
+                chainId: 1,
+                collectionId: 1,
+                tokenId,
+            });
+            expect(detail.sources).toBeUndefined();
+        }
+    });
+
     it("prefers cached token image paths for token card read models", () => {
         insertToken("1", "100");
         db.prepare(
@@ -523,8 +544,25 @@ describe("SqliteCollectionsReadModel observability", () => {
             "1/1/1/cache.webp",
             "/media/token-images/1/1/1/cache.webp",
         );
-        const readModel = new SqliteCollectionsReadModel([ZERO_ADDRESS]);
+        const readModel = new SqliteCollectionsReadModel(
+            [ZERO_ADDRESS],
+            undefined,
+            {
+                ipfsGatewayOrigin: "https://gateway.example",
+            },
+        );
 
+        const detail = readModel.getCollectionTokenDetail({
+            chainId: 1,
+            collectionId: 1,
+            tokenId: "1",
+        });
+        expect(detail.image).toBe("/media/token-images/1/1/1/cache.webp");
+        expect(detail.sources).toEqual({
+            metadata: null,
+            image: "https://gateway.example/ipfs/source-image",
+            animation: null,
+        });
         const page = readModel.listCollectionTokens({
             chainId: 1,
             collectionId: 1,
@@ -1400,6 +1438,7 @@ function createSchema(): void {
             collection_id INTEGER NOT NULL,
             token_id TEXT NOT NULL,
             name TEXT,
+            uri TEXT,
             image TEXT,
             animation_url TEXT,
             attributes_json TEXT,

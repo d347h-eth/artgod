@@ -4419,6 +4419,11 @@ describe("backend api routes", () => {
         expect(result.payload.token.animationUrl).toBe(
             "https://example.com/1.html",
         );
+        expect(result.payload.token.sources).toEqual({
+            metadata: DEFAULT_IPFS_GATEWAY_ORIGIN + "/ipfs/1",
+            image: "https://example.com/1.png",
+            animation: "https://example.com/1.html",
+        });
         expect(result.payload.token.listingPrice).toBe("500000000000000000");
         expect(result.payload.token.listingCurrency).toBe(
             "0x0000000000000000000000000000000000000000",

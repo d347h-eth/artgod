@@ -266,6 +266,12 @@ export type TokenPreview = TokenMediaPreview & {
 };
 
 export type TokenDetail = TokenMarketplaceBiddingSupport & {
+    /** External links from the latest canonical metadata, independent of displayed media. */
+    sources?: {
+        metadata: string | null;
+        image: string | null;
+        animation: string | null;
+    };
     traitTree?: TraitNode[] | null;
     tokenId: string;
     name: string | null;

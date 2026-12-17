@@ -3815,6 +3815,21 @@ components:
                 animationUrl:
                     type: string
                     nullable: true
+                sources:
+                    description: External links from the latest canonical metadata, resolved through the current IPFS gateway when applicable. Omitted when no source is linkable.
+                    type: object
+                    additionalProperties: false
+                    required: [metadata, image, animation]
+                    properties:
+                        metadata:
+                            type: string
+                            nullable: true
+                        image:
+                            type: string
+                            nullable: true
+                        animation:
+                            type: string
+                            nullable: true
                 listingPrice:
                     type: string
                     nullable: true
