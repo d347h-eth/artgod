@@ -653,6 +653,11 @@ test.describe('bidding automation fixture harness', () => {
 				contentType: 'image/png'
 			});
 			if (scope === COLLECTION_BIDDING_BID_SCOPE_FILTER.Token) {
+				const statuses = tokenCard(page, '101').getByLabel('own bid status');
+				await expect(statuses).toBeVisible();
+				const bounds = await statuses.boundingBox();
+				expect(bounds!.x).toBeGreaterThanOrEqual(0);
+				expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
 				await page.getByRole('link', { name: 'load next', exact: true }).click();
 				await expect(tokenCard(page, '104')).toBeVisible();
 				await expect(tabs).toContainText('active [10]');
