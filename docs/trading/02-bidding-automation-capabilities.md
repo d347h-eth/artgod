@@ -14,30 +14,27 @@ contract in `docs/ui/01-interaction-guidelines.md`.
 - `orders` fallback data is passive bid-book display only and never feeds bidder competitiveness or placement decisions.
 - Public single-collection mode may expose read-only offers and token bid books, but it must not expose bidding jobs, price tiers, presets for extra targets, or write controls.
 - Amounts shown in UI/API fields use Ether units; persisted EVM-facing amount columns use wei strings.
-- Userland can create or edit valid job specs without current collection
-  authorization and still emits the normal durable commands. The current bot
-  skips those create/update commands and all bidding work until a boot authorizes
-  that collection. Explicit cancellation remains available for tracked bids.
+- Each saved job has its own revision. A running bot receives new jobs and
+  edits through the normal command path, including newly used collections.
 
 ## Public-Alpha Control Boundary
 
-Userland browser sessions, extensions, and raw loopback clients remain
-untrusted job-proposal sources, including on admin mutation paths protected by
-the normal host, origin, and CSRF checks. Those checks block normal cross-site
-requests; they do not authenticate which local process owns a trusted origin or
-confer wallet authority. Within a collection included in the active bidding
-authorization, such a client may create, revise, pause, or archive any number
-of jobs. The restricted signer enforces the reviewed per-offer price and
-quantity caps, but there is no aggregate strategy budget or balance reservation
-across jobs and open orders. Aggregate strategy abuse within those per-offer
-limits is an accepted public-alpha risk.
+In the installed app, native authority checks the browser session and its
+bidding permission at Backend admission. Backend validates the job and its
+target. A permitted browser can change any job and its prices while the wallet
+is unlocked. Session revocation stops future writes. It leaves previously
+accepted work intact. A script with the session's privileges can exercise
+those same permissions.
+
+The bot checks each proposed order against the job being processed and the
+wallet limits reviewed at launch. The WETH allowance and per-job price ceiling
+do not reserve balances or impose an aggregate budget across open orders.
 
 Pause and archive actions request active-offer cancellation for tracked orders:
 free offchain cancellation by default, with direct Seaport 1.6 onchain fallback
 when an explicit pause/archive hits OpenSea's 5-minute recent-order window and
-`BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH` is above `0`. Cancellation
-intentionally remains available outside the placement mandate so previously
-tracked orders can still be handled. The canonical custody and threat-model
+`BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH` is above `0`. A pending cancellation waits for the
+next manual start even if the operator paused or archived every job. The canonical custody and threat-model
 boundary is in
 [Wallet Keystore and Bot Unlock](../desktop/03-wallet-keystore-and-bot-unlock.md);
 the local-origin trust boundary is in
@@ -55,98 +52,24 @@ the local-origin trust boundary is in
 | `offers` with `bid_scope=collection` | Collection-wide bids and collection-level bid drafting.                                                           |
 | Token detail                         | Inline shared bidding panel for the exact token plus the token's applicable bid book.                             |
 | `bidding` jobs page                  | Read-only declared-job/runtime overview; mutation flows stay in shared bidding surfaces.                          |
-| Admin `Bots`                         | Bidding authorization setup, canonical collection limits, wallet assignment, and bot lifecycle controls.          |
+| Admin `Bots`                         | Wallet assignment, wallet limits and bot lifecycle controls.                                                     |
 
 The `offers` page is the primary bidding operations surface.
 It combines the bid book, maker filter, bid-scope controls, trait filters where relevant, bidding target controls, tier management, and the floating automation panel.
 
-### Admin Bidding Authorization
+### Admin wallet limits and bot launch
 
-The Admin setup surface, native wallet prompt, and active bot summary are one
-user-visible authorization lifecycle:
+Assign a wallet, start infrastructure and start the bidding bot in Admin.
+The native prompt reviews the wallet, chain, WETH allowance, trait trust,
+fee limits and pending-transaction behavior. It obtains the passphrase.
+Stop remains available during unlock and bootstrap. No job selection is
+required. A live start can change the onchain allowance even with no jobs.
 
-1. `bidding authorization request` shows the canonical named chain, qualified
-   chain ID, global approval policy, eligible collections, and proposed limits
-2. the native prompt reviews the same canonical identity and limits before
-   accepting the wallet passphrase
-3. `active bidding authorization` shows the authority held by the running bot
-
-Private Userland bid-book reads project that same active authority as a compact
-collection status. The projection is session-bound and display-only: it can
-explain whether a job can be placed by the current process, but it never grants
-wallet authority or replaces the in-memory signer policy.
-
-A collection is eligible for the request when it is live, has a persisted
-OpenSea slug, and has previously completed its initial OpenSea snapshot, recorded
-by non-null `opensea_ready_at`. Current reconciliation may temporarily report
-`retrying` without removing that durable readiness. It must also have at least
-one enabled or paused bidding job. Archived-only collections and collections
-without jobs are omitted from the checklist.
-
-Identity and limits must remain explicit across all three states:
-
-- human-readable chain name before `chain ID #N`
-- ArtGod collection slug before qualified ArtGod collection ID
-- `OpenSea slug` and `contract address`, not ambiguous shortened labels
-- `max WETH for any one NFT`
-- `max NFTs per offer`, shown as a read-only input with value `1` in Admin
-
-The global policy states the exact WETH allowance for the OpenSea conduit,
-minimum priority fee and maximum fee in Gwei per gas, maximum network fee in ETH
-per one WETH approval transaction, maximum network fee in ETH per explicit
-onchain cancel transaction (`0` disables onchain cancel fallback), fail-only
-pending-transaction behavior, and whether the pinned OpenSea SignedZone is
-trusted for trait offers.
-
-The NFT count is a per-offer cap, not cumulative exposure across jobs or open
-orders. Userland currently creates only one-NFT offers, so Admin does not send
-this quantity: Rust fixes it at one before the native review and signer
-enforcement. The native prompt and active summary show the same value.
-
-Each Admin collection section places the shared help icon beside both limits.
-The price help explains that signed offers are rejected above the per-NFT limit
-multiplied by quantity. The quantity help explains that Rust currently fixes the
-limit to one NFT, making the reviewed per-NFT limit the total limit for every
-offer today. Both describe these as safety bounds against unexpected bidding
-changes, not as cumulative spend protection.
-
-For each eligible collection, Admin prefills `max WETH for any one NFT` with the
-highest ceiling among that collection's enabled or paused token, trait, and
-collection jobs. The same enabled-or-paused set defines checklist membership, so
-every displayed collection has a prefill and no collection is selected
-automatically. Admin lists collections from highest to lowest and highlights
-each prefilled value consistently with other bid prices. The value remains
-editable. Refresh updates untouched, unchecked prefills from current jobs
-without overwriting a checked or operator-edited authorization draft while that
-collection remains eligible. Archiving its final current job removes the
-collection and its draft from the refreshed request. The native review
-independently orders the final edited caps from highest to lowest.
-
-The read-only `BIDDING SETTINGS` summary uses the same field order, labels, help
-popups, and effective values as Config. In Config order, it shows trait
-SignedZone trust, the WETH allowance cap, minimum priority fee, maximum fee per
-gas, maximum total WETH-approval network fee, maximum total onchain-cancel
-network fee, pending-nonce policy, item offer expiration, and collection/trait
-offer expiration. Offer expirations are the lifetimes in seconds for newly
-created item vs. collection/trait offers. The summary shows the exact seconds
-followed by the equivalent days, hours, and minutes, omitting day or hour chunks
-below those thresholds. This display does not change already signed offers or
-imply a separate product hard maximum. Offer expirations remain operational
-Config settings rather than part of the native bidding authorization review. The
-summary does not display the dry-run setting.
-When the bot is bootstrapping or active, `active bidding authorization` renders
-the frozen global policy and collection limits held by that exact generation.
-Newly edited Config is shown separately and compactly as `next-start bidding
-settings`; it never replaces the active policy. Offer expirations appear only
-in that Config summary, not in the active or native authorization.
-
-Admin does not render controls for staged or nonexistent bot kinds. The local
-collection catalog uses the shared `COMMON_HTTP_FETCH_*` timeout and bounded
-retry policy. If infrastructure is stopped, local bot state and wallet
-assignment remain available while the authorization request directs the
-operator to start infra and Start remains disabled. Other exhausted catalog
-failures provide the relevant restart, refresh, or desktop-log recovery without
-exposing raw loopback request details.
+Admin shows the active wallet limits separately from the next start's
+settings. Editing Config does not change a running process. Offer lifetimes
+are Config values used to prepare new offers. Userland owns job prices
+and targets. An edit applies through the regular command queue, without
+changing the wallet settings or reopening the prompt.
 
 ## Targeting Capabilities
 
@@ -214,8 +137,8 @@ Trait-job competition:
   across Offers, token-browser, holder, and token-detail journeys. Refresh
   retries the shared inventory read and retains unsaved prices and the selected
   version; late target lookup also preserves user edits.
-- Extras affect competition only. Submitted targets, quantity, price limits,
-  authorization, and exact own-order management remain unchanged.
+- Extras affect competition only. Submitted targets, quantity, price limits
+  and exact own-order management remain unchanged.
 
 [Trait Bidding Competition](04-trait-competition.md) owns the matching examples,
 source validation, immutable version and mutation contracts, and
@@ -320,21 +243,15 @@ Backend source selection:
 - use `bot_snapshot` when the collection has enabled bidding jobs, the bot lifecycle resolves to active from a fresh running heartbeat, and projection metadata is fresh
 - otherwise use `orders`
 - standard/admin bid-book reads include own declared-job overlays when the bot has not yet produced or reobserved the matching market bid, including before any runtime maker address is known
-- public single-collection mode keeps bid-book reads market-only and never exposes local own-job or active-authorization context
+- public single-collection mode keeps bid-book reads market-only and never exposes local job context
 
-Frontend feed, lifecycle, and authorization labels:
+Frontend feed and lifecycle labels
 
 - `bot_snapshot` displays as `bid-book feed: bidding bot`
 - `orders` displays as `bid-book feed: indexed orders`
 - a fresh bootstrapping heartbeat displays as `bidding bot: starting`
 - a fresh running heartbeat displays as `bidding bot: active`
 - a stopped, missing, or stale heartbeat displays as `bidding bot: inactive`
-- a fresh session that includes the current canonical collection displays as `bidding authorization: included`
-- a fresh session without the collection displays as `bidding authorization: not included`
-- changed canonical collection identity displays as `bidding authorization: update required`
-- no fresh session displays as `bidding authorization: inactive`
-- a fresh runtime row without a usable session id, or with incomplete identity or limit fields in its matched authorization row, displays as `bidding authorization: unavailable`
-- feed source, bot lifecycle, and collection authorization remain independent
 
 Bid-book filters:
 
@@ -363,10 +280,9 @@ Own-bid display:
 - Private `ownership=own` reads include both own market rows and addressless own declared-job rows, while exact maker filters continue to exclude addressless intent.
 - Own market rows can carry position signals: `winning`, `draw`, or `losing`, but only from a fresh bot-snapshot read and the bot-persisted runtime decision for the active order id.
 - Own market rows can carry bot-owned strategy-limit signals rendered as `hit ceiling` and `at floor`.
-- Own declared jobs can appear as `own_job_intent` rows with `queued`, `waiting for bidding bot`, `authorization required`, `authorization unavailable`, `paused`, or `verifying` phase.
-- `authorization required` replaces an enabled job's indefinite `queued` state when the current process omits the collection or its approved identity is stale. The bidding panel directs the user to stop and start the bot in Admin and include or review the collection in the new bidding authorization.
+- An enabled job with no order appears as `queued` when the bot is active, otherwise `waiting for bidding bot`. Paused jobs show `paused`.
 - Own active-order lifecycle rows can appear as `own_job_intent` rows with `unconfirmed`, `verifying`, `replacing`, `canceling`, `cancel failed`, or `cancelled` phase.
-- Saved order evidence is `unconfirmed` when this boot cannot verify the collection. The job remains editable, and its explicit pause/archive action follows the normal cancellation flow. Cancellation evidence takes precedence over authorization messages in the panel.
+- Saved orders appear as `unconfirmed` while verification is unavailable. Cancellation evidence stays visible across later edits.
 - Own-intent rows without active-order evidence use range pricing; runtime/cancellation-backed rows use exact order pricing.
 - Own-intent rows carry no marketplace maker address and render plain `You`; maker navigation, address titles, and maker highlighting remain available only for observed market rows.
 - Bid-book floor and ceiling columns are shown only when visible rows have bid-limit or range values.
@@ -409,7 +325,6 @@ Admin read endpoints:
 | `GET`  | `/api/:chain_ref/:collection_ref/bidding/competition-presets`                            | List current, unarchived preset versions for extra targets.                       |
 | `GET`  | `/api/:chain_ref/:collection_ref/bidding/competition-presets/:preset_id/reapply-preview` | Preview eligible older-version jobs and unchanged or ineligible rows.             |
 | `GET`  | `/api/:chain_ref/:collection_ref/bidding/price-tiers/:tier_id/reapply-preview`           | Preview changed tier-backed jobs before applying a tier update.                   |
-| `GET`  | `/api/:chain_ref/bidding/jobs/ceiling-prefills`                                          | Batch current-job authorization membership and maximum ceiling per collection.    |
 
 Admin mutation endpoints:
 
@@ -442,7 +357,7 @@ The backend suite covers:
 - trading use-case validation, tier resolution, target lookup, archive, and reapply behavior;
 - preset inventory, immutable version selection, source applicability, pricing-only reference preservation, and bulk reapply snapshot checks and rollback;
 - HTTP request/response mapping and error shapes across the bidding mutation routes;
-- SQLite job, command, price-tier, bid-book, runtime-authorization, and cancellation state;
+- SQLite job, command, price-tier, bid-book, heartbeat, and cancellation state;
 - NATS command-signal publication and retry-safe command ordering;
 - bot-snapshot versus indexed-orders fallback, freshness, scopes, maker filters, and token-set matching.
 
@@ -450,7 +365,7 @@ The trading suite covers restricted OpenSea adapters, snapshot freshness and
 backoff, hot-refresh pressure, command reconciliation, bidder decisions, wallet
 policy, cancellation recovery, runtime liveness, and bid-book projection. The
 frontend unit and Playwright suites cover the shared bidding UI, deterministic
-private/public bidding flows, authorization, and a separate attached-app smoke
+private/public bidding flows, wallet settings, and a separate attached-app smoke
 flow.
 
 The focused strategy gate runs the trading suite and shared OpenSea price and
@@ -470,7 +385,7 @@ yarn workspace @artgod/shared test trading/trait-competition.test.ts
 yarn test:bidding:strategy
 yarn test:bidding:automation
 yarn test:bidding:automation:public
-yarn test:bidding:authorization
+yarn test:bidding:wallet
 ```
 
 The attached bidding smoke requires an already-running local application and
@@ -480,12 +395,12 @@ set above.
 ## Current Limits and Future Direction
 
 - Sniping is not exposed or functionally ported. It must reuse the durable
-  job/command, restricted-wallet, mandate, cancellation, and observability
+  job/command, restricted-wallet, cancellation, and observability
   boundaries before it can become a product capability. Its strategy-specific
   configuration and any intent-signal monitor belong behind isolated sniping
   ports/specification rather than in the common job envelope.
-- Public-alpha authorization caps each offer, not aggregate jobs, open orders,
-  or wallet exposure. The UI and native review state this explicitly.
+- The allowance limits total spend on one offer. Bidding has no aggregate
+  exposure budget across jobs.
 - Deep token-offer views are bounded in application memory; SQL keyset
   pagination is retained work for materially larger offer books.
 - Price tiers currently use explicit fixed, floor-relative, and parent-relative
@@ -497,12 +412,9 @@ set above.
   selected apply flow. Any future automatic reapply must be an opt-in user
   preference with an equally clear funds-impact boundary; it must not become a
   silent default cascade.
-- Browser-origin job proposals are not local-runtime authentication. See
-  [Local Runtime Trust](../desktop/07-local-runtime-trust.md).
-- The signer validates mandate identity and offer shape, but an independent
-  signer-side proof of exact-token membership in the displayed ArtGod scope is
-  still deferred; backend mutation validation remains the canonical membership
-  gate.
+- Backend validates exact-token membership at job admission. The bot checks
+  the actual OpenSea order against the selected job, including the token or
+  criteria. See [Local Runtime Trust](../desktop/07-local-runtime-trust.md).
 
 ### Bidding Delta Validation Follow-up
 

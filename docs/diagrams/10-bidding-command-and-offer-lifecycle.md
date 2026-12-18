@@ -13,40 +13,40 @@ sequenceDiagram
     participant Q as JetStream command signal
     participant Bot as Bidding bot
     participant Snap as Authoritative OpenSea snapshot lane
-    participant Signer as Mandate-restricted signer
+    participant Signer as Bot wallet
     participant SDK as OpenSea SDK
     participant OS as OpenSea
     participant Read as Bid-book read model
 
     User->>UI: Create, revise, pause, or archive a job
-    UI->>API: Guarded local API mutation
-    API->>DB: Transactionally write desired job and command row
+    UI->>API: Submit job change with operation ID
+    API->>API: Check native admission and validate job input
+    API->>DB: Commit receipt, job revision and command rows together
     API->>Q: Publish wake only after commit
     API-->>UI: Return declared job state
 
     alt Wake arrives
         Q-->>Bot: Command signal
     else Wake is lost or duplicated
-        Bot->>DB: Periodic pending-command recovery scan
+        Bot->>DB: Read durable commands at startup and on each poll
     end
 
     Bot->>DB: Claim next ordered command
     Bot->>DB: Reload authoritative job revision
 
-    alt Unauthorized create or update
-        Bot->>Bot: Skip all market preparation and bidding work
-        Note over Bot,DB: Saved spec remains available to a later authorized boot
-    else Authorized enabled create or update
+    alt Create or update for an inactive or unschedulable job
+        Bot->>Bot: Complete without placement
+    else Enabled create or update
         Bot->>Snap: Load or refresh usable collection market view
         Snap->>OS: Paginated REST snapshot as needed
         OS-->>Snap: Current offers
-        Bot->>Bot: Evaluate bidder decision from job and market state
+        Bot->>Bot: Process this job revision using market state
         alt Place or replace offer
             Bot->>SDK: Create offer
-            SDK->>Signer: Request exact typed-data signature
-            Signer->>Signer: Enforce chain, identity, quantity, price, allowance, and fee policy
-            Signer-->>SDK: Return signature
-            SDK->>OS: Submit signed offer
+            SDK->>Signer: Present EIP-712 Seaport OrderComponents
+            Signer->>Signer: Check chain, job target, quantity, ceiling, spend and allowance
+            Signer-->>SDK: Sign this Seaport order with the unlocked wallet key
+            SDK->>OS: Submit offer with wallet signature
             OS-->>SDK: Active order identity
             SDK-->>Bot: Return active order identity
             Bot->>DB: Persist active-order and decision state
@@ -59,9 +59,9 @@ sequenceDiagram
         Bot->>Bot: Remove job from live scheduling
     else Separate cancel-active-offer command
         Bot->>SDK: Discover and request offchain cancellation for tracked order
-        SDK->>Signer: Request exact cancellation signature
+        SDK->>Signer: Request offchain cancellation for the order hash
         Signer->>Signer: Enforce tracked protocol and order identity
-        Signer-->>SDK: Return signature
+        Signer-->>SDK: Sign the cancellation for OpenSea with the wallet key
         SDK->>OS: Submit offchain cancellation
         alt Accepted offchain or already absent
             OS-->>SDK: Cancellation result
@@ -77,10 +77,10 @@ sequenceDiagram
     Bot->>DB: Complete or reschedule command row
 
     par Steady-state recovery
-        Bot->>Snap: Poll authorized snapshot-backed collections with adaptive cadence
+        Bot->>Snap: Poll snapshot-backed collections with adaptive cadence
     and Event-driven pressure
         OS-->>Bot: Stream event wake-up hint
-        Bot->>Bot: Coalesce authorized job events by collection and scope
+        Bot->>Bot: Coalesce enabled job events by collection and scope
         Bot->>Snap: Refresh collection snapshot when event criteria require it
     and Snapshot projection
         Snap-->>Read: Notify after a successful snapshot refresh
@@ -92,8 +92,8 @@ sequenceDiagram
     end
 ```
 
-Offchain cancellation intentionally remains available when placement authority
-is absent so paused or archived jobs can recover tracked offers. Inside
+A manual start can process tracked cancellations even if all jobs are paused
+or archived. Inside
 OpenSea's 5-minute recent-order window, only explicit inbound
 `cancel_active_offer` commands fall back to direct Seaport 1.6 onchain
 `cancel(OrderComponents[])` (bounded by `BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH`);
@@ -105,9 +105,10 @@ cancellation can retry after the job has already left live scheduling. A
 cancellation command with no tracked active order completes without a
 marketplace call. OpenSea policy deferrals (`OfferPolicyGate`) record per-job
 retry timing and complete the command without blocking unrelated jobs.
-Create/update commands outside the boot mandate complete without bidding work
-or retries. Saved order identity and price remain visible in Userland without
-token-price warmup; later spec edits do not discard that cancellation evidence.
+An edit after strategy entry queues another revision. The order in progress
+keeps its original revision. Backend retains tracked order identity and price
+for cancellation. If OpenSea receives an offer but the response is lost, the
+local record may be missing.
 
 See [bidding runtime and jobs](../trading/01-bidding-runtime-and-jobs.md) and
 [automation capabilities](../trading/02-bidding-automation-capabilities.md).

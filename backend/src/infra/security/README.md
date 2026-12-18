@@ -3,7 +3,7 @@ Gateway requests carry an opaque session reference; application ports ask native
 authority to accept the required subsystem scope before reading or changing state.
 The accepted DTO snapshot supplies the operation digest and execution input.
 
-`acceptedWriteTransaction` commits provenance, desired state, durable commands and
+`acceptedWriteTransaction` commits the request receipt, desired state, durable commands and
 the final application result together. Nested repository writes share the outer
 operation result. A matching principal and operation ID replays the stored result;
 changed input or resource conflicts. Replay happens before state-dependent checks,
@@ -26,12 +26,15 @@ NATS deduplication has a finite window: this is durable at-least-once delivery, 
 consumers must retain their own idempotent behavior. A publish acknowledgement means
 broker acceptance, not completion of downstream indexer work.
 
-Signing leases remain separate from queue publication. Their order identity and
-finalized-chain evidence survive runtime replacement; uncertain outcomes cannot be
-silently deleted or aged out. Effective policy acknowledgement waits for outstanding
-older revisions or different content digests. Finalized outcomes take precedence over
-late ordinary completion reports. Installed collection purge remains denied until a
-supervisor can prove producers have stopped; accepted history is retained.
+For bidding, Backend accepts the browser session and validates the job or
+command before committing the change. The receipt supports operation replay.
+Trading reads the saved job revision and durable commands directly from SQLite.
+The NATS message wakes the consumer. Startup and polling also drain pending work,
+including cancellations for paused and archived jobs. Changing jobs in Userland
+does not replace the running wallet's allowance or transaction limits.
+
+Installed collection purge remains denied until the supervisor can prove
+producers have stopped. Accepted history is retained.
 
 Focused checks (from the worktree root):
 

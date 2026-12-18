@@ -55,16 +55,17 @@ Admin start eligibility depends on OpenSea capability. If `OPENSEA_INTEGRATION_M
 - In the installed desktop app, connected Userland saves jobs through the
   authenticated backend. Native unlock fixes the wallet, chain, allowance,
   approval and onchain cancellation fee limits, nonce policy and SignedZone
-  trust for that process. An offer-capable bot can apply new accepted jobs
-  and revisions while running.
-- Only enabled, accepted job revisions with matching ArtGod `collectionId`,
-  contract address and OpenSea slug enter market preparation and scheduling.
-  Backend validates exact-token membership in the collection scope. The
-  signer checks the specific token or criteria and limits of the current job.
-- A running offer-capable bot can cancel a tracked order even after the job
-  has been paused or archived. Background retries always use offchain
-  cancellation.
-- Placement caps apply to each offer. The public alpha does not enforce an aggregate job, open-order, or spend budget within an authorized collection.
+  trust for that process. Startup requires no job inventory or collection review.
+- Backend checks the caller and validates the input, including exact-token
+  membership. SQLite contains the accepted declarations. A running bot picks up
+  new jobs and edits without another unlock. Local changes made by an independent
+  database writer are outside this trust model.
+- Strategy processes one job revision at a time. A later edit queues another
+  command. It cannot recall an offer already being prepared.
+- The bot can cancel a tracked order after a pause or archive. Background retries
+  always use offchain cancellation.
+- Each offer must respect the job ceiling per NFT and the wallet allowance cap
+  for the total. There is no aggregate budget across jobs or outstanding offers.
 - Operator-selected RPC endpoints are assumed to report chain state truthfully; ArtGod does not independently verify them.
 
 ## OpenSea SDK / API Surface
@@ -83,33 +84,28 @@ state-changing JSON-RPC methods before an endpoint is selected.
 
 Offer signature policy pins mainnet Seaport 1.6, the OpenSea conduit key, and
 OpenSea SignedZone. It also validates the maker, canonical WETH token, exact
-operator-requested spend, mandate-authorized allowance cap, target collection/token and
+strategy-requested spend, wallet allowance cap, job target and
 quantity, expiration, and consideration item shape. Marketplace fee allocations
 must remain WETH consideration within the exact offer spend, so they cannot
 increase wallet spend beyond the requested bid amount.
 Collection-offer SDK calls require the OpenSea slug to equal the job slug.
-Immediately before signing, the installed bot retrieves that one job over
-mutual TLS and compares its identity, revision, target, strategy, quantity and
-per-NFT limit. Backend atomically checks the enabled job and requires the
-current revision and digest to be acknowledged and effective in this runtime
-before granting a fresh lease for the maker, signed payload digest, Seaport order
-hash and expiration. Only a receipt matching that order hash and the pinned
-Seaport address completes the lease as submitted. The completion transaction
-records the order ID, protocol, placing revision, unit price and timestamps in
-the same active-order row the bot uses for cancellation. A crash before that
-commit leaves the lease unresolved. A crash after it preserves the order even
-if Trading has not yet written its market decision. Replaying a committed
-receipt cannot restore an order subsequently cleared by the bot.
+The bot uses the unlocked wallet key to sign the validated EIP-712 Seaport
+`OrderComponents` supplied by the SDK for submission to OpenSea. The wallet
+compares the target, quantity, spend and price ceiling with the strategy's job
+snapshot. It never fetches another job revision during this operation. For an
+offchain cancellation the bot signs the specific order hash for OpenSea.
+Ethereum transactions for allowance changes and explicit onchain cancellation
+use the separate, fee-limited adapters below.
 
-An absent or mismatched order identity after signing leaves the result
-uncertain. Even a placement retry with an adjusted duration cannot obtain
-another signature for that job while its lease is unresolved. The bot checks
-the assigned wallet's unresolved orders against finalized chain state. Expiry,
-cancellation or a full fill can settle an unknown outcome across restarts.
-See [canonical bidding and recovery](../desktop/trusted-userland/06-production-implementation.md#canonical-bidding-and-recovery).
+The SDK must return the expected Seaport address and order hash. Trading
+records a successful order with the placing job revision. A lost reply or a
+crash before that write can leave a live offer without a local receipt.
+Existing market discovery and tracked-order checks can recover some cases.
+There is no independent record of every attempted submission. A failed
+local attempt alone cannot establish that OpenSea received nothing.
 
 SDK or API drift in the pinned contracts, domain, schema, or payload shape fails
-the placement before signing and requires an explicit ArtGod review.
+the placement before the wallet signs the Seaport order for OpenSea.
 The strict alpha policy also fails closed for collection-specific custom zones
 and OpenSea Shared Storefront/lazy-mint target remapping until ArtGod models and
 pins those target rules explicitly.
@@ -173,49 +169,29 @@ The Rust process owns keystore decryption and sends the unlocked key to the Node
 bot in one exact stdin secret-envelope frame. It keeps the writer open afterward
 only as the desktop parent's liveness lease.
 
-An unlock with no enabled job is available only to recover unresolved
-signatures. That runtime starts its heartbeat and checks finalized orders.
-It creates no marketplace SDK, transaction client or command consumer.
-Pending cancellations alone do not authorize startup. To resume normal
-bidding, enable a job in connected Userland and restart the bot.
+A single manual start handles both new bids and pending cancellations.
 
-An offer-capable bot starts in this order.
+1. Read the bounded v5 frame and check the role, wallet, chain and wallet
+   limits. Construct one viem account, verify the address, install the service
+   identity and erase the mutable frame.
+2. Check the typed trading config against those limits. Publish the starting
+   heartbeat, invalidate prior verification for enabled jobs and load the
+   current enabled declarations from SQLite.
+3. Prepare the market and wallet adapters. In live mode reconcile the OpenSea
+   conduit allowance to the exact WETH cap, including reducing an existing
+   approval or revoking it at zero. This can send an Ethereum transaction
+   even when no jobs are enabled.
+4. Prepare market data for the enabled jobs. Drain claimable commands in order,
+   including cancellations for paused or archived jobs.
+5. Start streams and snapshot polling for the resulting job set, continuous
+   scans, NATS wake-ups, command polling and failed-cancellation retries.
+   Publish the running heartbeat and report readiness.
 
-1. derive the secret-envelope v4 frame length from its bounded header, read that
-   exact mutable frame without waiting for EOF, validate its metadata and native
-   bidding mandate including the required start policy, construct exactly one
-   viem account, verify its address, install the role-specific service
-   identity and erase the full frame before any later bootstrap work
-2. load typed trading config and require its chain and every security-relevant
-   global bidding setting to agree exactly with the native start policy
-3. mark previously tracked active offers as unverified for enabled bidding jobs
-4. match enabled SQLite jobs against the backend's accepted workload and
-   perform the initial policy and recovery check before creating a transaction client
-5. wire OpenSea lanes, metadata lookup, WETH balance/allowance, native mandate policy, transaction policy, and logging adapters
-6. emit `bot_bootstrapping` before long allowance/snapshot/price bootstrap work
-7. reconcile the pinned OpenSea conduit WETH allowance up or down to the exact
-   mandate cap, including revocation when the cap is `0`
-8. sync OpenSea duration limits and bootstrap authoritative collection-offer snapshots and current prices for admitted jobs
-9. acknowledge the warmed schedule if it matches the current workload, then replay committed commands before starting streams and snapshot polling. During replay and live updates, install the changed job before checking schedule agreement. If the revision is pending, subsequent commands can proceed and the scan can evaluate the job after the revision becomes effective
-10. start OpenSea stream listeners and steady-state snapshot polling from the post-command enabled-job set
-11. start the continuous job scan loop, command reconciliation loop/listener, and heartbeat
-12. start failed-cancellation reconciliation and regular policy checks
-13. emit `bot_ready` only after bootstrap is complete
-
-`trading_bot_runtime_state` stores non-secret bot heartbeat state and the UUID of
-the exact process session publishing that heartbeat. During the first
-bootstrapping write, the Node process atomically replaces its rows in
-`trading_bidding_runtime_authorized_collections` with the startup review.
-Standalone development reads can use those session-bound rows. Installed
-bid-book reads use the current canonical collection policy, the bot's
-heartbeat and the effective revision for this runtime epoch.
-Backend bid-book reads also use the heartbeat to decide whether the bot snapshot projection can be treated as live.
-Active-order evidence restored from a prior bot process is rendered as `verifying`
-when the current boot can verify it. Without current collection authorization,
-that saved evidence is `unconfirmed`; it does not assert that the bid is still
-active in OpenSea. An explicit cancellation command on the existing job performs
-the normal order lookup and cancellation, producing `canceling`, `cancel failed`,
-or `cancelled` evidence without enabling background bidding work.
+The heartbeat identifies the current process. Backend combines it with the
+job revision, active-order verification and cancellation records to build the
+bid book. A saved order remains visible during restart and after a job edit.
+Pausing or archiving a job requests cancellation of its tracked order even
+when the operator has stopped Trading. Pending work waits for the next start.
 
 ## Current Runtime Mode
 
@@ -226,8 +202,7 @@ Command reconciliation:
 
 - claims ordered command rows one at a time
 - reloads the authoritative job declaration before mutating in-memory bidder state
-- marks installed commands without an accepted bidding operation as terminal
-- skips create/update commands without a currently admitted enabled job before
+- skips create/update commands without a schedulable enabled job before
   market preparation and completes those rows without retrying
 - replays committed startup commands before OpenSea stream subscriptions and
   steady-state snapshot polling start
@@ -334,10 +309,7 @@ Primary tables:
 - `trading_bidding_job_specs`: bidding strategy fields (`floor_wei`, `ceiling_wei`, `delta_wei`, quantity, target trait criteria, and `competition_preset_version_id`)
 - `trading_bidding_competition_presets` and `trading_bidding_competition_preset_versions`: collection inventory and immutable target/extras definitions selected by jobs
 - `trading_bidding_job_runtime_state`: bot-owned active-offer/runtime state for cancellation and diagnostics
-- `trading_bidding_runtime_authorized_collections`: non-secret snapshot of the native startup review for each process session
-- `bidding_job_authorizations` and `bidding_policy_revisions` bind job revisions to accepted operations
-- `bidding_signature_leases` records signature and submission outcomes, including unfinished work
-- `bidding_policy_runtime_ack` tracks the acknowledged and effective policy revisions
+- `runtime_accepted_operations` records installed request IDs, input digests and results for Backend replay
 - `trading_bidding_order_cancellations`: bot-owned active-offer cancellation lifecycle facts for bid-book visibility and stale-index suppression
 - `trading_job_commands`: durable Outbox for bot-side effects
 
@@ -347,11 +319,10 @@ explicit job selection changes use the declaration/outbox transaction. Backend
 and bot reads resolve pinned versions through a shared joined projection. See
 [Immutable Versions and Job Updates](04-trait-competition.md#immutable-versions-and-job-updates).
 
-Admin displays the current accepted policy. Backend derives each collection's
-maximum `ceiling_wei` across enabled, accepted jobs using exact integer
-comparisons. Native review reads these aggregates in bounded pages pinned
-to the requested revision and digest. Each individual job retains its own
-ceiling for signing.
+Existing jobs and commands from earlier releases use the same path. The
+retirement migration removes the obsolete per-session collection projection
+and intermediate policy metadata. It preserves the ordinary tables above and
+does not reset command status or replay terminal failures.
 
 Implemented bidding UI:
 
@@ -363,7 +334,7 @@ Implemented bidding UI:
 
 Backend mutation contract:
 
-- an installed write commits the desired job, policy binding, receipt and
+- an installed write commits the desired job, request receipt and
   command rows in one SQLite transaction
 - backend publishes a JetStream wake-up only after the DB transaction commits
 - JetStream is a speed-up signal, not authoritative state
@@ -372,12 +343,16 @@ Backend mutation contract:
 ## Runtime Reconciliation
 
 The bot treats DB job state as authoritative declared state.
-After each command wake-up or recovery scan, it reloads enabled jobs before mutating live runtime state.
+A wake-up requests a scan of durable commands. For a create or update the bot
+loads the latest enabled declaration for that job. Strategy takes the resulting
+revision into processing. A subsequent edit or pause runs through the next
+command. There is no schedule-wide revision or final database check before
+submission. Runtime evidence retains the revision that placed the order.
 
 Command effects:
 
-- `job_created` / `job_updated`: add or replace an authorized enabled job and run an immediate refresh when safe; otherwise skip and complete the command without marketplace work
-- `job_paused` / `job_archived`: remove the job from scheduling and request active-offer cancellation
+- `job_created` / `job_updated`: add or replace an enabled job and run an immediate refresh when safe; otherwise skip and complete the command without marketplace work
+- `job_paused` / `job_archived`: remove the job from scheduling. Backend queues any necessary cancellation separately
 - `cancel_active_offer`: cancel the job-scoped active offer through the bot's OpenSea adapter
 - `cancel_active_offer` is idempotent when neither the command payload nor the recovered job state has a tracked active OpenSea order id; the bot completes the command without probing OpenSea by target
 - `cancel_active_offer` is also idempotent when OpenSea active-offer discovery and direct order recovery prove the tracked order id is already absent; the bot records the cancellation as completed and clears runtime state
@@ -386,17 +361,17 @@ Command effects:
 - failed cancellation rows are periodically rechecked by `BIDDING_FAILED_CANCELLATION_RECONCILE_MS` and marked completed only after OpenSea proves the tracked order is absent
 - dry-run keeps those recovery lookups and may repair local state when OpenSea proves the order absent, but it never places a live offer or emits a cancellation signature; an active remote order remains unresolved
 
-Skipping a command leaves its saved declaration unchanged. At a later authorized
-boot, startup loads the latest enabled spec without depending on replay of the
+Skipping a command leaves its saved declaration unchanged. At a later
+start, startup loads the latest enabled spec without depending on replay of the
 already completed command. Cancellation reads retain the tracked order and the
 revision that placed it even after later spec edits; current strategy state still
 requires a matching declaration revision.
 
 Reconciliation also updates watched collections:
 
-- authorized enabled token and collection jobs define which collection snapshots should
+- enabled token and collection jobs define which collection snapshots should
   poll; competitive-trait-only collections do not use the broad snapshot lane
-- authorized enabled jobs define which OpenSea stream subscriptions should be active
+- enabled jobs define which OpenSea stream subscriptions should be active
 - snapshot polling stops when no enabled snapshot-backed job remains, and the
   stream subscription stops when no enabled job remains for the collection
 
@@ -443,7 +418,7 @@ Projection tables:
 Bot snapshot projection:
 
 - runs inside the bidding runtime as a fire-and-forget sidecar after collection-offer snapshot refreshes
-- only projects collections with authorized enabled snapshot-backed bidding jobs
+- only projects collections with enabled snapshot-backed bidding jobs
 - coalesces concurrent notifications per collection
 - throttles projection by `BIDDING_BID_BOOK_PROJECTION_THROTTLE_MS`
 - selects the OpenSea snapshot while the collection has enabled jobs and the bot heartbeat is active, including stale and empty snapshots
@@ -457,11 +432,10 @@ Backend source selection:
 - otherwise use `orders`
 - standard/admin reads may overlay own declared jobs as `own_job_intent` rows before the bot has landed a matching market offer
 - own declared-job overlays do not require a known runtime maker address; the declared local job is already sufficient evidence that the intent belongs to the user
-- public reads stay market-only and omit local jobs and authorization details
-- private desktop reads resolve authorization from the current accepted policy and bot lifecycle
+- public reads stay market-only and omit local jobs
 - `ownMakerAddress` reports only the known passive market identity used to recognize and filter observed marketplace rows; it is not the owner identity of a local declared job and does not gate own-job visibility
 - own market-position badges (`winning`, `draw`, `losing`) are attached only from the bot-persisted runtime decision for the active order id
-- prior-process active-order evidence keeps an own row visible with strategy badges hidden; it is `verifying` when current authorization permits verification, or `unconfirmed` when that boot cannot verify the collection
+- prior-process active-order evidence keeps an own row visible with strategy badges hidden; it is `verifying` for an enabled job while the bot is active, otherwise `unconfirmed`
 - runtime-backed own rows prefer the bot-persisted active order timing even when the visible row is backed by a projected or indexed market order
 - when a job revision supersedes an active order, the old exact order remains visible as a lifecycle own row while the current revision appears as a queued intent row
 - an explicit cancellation fact exclusively owns lifecycle presentation for its exact job and order; runtime evidence for that pair stays excluded even after the completed-cancellation confirmation is no longer displayed
@@ -470,22 +444,16 @@ Backend source selection:
 - each bid-book response reads declarations, runtime evidence, market bids, and cancellations in one SQLite read transaction so concurrent bot writes cannot mix lifecycle states
 - the backend must not infer own bid position from bid-book rows or exact-scope price comparisons
 
-Frontend feed, lifecycle, and authorization labels:
+Frontend feed and lifecycle labels
 
 - `bid-book feed: bidding bot` means the visible rows come from the bot's current market snapshot projection
 - `bid-book feed: indexed orders` means the visible rows come from canonical OpenSea orders populated by polling, reconciliation, and stream updates
 - `bidding bot: starting` means the latest bidding bot runtime row has a fresh bootstrapping heartbeat
 - `bidding bot: active` means the latest bidding bot runtime row has a fresh running heartbeat
 - `bidding bot: inactive` means the latest bidding bot runtime row is stopped, missing, or stale
-- `bidding authorization: included` on desktop means the bot is active and the current policy for the collection is effective
-- `bidding authorization: not included` on desktop means the current policy has no enabled accepted job for the collection
-- `bidding authorization: update required` on desktop means the bot is starting or the requested revision is still awaiting application or recovery
-- `bidding authorization: inactive` means there is no fresh process session whose authority can be active
-- `bidding authorization: unavailable` means the fresh runtime row lacks a usable session id, or its matched authorization row has incomplete identity or limit fields
 
-Feed, lifecycle, and authorization are independent. An active bot can accompany
-the indexed-orders feed when the market projection is unavailable or stale, and
-a non-authorized collection can still receive the bidding bot's market feed.
+An active bot can accompany the indexed-orders feed when the market projection
+is unavailable or stale.
 
 Bid-book row materialization:
 
@@ -494,10 +462,10 @@ Bid-book row materialization:
 - maker-address filters match only rows with that observed address, so identityless `own_job_intent` rows are excluded from address-filtered results while remaining visible in the unfiltered private bid book
 - private `ownership=own` reads include both locally owned market bids and addressless `own_job_intent` rows; the ownership and maker-address filters are mutually exclusive
 - the frontend renders an identityless own intent as plain `You`; maker links, address titles, and maker highlighting appear only after the row is an observed market bid with an address
-- queued, waiting, authorization-required, authorization-unavailable, or paused own-intent rows without active-order evidence use a floor-ceiling price range because no single market order price exists yet
-- enabled intent is `waiting for bidding bot` when no fresh process exists, `authorization required` when the collection is absent or its policy is pending, and `authorization unavailable` when authorization data is incomplete
+- queued, waiting or paused own-intent rows without active-order evidence use a floor-ceiling price range because no single market order price exists yet
+- an enabled job without an order is `queued` while the bot is active and `waiting for bidding bot` otherwise
 - unconfirmed, verifying, replacing, canceling, cancel failed, and cancelled own-intent rows backed by active-order evidence use the real active order id and saved exact price
-- token cards, bid-book rows, and bidding panels preserve the saved-order or cancellation phase even when an edited declaration also requires authorization
+- token cards, bid-book rows, and bidding panels preserve the saved-order or cancellation phase even when a later edit has queued a new revision
 - runtime-active own-intent rows use the bot-persisted active order id and exact current price until the market row appears
 - bid-book tables show floor and ceiling columns only when visible rows carry bid-limit or range data
 
@@ -612,7 +580,7 @@ Desktop wallet custody is documented in `docs/desktop/03-wallet-keystore-and-bot
 Trading-specific rules:
 
 - private keys are Rust-owned until the exact bot startup moment
-- Rust passes key material, the native startup mandate and the private service
+- Rust passes key material, the reviewed wallet limits and the private service
   identity to Node in one exact stdin frame. Additional parent writes are forbidden.
 - the Node entry boundary creates one viem private-key account, verifies its
   address, and erases the aliased key bytes plus every byte of the mutable frame
@@ -637,17 +605,17 @@ Trading-specific rules:
 - lifecycle events and runtime-state DB rows contain only non-secret metadata
 - every bot restart requires a fresh unlock
 - every start is generation-reserved before dependency waiting and unlock;
-  config, wallet assignment, canonical bidding authorization, core generation,
+  config, wallet assignment, wallet limits, core generation,
   and critical dependencies are revalidated after the prompt and after decrypt
-- Stop remains available throughout authorization review and startup, cancels
+- Stop remains available throughout wallet review and startup, cancels
   the pending generation, and prevents stale worker publication or cleanup
 - WETH allowance amount is configured in Ether units through
   `BIDDING_WETH_ALLOWANCE_ETH`, converted by Rust to a canonical wei string,
   and frozen into the native-reviewed start policy
-- startup treats the mandate amount as an exact cap: higher and unlimited existing
+- startup enforces the exact allowance. Higher and unlimited existing
   approvals are reduced, and `0` revokes instead of skipping the chain read
 - after a submitted approval confirms, startup re-reads the onchain allowance
-  and fails closed unless it equals the mandate cap
+  and fails closed unless it equals the reviewed cap
 - OpenSea cannot create approval or cancellation transactions; only ArtGod's
   WETH allowance adapter and explicit-only Seaport 1.6 onchain-cancel adapter
   (`ViemSeaportOrderCancelService`) receive the transaction-capable wallet client
@@ -658,26 +626,14 @@ Trading-specific rules:
   behind the policy wallet. It receives no transaction sending, contract
   writing, arbitrary message signing, transaction signing, or unrestricted
   typed-data authority.
-- Admin `Bots` displays the accepted Userland jobs. Rust obtains the canonical
-  policy from the authenticated backend immediately before the prompt and
-  checks the revision and digest again after review and decryption.
-- The Admin launch-sized native prompt shows the frozen global bidding policy
-  and one complete review page per collection: ArtGod id, contract, token-scope
-  summary, OpenSea slug, `maximum WETH for any one NFT`, and the fixed one-NFT
-  offer quantity. Oversized pages fail closed instead of clipping into the
-  action controls.
-- A script running inside an authenticated Userland session can use its bidding
-  permissions. Ending the session blocks new requests but leaves accepted work,
-  already signed orders and unresolved submissions in place.
-- Offchain cancellation intentionally remains outside the placement mandate so
-  tracked orders can still be handled after their collection is absent from the
-  current mandate or the prior mandate generation has ended. Pinned OpenSea
-  protocol and order-hash validation still applies.
-- Existing signed OpenSea orders and the onchain conduit allowance survive bot
-  stop, process death, and mandate-generation end. ArtGod does not promise
-  automatic cancellation or allowance revocation. A later explicit start
-  reviews a new policy and reconciles the allowance to that generation's exact
-  mandate cap before signing.
+- Admin shows wallet settings. Native review binds those limits to the selected
+  wallet and chain. Neither component reads jobs before unlock.
+- A session with bidding write access can change any job, including a ceiling
+  or target collection, while the bot runs. Revocation stops future requests.
+  Previously accepted jobs and pending commands remain actionable.
+- Stopping the bot leaves existing OpenSea orders and onchain allowance intact.
+  The next manual start checks the allowance again. Tracked cancellations still
+  check the pinned protocol and order hash, regardless of job status.
 - Public-alpha operation assumes a dedicated bidding wallet funded only with
   the WETH and ETH the operator is prepared to expose to alpha automation risk.
 - Operator-selected RPC endpoints are trusted chain-state inputs. Selecting
@@ -694,7 +650,7 @@ Trading-specific rules:
   `BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH`,
   `BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH`, and
   `BIDDING_TX_PENDING_NONCE_POLICY` are converted by Rust to canonical base-unit
-  policy values and frozen into the mandate
+  values and frozen for the process
 - `BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH` and
   `BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH` separately cap worst-case network gas
   fees as explicit gas limit times selected max fee per gas; they do not cap
@@ -705,7 +661,7 @@ Trading-specific rules:
 - onchain transactions use the shared EVM transaction policy from `@artgod/shared/evm/transactions`
 - fee-history block count, reward percentile, and base-fee multiplier remain
   runtime estimator tuning because the selected transaction must still satisfy
-  the mandate's per-gas and total network-fee caps
+  the reviewed per-gas and total network-fee caps
 - immediately before `writeContract`, the allowance and Seaport cancel adapters
   reassert the pinned target contract, exact calldata, maximum fee per gas,
   priority-fee relationship, and worst-case total network fee
@@ -720,10 +676,9 @@ Trading-specific rules:
   and minutes, omitting day or hour chunks below those thresholds. This display
   does not change already signed offers or imply a separate product hard
   maximum. Values are read-only text; the dry-run setting is not displayed.
-  While bootstrapping or active, the `active bidding authorization` policy comes
-  only from that generation's supervisor mandate DTO; current Config is
-  separately labelled as next-start settings. Offer expirations stay Config-only
-  and are never part of the native authorization.
+  While bootstrapping or active, `active wallet limits` come from the
+  Supervisor's frozen startup settings. Current Config values appear under
+  `next-start bidding settings`. Offer expirations stay Config-only.
 
 ## Config Surface
 

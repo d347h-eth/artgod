@@ -8,7 +8,7 @@ bidding runtime and its safety boundaries remain documented in
 ## Public-Alpha Scope and Safety
 
 Bidding metrics are an opt-in diagnostic surface. They are disabled by default
-and do not change bidding decisions, wallet authorization, or OpenSea request
+and do not change bidding decisions, wallet limits, or OpenSea request
 policy.
 
 For installed desktop builds:
@@ -49,13 +49,12 @@ The complete desktop journey is:
    that port. The value is one local TCP port and must be a whole number from
    `1` through `65535`.
 4. Save the configuration.
-5. Ensure ArtGod infrastructure is running, then finish the normal wallet
-   assignment and collection/cap selection.
+5. Ensure ArtGod infrastructure is running, then finish the wallet
+   assignment and check the wallet limits.
 6. If the bidding bot is already running, stop it. A bot process reads this
    setting only at start, so saving does not retrofit an endpoint into the
    active process.
-7. Start the bot and complete the normal native unlock and bidding-authorization
-   review. Metrics become available while that new process is running.
+7. Start the bot and complete the native wallet review and unlock. Metrics become available while that new process is running.
 
 An invalid port highlights the setting, shows the exact recovery message in its
 warning tip, and disables `save`. If a valid port is already occupied, the bot
@@ -240,7 +239,7 @@ lifetime average for each completed phase, not a rate-window percentile. A
 startup failure can close the optional endpoint before Prometheus scrapes it,
 so the structured startup log remains authoritative for failed bootstrap.
 Time to ready starts on entering `startBiddingRuntime`, after secret intake,
-configuration, policy agreement, and metrics initialization. It is runtime
+configuration, wallet limit checks, and metrics initialization. It is runtime
 bootstrap time, not the full process-start interval.
 
 The process-lifetime failure panel uses raw counters rather than rates. That

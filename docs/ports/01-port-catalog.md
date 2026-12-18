@@ -44,7 +44,7 @@ profile exporters use the configured Tempo and Pyroscope URLs.
 | `42703` | Public bidding automation E2E app  | Vite E2E public server                                            | `frontend/package.json`                                  |
 | `42704` | Terraforms Hypercastle E2E app     | Vite E2E server                                                   | `frontend/package.json`                                  |
 | `42705` | Bootstrap probe E2E app            | Vite E2E server                                                   | `frontend/package.json`                                  |
-| `42706` | Bidding authorization E2E app      | Vite E2E server                                                   | `frontend/package.json`                                  |
+| `42706` | Bidding wallet E2E app      | Vite E2E server                                                   | `frontend/package.json`                                  |
 | `42707` | Supervisor recovery E2E app        | Synthetic Admin runtime harness                                   | `frontend/package.json`                                  |
 | `42708` | Admin observability E2E app        | Vite E2E server                                                   | `frontend/e2e/config-observability-harness.mjs`          |
 | `42709` | Two-host public web E2E edge       | Built SSR handler and production backend with disposable fixtures | `shared/testing/public-web.ts`                           |

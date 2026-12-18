@@ -59,7 +59,7 @@ distinguishes that proof from the later backend, NATS, database and trading chan
 5. [Experiment and acceptance record](05-experiment.md): reproducible command,
    executed results, retained artifacts, and requirement-by-requirement audit.
 6. [Installed runtime implementation](06-production-implementation.md): current
-   composition, canonical policy, recovery semantics and production-code gates.
+   composition, job processing, recovery semantics and production-code gates.
 
 ## Decision boundaries
 
@@ -73,7 +73,7 @@ distinguishes that proof from the later backend, NATS, database and trading chan
   session; a process that steals the gateway key can impersonate its TLS server.
   These are distinct attacker capabilities, not all full-machine compromise.
 - Sessions govern interactive commands. Durable automation needs explicit job
-  ownership and policy revision, plus a separate stop/fencing contract. Expiry
+  ownership, per-job revisions and separate stop semantics. Expiry
   must not be described as undoing already broadcast transactions or offers.
 - macOS/Safari resolution, browser trust enrollment, OS key protection, wallet
   integration, renewal, and packaged native UX remain staged gates. One Linux

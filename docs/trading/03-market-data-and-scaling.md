@@ -3,7 +3,7 @@
 The bidding bot needs a current market view without turning every active job or
 stream event into a fresh collection-wide OpenSea crawl. The current design
 keeps one authoritative in-memory offer snapshot per snapshot-backed collection
-(a boot-authorized collection with an enabled token or collection job) and separates that
+(a collection with an enabled token or collection job) and separates that
 decision input from display projections.
 
 ## Authority Model
@@ -111,7 +111,7 @@ poll to hit OpenSea.
 
 ## Startup and Command Behavior
 
-Startup builds one snapshot for every authorized collection with an enabled token or
+Startup builds one snapshot for every collection with an enabled token or
 collection job before steady-state placement begins. Competitive-trait-only
 collections are watched for stream events but are not part of this broad
 snapshot lane. The runtime then replays committed commands while stream
@@ -120,9 +120,8 @@ events racing with recovery of declared intent.
 
 For a later command:
 
-- collection identity must match the immutable boot mandate before any market
-  preparation; unauthorized create/update commands complete as skipped work
-  while their saved specs remain available to a later authorized boot;
+- the bot loads the enabled job from SQLite. A paused, archived or unschedulable
+  job leaves the scan without market preparation.
 - the runtime applies the new declaration in memory;
 - if a usable collection snapshot exists, the command reuses it and requests a
   background refresh when stale;
@@ -135,13 +134,10 @@ Commands are serialized by the durable outbox and receive command-priority
 OpenSea scheduling. An earlier retrying command cannot be leapfrogged by a later
 one.
 
-Unauthorized collections also remain outside token-price warmup, stream watches,
-hot refresh and recurring scans. Existing tracked order identity, price and
-expiration remain visible through backend bid-book overlays without warmup,
-marked `unconfirmed` until current order evidence is available.
-Explicit cancellation uses that durable order evidence, including its original
-revision after spec edits. Its recovery reads are the only marketplace work for
-an unauthorized collection; they cannot place or replace an offer.
+Paused and archived jobs stay out of recurring market work. Existing order
+identity, price and expiration remain visible through Backend bid-book overlays.
+Explicit cancellation uses the tracked order and its original job revision
+even after a spec edit.
 
 ## Stream and Hot-Refresh Pressure
 
@@ -197,9 +193,8 @@ separate.
 
 When own-job context is requested, the backend loads the latest persisted
 bidding-bot wallet address for the chain and marks matching rows from either
-display source as the user's offers. This passive maker identity is separate
-from collection authorization. Own-maker feedback is therefore available on
-the indexed-orders fallback; it is not dependent on a live bot projection.
+display source as the user's offers. This passive maker identity also works
+when the bot is stopped and the bid book uses the indexed-orders feed.
 
 ## Why Full Snapshots Are Expensive
 

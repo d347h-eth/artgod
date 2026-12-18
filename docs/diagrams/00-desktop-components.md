@@ -44,8 +44,7 @@ flowchart LR
     IDX --> DB
     IDX <--> NATS
     NATS --> BOT
-    BOT --> DB
-    BOT -->|bidding policy and leases| BE
+    BOT <-->|jobs, commands and order state| DB
 
     U --> B
     B -->|installation HTTPS origin| G

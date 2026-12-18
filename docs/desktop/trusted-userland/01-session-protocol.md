@@ -90,7 +90,7 @@ fragment cleanup does not guarantee erasure of every external history observer.
 | Gateway/native restart            | Fresh epoch and session/ticket stores; no session resurrection from browser storage. Close owned sockets and authenticate new service channels. Require admission again.                                                                                                                                                                    | Same port, certificate and persisted profile; old cookie and ticket rejected, new admission succeeds. Native hard death closes gateway.                                         |
 | Persistent connection             | Validate on connect and before each message/subscription/data delivery. Revocation notification closes WS/SSE promptly; do not rely on reconnect alone. Bound in-flight delivery and stale authorization caches.                                                                                                                            | SSE checks before each heartbeat and closes within polling/test deadline. A frame already admitted before revoke can still arrive afterward. WS/P2P transport is unimplemented. |
 | Harmless immediate write          | Admission and effect share a defined linearization point. A write completed before revoke stays completed; a later request is denied.                                                                                                                                                                                                       | Rust serial event loop owns both synthetic effect and revoke, avoiding check-then-write races.                                                                                  |
-| Queued command                    | Persist immutable principal/policy revision, payload identity and result receipt in the domain transaction. Workers revalidate before effect under a defined fence. Session expiry alone does not identify whether work committed.                                                                                                          | Planned in BKL-052 with BKL-064; no production queue/receipt test claim.                                                                                                        |
+| Queued command | Persist the request receipt with the job and command. Trading processes the saved revision even after the initiating browser session expires. | The experiment uses synthetic writes. See the [installed gate](06-production-implementation.md#local-gates-and-remaining-evidence) for the production path. |
 | Running automation                | An authenticated Userland command may create durable automation using canonical versioned job configuration. It continues according to its explicit start/stop policy after interactive session expiry. Native "revoke session" stops new interactive commands; "stop automation and revoke" is a separate operation with progress/results. | Recommendation only; no real bots run. This avoids silently stopping or silently granting endless interactive authority.                                                        |
 | External effect already submitted | Revocation cannot retract a transaction, signed/broadcast offer, or delivered peer message. Cancel/reconcile only where the domain supports it; preserve uncertain results and lookup IDs.                                                                                                                                                  | Existing bidding limitations retained; experiment has no external effects.                                                                                                      |
 
@@ -104,13 +104,10 @@ the owning domain effect and preserve replay across response loss. This is not a
 claim that the revocation acknowledgement waits for all previously accepted
 database transactions or external effects to finish.
 
-Bidding configuration is authoritative in Userland. Immediately before signing,
-the worker validates the current accepted job and acquires a durable lease bound
-to the job revision and full policy digest. The lease remains unresolved through
-submission. Requested and effective policy revisions are separate while older
-signatures or submissions remain unresolved. Session expiry does not stop that
-accepted automation; native stop and order reconciliation retain their own
-lifecycle and recovery boundaries.
+Connected Userland changes jobs through Backend. Each job has its own revision.
+The bot checks the final order against the job already in strategy processing
+and the limits frozen at wallet unlock. Session expiry leaves that work intact.
+See [Bidding and command recovery](06-production-implementation.md#bidding-and-command-recovery).
 
 The durations are implementation proposals, not a hidden product dependency of
 this feasibility conclusion. The security requirements are bounded expiry,

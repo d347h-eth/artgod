@@ -33,10 +33,9 @@ settings.manifest.toml defaults + settings.json overrides
 ```
 
 For bidding starts, Rust freezes that rendered process config before prompting
-and derives the immutable native `startPolicy` from the same snapshot. Node
+and derives the immutable `biddingStartPolicy` from the same snapshot. Node
 requires the typed security-relevant settings to agree exactly with the
-received mandate before runtime composition, then enforces the mandate as the
-authority. Editing Admin settings while a generation is active affects only a
+reviewed limits before runtime composition, then enforces those limits. Editing Admin settings while a generation is active affects only a
 later start. Fee-history block count, reward percentile, and base-fee multiplier
 remain runtime estimator tuning; offer expiration remains Config-only.
 

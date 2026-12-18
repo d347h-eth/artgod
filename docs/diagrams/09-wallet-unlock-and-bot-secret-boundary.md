@@ -1,7 +1,7 @@
 # Bidding Wallet Unlock and Bot Secret Boundary
 
-Every operator-visible bidding-bot start is a new native authorization and
-unlock operation. The WebView can request the operation but never receives the
+Every operator-visible bidding-bot start requires native wallet review and
+unlock. The WebView can request the operation but never receives the
 passphrase or private key.
 
 ```mermaid
@@ -16,22 +16,25 @@ sequenceDiagram
     participant DB as SQLite runtime state
     participant Market as RPC and OpenSea adapters
 
-    User->>Admin: Review wallet assignment and bidding authorization
-    Admin->>Rust: Start bot with non-secret authorization draft
+    User->>Admin: Review wallet assignment and bidding settings
+    Admin->>Rust: Request manual bot start
     Rust->>Rust: Reserve lifecycle generation and resolve fixed recipient
-    Rust->>Prompt: Open serialized native authorization and passphrase prompt
-    User->>Prompt: Review exact bidding mandate and enter passphrase
+    Rust->>Prompt: Open native wallet review and passphrase prompt
+    User->>Prompt: Review chain and wallet limits and enter passphrase
     Prompt-->>Rust: Bounded prompt result over stdio
-    Rust->>Rust: Revalidate generation, core health, frozen config, wallet assignment, and mandate
+    Rust->>Rust: Revalidate generation, core health, frozen config, wallet assignment, and wallet limits
     Rust->>Store: Decrypt selected Ethereum keystore
     Store-->>Rust: Zeroizing private-key buffer
     Rust->>Rust: Verify decrypted identity and revalidate the frozen context after KDF work
     Rust->>Bot: Spawn recipient and attach process containment
-    Rust->>Bot: Write one bounded secret-envelope v3 frame to stdin
+    Rust->>Bot: Write one bounded secret-envelope v5 frame to stdin
     Rust->>Rust: Drop passphrase and key buffers; retain idle stdin writer
-    Bot->>Bot: Validate frame, address, mandate, and config agreement
+    Bot->>Bot: Validate frame, address, wallet limits and config agreement
     Bot->>Bot: Build restricted signer and erase complete frame
-    Bot->>Market: Reconcile allowance, snapshots, commands, and offers inside mandate
+    Bot->>DB: Read enabled jobs
+    Bot->>Market: Reconcile allowance and prepare market data
+    Bot->>DB: Drain pending commands even when no jobs are enabled
+    Bot->>Market: Process eligible offers and tracked cancellations
     Bot-->>Rust: Emit non-secret bootstrap, progress, and ready events
     Bot->>DB: Persist non-secret runtime heartbeat and job state
 

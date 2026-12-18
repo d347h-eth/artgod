@@ -141,13 +141,9 @@ effects have settled. A future supervisor-owned quiescence guarantee is needed
 before installed purge can become available.
 
 The development/public maintenance path checks confirmation and rejects
-unarchived trading jobs, unfinished commands, active orders, unresolved
-cancellations, and published native collection authority. It also retains all
-accepted bidding history, including receipts, authorizations, and terminal or
-uncertain signing leases. Consequently, collections with accepted bidding
-history cannot currently be purged, even after their jobs are archived. This
-conservative limitation preserves recovery evidence instead of failing with a
-foreign-key error or silently discarding it.
+unarchived trading jobs, unfinished commands, active orders and unresolved
+cancellations. Backend request receipts are independent of Trading's
+job and command history.
 
 For eligible legacy state, `PurgeCollectionUseCase` commits database deletion,
 its accepted result, and a durable image-cache cleanup command together. This

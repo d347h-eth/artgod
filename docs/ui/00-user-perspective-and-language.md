@@ -123,10 +123,9 @@ Avoid unexplained terms such as:
 - mandate
 
 `native wallet prompt` is meaningful when distinguishing the trusted desktop
-prompt from WebView UI. `native collection mandate` is not meaningful product
-language for choosing bidding permissions. Preserve precise security terminology
-in internal design documentation while translating the user-facing workflow into
-terms such as `bidding authorization request` and `active bidding authorization`.
+prompt from WebView UI. Use `bidding settings` for the proposed configuration,
+`active wallet limits` for the running bot and `next-start bidding settings`
+for values that will take effect on restart.
 
 Lifecycle labels must distinguish proposed, pending, active, stopped, failed, and
 historical state. Do not label a draft as active or make a prior authorization
@@ -174,10 +173,9 @@ Rules:
   rejection, invalid data, and unavailable infrastructure
 - keep the current safe state visible when recovery is possible
 
-Example: a connection failure to the local collection catalog can say
-`Start infra to prepare bidding authorization.` Local bot state and wallet
-assignment remain available. An HTTP rejection or invalid response is a
-different failure and must not be mislabeled as stopped infrastructure.
+Show `Start infra to start the bidding bot.` only when infrastructure is
+stopped. Local bot state and wallet assignment remain available. A failed
+request or invalid response is a different failure and must not be mislabeled as stopped infrastructure.
 
 ## Cross-Surface Consistency
 

@@ -42,10 +42,11 @@ marked as recovery. The [shared contract](../../shared/security/runtime-contract
 owns the headers and outcome values. Streamed bootstrap commands carry their
 outcome in the terminal record.
 
-Userland reads a compact bidding status with an optional job-specific pending
-count. Only the private supervisor and bidding service can traverse enabled jobs
-and outstanding submissions. Collection review pages require the supervisor.
-The bidding role alone can read a specific signing job and change signing leases.
+Backend admits bidding writes from connected Userland with the required
+permission and validates the job or command. It commits the request receipt,
+job revision and command rows together. Trading reads durable work from
+SQLite after unlock. NATS wakes it after commit. Browser status comes from
+the job, bot heartbeat, tracked order and cancellation evidence.
 
 ## Standard API and Non-Installed Local Transport
 

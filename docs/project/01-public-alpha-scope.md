@@ -127,11 +127,12 @@ Canonical backlog and priorities live in
 Public-alpha bidding assumes a dedicated wallet funded only with the WETH and
 ETH the operator is prepared to expose to alpha automation risk.
 
-- Stopping the bot, process death, or the end of a mandate generation does not
-  cancel already signed OpenSea orders or revoke the onchain conduit allowance.
-  Offchain cancellation remains available for tracked orders outside the
-  placement mandate; cancellation and wallet funding or allowance changes
-  remain deliberate operator actions.
+- A connected Userland session with bidding write access can change jobs and
+  prices while the bot runs. The bot checks each offer against the job being
+  processed and wallet limits. There is no aggregate order budget.
+- Stopping the bot leaves existing OpenSea orders and allowance intact. Pause
+  or archive to request cancellation. A stopped bot processes queued work at
+  its next manual start, even if no jobs are enabled.
 - ArtGod relies on operator-selected RPC endpoints as truthful chain-state
   inputs. Selecting and maintaining truthful endpoints is an operator
   responsibility; the public alpha does not independently verify them.
