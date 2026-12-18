@@ -81,18 +81,22 @@ const stories = [
 		name: 'ZERO',
 		title: 'A drawing no one can see',
 		story:
-			'Can you prove a drawing exists without showing it to anyone? Mathcastles introduced ZERO as a way to do just that, using zero-knowledge proofs called zk-SNARKs. The studio announced 13 Protoforms. The second of that morning’s five deployments was the proxy that would issue them on New Year’s Eve.',
+			'With ZERO, an artist can use a zero-knowledge proof (zk-SNARK) to show that a line lies within a chosen area of a drawing while keeping the drawing private. In October 2023, Mathcastles exhibited “zero glimpse sunflower one (for unit)” in Unit London’s Uncomputer show. Its opening text lists three of these five contracts, including the one that minted the 13 Protoforms.',
 		posts: {
 			author: '@mathcastles',
 			links: [
-				{ label: 'Introducing ZERO', href: 'https://x.com/mathcastles/status/1600088927737503744' }
+				{ label: 'Introducing ZERO', href: 'https://x.com/mathcastles/status/1600088927737503744' },
+				{
+					label: 'zero glimpse sunflower one',
+					href: 'https://x.com/mathcastles/status/1709667913374777752'
+				}
 			]
 		},
 		steps: [
 			step('Original token implementation', 93),
 			step('Future ZERO proxy', 94),
 			step('Second implementation and proxy', 95, ['Implementation', 'Proxy']),
-			step('Unidentified contract', 97)
+			step('Third contract in the exhibition text', 97)
 		]
 	},
 	{
