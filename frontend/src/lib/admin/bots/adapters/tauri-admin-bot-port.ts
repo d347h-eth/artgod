@@ -1,5 +1,4 @@
 import { browser } from '$app/env';
-import type { CanonicalBiddingPolicy } from '@artgod/shared/security/bidding-policy';
 import type { AdminBotKind, AdminBotPort, AdminBotRecord, AdminBotStateListener } from '../ports';
 
 type TauriInvoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -14,7 +13,6 @@ let listenFn: TauriListen | null = null;
 // Owns the Tauri command vocabulary for the Admin bot adapter.
 const ADMIN_BOT_TAURI_COMMAND = {
 	List: 'bot_list',
-	ListBiddingCollections: 'bot_list_bidding_collections',
 	AssignWallet: 'bot_assign_wallet',
 	Start: 'bot_start',
 	Stop: 'bot_stop'
@@ -25,11 +23,6 @@ export function createTauriAdminBotPort(): AdminBotPort {
 		async listBots(): Promise<AdminBotRecord[]> {
 			const invoke = await requireInvoke();
 			return invoke<AdminBotRecord[]>(ADMIN_BOT_TAURI_COMMAND.List);
-		},
-
-		async loadBiddingPolicy(): Promise<CanonicalBiddingPolicy> {
-			const invoke = await requireInvoke();
-			return invoke<CanonicalBiddingPolicy>(ADMIN_BOT_TAURI_COMMAND.ListBiddingCollections);
 		},
 
 		async assignWallet(botKind: AdminBotKind, walletId: string | null): Promise<AdminBotRecord> {

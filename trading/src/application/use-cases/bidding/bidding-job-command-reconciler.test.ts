@@ -133,7 +133,7 @@ class ThrowAfterFirstClaimCommandRepository extends FakeCommandRepository {
 class FakeJobSource implements BiddingJobSource {
     constructor(
         private readonly records: Map<string, BiddingJobSourceRecord>,
-        private readonly authorizedJobIds?: ReadonlySet<string>,
+        private readonly schedulableJobIds?: ReadonlySet<string>,
     ) {}
 
     async loadEnabledJobs(): Promise<BidderJob[]> {
@@ -141,8 +141,8 @@ class FakeJobSource implements BiddingJobSource {
             .filter(
                 (record) =>
                     record.status === TRADING_JOB_STATUS.Enabled &&
-                    (!this.authorizedJobIds ||
-                        this.authorizedJobIds.has(record.job.id)),
+                    (!this.schedulableJobIds ||
+                        this.schedulableJobIds.has(record.job.id)),
             )
             .map((record) => record.job);
     }
@@ -154,7 +154,7 @@ class FakeJobSource implements BiddingJobSource {
     async loadEnabledJobById(jobId: string): Promise<BidderJob | null> {
         const record = this.records.get(jobId);
         return record?.status === TRADING_JOB_STATUS.Enabled &&
-            (!this.authorizedJobIds || this.authorizedJobIds.has(jobId))
+            (!this.schedulableJobIds || this.schedulableJobIds.has(jobId))
             ? record.job
             : null;
     }
@@ -245,32 +245,29 @@ describe("BiddingJobCommandReconciler", () => {
         TRADING_JOB_COMMAND_KIND.JobCreated,
         TRADING_JOB_COMMAND_KIND.JobUpdated,
     ])(
-        "completes unauthorized %s commands without market work or blocking later authorized commands",
+        "completes unschedulable %s commands without market work or blocking later enabled commands",
         async (commandKind) => {
-            const skippedJob = makeJob("unauthorized-job");
-            const authorizedJob = makeJob("authorized-job");
+            const skippedJob = makeJob("unschedulable-job");
+            const enabledJob = makeJob("enabled-job");
             const records = new Map([
                 [
                     skippedJob.id,
                     makeRecord(skippedJob, TRADING_JOB_STATUS.Enabled),
                 ],
                 [
-                    authorizedJob.id,
-                    makeRecord(authorizedJob, TRADING_JOB_STATUS.Enabled),
+                    enabledJob.id,
+                    makeRecord(enabledJob, TRADING_JOB_STATUS.Enabled),
                 ],
             ]);
             const repository = new FakeCommandRepository([
                 makeCommand(1, skippedJob.id, commandKind),
                 makeCommand(
                     2,
-                    authorizedJob.id,
+                    enabledJob.id,
                     TRADING_JOB_COMMAND_KIND.JobUpdated,
                 ),
             ]);
-            const source = new FakeJobSource(
-                records,
-                new Set([authorizedJob.id]),
-            );
+            const source = new FakeJobSource(records, new Set([enabledJob.id]));
             const service = new FakeBiddingService();
             const bidder = new Bidder(service, makerAddress, 60_000, {
                 dryRun: true,
@@ -303,8 +300,8 @@ describe("BiddingJobCommandReconciler", () => {
             assert.deepEqual(repository.completed, [1, 2]);
             assert.deepEqual(repository.retryFailures, []);
             assert.deepEqual(repository.terminalFailures, []);
-            assert.deepEqual(prepared, [authorizedJob.id]);
-            assert.deepEqual(watched, [[authorizedJob.id], [authorizedJob.id]]);
+            assert.deepEqual(prepared, [enabledJob.id]);
+            assert.deepEqual(watched, [[enabledJob.id], [enabledJob.id]]);
             assert.equal(service.activeOfferReads, 1);
             assert.equal(service.placements, 0);
             assert.deepEqual(service.cancelled, []);
@@ -316,8 +313,8 @@ describe("BiddingJobCommandReconciler", () => {
         },
     );
 
-    it("allows only explicit cancellation for an unauthorized enabled job and never schedules it", async () => {
-        const job = makeJob("unauthorized-cancel");
+    it("allows only explicit cancellation for an unschedulable enabled job and never schedules it", async () => {
+        const job = makeJob("unschedulable-cancel");
         job.revision = 2;
         job.state.activeOrderId = "0xactive";
         const repository = new FakeCommandRepository([
@@ -355,7 +352,7 @@ describe("BiddingJobCommandReconciler", () => {
             {
                 prepareEnabledJob: async () => {
                     throw new Error(
-                        "Unauthorized command must not prepare market work",
+                        "Unschedulable command must not prepare market work",
                     );
                 },
                 reconcileEnabledJobs: async (jobs) => {
@@ -619,51 +616,6 @@ describe("BiddingJobCommandReconciler", () => {
             await loop.shutdown();
             await bidder.stop();
         }
-    });
-
-    it("installs the whole schedule before the first strategy refresh without blocking the next command", async () => {
-        const a = makeJob("job-first");
-        const b = makeJob("job-next");
-        b.target = { type: BIDDER_TARGET_TYPE.Token, tokenId: "2" };
-        const repository = new FakeCommandRepository(
-            [a, b].map((job, i) =>
-                makeCommand(i + 1, job.id, TRADING_JOB_COMMAND_KIND.JobUpdated),
-            ),
-        );
-        const source = new FakeJobSource(
-            new Map(
-                [a, b].map((job) => [
-                    job.id,
-                    makeRecord(job, TRADING_JOB_STATUS.Enabled),
-                ]),
-            ),
-        );
-        const service = new FakeBiddingService();
-        const bidder = new Bidder(service, makerAddress, 60_000, {
-            dryRun: true,
-        });
-        const counts: number[] = [];
-        const reconciler = new BiddingJobCommandReconciler(
-            repository,
-            source,
-            bidder,
-            {
-                prepareEnabledJob: async () => {},
-                reconcileEnabledJobs: async () => {},
-                acknowledgeSchedule: async () => {
-                    assert.equal(service.activeOfferReads, 0);
-                    counts.push(bidder.jobCount);
-                    return bidder.jobCount === 2;
-                },
-            },
-            { batchSize: 10, claimTimeoutMs: 300_000, maxAttempts: 3 },
-        );
-        await reconciler.processPendingCommands(
-            BIDDING_COMMAND_TRIGGER.Startup,
-        );
-        assert.deepEqual(counts, [1, 2]);
-        assert.deepEqual(repository.completed, [1, 2]);
-        assert.equal(service.activeOfferReads, 1);
     });
 
     it("loads enabled job commands, prepares runtime dependencies, and refreshes the bidder", async () => {
@@ -1095,6 +1047,78 @@ describe("BiddingJobCommandReconciler", () => {
             bidder.getJob(updatedJob.id)?.state.currentPrice,
             700_000_000_000_000n,
         );
+    });
+
+    it("finishes the strategy revision in flight and processes a later pause against its order", async () => {
+        const job = makeJob("pause-during-market-read");
+        const records = new Map([
+            [job.id, makeRecord(job, TRADING_JOB_STATUS.Enabled)],
+        ]);
+        const queue = [
+            makeCommand(1, job.id, TRADING_JOB_COMMAND_KIND.JobCreated),
+        ];
+        const repository = new FakeCommandRepository(queue);
+        const service = new FakeBiddingService();
+        const bidder = new Bidder(service, makerAddress, 60_000);
+        const reconciler = new BiddingJobCommandReconciler(
+            repository,
+            new FakeJobSource(records),
+            bidder,
+            {
+                prepareEnabledJob: async () => {},
+                reconcileEnabledJobs: async () => {},
+            },
+            { batchSize: 10, claimTimeoutMs: 300_000, maxAttempts: 3 },
+        );
+        service.getActiveOffers = async () => {
+            if (records.get(job.id)?.status === TRADING_JOB_STATUS.Enabled) {
+                // Backend commits the pause after strategy entry, before an order ID exists.
+                const paused = {
+                    ...makeJob(job.id),
+                    revision: job.revision + 1,
+                };
+                records.set(
+                    job.id,
+                    makeRecord(paused, TRADING_JOB_STATUS.Paused),
+                );
+                queue.push(
+                    {
+                        ...makeCommand(
+                            2,
+                            job.id,
+                            TRADING_JOB_COMMAND_KIND.CancelActiveOffer,
+                        ),
+                        requestedRevision: paused.revision,
+                    },
+                    {
+                        ...makeCommand(
+                            3,
+                            job.id,
+                            TRADING_JOB_COMMAND_KIND.JobPaused,
+                        ),
+                        requestedRevision: paused.revision,
+                    },
+                );
+                return [];
+            }
+            return [
+                {
+                    id: "0xplaced",
+                    maker: makerAddress,
+                    price: job.config.floor,
+                    protocolAddress:
+                        "0x00000000006c3852cbef3e08e8df289169ede581",
+                    offerScope: "item",
+                },
+            ];
+        };
+
+        await reconciler.processPendingCommands(BIDDING_COMMAND_TRIGGER.Signal);
+        assert.deepEqual(repository.completed, [1, 2, 3]);
+        assert.equal(service.placements, 1);
+        assert.deepEqual(service.cancelled, ["0xplaced"]);
+        assert.deepEqual(service.cancellationRevisions, [1]);
+        assert.equal(bidder.getJob(job.id), undefined);
     });
 
     it("cancels maker offers before removing disabled jobs from scheduling", async () => {

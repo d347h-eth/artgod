@@ -142,7 +142,6 @@ import {
     COLLECTION_BIDDING_BID_BOOK_QUERY_PARAMS,
     COLLECTION_BIDDING_BID_SCOPE_FILTER,
     COLLECTION_BIDDING_TRAIT_FILTER_JOIN_MODE,
-    TRADING_BIDDING_AUTHORIZATION_STATUS,
     TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE,
     TRADING_BIDDING_BID_BOOK_PRICE_KIND,
     TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND,
@@ -560,8 +559,6 @@ beforeAll(async () => {
         await import("./infra/trading/sqlite-bidding-jobs-repository.js");
     const biddingBidBookRepositoryModule =
         await import("./infra/trading/sqlite-bidding-bid-book-repository.js");
-    const biddingJobCeilingPrefillsReadModule =
-        await import("./infra/trading/sqlite-bidding-job-ceiling-prefills-read.js");
     const biddingPriceTiersRepositoryModule =
         await import("./infra/trading/sqlite-bidding-price-tiers-repository.js");
     const collectionSettingsRepositoryModule =
@@ -570,8 +567,6 @@ beforeAll(async () => {
         await import("./application/use-cases/trading/list-collection-bidding-bid-book.js");
     const listCollectionBiddingPriceTiersUseCaseModule =
         await import("./application/use-cases/trading/list-collection-bidding-price-tiers.js");
-    const listBiddingJobCeilingPrefillsUseCaseModule =
-        await import("./application/use-cases/trading/list-bidding-job-ceiling-prefills.js");
     const getTokenBiddingJobUseCaseModule =
         await import("./application/use-cases/trading/get-token-bidding-job.js");
     const getTokenBiddingBidBookUseCaseModule =
@@ -604,8 +599,6 @@ beforeAll(async () => {
         await import("./application/use-cases/trading/archive-collection-bidding-price-tier.js");
     const biddingJobsRepository =
         new biddingJobsRepositoryModule.SqliteBiddingJobsRepository();
-    const biddingJobCeilingPrefillsRead =
-        new biddingJobCeilingPrefillsReadModule.SqliteBiddingJobCeilingPrefillsRead();
     const biddingBidBookRepository =
         new biddingBidBookRepositoryModule.SqliteBiddingBidBookRepository();
     const biddingPriceTiersRepository =
@@ -628,12 +621,6 @@ beforeAll(async () => {
             collectionsReadModel,
             biddingPriceTiersRepository,
             collectionSettingsRepository,
-        );
-    const listBiddingJobCeilingPrefillsUseCase =
-        new listBiddingJobCeilingPrefillsUseCaseModule.ListBiddingJobCeilingPrefillsUseCase(
-            1,
-            chainsReadModel,
-            biddingJobCeilingPrefillsRead,
         );
     const nativeTokenRead = new SqliteNativeTokenRead(collectionsReadModel);
     const getTokenBiddingJobUseCase =
@@ -1178,7 +1165,6 @@ beforeAll(async () => {
         updateCollectionCustomizationUseCase,
         listCollectionBiddingBidBookUseCase,
         listCollectionBiddingPriceTiersUseCase,
-        listBiddingJobCeilingPrefillsUseCase,
         getTokenBiddingJobUseCase,
         getTokenBiddingBidBookUseCase,
         biddingJobTargetLookupUseCase,
@@ -1248,7 +1234,6 @@ beforeAll(async () => {
         updateCollectionCustomizationUseCase,
         listCollectionBiddingBidBookUseCase,
         listCollectionBiddingPriceTiersUseCase,
-        listBiddingJobCeilingPrefillsUseCase,
         getTokenBiddingJobUseCase,
         getTokenBiddingBidBookUseCase,
         biddingJobTargetLookupUseCase,
@@ -2294,9 +2279,9 @@ describe("backend api routes", () => {
         expect(tokenBiddingBids.statusCode).toBe(200);
         expect(tokenBiddingBids.payload.collection.slug).toBe("terraforms");
         expect(tokenBiddingBids.payload.bidBook).toBeDefined();
-        expect(
-            tokenBiddingBids.payload.bidBook.biddingAuthorization,
-        ).toBeNull();
+        expect(tokenBiddingBids.payload.bidBook).not.toHaveProperty(
+            "biddingAuthorization",
+        );
 
         const nonPublicBiddingBids = await resolvePublic(
             "GET",
@@ -2818,41 +2803,21 @@ describe("backend api routes", () => {
         expect(noRuntimeHeartbeat.payload.bidBook.biddingBotStatus).toBe(
             TRADING_BOT_LIFECYCLE_STATUS.Inactive,
         );
-        expect(noRuntimeHeartbeat.payload.bidBook.biddingAuthorization).toEqual(
-            {
-                status: TRADING_BIDDING_AUTHORIZATION_STATUS.Inactive,
-                maxUnitBidWei: null,
-                maxUnitBidEth: null,
-                maxQuantity: null,
-            },
-        );
         expect(
             noRuntimeHeartbeat.payload.bidBook.bids.map(
                 (bid: { orderId: string }) => bid.orderId,
             ),
         ).toContain("bid-book-runtime-orders");
 
-        const runtimeSessionId = "runtime-source-session";
         db.prepare(
             "INSERT INTO trading_bot_runtime_state " +
-                "(bot_kind, chain_id, wallet_id, address, runtime_session_id, state, heartbeat_at, started_at, updated_at, last_error) " +
-                "VALUES (?, 1, 'wallet-1', '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', ?, ?, ?, ?, ?, NULL)",
+                "(bot_kind, chain_id, wallet_id, address, state, heartbeat_at, started_at, updated_at, last_error) " +
+                "VALUES (?, 1, 'wallet-1', '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', ?, ?, ?, ?, NULL)",
         ).run(
             TRADING_BOT_KIND.Bidding,
-            runtimeSessionId,
             TRADING_BOT_RUNTIME_STATE.Running,
             new Date().toISOString(),
             new Date().toISOString(),
-            new Date().toISOString(),
-        );
-        db.prepare(
-            "INSERT INTO trading_bidding_runtime_authorized_collections " +
-                "(runtime_session_id, chain_id, wallet_id, collection_id, contract_address, opensea_slug, max_unit_bid_wei, max_quantity, published_at) " +
-                "VALUES (?, 1, 'wallet-1', ?, ?, 'milady', '200000000000000000', 1, ?)",
-        ).run(
-            runtimeSessionId,
-            collection.collection_id,
-            MILADY_ADDRESS.toLowerCase(),
             new Date().toISOString(),
         );
 
@@ -2865,12 +2830,6 @@ describe("backend api routes", () => {
         expect(liveRuntime.payload.bidBook.biddingBotStatus).toBe(
             TRADING_BOT_LIFECYCLE_STATUS.Active,
         );
-        expect(liveRuntime.payload.bidBook.biddingAuthorization).toEqual({
-            status: TRADING_BIDDING_AUTHORIZATION_STATUS.Included,
-            maxUnitBidWei: "200000000000000000",
-            maxUnitBidEth: "0.2",
-            maxQuantity: 1,
-        });
         expect(
             liveRuntime.payload.bidBook.bids.map(
                 (bid: { orderId: string }) => bid.orderId,
@@ -2895,9 +2854,6 @@ describe("backend api routes", () => {
         expect(staleHeartbeat.payload.bidBook.state.source).toBe("orders");
         expect(staleHeartbeat.payload.bidBook.biddingBotStatus).toBe(
             TRADING_BOT_LIFECYCLE_STATUS.Inactive,
-        );
-        expect(staleHeartbeat.payload.bidBook.biddingAuthorization.status).toBe(
-            TRADING_BIDDING_AUTHORIZATION_STATUS.Inactive,
         );
         expect(staleHeartbeat.payload.bidBook.ownMakerAddress).toBe(
             "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -2951,7 +2907,6 @@ describe("backend api routes", () => {
 
     it("enriches own bid rows with backend-owned position and job constraint signals", async () => {
         clearTradingJobFixtures();
-        const runtimeSessionId = "own-signal-session";
         const collection = getCollectionFixtureByAddress(MILADY_ADDRESS);
         db.prepare(
             "DELETE FROM trading_bidding_bid_book_rows WHERE order_id IN (?, ?)",
@@ -2987,25 +2942,14 @@ describe("backend api routes", () => {
         );
         db.prepare(
             "INSERT INTO trading_bot_runtime_state " +
-                "(bot_kind, chain_id, wallet_id, address, runtime_session_id, state, heartbeat_at, started_at, updated_at, last_error) " +
-                "VALUES (?, 1, 'wallet-own-signal', '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', ?, ?, ?, ?, ?, NULL)",
+                "(bot_kind, chain_id, wallet_id, address, state, heartbeat_at, started_at, updated_at, last_error) " +
+                "VALUES (?, 1, 'wallet-own-signal', '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', ?, ?, ?, ?, NULL)",
         ).run(
             TRADING_BOT_KIND.Bidding,
-            runtimeSessionId,
             TRADING_BOT_RUNTIME_STATE.Running,
             new Date().toISOString(),
             new Date().toISOString(),
             new Date().toISOString(),
-        );
-        // Fresh decision evidence requires the session's canonical collection authorization.
-        db.prepare(
-            "INSERT INTO trading_bidding_runtime_authorized_collections " +
-                "(runtime_session_id, chain_id, wallet_id, collection_id, contract_address, opensea_slug, max_unit_bid_wei, max_quantity, published_at) " +
-                "SELECT ?, chain_id, 'wallet-own-signal', collection_id, address, opensea_slug, '200000000000000000', 1, ? FROM collections WHERE collection_id = ?",
-        ).run(
-            runtimeSessionId,
-            new Date().toISOString(),
-            collection.collection_id,
         );
         db.prepare(
             "INSERT INTO trading_bidding_bid_book_rows " +
@@ -4274,64 +4218,10 @@ describe("backend api routes", () => {
         expect(result.payload.page.items[0].address).toBe(TERRAFORMS_ADDRESS);
     });
 
-    it("lists one enabled-or-paused bidding ceiling prefill per collection on the admin route", async () => {
-        clearTradingJobFixtures();
-        const csrf = await issueAdminCsrf();
-
-        await resolve(
-            "PUT",
-            "/api/ethereum/milady/1/bidding/job",
-            {
-                status: TRADING_JOB_STATUS.Enabled,
-                floorEth: "1",
-                ceilingEth: "9",
-                deltaEth: "0.01",
-            },
-            csrf,
-        );
-        await resolve(
-            "PUT",
-            "/api/ethereum/milady/bidding/jobs/collection",
-            {
-                status: TRADING_JOB_STATUS.Enabled,
-                floorEth: "1",
-                ceilingEth: "10",
-                deltaEth: "0.01",
-                quantity: 1,
-            },
-            csrf,
-        );
-        await resolve(
-            "PUT",
-            "/api/ethereum/milady/bidding/jobs/traits",
-            {
-                status: TRADING_JOB_STATUS.Paused,
-                floorEth: "1",
-                ceilingEth: "99",
-                deltaEth: "0.01",
-                targetTraits: [{ type: "Hat", value: "Beanie" }],
-            },
-            csrf,
-        );
-
-        const result = await resolve(
-            "GET",
-            "/api/ethereum/bidding/jobs/ceiling-prefills",
-        );
-        expect(result.statusCode).toBe(200);
-        expect(result.payload.chain).toMatchObject({
-            publicChainId: 1,
-            name: "Ethereum",
-        });
-        expect(result.payload.prefills).toEqual([
-            expect.objectContaining({ maxCeilingEth: "99" }),
-        ]);
-
-        const publicResult = await resolvePublic(
-            "GET",
-            "/api/ethereum/bidding/jobs/ceiling-prefills",
-        );
-        expect(publicResult.statusCode).toBe(404);
+    it("omits the retired Admin collection ceiling catalog from both deployments", async () => {
+        const retired = "/api/ethereum/bidding/jobs/ceiling-prefills";
+        expect((await resolve("GET", retired)).statusCode).toBe(404);
+        expect((await resolvePublic("GET", retired)).statusCode).toBe(404);
     });
 
     it("defaults collection detail to listed tokens sorted by price", async () => {

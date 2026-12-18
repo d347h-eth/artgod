@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { TRADING_BOT_KIND, type TradingBotKind } from "@artgod/shared/types";
-import { BiddingMandate } from "../domain/bidding-mandate.js";
+import { BiddingStartPolicy } from "../domain/bidding-start-policy.js";
 import {
     parseRuntimeBootstrap,
     type RuntimeBootstrap,
@@ -9,7 +9,7 @@ import {
 export type { TradingBotKind } from "@artgod/shared/types";
 
 export const SECRET_ENVELOPE_MAGIC = Buffer.from("AGBOTKEY", "ascii");
-export const SECRET_ENVELOPE_VERSION = 4;
+export const SECRET_ENVELOPE_VERSION = 5;
 export const SECRET_KEY_LENGTH_BYTES = 32;
 const VERSION_FIELD_LENGTH_BYTES = 1;
 const METADATA_LENGTH_FIELD_LENGTH_BYTES = 4;
@@ -32,7 +32,7 @@ export type TradingSecretEnvelopeMetadata = {
     address: string;
     botKind: TradingBotKind;
     chainId: number;
-    biddingMandate: BiddingMandate | null;
+    biddingStartPolicy: BiddingStartPolicy | null;
 };
 
 export type TradingSecretEnvelope = {
@@ -42,7 +42,7 @@ export type TradingSecretEnvelope = {
     runtimeBootstrap?: RuntimeBootstrap;
 };
 
-/** Resolves the exact v4 frame length once the complete header is available. */
+/** Resolves the exact v5 frame length once the complete header is available. */
 export function resolveSecretEnvelopeFrameLength(
     buffer: Buffer,
 ): number | null {
@@ -111,10 +111,9 @@ export function parseSecretEnvelope(buffer: Buffer): TradingSecretEnvelope {
     ) {
         throw new Error("Secret envelope metadata is invalid");
     }
-    const biddingMandate = parseEnvelopeBiddingMandate(
+    const biddingStartPolicy = parseEnvelopeBiddingStartPolicy(
         metadata.botKind,
-        metadata.biddingMandate,
-        metadata.chainId as number,
+        metadata.biddingStartPolicy,
     );
 
     const privateKeyBytes = buffer.subarray(
@@ -131,7 +130,7 @@ export function parseSecretEnvelope(buffer: Buffer): TradingSecretEnvelope {
             address: metadata.address,
             botKind: metadata.botKind,
             chainId: metadata.chainId as number,
-            biddingMandate,
+            biddingStartPolicy,
         },
         privateKeyBytes,
         ...(metadata.runtimeBootstrap === undefined
@@ -144,19 +143,20 @@ export function parseSecretEnvelope(buffer: Buffer): TradingSecretEnvelope {
     };
 }
 
-function parseEnvelopeBiddingMandate(
+function parseEnvelopeBiddingStartPolicy(
     botKind: TradingBotKind,
     raw: unknown,
-    chainId: number,
-): BiddingMandate | null {
+): BiddingStartPolicy | null {
     if (botKind === TRADING_BOT_KIND.Bidding) {
         if (raw === null || raw === undefined) {
-            throw new Error("Bidding secret envelope mandate is missing");
+            throw new Error("Bidding secret envelope start policy is missing");
         }
-        return BiddingMandate.parse(raw, chainId);
+        return BiddingStartPolicy.parse(raw);
     }
     if (raw !== null) {
-        throw new Error("Sniping secret envelope contains a bidding mandate");
+        throw new Error(
+            "Sniping secret envelope contains a bidding start policy",
+        );
     }
     return null;
 }

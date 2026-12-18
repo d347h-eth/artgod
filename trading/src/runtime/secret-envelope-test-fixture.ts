@@ -13,19 +13,19 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const fixturePath = path.join(__dirname, "fixtures", "secret-envelope-v4.json");
+const fixturePath = path.join(__dirname, "fixtures", "secret-envelope-v5.json");
 
 type SecretEnvelopeFixture = {
     walletId: string;
     privateKeyHex: string;
     chainId: number;
-    biddingMandate: unknown;
+    biddingStartPolicy: unknown;
 };
 
 type SecretEnvelopeTestFrameOptions = {
     address?: string;
     botKind?: TradingBotKind;
-    biddingMandate?: unknown;
+    biddingStartPolicy?: unknown;
     privateKeyBytes?: Buffer;
     runtimeBootstrap?: unknown;
 };
@@ -36,7 +36,7 @@ type SecretEnvelopeTestFrame = {
     address: string;
 };
 
-/** Builds a valid v4 test frame from the shared Rust/Node golden key and mandate. */
+/** Builds a valid v5 test frame from the shared Rust/Node golden key and wallet limits. */
 export function createSecretEnvelopeTestFrame(
     options: SecretEnvelopeTestFrameOptions = {},
 ): SecretEnvelopeTestFrame {
@@ -64,10 +64,10 @@ export function createSecretEnvelopeTestFrame(
             ...(options.runtimeBootstrap === undefined
                 ? {}
                 : { runtimeBootstrap: options.runtimeBootstrap }),
-            biddingMandate:
-                options.biddingMandate === undefined
-                    ? fixture.biddingMandate
-                    : options.biddingMandate,
+            biddingStartPolicy:
+                options.biddingStartPolicy === undefined
+                    ? fixture.biddingStartPolicy
+                    : options.biddingStartPolicy,
         }),
         "utf8",
     );

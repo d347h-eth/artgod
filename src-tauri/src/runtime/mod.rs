@@ -1,16 +1,11 @@
 mod app_config;
 mod app_config_manifest;
-mod backend_bidding_policy;
-pub(crate) use backend_bidding_policy::{
-    BiddingPolicyReader, BiddingPolicyRevision, CanonicalBiddingPolicy,
-};
-mod bidding_mandate;
+mod bidding_start_policy;
 mod bot_lifecycle;
 mod bot_runtime;
 mod config;
 mod env_keys;
 mod http_client;
-mod http_fetch_resilience;
 mod http_routes;
 mod log_files;
 mod maintenance_guard;
@@ -33,12 +28,8 @@ pub use app_config::{
     AppConfigState, SaveAppConfigInput, ensure_desktop_config_paths, load_app_config_state,
     load_effective_app_config_values, save_app_config, use_default_app_config,
 };
-pub use bidding_mandate::{
-    BiddingCollectionMandate, BiddingCollectionTokenScopeSummary, BiddingMandate,
-    BiddingStartPolicy, format_wei_as_eth, format_wei_as_gwei,
-};
-#[cfg(test)]
-pub(crate) use bidding_mandate::{BiddingPendingNoncePolicy, BiddingWethApprovalPolicy};
+pub use bidding_start_policy::{BiddingStartPolicy, format_wei_as_eth, format_wei_as_gwei};
+pub(crate) const ETHEREUM_MAINNET_CHAIN_ID: u64 = 1;
 pub(crate) use bot_lifecycle::BotStartReservation;
 pub use bot_runtime::{
     BotCriticalDependencyStatus, BotRuntimeSnapshot, BotRuntimeState, bot_runtime_spec,

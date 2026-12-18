@@ -80,18 +80,17 @@ pub struct UnlockPromptSpec<'a> {
     pub cancel_label: &'a str,
 }
 
-/// One trusted bidding-authorization review page rendered before wallet unlock.
+/// One trusted bidding wallet review page rendered before wallet unlock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BiddingReviewPage {
     pub heading: Option<String>,
-    /// The first row identifies the network or collection and repeats on continuation views.
+    /// The first row identifies the network and repeats on continuation views.
     pub rows: Vec<BiddingReviewRow>,
 }
 
-/// One label and its styled values on a bidding-authorization review page.
+/// One label and its styled values on a bidding wallet review page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BiddingReviewRow {
-    pub indentation_columns: usize,
     pub label: String,
     pub values: Vec<BiddingReviewValue>,
 }
@@ -100,29 +99,14 @@ impl BiddingReviewRow {
     /// Builds a non-price row whose value keeps the ordinary text color.
     pub(crate) fn plain(label: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
-            indentation_columns: 0,
             label: label.into(),
-            values: vec![BiddingReviewValue::Plain(value.into())],
-        }
-    }
-
-    /// Builds a nested non-price row for collection scope details.
-    pub(crate) fn indented_plain(
-        indentation_columns: usize,
-        label: impl Into<String>,
-        value: impl Into<String>,
-    ) -> Self {
-        Self {
-            indentation_columns,
-            label: label.into(),
-            values: vec![BiddingReviewValue::Plain(value.into())],
+            values: vec![BiddingReviewValue::plain(value)],
         }
     }
 
     /// Builds a row with explicitly typed plain and highlighted value segments.
     pub(crate) fn with_values(label: impl Into<String>, values: Vec<BiddingReviewValue>) -> Self {
         Self {
-            indentation_columns: 0,
             label: label.into(),
             values,
         }
@@ -2268,8 +2252,7 @@ fn layout_bidding_review_page(page: &BiddingReviewPage, max_cols: usize) -> Wrap
     };
     let mut context_end = lines.len();
     for (index, row) in page.rows.iter().enumerate() {
-        let indentation = " ".repeat(row.indentation_columns);
-        let label = format!("{indentation}{}: ", row.label);
+        let label = format!("{}: ", row.label);
         let mut spans = vec![(label.as_str(), BiddingReviewTextRole::Label)];
         spans.extend(row.values.iter().map(|value| match value {
             BiddingReviewValue::Plain(value) => (value.as_str(), BiddingReviewTextRole::Plain),
@@ -2431,7 +2414,7 @@ mod tests {
     #[test]
     fn bidding_reviews_use_the_compact_unlock_window() {
         let review_pages = vec![BiddingReviewPage {
-            heading: Some("Bidding authorization".to_owned()),
+            heading: Some("Bidding wallet limits".to_owned()),
             rows: Vec::new(),
         }];
 
@@ -2460,7 +2443,7 @@ mod tests {
 
     fn long_review_page() -> BiddingReviewPage {
         BiddingReviewPage {
-            heading: Some("Bidding authorization".to_owned()),
+            heading: Some("Bidding wallet limits".to_owned()),
             rows: vec![
                 BiddingReviewRow::plain("OpenSea slug", "complete-value-".repeat(200)),
                 BiddingReviewRow::with_values(
@@ -2522,19 +2505,8 @@ mod tests {
     }
 
     fn canonical_review_pages() -> Vec<BiddingReviewPage> {
-        use artgod_secret_prompt_protocol::{
-            UnlockBiddingCollectionSummary, UnlockBiddingMandateSummary,
-            UnlockBiddingTokenScopeItem,
-        };
-        let scopes = [
-            ("all contract tokens", Vec::new()),
-            (
-                "token range",
-                vec![("start token", "0"), ("total supply", "9911")],
-            ),
-            ("explicit token ids", vec![("token count", "42")]),
-        ];
-        crate::build_bidding_mandate_review_pages(&UnlockBiddingMandateSummary {
+        use artgod_secret_prompt_protocol::UnlockBiddingSettings;
+        crate::build_bidding_settings_review_pages(&UnlockBiddingSettings {
             chain_id: 1,
             chain_name: "Ethereum".to_owned(),
             weth_allowance_cap_eth: "0.5".to_owned(),
@@ -2542,28 +2514,8 @@ mod tests {
             max_fee_per_gas_gwei: "10".to_owned(),
             max_total_gas_fee_eth: "0.01".to_owned(),
             onchain_cancel_max_gas_fee_eth: "0.01".to_owned(),
-            pending_nonce_policy: "fail if the wallet already has pending transactions".to_owned(),
+            pending_nonce_policy: "block new transactions".to_owned(),
             trait_offers_enabled: true,
-            collections: scopes
-                .into_iter()
-                .enumerate()
-                .map(|(index, (scope, items))| UnlockBiddingCollectionSummary {
-                    collection_id: index as u64 + 1,
-                    artgod_slug: "example-tokens".to_owned(),
-                    contract_address: "0x1111111111111111111111111111111111111111".to_owned(),
-                    opensea_slug: "example-tokens".to_owned(),
-                    token_scope_label: scope.to_owned(),
-                    token_scope_items: items
-                        .into_iter()
-                        .map(|(label, value)| UnlockBiddingTokenScopeItem {
-                            label: label.to_owned(),
-                            value: value.to_owned(),
-                        })
-                        .collect(),
-                    max_unit_bid_eth: "1.25".to_owned(),
-                    max_quantity: 1,
-                })
-                .collect(),
         })
     }
 
@@ -2931,7 +2883,7 @@ mod tests {
         let mut screen = ConfirmScreenState {
             title: "Unlock Wallet".to_owned(),
             content: ConfirmScreenContent::BiddingReview(BiddingReviewPage {
-                heading: Some("Bidding authorization".to_owned()),
+                heading: Some("Bidding wallet limits".to_owned()),
                 rows: vec![BiddingReviewRow::with_values(
                     "Allowance",
                     vec![BiddingReviewValue::amount("1 WETH")],

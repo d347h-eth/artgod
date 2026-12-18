@@ -13,8 +13,8 @@ describe('formatBiddingPanelError', () => {
 			message: 'insufficient WETH balance',
 			detail: null
 		});
-		expect(formatBiddingPanelError('native bidding mandate rejected offer')).toEqual({
-			message: 'native bidding mandate rejected offer',
+		expect(formatBiddingPanelError('offer exceeds the job ceiling per NFT')).toEqual({
+			message: 'offer exceeds the job ceiling per NFT',
 			detail: null
 		});
 	});
@@ -135,25 +135,8 @@ describe('formatPolicyDeferralNotice', () => {
 });
 
 describe('buildBiddingPanelNotices', () => {
-	it('prioritizes authorization recovery over raw runtime errors and renders uniform info/error stacks', () => {
-		const authNotices = buildBiddingPanelNotices({
-			authorizationRecoveryMessage: 'Authorize collection in Admin Bots.',
-			runtimeLastError: 'native bidding mandate rejected offer',
-			policyDeferral: {
-				reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RateLimited,
-				until: '2026-12-12T10:15:00.000Z',
-				blockedPriceEth: null
-			},
-			traitOfferTrustRequired: false,
-			traitOfferTrustRequiredMessage: 'Trust trait offers in Admin Config.',
-			selectedDraftUnsupported: false,
-			selectedDraftUnsupportedMessage: 'Unsupported target.',
-			nowMs: Date.parse('2026-12-12T10:00:00.000Z')
-		});
-		expect(authNotices.map((n) => n.id)).toEqual(['authorization-recovery']);
-
+	it('keeps runtime errors, deferrals and cancellation notices together', () => {
 		const combined = buildBiddingPanelNotices({
-			authorizationRecoveryMessage: null,
 			runtimeLastError: 'Server Error: transient orderbook error',
 			policyDeferral: {
 				reason: TRADING_BIDDING_POLICY_DEFERRAL_REASON.RepostCooldown,

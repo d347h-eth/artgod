@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use alloy_primitives::U256;
 use serde::{Deserialize, Serialize};
@@ -10,48 +10,10 @@ use super::env_keys::{
     BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ENV_KEY,
 };
 
-/// Maximum collections that one native bidding unlock may authorize.
-const MAX_BIDDING_MANDATE_COLLECTIONS: usize = 64;
-/// Serialized fail-only pending nonce policy owned by the bidding mandate.
+/// Serialized fail-only pending nonce policy for the wallet.
 const BIDDING_PENDING_NONCE_POLICY_FAIL_VALUE: &str = "fail";
 
-/// Fixed per-offer quantity while Userland supports only one-NFT offers.
-pub const BIDDING_MANDATE_MAX_OFFER_QUANTITY: u32 = 1;
-
-/// Canonical job limits mapped by the native backend adapter for startup review.
-#[derive(Clone, Debug)]
-pub struct BiddingMandateDraft {
-    pub collections: Vec<BiddingCollectionMandateDraft>,
-}
-
-/// Per-collection price limit derived from accepted Userland jobs.
-#[derive(Clone, Debug)]
-pub struct BiddingCollectionMandateDraft {
-    pub collection_id: u64,
-    pub max_unit_bid_eth: String,
-}
-
-/// Canonical identity resolved over the epoch-authenticated backend channel.
-#[derive(Clone, Debug)]
-pub(crate) struct BiddingCollectionCandidate {
-    pub chain_id: u64,
-    pub collection_id: u64,
-    pub artgod_slug: String,
-    pub contract_address: String,
-    pub opensea_slug: String,
-    pub token_scope: BiddingCollectionTokenScopeSummary,
-}
-
-/// Immutable authority granted to one running bidding process.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BiddingMandate {
-    pub chain_id: u64,
-    pub start_policy: BiddingStartPolicy,
-    pub collections: Vec<BiddingCollectionMandate>,
-}
-
-/// Immutable global bidding authority reviewed for one process generation.
+/// Wallet limits reviewed at unlock and frozen for this process.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BiddingStartPolicy {
@@ -76,114 +38,6 @@ pub struct BiddingWethApprovalPolicy {
 #[serde(rename_all = "snake_case")]
 pub enum BiddingPendingNoncePolicy {
     Fail,
-}
-
-/// Canonical ArtGod and OpenSea identity plus limits for one collection.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BiddingCollectionMandate {
-    pub collection_id: u64,
-    pub artgod_slug: String,
-    pub contract_address: String,
-    pub opensea_slug: String,
-    pub token_scope: BiddingCollectionTokenScopeSummary,
-    pub max_unit_bid_wei: String,
-    pub max_quantity: u32,
-}
-
-/// Display-safe token-scope summary resolved from the trusted collection read model.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BiddingCollectionTokenScopeSummary {
-    pub label: String,
-    pub items: Vec<BiddingCollectionTokenScopeItem>,
-}
-
-/// One display field in a collection token-scope summary.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BiddingCollectionTokenScopeItem {
-    pub label: String,
-    pub value: String,
-}
-
-impl BiddingMandate {
-    /// Validates startup limits against canonical collections with current bidding intent.
-    pub(crate) fn resolve(
-        chain_id: u64,
-        start_policy: BiddingStartPolicy,
-        draft: BiddingMandateDraft,
-        candidates: Vec<BiddingCollectionCandidate>,
-    ) -> Result<Self, String> {
-        if draft.collections.is_empty() {
-            return Err("Select at least one collection to authorize bidding.".to_owned());
-        }
-        if draft.collections.len() > MAX_BIDDING_MANDATE_COLLECTIONS {
-            return Err(format!(
-                "Bidding authorization may include at most {MAX_BIDDING_MANDATE_COLLECTIONS} collections."
-            ));
-        }
-
-        let candidates_by_id = candidates
-            .into_iter()
-            .map(|candidate| (candidate.collection_id, candidate))
-            .collect::<HashMap<_, _>>();
-        let mut seen_collection_ids = HashSet::new();
-        let mut collections = Vec::with_capacity(draft.collections.len());
-
-        for proposed in draft.collections {
-            if !seen_collection_ids.insert(proposed.collection_id) {
-                return Err(format!(
-                    "Collection {} appears more than once in the bidding authorization.",
-                    proposed.collection_id
-                ));
-            }
-            let candidate = candidates_by_id
-                .get(&proposed.collection_id)
-                .ok_or_else(|| {
-                    format!(
-                        "Collection {} is not eligible for bidding authorization. Refresh Bots.",
-                        proposed.collection_id
-                    )
-                })?;
-            if candidate.chain_id != chain_id {
-                return Err(format!(
-                    "Collection {} belongs to chain {}, expected chain {chain_id}.",
-                    candidate.collection_id, candidate.chain_id
-                ));
-            }
-            collections.push(BiddingCollectionMandate {
-                collection_id: candidate.collection_id,
-                artgod_slug: candidate.artgod_slug.clone(),
-                contract_address: candidate.contract_address.clone(),
-                opensea_slug: candidate.opensea_slug.clone(),
-                token_scope: candidate.token_scope.clone(),
-                max_unit_bid_wei: parse_positive_eth_to_wei(
-                    proposed.max_unit_bid_eth.as_str(),
-                    candidate.collection_id,
-                )?,
-                max_quantity: BIDDING_MANDATE_MAX_OFFER_QUANTITY,
-            });
-        }
-
-        collections.sort_by(|left, right| {
-            compare_canonical_uint_descending(
-                left.max_unit_bid_wei.as_str(),
-                right.max_unit_bid_wei.as_str(),
-            )
-            .then_with(|| {
-                left.artgod_slug
-                    .cmp(&right.artgod_slug)
-                    .then(left.collection_id.cmp(&right.collection_id))
-            })
-        });
-
-        Ok(Self {
-            chain_id,
-            start_policy,
-            collections,
-        })
-    }
 }
 
 impl BiddingStartPolicy {
@@ -224,7 +78,7 @@ impl BiddingStartPolicy {
             max_fee_per_gas_wei.as_str(),
         ) {
             return Err(format!(
-                "Bidding policy setting {BIDDING_TX_MIN_PRIORITY_FEE_ENV_KEY} must not exceed {BIDDING_TX_MAX_FEE_ENV_KEY}."
+                "Bidding setting {BIDDING_TX_MIN_PRIORITY_FEE_ENV_KEY} must not exceed {BIDDING_TX_MAX_FEE_ENV_KEY}."
             ));
         }
 
@@ -253,10 +107,10 @@ impl BiddingPendingNoncePolicy {
         {
             Some(value) if value == BIDDING_PENDING_NONCE_POLICY_FAIL_VALUE => Ok(Self::Fail),
             Some(value) => Err(format!(
-                "Unsupported bidding policy setting {BIDDING_TX_PENDING_NONCE_POLICY_ENV_KEY}: {value}."
+                "Unsupported bidding setting {BIDDING_TX_PENDING_NONCE_POLICY_ENV_KEY}: {value}."
             )),
             None => Err(format!(
-                "Missing bidding policy setting {BIDDING_TX_PENDING_NONCE_POLICY_ENV_KEY}."
+                "Missing bidding setting {BIDDING_TX_PENDING_NONCE_POLICY_ENV_KEY}."
             )),
         }
     }
@@ -264,27 +118,19 @@ impl BiddingPendingNoncePolicy {
     /// Explains the fail-only nonce behavior in the native review.
     pub fn review_text(self) -> &'static str {
         match self {
-            Self::Fail => "fail if the wallet already has pending transactions",
+            Self::Fail => "block new transactions",
         }
     }
 }
 
 /// Formats canonical wei for native policy review without floating-point conversion.
 pub fn format_wei_as_eth(wei: &str) -> Result<String, String> {
-    format_base_units(
-        wei,
-        18,
-        "Bidding authorization contains an invalid ETH amount.",
-    )
+    format_base_units(wei, 18, "Bidding settings contain an invalid ETH amount.")
 }
 
 /// Formats canonical wei as Gwei for native policy review without floating point.
 pub fn format_wei_as_gwei(wei: &str) -> Result<String, String> {
-    format_base_units(
-        wei,
-        9,
-        "Bidding authorization contains an invalid gas price.",
-    )
+    format_base_units(wei, 9, "Bidding settings contain an invalid gas price.")
 }
 
 fn format_base_units(wei: &str, decimals: usize, error: &str) -> Result<String, String> {
@@ -299,35 +145,6 @@ fn format_base_units(wei: &str, decimals: usize, error: &str) -> Result<String, 
     } else {
         format!("{whole}.{fraction}")
     })
-}
-
-/// Validates and canonicalizes a positive Ether-unit amount from a backend read model.
-#[cfg(test)]
-pub(crate) fn normalize_positive_eth(raw: &str) -> Result<String, String> {
-    let wei = parse_eth_to_wei(raw)
-        .map_err(|_| "Bidding authorization contains an invalid WETH amount.".to_owned())?;
-    if wei == "0" {
-        return Err("Bidding authorization contains a non-positive WETH amount.".to_owned());
-    }
-    format_wei_as_eth(wei.as_str())
-}
-
-fn parse_positive_eth_to_wei(raw: &str, collection_id: u64) -> Result<String, String> {
-    let normalized_wei = parse_eth_to_wei(raw).map_err(|_| {
-        format!(
-            "Collection {collection_id} maximum WETH for any one NFT must be a positive decimal with at most 18 fractional digits."
-        )
-    })?;
-    if normalized_wei == "0" {
-        return Err(format!(
-            "Collection {collection_id} maximum WETH for any one NFT must be greater than zero."
-        ));
-    }
-    Ok(normalized_wei)
-}
-
-fn parse_eth_to_wei(raw: &str) -> Result<String, ()> {
-    parse_decimal_to_base_units(raw, 18)
 }
 
 fn parse_decimal_to_base_units(raw: &str, decimals: usize) -> Result<String, ()> {
@@ -380,13 +197,11 @@ fn parse_required_base_unit_setting(
 ) -> Result<String, String> {
     let value = env
         .get(key)
-        .ok_or_else(|| format!("Missing bidding policy setting {key}."))?;
+        .ok_or_else(|| format!("Missing bidding setting {key}."))?;
     let parsed = parse_decimal_to_base_units(value, decimals)
-        .map_err(|_| format!("Invalid bidding policy setting {key}."))?;
+        .map_err(|_| format!("Invalid bidding setting {key}."))?;
     if matches!(zero_policy, ZeroPolicy::Rejected) && parsed == "0" {
-        return Err(format!(
-            "Bidding policy setting {key} must be greater than zero."
-        ));
+        return Err(format!("Bidding setting {key} must be greater than zero."));
     }
     Ok(parsed)
 }
@@ -395,17 +210,12 @@ fn canonical_uint_greater_than(left: &str, right: &str) -> bool {
     left.len() > right.len() || (left.len() == right.len() && left > right)
 }
 
-// Orders validated canonical unsigned integers numerically without lossy conversion.
-fn compare_canonical_uint_descending(left: &str, right: &str) -> std::cmp::Ordering {
-    right.len().cmp(&left.len()).then_with(|| right.cmp(left))
-}
-
 fn parse_required_bool(env: &HashMap<String, String>, key: &str) -> Result<bool, String> {
     match env.get(key).map(|value| value.trim().to_ascii_lowercase()) {
         Some(value) if value == "true" => Ok(true),
         Some(value) if value == "false" => Ok(false),
-        Some(value) => Err(format!("Invalid bidding policy setting {key}: {value}.")),
-        None => Err(format!("Missing bidding policy setting {key}.")),
+        Some(value) => Err(format!("Invalid bidding setting {key}: {value}.")),
+        None => Err(format!("Missing bidding setting {key}.")),
     }
 }
 
@@ -455,175 +265,6 @@ mod tests {
                 "fail".to_owned(),
             ),
         ])
-    }
-
-    fn candidate(collection_id: u64) -> BiddingCollectionCandidate {
-        BiddingCollectionCandidate {
-            chain_id: 1,
-            collection_id,
-            artgod_slug: format!("collection-{collection_id}"),
-            contract_address: "0x1111111111111111111111111111111111111111".to_owned(),
-            opensea_slug: format!("opensea-{collection_id}"),
-            token_scope: BiddingCollectionTokenScopeSummary {
-                label: "all contract tokens".to_owned(),
-                items: Vec::new(),
-            },
-        }
-    }
-
-    #[test]
-    fn resolves_canonical_identity_price_limit_and_fixed_offer_quantity() {
-        let mandate = BiddingMandate::resolve(
-            1,
-            start_policy(),
-            BiddingMandateDraft {
-                collections: vec![BiddingCollectionMandateDraft {
-                    collection_id: 7,
-                    max_unit_bid_eth: "1.25".to_owned(),
-                }],
-            },
-            vec![candidate(7)],
-        )
-        .unwrap();
-
-        assert_eq!(mandate.collections[0].collection_id, 7);
-        assert_eq!(
-            mandate.collections[0].max_unit_bid_wei,
-            "1250000000000000000"
-        );
-        assert_eq!(
-            format_wei_as_eth(&mandate.collections[0].max_unit_bid_wei).unwrap(),
-            "1.25"
-        );
-        assert_eq!(
-            mandate.collections[0].max_quantity,
-            BIDDING_MANDATE_MAX_OFFER_QUANTITY
-        );
-    }
-
-    #[test]
-    fn orders_authorized_collections_by_exact_unit_bid_cap_descending() {
-        let mandate = BiddingMandate::resolve(
-            1,
-            start_policy(),
-            BiddingMandateDraft {
-                collections: vec![
-                    BiddingCollectionMandateDraft {
-                        collection_id: 7,
-                        max_unit_bid_eth: "9".to_owned(),
-                    },
-                    BiddingCollectionMandateDraft {
-                        collection_id: 8,
-                        max_unit_bid_eth: "10".to_owned(),
-                    },
-                    BiddingCollectionMandateDraft {
-                        collection_id: 9,
-                        max_unit_bid_eth: "9.5".to_owned(),
-                    },
-                    BiddingCollectionMandateDraft {
-                        collection_id: 10,
-                        max_unit_bid_eth: "9.500000000000000001".to_owned(),
-                    },
-                ],
-            },
-            vec![candidate(7), candidate(8), candidate(9), candidate(10)],
-        )
-        .unwrap();
-
-        assert_eq!(
-            mandate
-                .collections
-                .iter()
-                .map(|collection| collection.collection_id)
-                .collect::<Vec<_>>(),
-            vec![8, 10, 9, 7]
-        );
-    }
-
-    #[test]
-    fn uses_collection_identity_as_the_equal_cap_tie_breaker() {
-        let mut alpha_ten = candidate(10);
-        alpha_ten.artgod_slug = "alpha".to_owned();
-        let mut alpha_eleven = candidate(11);
-        alpha_eleven.artgod_slug = "alpha".to_owned();
-        let mut zeta = candidate(12);
-        zeta.artgod_slug = "zeta".to_owned();
-        let mandate = BiddingMandate::resolve(
-            1,
-            start_policy(),
-            BiddingMandateDraft {
-                collections: vec![
-                    BiddingCollectionMandateDraft {
-                        collection_id: 12,
-                        max_unit_bid_eth: "1.2".to_owned(),
-                    },
-                    BiddingCollectionMandateDraft {
-                        collection_id: 11,
-                        max_unit_bid_eth: "1.20".to_owned(),
-                    },
-                    BiddingCollectionMandateDraft {
-                        collection_id: 10,
-                        max_unit_bid_eth: "1.2".to_owned(),
-                    },
-                ],
-            },
-            vec![zeta, alpha_eleven, alpha_ten],
-        )
-        .unwrap();
-
-        assert_eq!(
-            mandate
-                .collections
-                .iter()
-                .map(|collection| collection.collection_id)
-                .collect::<Vec<_>>(),
-            vec![10, 11, 12]
-        );
-    }
-
-    #[test]
-    fn rejects_unknown_and_duplicate_collection_ids() {
-        let unknown = BiddingMandate::resolve(
-            1,
-            start_policy(),
-            BiddingMandateDraft {
-                collections: vec![BiddingCollectionMandateDraft {
-                    collection_id: 8,
-                    max_unit_bid_eth: "1".to_owned(),
-                }],
-            },
-            vec![candidate(7)],
-        )
-        .unwrap_err();
-        assert!(unknown.contains("not eligible for bidding authorization"));
-
-        let duplicate = BiddingMandate::resolve(
-            1,
-            start_policy(),
-            BiddingMandateDraft {
-                collections: vec![
-                    BiddingCollectionMandateDraft {
-                        collection_id: 7,
-                        max_unit_bid_eth: "1".to_owned(),
-                    },
-                    BiddingCollectionMandateDraft {
-                        collection_id: 7,
-                        max_unit_bid_eth: "2".to_owned(),
-                    },
-                ],
-            },
-            vec![candidate(7)],
-        )
-        .unwrap_err();
-        assert!(duplicate.contains("appears more than once"));
-    }
-
-    #[test]
-    fn rejects_zero_or_overprecision_bid_limits() {
-        for value in ["0", "0.0000000000000000001", "1e2", "-1"] {
-            let error = parse_positive_eth_to_wei(value, 7).unwrap_err();
-            assert!(error.contains("maximum WETH for any one NFT"));
-        }
     }
 
     #[test]
@@ -746,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn mandate_equality_covers_every_start_policy_field() {
+    fn equality_covers_every_start_policy_field() {
         let baseline = start_policy();
         let mutations = [
             BiddingStartPolicy {
@@ -786,12 +427,5 @@ mod tests {
         for mutation in mutations {
             assert_ne!(baseline, mutation);
         }
-    }
-
-    #[test]
-    fn normalizes_positive_backend_ether_amounts() {
-        assert_eq!(normalize_positive_eth("01.2500").unwrap(), "1.25");
-        assert!(normalize_positive_eth("0").is_err());
-        assert!(normalize_positive_eth("1e2").is_err());
     }
 }

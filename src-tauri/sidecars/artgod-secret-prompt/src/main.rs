@@ -12,7 +12,7 @@ use artgod_secret_prompt_protocol::{
     ExportRevealSecretPromptRequest, ImportSecretPromptRequest, ImportSecretPromptResponse,
     RemoveConfirmSecretPromptRequest, RemoveConfirmSecretPromptResponse,
     SECRET_PROMPT_MAX_REQUEST_BYTES, SECRET_PROMPT_MAX_RESPONSE_BYTES, SecretPromptAction,
-    SecretPromptErrorCode, SecretPromptRequest, SecretPromptResponse, UnlockBiddingMandateSummary,
+    SecretPromptErrorCode, SecretPromptRequest, SecretPromptResponse, UnlockBiddingSettings,
     UnlockSecretPromptRequest, UnlockSecretPromptResponse,
 };
 use artgod_sensitive_process::harden_current_process;
@@ -204,9 +204,9 @@ fn handle_unlock_request(
         payload.wallet_label, payload.wallet_address, payload.reason
     );
     let review_pages = payload
-        .bidding_mandate
+        .bidding_settings
         .as_ref()
-        .map(build_bidding_mandate_review_pages)
+        .map(build_bidding_settings_review_pages)
         .unwrap_or_default();
     let Some(passphrase) = prompt_ui::prompt_unlock(
         UnlockPromptSpec {
@@ -227,132 +227,64 @@ fn handle_unlock_request(
     ))
 }
 
-fn build_bidding_mandate_review_pages(
-    summary: &UnlockBiddingMandateSummary,
-) -> Vec<BiddingReviewPage> {
-    let mut pages = Vec::with_capacity(summary.collections.len() + 1);
+fn build_bidding_settings_review_pages(summary: &UnlockBiddingSettings) -> Vec<BiddingReviewPage> {
     let trait_offer_policy = if summary.trait_offers_enabled {
-        "enabled; OpenSea's pinned SignedZone is trusted"
+        "trust OpenSea SignedZone"
     } else {
         "disabled"
     };
-    pages.push(BiddingReviewPage {
-        heading: Some("Bidding authorization".to_owned()),
+    vec![BiddingReviewPage {
+        heading: Some("Bidding wallet limits".to_owned()),
         rows: vec![
             BiddingReviewRow::plain("Network", render_prompt_value(summary.chain_name.as_str())),
             BiddingReviewRow::plain("Chain ID", format!("#{}", summary.chain_id)),
+            BiddingReviewRow::plain("Jobs", "All enabled jobs and future edits"),
             BiddingReviewRow::with_values(
-                "WETH allowance cap",
-                vec![
-                    BiddingReviewValue::amount(format!(
-                        "{} WETH",
-                        render_prompt_value(summary.weth_allowance_cap_eth.as_str())
-                    )),
-                    BiddingReviewValue::plain(" for the OpenSea conduit"),
-                ],
+                "OpenSea conduit allowance",
+                vec![BiddingReviewValue::amount(format!(
+                    "{} WETH",
+                    render_prompt_value(summary.weth_allowance_cap_eth.as_str())
+                ))],
             ),
             BiddingReviewRow::with_values(
                 "Minimum priority fee per gas",
-                vec![
-                    BiddingReviewValue::amount(format!(
-                        "{} Gwei",
-                        render_prompt_value(summary.min_priority_fee_per_gas_gwei.as_str())
-                    )),
-                    BiddingReviewValue::plain(" per gas"),
-                ],
+                vec![BiddingReviewValue::amount(format!(
+                    "{} Gwei",
+                    render_prompt_value(summary.min_priority_fee_per_gas_gwei.as_str())
+                ))],
             ),
             BiddingReviewRow::with_values(
                 "Maximum fee per gas",
-                vec![
-                    BiddingReviewValue::amount(format!(
-                        "{} Gwei",
-                        render_prompt_value(summary.max_fee_per_gas_gwei.as_str())
-                    )),
-                    BiddingReviewValue::plain(" per gas"),
-                ],
+                vec![BiddingReviewValue::amount(format!(
+                    "{} Gwei",
+                    render_prompt_value(summary.max_fee_per_gas_gwei.as_str())
+                ))],
             ),
             BiddingReviewRow::with_values(
-                "Maximum network fee for one WETH approval transaction",
-                vec![
-                    BiddingReviewValue::amount(format!(
-                        "{} ETH",
-                        render_prompt_value(summary.max_total_gas_fee_eth.as_str())
-                    )),
-                    BiddingReviewValue::plain(" per approval transaction"),
-                ],
+                "Max fee per WETH approval",
+                vec![BiddingReviewValue::amount(format!(
+                    "{} ETH",
+                    render_prompt_value(summary.max_total_gas_fee_eth.as_str())
+                ))],
             ),
             if summary.onchain_cancel_max_gas_fee_eth == "0" {
-                BiddingReviewRow::plain(
-                    "Maximum network fee for one onchain cancel transaction",
-                    "disabled (waits 5 min for offchain cancel)",
-                )
+                BiddingReviewRow::plain("Max fee per onchain cancellation", "disabled")
             } else {
                 BiddingReviewRow::with_values(
-                    "Maximum network fee for one onchain cancel transaction",
-                    vec![
-                        BiddingReviewValue::amount(format!(
-                            "{} ETH",
-                            render_prompt_value(summary.onchain_cancel_max_gas_fee_eth.as_str())
-                        )),
-                        BiddingReviewValue::plain(" per onchain cancel transaction"),
-                    ],
+                    "Max fee per onchain cancellation",
+                    vec![BiddingReviewValue::amount(format!(
+                        "{} ETH",
+                        render_prompt_value(summary.onchain_cancel_max_gas_fee_eth.as_str())
+                    ))],
                 )
             },
             BiddingReviewRow::plain(
-                "Pending transaction policy",
+                "Pending transactions",
                 render_prompt_value(summary.pending_nonce_policy.as_str()),
             ),
             BiddingReviewRow::plain("Trait offers", trait_offer_policy),
-            BiddingReviewRow::plain("Collections", summary.collections.len().to_string()),
         ],
-    });
-    for (index, collection) in summary.collections.iter().enumerate() {
-        let mut rows = vec![
-            BiddingReviewRow::plain(
-                format!("Collection {}/{}", index + 1, summary.collections.len()),
-                render_prompt_value(collection.artgod_slug.as_str()),
-            ),
-            BiddingReviewRow::plain(
-                "ArtGod collection ID",
-                format!("#{}", collection.collection_id),
-            ),
-            BiddingReviewRow::plain(
-                "OpenSea slug",
-                render_prompt_value(collection.opensea_slug.as_str()),
-            ),
-            BiddingReviewRow::plain(
-                "Contract address",
-                render_prompt_value(collection.contract_address.as_str()),
-            ),
-            BiddingReviewRow::plain(
-                "Token scope",
-                render_prompt_value(collection.token_scope_label.as_str()),
-            ),
-        ];
-        rows.extend(collection.token_scope_items.iter().map(|item| {
-            BiddingReviewRow::indented_plain(
-                2,
-                render_prompt_value(item.label.as_str()),
-                render_prompt_value(item.value.as_str()),
-            )
-        }));
-        rows.push(BiddingReviewRow::with_values(
-            "Maximum WETH for any one NFT",
-            vec![BiddingReviewValue::amount(format!(
-                "{} WETH",
-                render_prompt_value(collection.max_unit_bid_eth.as_str())
-            ))],
-        ));
-        rows.push(BiddingReviewRow::plain(
-            "Maximum NFTs per offer",
-            collection.max_quantity.to_string(),
-        ));
-        pages.push(BiddingReviewPage {
-            heading: None,
-            rows,
-        });
-    }
-    pages
+    }]
 }
 
 fn render_prompt_value(value: &str) -> String {
@@ -570,8 +502,7 @@ impl SecretPromptHelperError {
 mod tests {
     use super::*;
     use artgod_secret_prompt_protocol::{
-        SecretPromptResponse, UnlockBiddingCollectionSummary, UnlockBiddingTokenScopeItem,
-        UnlockSecretPromptRequest, UnlockSecretPromptResponse,
+        SecretPromptResponse, UnlockSecretPromptRequest, UnlockSecretPromptResponse,
     };
     use std::io::Cursor;
     use std::process::Command;
@@ -661,14 +592,14 @@ mod tests {
                 wallet_label: "Primary".to_owned(),
                 wallet_address: "0x123".to_owned(),
                 reason: "test".to_owned(),
-                bidding_mandate: None,
+                bidding_settings: None,
             })
         );
     }
 
     #[test]
     fn bidding_review_names_the_network_before_its_qualified_chain_id() {
-        let pages = build_bidding_mandate_review_pages(&UnlockBiddingMandateSummary {
+        let pages = build_bidding_settings_review_pages(&UnlockBiddingSettings {
             chain_id: 1,
             chain_name: "Ethereum".to_owned(),
             weth_allowance_cap_eth: "0.5".to_owned(),
@@ -676,26 +607,22 @@ mod tests {
             max_fee_per_gas_gwei: "10".to_owned(),
             max_total_gas_fee_eth: "0.01".to_owned(),
             onchain_cancel_max_gas_fee_eth: "0.01".to_owned(),
-            pending_nonce_policy: "fail if the wallet already has pending transactions".to_owned(),
+            pending_nonce_policy: "block new transactions".to_owned(),
             trait_offers_enabled: true,
-            collections: vec![UnlockBiddingCollectionSummary {
-                collection_id: 7,
-                artgod_slug: "example".to_owned(),
-                contract_address: "0x1111111111111111111111111111111111111111".to_owned(),
-                opensea_slug: "example-opensea".to_owned(),
-                token_scope_label: "all contract tokens".to_owned(),
-                token_scope_items: Vec::new(),
-                max_unit_bid_eth: "1.25".to_owned(),
-                max_quantity: 1,
-            }],
         });
 
-        assert_eq!(pages[0].heading.as_deref(), Some("Bidding authorization"));
+        assert_eq!(pages[0].heading.as_deref(), Some("Bidding wallet limits"));
         assert_eq!(
             pages[0].rows[0],
             BiddingReviewRow::plain("Network", "Ethereum")
         );
         assert_eq!(pages[0].rows[1], BiddingReviewRow::plain("Chain ID", "#1"));
+        assert_eq!(
+            review_row(&pages[0], "Jobs").values,
+            vec![BiddingReviewValue::plain(
+                "All enabled jobs and future edits"
+            )]
+        );
         assert!(pages[0].rows.iter().all(|row| row.label != "Mode"));
         assert!(pages[0].rows.iter().all(|row| {
             row.values.iter().all(|value| match value {
@@ -705,220 +632,34 @@ mod tests {
             })
         }));
         assert_eq!(
-            review_row(&pages[0], "WETH allowance cap").values,
-            vec![
-                BiddingReviewValue::amount("0.5 WETH"),
-                BiddingReviewValue::plain(" for the OpenSea conduit"),
-            ]
+            review_row(&pages[0], "OpenSea conduit allowance").values,
+            vec![BiddingReviewValue::amount("0.5 WETH"),]
         );
         assert_eq!(
             review_row(&pages[0], "Minimum priority fee per gas").values,
-            vec![
-                BiddingReviewValue::amount("0.1 Gwei"),
-                BiddingReviewValue::plain(" per gas"),
-            ]
+            vec![BiddingReviewValue::amount("0.1 Gwei"),]
         );
         assert_eq!(
             review_row(&pages[0], "Maximum fee per gas").values,
-            vec![
-                BiddingReviewValue::amount("10 Gwei"),
-                BiddingReviewValue::plain(" per gas"),
-            ]
+            vec![BiddingReviewValue::amount("10 Gwei"),]
         );
         assert_eq!(
-            review_row(
-                &pages[0],
-                "Maximum network fee for one WETH approval transaction"
-            )
-            .values,
-            vec![
-                BiddingReviewValue::amount("0.01 ETH"),
-                BiddingReviewValue::plain(" per approval transaction"),
-            ]
+            review_row(&pages[0], "Max fee per WETH approval").values,
+            vec![BiddingReviewValue::amount("0.01 ETH"),]
         );
         assert_eq!(
-            review_row(
-                &pages[0],
-                "Maximum network fee for one onchain cancel transaction"
-            )
-            .values,
-            vec![
-                BiddingReviewValue::amount("0.01 ETH"),
-                BiddingReviewValue::plain(" per onchain cancel transaction"),
-            ]
+            review_row(&pages[0], "Max fee per onchain cancellation").values,
+            vec![BiddingReviewValue::amount("0.01 ETH"),]
         );
         assert_eq!(
-            review_row(&pages[0], "Pending transaction policy").values,
-            vec![BiddingReviewValue::plain(
-                "fail if the wallet already has pending transactions"
-            )]
+            review_row(&pages[0], "Pending transactions").values,
+            vec![BiddingReviewValue::plain("block new transactions")]
         );
         assert_eq!(
             review_row(&pages[0], "Trait offers").values,
-            vec![BiddingReviewValue::plain(
-                "enabled; OpenSea's pinned SignedZone is trusted"
-            )]
+            vec![BiddingReviewValue::plain("trust OpenSea SignedZone")]
         );
-        assert_eq!(
-            review_row(&pages[1], "ArtGod collection ID").values,
-            vec![BiddingReviewValue::plain("#7")]
-        );
-        assert_eq!(
-            review_row(&pages[1], "Maximum WETH for any one NFT").values,
-            vec![BiddingReviewValue::amount("1.25 WETH")]
-        );
-        assert_eq!(
-            review_row(&pages[1], "Maximum NFTs per offer").values,
-            vec![BiddingReviewValue::plain("1")]
-        );
-    }
-
-    #[test]
-    fn every_collection_scope_review_preserves_its_nested_details() {
-        let collection =
-            |collection_id, artgod_slug: &str, token_scope_label: &str, token_scope_items| {
-                UnlockBiddingCollectionSummary {
-                    collection_id,
-                    artgod_slug: artgod_slug.to_owned(),
-                    contract_address: "0xffffffffffffffffffffffffffffffffffffffff".to_owned(),
-                    opensea_slug: artgod_slug.to_owned(),
-                    token_scope_label: token_scope_label.to_owned(),
-                    token_scope_items,
-                    max_unit_bid_eth: "1.25".to_owned(),
-                    max_quantity: 1,
-                }
-            };
-        let pages = build_bidding_mandate_review_pages(&UnlockBiddingMandateSummary {
-            chain_id: u64::MAX,
-            chain_name: "Ethereum".to_owned(),
-            weth_allowance_cap_eth: "0.5".to_owned(),
-            min_priority_fee_per_gas_gwei: "0.1".to_owned(),
-            max_fee_per_gas_gwei: "10".to_owned(),
-            max_total_gas_fee_eth: "0.01".to_owned(),
-            onchain_cancel_max_gas_fee_eth: "0.01".to_owned(),
-            pending_nonce_policy: "fail if the wallet already has pending transactions".to_owned(),
-            trait_offers_enabled: true,
-            collections: vec![
-                collection(
-                    1,
-                    "all-tokens",
-                    "all contract tokens",
-                    vec![UnlockBiddingTokenScopeItem {
-                        label: "scope".to_owned(),
-                        value: "all contract tokens".to_owned(),
-                    }],
-                ),
-                collection(
-                    u64::MAX,
-                    "token-range",
-                    "token range",
-                    vec![
-                        UnlockBiddingTokenScopeItem {
-                            label: "scope".to_owned(),
-                            value: "token range".to_owned(),
-                        },
-                        UnlockBiddingTokenScopeItem {
-                            label: "start token".to_owned(),
-                            value: "0".to_owned(),
-                        },
-                        UnlockBiddingTokenScopeItem {
-                            label: "total supply".to_owned(),
-                            value: "9911".to_owned(),
-                        },
-                    ],
-                ),
-                collection(
-                    3,
-                    "explicit-token-ids",
-                    "explicit token ids",
-                    vec![
-                        UnlockBiddingTokenScopeItem {
-                            label: "scope".to_owned(),
-                            value: "explicit token ids".to_owned(),
-                        },
-                        UnlockBiddingTokenScopeItem {
-                            label: "token count".to_owned(),
-                            value: "42".to_owned(),
-                        },
-                    ],
-                ),
-            ],
-        });
-
-        assert_eq!(
-            pages[1]
-                .rows
-                .iter()
-                .filter(|row| row.indentation_columns > 0)
-                .map(|row| row.label.as_str())
-                .collect::<Vec<_>>(),
-            vec!["scope"]
-        );
-        assert_eq!(
-            pages[2]
-                .rows
-                .iter()
-                .filter(|row| row.indentation_columns > 0)
-                .map(|row| row.label.as_str())
-                .collect::<Vec<_>>(),
-            vec!["scope", "start token", "total supply"]
-        );
-        assert_eq!(
-            pages[3]
-                .rows
-                .iter()
-                .filter(|row| row.indentation_columns > 0)
-                .map(|row| row.label.as_str())
-                .collect::<Vec<_>>(),
-            vec!["scope", "token count"]
-        );
-    }
-
-    #[test]
-    fn collection_scope_labels_and_values_are_rendered_without_reinterpretation() {
-        let pages = build_bidding_mandate_review_pages(&UnlockBiddingMandateSummary {
-            chain_id: 1,
-            chain_name: "Ethereum".to_owned(),
-            weth_allowance_cap_eth: "0.5".to_owned(),
-            min_priority_fee_per_gas_gwei: "0.1".to_owned(),
-            max_fee_per_gas_gwei: "10".to_owned(),
-            max_total_gas_fee_eth: "0.01".to_owned(),
-            onchain_cancel_max_gas_fee_eth: "0".to_owned(),
-            pending_nonce_policy: "fail if the wallet already has pending transactions".to_owned(),
-            trait_offers_enabled: false,
-            collections: vec![UnlockBiddingCollectionSummary {
-                collection_id: 1,
-                artgod_slug: "example".to_owned(),
-                contract_address: "0x1111111111111111111111111111111111111111".to_owned(),
-                opensea_slug: "example".to_owned(),
-                token_scope_label: "custom scope".to_owned(),
-                token_scope_items: vec![UnlockBiddingTokenScopeItem {
-                    label: "label: with punctuation".to_owned(),
-                    value: "value: with punctuation".to_owned(),
-                }],
-                max_unit_bid_eth: "1.25".to_owned(),
-                max_quantity: 1,
-            }],
-        });
-
-        assert_eq!(
-            review_row(
-                &pages[0],
-                "Maximum network fee for one onchain cancel transaction"
-            )
-            .values,
-            vec![BiddingReviewValue::plain(
-                "disabled (waits 5 min for offchain cancel)"
-            )]
-        );
-        assert_eq!(
-            review_row(&pages[1], "label: with punctuation"),
-            &BiddingReviewRow::indented_plain(
-                2,
-                "label: with punctuation",
-                "value: with punctuation"
-            )
-        );
+        assert_eq!(pages.len(), 1);
     }
 
     #[test]

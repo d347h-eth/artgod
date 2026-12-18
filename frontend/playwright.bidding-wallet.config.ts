@@ -9,13 +9,13 @@ mkdirSync(temporaryRoot, { recursive: true });
 
 export default defineConfig({
 	testDir: './e2e',
-	outputDir: mkdtempSync(path.join(temporaryRoot, 'bidding-policy-ui-')),
+	outputDir: mkdtempSync(path.join(temporaryRoot, 'bidding-wallet-ui-')),
 	timeout: 45_000,
 	expect: { timeout: 10_000 },
 	fullyParallel: false,
 	retries: 0,
 	webServer: {
-		command: 'yarn dev:e2e:bidding-authorization',
+		command: 'yarn dev:e2e:bidding-wallet',
 		url: `${baseURL}/e2e-harness/admin/bots`,
 		reuseExistingServer: false,
 		timeout: 120_000

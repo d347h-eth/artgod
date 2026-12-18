@@ -70,7 +70,7 @@ export interface OpenSeaCreateOfferResponse {
 
 export interface OpenSeaCreateCollectionOfferResponse extends OpenSeaCreateOfferResponse {}
 
-/** Signing receipts and bid tracking must use the same SDK or API order identity. */
+/** The wallet and bid tracker must agree on the order returned by OpenSea. */
 export function requirePlacedOrderIdentity(rawOrder: unknown): {
     orderHash: string;
     protocolAddress: string;

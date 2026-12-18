@@ -26,7 +26,7 @@ use super::recovery::{
     StartupActivity, StartupPhase, execute_recovery_process_until, wait_for_recovery_service,
 };
 use crate::desktop_log::{append_child_process_log_line, append_desktop_supervisor_log};
-use crate::runtime::bidding_mandate::BiddingMandate;
+use crate::runtime::bidding_start_policy::BiddingStartPolicy;
 use crate::runtime::bot_runtime::{
     BOT_RUNTIME_SPECS, BotCriticalDependencyStatus, BotRuntimeSnapshot, BotRuntimeState,
     bot_runtime_spec,
@@ -168,7 +168,7 @@ struct BotRuntimeController {
 struct ManagedBotRuntimeStatus {
     state: BotRuntimeState,
     last_error: Option<String>,
-    bidding_mandate: Option<BiddingMandate>,
+    bidding_start_policy: Option<BiddingStartPolicy>,
     lifecycle_generation: Option<u64>,
 }
 
@@ -495,14 +495,14 @@ impl RuntimeManager {
             status.state = state;
             status.last_error = last_error;
             if !bot_runtime_state_is_active(state) {
-                status.bidding_mandate = None;
+                status.bidding_start_policy = None;
                 status.lifecycle_generation = None;
             }
         }
         self.emit_bot_runtime_state_changed(app, bot_kind)
     }
 
-    /// Atomically reserves one bot generation before native authorization work begins.
+    /// Atomically reserves one bot generation before native wallet review begins.
     pub(crate) fn begin_bot_unlock(
         &self,
         app: &AppHandle,
@@ -520,7 +520,7 @@ impl RuntimeManager {
             // The lifecycle coordinator is authoritative; overwrite any stale visible state.
             status.state = BotRuntimeState::AwaitingUnlock;
             status.last_error = None;
-            status.bidding_mandate = None;
+            status.bidding_start_policy = None;
             status.lifecycle_generation = Some(reservation.generation());
             Ok(())
         })?;
@@ -531,7 +531,7 @@ impl RuntimeManager {
                     .or_insert_with(default_managed_bot_runtime_status);
                 status.state = BotRuntimeState::Error;
                 status.last_error = Some(error.clone());
-                status.bidding_mandate = None;
+                status.bidding_start_policy = None;
                 status.lifecycle_generation = None;
             }
             return Err(error);
@@ -570,7 +570,7 @@ impl RuntimeManager {
             if bot_runtime_state_is_active(state) {
                 status.lifecycle_generation = Some(reservation.generation());
             } else {
-                status.bidding_mandate = None;
+                status.bidding_start_policy = None;
                 status.lifecycle_generation = None;
             }
             Ok(())
@@ -579,25 +579,25 @@ impl RuntimeManager {
     }
 
     /// Records the native authority only for the generation that will receive it.
-    pub(crate) fn set_reserved_bot_bidding_mandate(
+    pub(crate) fn set_reserved_bot_bidding_start_policy(
         &self,
         app: &AppHandle,
         reservation: &BotStartReservation,
-        bidding_mandate: Option<BiddingMandate>,
+        bidding_start_policy: Option<BiddingStartPolicy>,
     ) -> Result<(), String> {
-        self.set_reserved_bot_bidding_mandate_state(reservation, bidding_mandate)?;
+        self.set_reserved_bot_bidding_start_policy_state(reservation, bidding_start_policy)?;
         self.emit_bot_runtime_state_changed(app, reservation.bot_kind())
     }
 
     // Publishes authority only while the reservation still owns the pending generation.
-    fn set_reserved_bot_bidding_mandate_state(
+    fn set_reserved_bot_bidding_start_policy_state(
         &self,
         reservation: &BotStartReservation,
-        bidding_mandate: Option<BiddingMandate>,
+        bidding_start_policy: Option<BiddingStartPolicy>,
     ) -> Result<(), String> {
         let bot_kind = reservation.bot_kind();
-        if bot_kind != BotKind::Bidding && bidding_mandate.is_some() {
-            return Err("Only the bidding bot may hold a bidding mandate.".to_owned());
+        if bot_kind != BotKind::Bidding && bidding_start_policy.is_some() {
+            return Err("Only the bidding bot may hold bidding wallet settings.".to_owned());
         }
         self.bot_lifecycle.with_current_start(reservation, || {
             let mut statuses = self
@@ -607,7 +607,7 @@ impl RuntimeManager {
             let status = statuses
                 .entry(bot_kind)
                 .or_insert_with(default_managed_bot_runtime_status);
-            status.bidding_mandate = bidding_mandate;
+            status.bidding_start_policy = bidding_start_policy;
             Ok(())
         })
     }
@@ -1160,7 +1160,7 @@ fn build_bot_runtime_snapshot_from_spec(
         process_name: spec.process_name.to_owned(),
         state: status.state,
         last_error: status.last_error,
-        bidding_mandate: status.bidding_mandate,
+        bidding_start_policy: status.bidding_start_policy,
         critical_dependencies: spec
             .critical_processes
             .iter()
@@ -1653,7 +1653,7 @@ fn apply_generation_bot_runtime_state(
     if bot_runtime_state_is_active(state) {
         status.lifecycle_generation = Some(generation);
     } else {
-        status.bidding_mandate = None;
+        status.bidding_start_policy = None;
         status.lifecycle_generation = None;
     }
     true
@@ -1668,7 +1668,7 @@ fn default_managed_bot_runtime_status() -> ManagedBotRuntimeStatus {
     ManagedBotRuntimeStatus {
         state: BotRuntimeState::Disabled,
         last_error: None,
-        bidding_mandate: None,
+        bidding_start_policy: None,
         lifecycle_generation: None,
     }
 }
@@ -3643,13 +3643,13 @@ mod tests {
     struct TradingSecretEnvelopeFixture {
         wallet_id: String,
         address: String,
-        bidding_mandate: BiddingMandate,
+        bidding_start_policy: BiddingStartPolicy,
         private_key_hex: String,
     }
 
     fn load_fixture() -> TradingSecretEnvelopeFixture {
         let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../trading/src/runtime/fixtures/secret-envelope-v4.json");
+            .join("../trading/src/runtime/fixtures/secret-envelope-v5.json");
         let raw = fs::read_to_string(&fixture_path).expect("fixture file should load");
         serde_json::from_str(&raw).expect("fixture json should parse")
     }
@@ -3678,8 +3678,6 @@ mod tests {
                 ),
                 ("NODE_ENV".to_owned(), "production".to_owned()),
             ]),
-            http_fetch_resilience:
-                crate::runtime::http_fetch_resilience::HttpFetchResilienceConfig::test_fixture(),
             logs_dir: PathBuf::from("/runtime/logs"),
             capabilities: DesktopRuntimeCapabilities {
                 opensea: RuntimeCapability {
@@ -3719,8 +3717,8 @@ mod tests {
             .reserve_start(BotKind::Bidding)
             .expect("first bidding start should reserve");
         let stale_generation = reservation.generation();
-        let mut current_mandate = load_fixture().bidding_mandate;
-        current_mandate.start_policy.weth_allowance_cap_wei = "600000000000000000".to_owned();
+        let mut current_limits = load_fixture().bidding_start_policy;
+        current_limits.weth_allowance_cap_wei = "600000000000000000".to_owned();
         let current_generation = stale_generation + 1;
 
         {
@@ -3730,18 +3728,18 @@ mod tests {
                 ManagedBotRuntimeStatus {
                     state: BotRuntimeState::Running,
                     last_error: None,
-                    bidding_mandate: Some(current_mandate.clone()),
+                    bidding_start_policy: Some(current_limits.clone()),
                     lifecycle_generation: Some(current_generation),
                 },
             );
         }
 
         runtime.bot_lifecycle.invalidate_core();
-        let mut stale_mandate = current_mandate.clone();
-        stale_mandate.start_policy.weth_allowance_cap_wei = "700000000000000000".to_owned();
+        let mut stale_limits = current_limits.clone();
+        stale_limits.weth_allowance_cap_wei = "700000000000000000".to_owned();
         assert!(
             runtime
-                .set_reserved_bot_bidding_mandate_state(&reservation, Some(stale_mandate))
+                .set_reserved_bot_bidding_start_policy_state(&reservation, Some(stale_limits))
                 .is_err()
         );
 
@@ -3755,7 +3753,7 @@ mod tests {
         ));
         assert_eq!(status.state, BotRuntimeState::Running);
         assert_eq!(status.lifecycle_generation, Some(current_generation));
-        assert_eq!(status.bidding_mandate.as_ref(), Some(&current_mandate));
+        assert_eq!(status.bidding_start_policy.as_ref(), Some(&current_limits));
     }
 
     #[test]

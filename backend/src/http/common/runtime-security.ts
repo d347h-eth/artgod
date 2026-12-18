@@ -26,7 +26,6 @@ export function registerRuntimeSecurity(
 ): void {
     const gateway = `DNS:${runtimePrincipal(RUNTIME_SECURITY.roles.gateway, bootstrap.epoch)}`;
     const supervisor = `DNS:${runtimePrincipal(RUNTIME_SECURITY.roles.supervisor, bootstrap.epoch)}`;
-    const bidder = `DNS:${runtimePrincipal(RUNTIME_SECURITY.roles.tradingBidding, bootstrap.epoch)}`;
     app.addHook("onRequest", (request, reply, done) => {
         const socket = request.raw.socket;
         if (!(socket instanceof TLSSocket) || !socket.authorized) {
@@ -35,32 +34,6 @@ export function registerRuntimeSecurity(
         }
         const identity = socket.getPeerCertificate().subjectaltname;
         const pathname = request.url.split("?")[0];
-        const { routes } = RUNTIME_SECURITY;
-        const sharedPolicyRead =
-            pathname === routes.biddingPolicy ||
-            pathname === routes.biddingPolicyJobs ||
-            pathname === routes.biddingPolicyLeases;
-        const internalRead =
-            request.method === "GET" &&
-            ((identity === supervisor &&
-                (sharedPolicyRead ||
-                    pathname === routes.biddingPolicyCollections)) ||
-                (identity === bidder &&
-                    (sharedPolicyRead ||
-                        pathname === routes.biddingPolicyJob)));
-        const internalWrite =
-            [
-                RUNTIME_SECURITY.routes.biddingLeaseAcquire,
-                RUNTIME_SECURITY.routes.biddingLeaseComplete,
-                RUNTIME_SECURITY.routes.biddingLeaseReconcile,
-                RUNTIME_SECURITY.routes.biddingPolicyAcknowledge,
-            ].includes(
-                pathname as typeof RUNTIME_SECURITY.routes.biddingLeaseAcquire,
-            ) && request.method === "POST";
-        if (internalRead || (internalWrite && identity === bidder)) {
-            done();
-            return;
-        }
         if (pathname?.startsWith("/v1/internal/")) {
             done(new ApplicationAuthorizationError(403));
             return;

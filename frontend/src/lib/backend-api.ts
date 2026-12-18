@@ -112,7 +112,6 @@ import type {
 } from '@artgod/shared/types/price-history';
 import { notifyBrowserSessionRejected } from '$lib/session/browser-session-rejection';
 import { RUNTIME_SECURITY, type OperationOutcome } from '@artgod/shared/security/runtime-contract';
-import type { BiddingPolicySummary } from '@artgod/shared/security/bidding-policy';
 import {
 	BrowserOperationRecovery,
 	sameCommandInput,
@@ -283,19 +282,6 @@ export async function getPriceChartContext(
 
 export async function getRuntimeConfig(fetchFn: typeof fetch): Promise<RuntimeConfigApiResponse> {
 	return requestJson<RuntimeConfigApiResponse>(fetchFn, '/api/runtime/config');
-}
-
-export async function getBiddingPolicy(
-	fetchFn: typeof fetch,
-	jobId?: string
-): Promise<BiddingPolicySummary> {
-	const query = jobId
-		? `?${new URLSearchParams({ [RUNTIME_SECURITY.biddingPolicyQuery.jobId]: jobId })}`
-		: '';
-	return requestJson<BiddingPolicySummary>(
-		fetchFn,
-		RUNTIME_SECURITY.routes.biddingPolicyStatus + query
-	);
 }
 
 export async function getCollectionsPage(

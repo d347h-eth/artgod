@@ -5,12 +5,9 @@ import {
     extractSeaportOrderComponentsFromRawOrder,
     hashSeaportOrderComponents,
 } from "@artgod/shared/evm/seaport-order-components";
-import type { BiddingSigningAuthority } from "../../application/use-cases/bidding/bidding-signing-authority.js";
-import type { CompleteSigningLeaseInput } from "@artgod/shared/security/bidding-policy";
-import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import { BIDDING_DEFAULT_TRUST_OPENSEA_SIGNED_ZONE_TRAIT_OFFERS } from "../../config/bidding-defaults.js";
-import { BiddingMandate } from "../../domain/bidding-mandate.js";
+import { BiddingStartPolicy } from "../../domain/bidding-start-policy.js";
 import {
     BIDDER_TARGET_TYPE,
     type BidderJob,
@@ -42,192 +39,29 @@ describe("OpenSeaPolicyWallet", () => {
         ["different order", /submitted order hash/],
         ["different protocol", /submitted protocol address/],
     ] as const)(
-        "keeps the signed offer uncertain on %s",
+        "does not accept an unconfirmed SDK result on %s",
         async (scenario, expected) => {
-            const completions: CompleteSigningLeaseInput[] = [];
-            let signedHash: string;
-            const signingAuthority: BiddingSigningAuthority = {
-                async acquire(input, orderDigest) {
-                    assert.match(orderDigest, /^0x[a-f0-9]{64}$/);
-                    signedHash = input.orderHash;
-                    return {
-                        leaseId: "lease",
-                        epoch: "test",
-                        jobId: input.job.id,
-                        jobRevision: input.job.revision,
-                        policyRevision: 7,
-                        contentDigest: "test-digest",
-                        makerAddress: input.makerAddress,
-                        orderHash: input.orderHash,
-                        expiresAt: input.expiresAt,
-                        orderDigest,
-                    };
-                },
-                async complete(input) {
-                    completions.push(input);
-                },
-            };
-            const wallet = createPolicyWallet({
-                allowanceCapWei: 100n,
-                signingAuthority,
-            });
+            const wallet = createPolicyWallet({ allowanceCapWei: 100n });
             const authorization = tokenAuthorization(100n);
+            const data = tokenOfferTypedData(authorization);
             await assert.rejects(
                 wallet.authorizeOffer(authorization, async () => {
-                    await requestSignature(
-                        wallet,
-                        tokenOfferTypedData(authorization),
-                    );
-                    assert.equal(
-                        completions.length,
-                        0,
-                        "a returned signature does not finish submission",
-                    );
+                    await requestSignature(wallet, data);
                     if (scenario === "lost reply")
                         throw new Error("post result lost");
                     if (scenario === "null order") return null;
+                    const result = submittedOrder(data.message);
                     if (scenario === "incomplete order")
-                        return { orderHash: signedHash };
-                    return {
-                        orderHash:
-                            scenario === "different order"
-                                ? ORDER_HASH
-                                : signedHash,
-                        protocolAddress:
-                            scenario === "different protocol"
-                                ? OTHER_COLLECTION
-                                : OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
-                    };
+                        return { orderHash: result.orderHash };
+                    if (scenario === "different order")
+                        return { ...result, orderHash: ORDER_HASH };
+                    return { ...result, protocolAddress: OTHER_COLLECTION };
                 }),
                 expected,
             );
-            assert.deepEqual(completions, [
-                {
-                    leaseId: "lease",
-                    outcome: RUNTIME_SECURITY.signingLeaseOutcomes.uncertain,
-                },
-            ]);
         },
     );
 
-    it("denies a stale final lease before invoking the signer", async () => {
-        const signedInputs: unknown[] = [];
-        const wallet = createPolicyWallet({
-            allowanceCapWei: 100n,
-            signedInputs,
-            signingAuthority: {
-                async acquire() {
-                    throw new Error("policy changed");
-                },
-                async complete() {
-                    assert.fail("no lease acquired");
-                },
-            },
-        });
-        const authorization = tokenAuthorization(100n);
-        await assert.rejects(
-            wallet.authorizeOffer(
-                authorization,
-                async () =>
-                    await requestSignature(
-                        wallet,
-                        tokenOfferTypedData(authorization),
-                    ),
-            ),
-            /policy changed/,
-        );
-        assert.equal(signedInputs.length, 0);
-    });
-
-    it("settles a lease after SDK success and rejects before-sign failures without retrying its lease", async () => {
-        for (const signError of [undefined, new Error("signer failed")]) {
-            const completions: CompleteSigningLeaseInput[] = [];
-            let acquisitions = 0;
-            const wallet = createPolicyWallet({
-                allowanceCapWei: 100n,
-                signError,
-                signingAuthority: {
-                    async acquire(input, orderDigest) {
-                        acquisitions++;
-                        return {
-                            leaseId: "lease",
-                            epoch: "test",
-                            jobId: input.job.id,
-                            jobRevision: input.job.revision,
-                            policyRevision: 7,
-                            contentDigest: "test-digest",
-                            makerAddress: input.makerAddress,
-                            orderHash: input.orderHash,
-                            expiresAt: input.expiresAt,
-                            orderDigest,
-                        };
-                    },
-                    async complete(input) {
-                        completions.push(input);
-                    },
-                },
-            });
-            const authorization = tokenAuthorization(100n);
-            const typedData = tokenOfferTypedData(authorization);
-            const components = extractSeaportOrderComponentsFromRawOrder(
-                typedData.message,
-            );
-            assert.ok(components);
-            const response = {
-                order_hash: hashSeaportOrderComponents(components),
-                protocol_address:
-                    OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress.toLowerCase(),
-            };
-            const operation = wallet.authorizeOffer(authorization, async () => {
-                if (signError) {
-                    await assert.rejects(
-                        requestSignature(
-                            wallet,
-                            tokenOfferTypedData(authorization),
-                        ),
-                        /signer failed/,
-                    );
-                    await assert.rejects(
-                        requestSignature(
-                            wallet,
-                            tokenOfferTypedData(authorization),
-                        ),
-                        /more than one signature/,
-                    );
-                    throw signError;
-                }
-                await requestSignature(wallet, typedData);
-                assert.equal(completions.length, 0);
-                return response;
-            });
-            if (signError) await assert.rejects(operation, /signer failed/);
-            else assert.equal(await operation, response);
-            assert.equal(acquisitions, 1);
-            const completion = completions[0]!;
-            if (!signError) {
-                assert.equal(
-                    completion.outcome,
-                    RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
-                );
-                assert.equal(completion.unitPriceWei, "100");
-                assert.equal(
-                    new Date(completion.placedAt).toISOString(),
-                    completion.placedAt,
-                );
-                assert.equal(completion.leaseId, "lease");
-                assert.equal(completions.length, 1);
-                continue;
-            }
-            assert.deepEqual(completions, [
-                {
-                    leaseId: "lease",
-                    outcome:
-                        RUNTIME_SECURITY.signingLeaseOutcomes
-                            .rejectedBeforeSign,
-                },
-            ]);
-        }
-    });
     it("signs one fully validated token offer without exposing transaction authority", async () => {
         const signedInputs: unknown[] = [];
         const policyWallet = createPolicyWallet({
@@ -237,12 +71,17 @@ describe("OpenSeaPolicyWallet", () => {
         const authorization = tokenAuthorization(100n);
         const typedData = tokenOfferTypedData(authorization);
 
-        const signature = await policyWallet.authorizeOffer(
+        const result = await policyWallet.authorizeOffer(
             authorization,
-            async () => await requestSignature(policyWallet, typedData),
+            async () => {
+                assert.equal(
+                    await requestSignature(policyWallet, typedData),
+                    SIGNATURE,
+                );
+                return submittedOrder(typedData.message);
+            },
         );
-
-        assert.equal(signature, SIGNATURE);
+        assert.deepEqual(result, submittedOrder(typedData.message));
         assert.equal(
             await policyWallet.walletClient.getChainId(),
             OPENSEA_MAINNET_SECURITY_POLICY.chainId,
@@ -307,10 +146,10 @@ describe("OpenSeaPolicyWallet", () => {
         // Match the final salt representation produced by the pinned Seaport SDK.
         typedData.message.salt = OPENSEA_MAINNET_SECURITY_POLICY.zeroBytes32;
 
-        await policyWallet.authorizeOffer(
-            authorization,
-            async () => await requestSignature(policyWallet, typedData),
-        );
+        await policyWallet.authorizeOffer(authorization, async () => {
+            await requestSignature(policyWallet, typedData);
+            return submittedOrder({ ...typedData.message, salt: "0" });
+        });
 
         assert.equal(signedInputs.length, 1);
     });
@@ -355,24 +194,53 @@ describe("OpenSeaPolicyWallet", () => {
         assert.equal(workCalls, 0);
     });
 
-    it("rejects an unmandated collection before OpenSea work starts", async () => {
-        let workCalls = 0;
-        const policyWallet = createPolicyWallet({ allowanceCapWei: 100n });
-        const authorization = tokenAuthorization(100n);
-        authorization.job = {
-            ...authorization.job,
-            collectionId: COLLECTION_ID + 1,
-        };
-
+    it("uses the strategy job ceiling and quantity independently of the wallet allowance", async () => {
+        const wallet = createPolicyWallet({
+            allowanceCapWei: 500n,
+            trustOpenSeaSignedZoneTraitOffers: true,
+        });
+        const job = tokenAuthorization(101n);
         await assert.rejects(
-            () =>
-                policyWallet.authorizeOffer(authorization, async () => {
-                    workCalls += 1;
-                    return null;
-                }),
-            /native bidding mandate rejected offer: collection 2 is not authorized/,
+            wallet.authorizeOffer(job, async () =>
+                assert.fail("unexpected SDK call"),
+            ),
+            /job ceiling/,
         );
-        assert.equal(workCalls, 0);
+        const multi = traitAuthorization(200n);
+        if (multi.job.target.type !== BIDDER_TARGET_TYPE.Collection)
+            throw new Error("expected collection");
+        multi.job.target.quantity = 2;
+        await assert.rejects(
+            wallet.authorizeOffer(
+                { ...multi, totalAmountWei: 201n },
+                async () => assert.fail("unexpected SDK call"),
+            ),
+            /job ceiling/,
+        );
+        // A collection or trait job can request more than one NFT. Its
+        // ceiling is per unit, while the approval applies to the total.
+        await wallet.authorizeOffer(multi, async () => {
+            const data = collectionOfferTypedData(multi);
+            data.message.consideration[0].startAmount = "2";
+            data.message.consideration[0].endAmount = "2";
+            await requestSignature(wallet, data);
+            return submittedOrder(data.message);
+        });
+        await assert.rejects(
+            wallet.authorizeOffer(multi, async () =>
+                requestSignature(wallet, collectionOfferTypedData(multi)),
+            ),
+            /target NFT quantity/,
+        );
+        for (const quantity of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+            multi.job.target.quantity = quantity;
+            await assert.rejects(
+                wallet.authorizeOffer(multi, async () =>
+                    assert.fail("unexpected SDK call"),
+                ),
+                /quantity/,
+            );
+        }
     });
 
     it("requires explicit SignedZone trust before trait offer SDK work starts", async () => {
@@ -403,10 +271,9 @@ describe("OpenSeaPolicyWallet", () => {
         const authorization = traitAuthorization(100n);
 
         await policyWallet.authorizeOffer(authorization, async () => {
-            await requestSignature(
-                policyWallet,
-                collectionOfferTypedData(authorization),
-            );
+            const data = collectionOfferTypedData(authorization);
+            await requestSignature(policyWallet, data);
+            return submittedOrder(data.message);
         });
 
         assert.equal(signedInputs.length, 1);
@@ -494,6 +361,10 @@ describe("OpenSeaPolicyWallet", () => {
                     await assert.rejects(
                         () => requestSignature(policyWallet, typedData),
                         /signer failed/,
+                    );
+                    await assert.rejects(
+                        () => requestSignature(policyWallet, typedData),
+                        /more than one signature/,
                     );
                 }),
             /completed with 0 signatures/,
@@ -594,17 +465,15 @@ describe("OpenSeaPolicyWallet", () => {
         await Promise.all([
             policyWallet.authorizeOffer(first, async () => {
                 await Promise.resolve();
-                await requestSignature(
-                    policyWallet,
-                    tokenOfferTypedData(first),
-                );
+                const data = tokenOfferTypedData(first);
+                await requestSignature(policyWallet, data);
+                return submittedOrder(data.message);
             }),
             policyWallet.authorizeOffer(second, async () => {
                 await Promise.resolve();
-                await requestSignature(
-                    policyWallet,
-                    tokenOfferTypedData(second),
-                );
+                const data = tokenOfferTypedData(second);
+                await requestSignature(policyWallet, data);
+                return submittedOrder(data.message);
             }),
         ]);
 
@@ -637,15 +506,8 @@ describe("OpenSeaPolicyWallet", () => {
         );
     });
 
-    it("keeps tracked cancellation available without a matching placement mandate", async () => {
-        const policyWallet = createPolicyWallet({
-            allowanceCapWei: 100n,
-            biddingMandate: createBiddingMandate({
-                collectionId: COLLECTION_ID + 1,
-                collectionAddress: OTHER_COLLECTION,
-                collectionSlug: "unrelated-placement-authority",
-            }),
-        });
+    it("can cancel a tracked order with placement disabled", async () => {
+        const policyWallet = createPolicyWallet({ allowanceCapWei: 0n });
         let signature: Hex | null = null;
         const sdk = {
             offchainCancelOrder: async (
@@ -685,8 +547,6 @@ function createPolicyWallet(options: {
     signError?: Error;
     signGate?: Promise<void>;
     trustOpenSeaSignedZoneTraitOffers?: boolean;
-    biddingMandate?: BiddingMandate;
-    signingAuthority?: BiddingSigningAuthority;
 }): OpenSeaPolicyWallet {
     const signer: OpenSeaPolicyTypedDataSigner = {
         address: MAKER,
@@ -703,56 +563,28 @@ function createPolicyWallet(options: {
     };
     return new OpenSeaPolicyWallet(signer, {
         wethAddress: OPENSEA_MAINNET_SECURITY_POLICY.wethAddress,
-        signingAuthority: options.signingAuthority,
-        biddingMandate:
-            options.biddingMandate ??
-            createBiddingMandate({
-                allowanceCapWei: options.allowanceCapWei,
-                trustOpenSeaSignedZoneTraitOffers:
-                    options.trustOpenSeaSignedZoneTraitOffers,
-            }),
+        biddingStartPolicy: BiddingStartPolicy.parse({
+            wethAllowanceCapWei: options.allowanceCapWei.toString(),
+            trustOpenSeaSignedZoneTraitOffers:
+                options.trustOpenSeaSignedZoneTraitOffers ?? false,
+            wethApproval: {
+                minPriorityFeePerGasWei: "1",
+                maxFeePerGasWei: "10",
+                maxTotalGasFeeWei: "1000",
+                pendingNoncePolicy: "fail",
+            },
+            onchainCancelMaxGasFeeWei: "1000",
+        }),
     });
 }
 
-function createBiddingMandate(
-    options: {
-        allowanceCapWei?: bigint;
-        trustOpenSeaSignedZoneTraitOffers?: boolean;
-        collectionId?: number;
-        collectionAddress?: string;
-        collectionSlug?: string;
-    } = {},
-): BiddingMandate {
-    return BiddingMandate.parse(
-        {
-            chainId: 1,
-            startPolicy: {
-                wethAllowanceCapWei: (
-                    options.allowanceCapWei ?? 100n
-                ).toString(),
-                trustOpenSeaSignedZoneTraitOffers:
-                    options.trustOpenSeaSignedZoneTraitOffers ?? false,
-                wethApproval: {
-                    minPriorityFeePerGasWei: "1",
-                    maxFeePerGasWei: "10",
-                    maxTotalGasFeeWei: "1000",
-                    pendingNoncePolicy: "fail",
-                },
-                onchainCancelMaxGasFeeWei: "1000",
-            },
-            collections: [
-                {
-                    collectionId: options.collectionId ?? COLLECTION_ID,
-                    artgodSlug: "policy-test",
-                    contractAddress: options.collectionAddress ?? COLLECTION,
-                    openseaSlug: options.collectionSlug ?? COLLECTION_SLUG,
-                    maxUnitBidWei: "100",
-                    maxQuantity: 1,
-                },
-            ],
-        },
-        1,
-    );
+function submittedOrder(message: unknown) {
+    const components = extractSeaportOrderComponentsFromRawOrder(message);
+    assert.ok(components);
+    return {
+        orderHash: hashSeaportOrderComponents(components),
+        protocolAddress: OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+    };
 }
 
 function tokenAuthorization(

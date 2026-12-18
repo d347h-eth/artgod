@@ -6,12 +6,12 @@ import {
     type EvmTransactionPolicyEvent,
 } from "@artgod/shared/evm/transactions";
 import {
-    applyMandatedGasLimitHeadroom,
+    applyGasLimitHeadroom,
     assertAuthorizedTransactionFeeBounds,
     createTransactionPolicyEventLogger,
     freezeTransactionPolicyConfig,
     readRequiredPositiveGasEstimate,
-} from "./viem-mandated-transaction.js";
+} from "./viem-transaction-limits.js";
 
 const AUTHORIZED_FEES: EvmTransactionPolicyConfig["fees"] = {
     minPriorityFeePerGasWei: parseGwei("0.1"),
@@ -21,10 +21,10 @@ const AUTHORIZED_FEES: EvmTransactionPolicyConfig["fees"] = {
     maxFeePerGasWei: parseGwei("20"),
 };
 
-describe("viem-mandated-transaction", () => {
+describe("viem-transaction-limits", () => {
     it("applies ceiling basis-point headroom to gas estimates", () => {
-        expect(applyMandatedGasLimitHeadroom(65_000n)).toBe(78_000n);
-        expect(applyMandatedGasLimitHeadroom(1n)).toBe(2n);
+        expect(applyGasLimitHeadroom(65_000n)).toBe(78_000n);
+        expect(applyGasLimitHeadroom(1n)).toBe(2n);
     });
 
     it("fails closed when gas estimation throws or returns non-positive gas", async () => {

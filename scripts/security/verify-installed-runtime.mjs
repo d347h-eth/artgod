@@ -22,7 +22,7 @@ import {
 } from "../../shared/http/api-security.ts";
 import { BLOCKSPACE_CONTEXT_ANY } from "../../shared/config/blockspace.ts";
 import { TOKEN_MEDIA_FRAME } from "../../shared/media/token-media-frame.ts";
-import { verifyInstalledBiddingPolicy } from "../../backend/scripts/verify-installed-bidding-policy.ts";
+import { verifyInstalledBiddingCommands } from "../../backend/scripts/verify-installed-bidding-commands.ts";
 import {
     startInstalledFixture,
     fixtureGatewayOptions,
@@ -216,7 +216,7 @@ const evidence = {
     broker: { version: brokerVersion, sha256: brokerSha256 },
     checks,
     boundaries: [
-        "Synthetic SQLite and queued backfill. Large policy setup uses repository writes with fixture admission. Trading uses mTLS and synthetic finality, without a running bot, domain worker, wallet, signature, submission or external RPC.",
+        "Disposable SQLite, native gateway and authenticated NATS. The Trading command listener, reconciler and strategy run in this harness with an in-memory marketplace. No wallet, external orders, RPC or indexer work.",
         "Linux Chromium; packaged native/macOS and real extensions require separate QA",
         "Receipt replay models retry after response loss by reusing the original operation ID; this gate does not interrupt a response stream",
     ],
@@ -255,12 +255,20 @@ try {
     );
     checkBackendTempEnvironment(status, "Initial");
     database = new Database(fixture.database, { readonly: true });
+    const tokenJobPath = `/api/ethereum/${fixture.collectionSlug}/1/bidding/job`;
     const receipts = () =>
         database
             .prepare(
-                "SELECT a.client_operation_id,c.command_id,c.job_id,c.requested_revision FROM runtime_accepted_operations a JOIN trading_job_commands c ON c.accepted_operation_id=a.operation_id ORDER BY c.command_id",
+                "SELECT client_operation_id,action,resource,payload_digest FROM runtime_accepted_operations WHERE action = ? ORDER BY rowid",
+            )
+            .all(contract.scopes.biddingConfigure);
+    const commands = () =>
+        database
+            .prepare(
+                "SELECT command_id,job_id,command_kind,requested_revision,status FROM trading_job_commands ORDER BY command_id",
             )
             .all();
+    assert.deepEqual(commands(), []);
     assert.deepEqual(receipts(), []);
     const nss = join(run, "nss");
     mkdirSync(nss);
@@ -332,9 +340,8 @@ try {
         (await workspace.count()) === 0,
     );
     check(
-        "Scope-limited session reads canonical policy",
-        (await browserFetch(page, contract.routes.biddingPolicyStatus))
-            .status === 200,
+        "Scope-limited session reads a bidding job",
+        (await browserFetch(page, tokenJobPath)).status === 200,
     );
     const denied = await mutate(page, randomUUID());
     check(
@@ -354,16 +361,11 @@ try {
         capability.status === 200 &&
             capability.recovery === contract.operationRecovery.lookup,
     );
-    for (const route of [
-        contract.routes.biddingPolicy,
-        contract.routes.biddingPolicyJob,
-        contract.routes.biddingPolicyJobs,
-        contract.routes.biddingPolicyCollections,
-        contract.routes.biddingPolicyLeases,
-    ]) {
-        assert.equal((await browserFetch(page, route)).status, 403);
-    }
-    check("The browser cannot call private job, policy or signing lease reads");
+    check(
+        "Browser access to the reserved internal namespace stays forbidden",
+        (await browserFetch(page, "/v1/internal/bidding-policy")).status ===
+            403,
+    );
     await command("revoke", { sessionId: readOnlyId });
     const sessionId = await admit(page, status, [
         contract.scopes.biddingRead,
@@ -539,21 +541,12 @@ try {
         "Reusing an operation ID with different input is rejected",
         changed.status === 409 && receipts().length === 1,
     );
-    const canonical = await browserFetch(
-        page,
-        contract.routes.biddingPolicyStatus,
-    );
     check(
-        "Browser policy summary reflects the paused job without transferring job history",
-        canonical.body?.requestedRevision === 1 &&
-            canonical.body.enabledJobCount === 0 &&
-            canonical.body.collectionCount === 0 &&
-            canonical.body.unresolvedLeaseCount === 0 &&
-            !(
-                "jobs" in canonical.body ||
-                "collections" in canonical.body ||
-                "unresolvedLeases" in canonical.body
-            ),
+        "Retries leave a single command for the saved job revision",
+        commands().length === 1 &&
+            commands()[0].job_id === first.body.job.jobId &&
+            commands()[0].requested_revision === first.body.job.revision &&
+            first.body.job.revision === 1,
     );
     // Exercise the public wire route with no domain worker running. The publisher
     // must receive a real broker acknowledgment before completing this outbox row.
@@ -629,10 +622,7 @@ try {
     await new Promise((resolve) => hostile.listen(0, "127.0.0.1", resolve));
     const attack = await context.newPage();
     await attack.goto(`http://127.0.0.1:${hostile.address().port}`);
-    const beforeHostile = await browserFetch(
-        page,
-        contract.routes.biddingPolicyStatus,
-    );
+    const beforeHostile = await browserFetch(page, tokenJobPath);
     assert.equal(beforeHostile.status, 200);
     await attack.evaluate(
         async ({ origin, path, body }) => {
@@ -653,10 +643,7 @@ try {
             body: { ...fixture.mutation.body, ceilingEth: "0.004" },
         },
     );
-    const afterHostile = await browserFetch(
-        page,
-        contract.routes.biddingPolicyStatus,
-    );
+    const afterHostile = await browserFetch(page, tokenJobPath);
     assert.equal(afterHostile.status, 200);
     check(
         "Hostile browser origin cannot change the accepted database state",
@@ -666,7 +653,7 @@ try {
     );
     const anonymousStatus = await new Promise((resolve, reject) => {
         const request = https.get(
-            `${status.origin}${contract.routes.biddingPolicyStatus}`,
+            `${status.origin}${tokenJobPath}`,
             fixtureGatewayOptions(status),
             (response) => {
                 response.resume();
@@ -679,7 +666,7 @@ try {
         request.on("error", reject);
     });
     check(
-        "Local HTTPS client without credentials cannot read private policy",
+        "Local HTTPS client without credentials cannot read bidding jobs",
         anonymousStatus === 401,
     );
     await command("revoke", { sessionId });
@@ -752,7 +739,7 @@ try {
     // Ensure neither the async call boundary nor a retry can outlive its receipt.
     const tokenCommand = {
         method: "PUT",
-        path: `/api/ethereum/${fixture.collectionSlug}/1/bidding/job`,
+        path: tokenJobPath,
     };
     const tokenBody = {
         status: fixture.mutation.body.status,
@@ -768,6 +755,7 @@ try {
         const command = { ...tokenCommand, method };
         const saved = await mutate(page, tokenOperationId, input, command);
         const committed = receipts();
+        const pending = commands();
         const replay = await mutate(
             page,
             tokenOperationId,
@@ -787,21 +775,28 @@ try {
                 committed.some(
                     (row) => row.client_operation_id === tokenOperationId,
                 ) &&
-                JSON.stringify(receipts()) === JSON.stringify(committed),
+                JSON.stringify(receipts()) === JSON.stringify(committed) &&
+                JSON.stringify(commands()) === JSON.stringify(pending),
         );
     }
-    evidence.biddingPolicy = await verifyInstalledBiddingPolicy({
+    evidence.biddingCommands = await verifyInstalledBiddingCommands({
         database: fixture.database,
         epoch: status.epoch,
-        bidderBootstrap: () => command("biddingBootstrap"),
-        browserFetch: (path) => browserFetch(page, path),
-        restart: async () => {
-            status = await command("restart");
-            checkBackendTempEnvironment(status, "Policy recovery");
-            return status.epoch;
-        },
+        streamPrefix: config.streamPrefix,
+        bootstrap: await command("biddingBootstrap"),
+        save: (jobStatus) =>
+            mutate(
+                page,
+                randomUUID(),
+                { ...tokenBody, status: jobStatus },
+                tokenCommand,
+            ),
+        read: () => browserFetch(page, tokenJobPath),
+        commands,
         check,
     });
+    status = await command("restart");
+    checkBackendTempEnvironment(status, "After bidding");
     const session = await browserFetch(page, contract.routes.session);
     check(
         "The restarted gateway responds to the browser and denies the old session before shutdown",
@@ -866,20 +861,21 @@ try {
         "scripts/build/cargo-projects.mjs",
         "scripts/build/native-runtime-dependencies.mjs",
         "backend/scripts/prepare-installed-runtime-fixture.ts",
-        "backend/scripts/verify-installed-bidding-policy.ts",
+        "backend/scripts/verify-installed-bidding-commands.ts",
         "backend/src/infra/trading/sqlite-bidding-jobs-repository.ts",
-        "trading/src/adapters/runtime/mtls-bidding-signing-policy.ts",
-        "trading/src/application/use-cases/bidding/synchronize-bidding-policy.ts",
+        "trading/src/adapters/jobs/nats-bidding-job-command-signal-listener.ts",
+        "trading/src/adapters/jobs/sqlite-bidding-job-command-repository.ts",
+        "trading/src/adapters/jobs/sqlite-bidding-job-runtime-state.ts",
+        "trading/src/adapters/jobs/sqlite-bidding-job-source.ts",
+        "trading/src/application/use-cases/bidding/bidding-job-command-reconciler.ts",
+        "trading/src/application/use-cases/bidding/bidder.ts",
         "src-tauri/crates/artgod-runtime-authority/examples/installed_fixture.rs",
         "shared/security/runtime-contract.json",
         "shared/security/runtime-bootstrap.ts",
         "backend/src/http-app.ts",
         "backend/src/http/common/runtime-security.ts",
-        "backend/src/http/handlers/trading/canonical-bidding-policy.ts",
-        "backend/src/application/use-cases/trading/canonical-bidding-policy.ts",
         "backend/src/application/security/installed-command-executor.ts",
         "backend/src/application/security/command-targets.ts",
-        "shared/security/bidding-policy.ts",
         "backend/src/http/common/token-image-cache-static.ts",
         "backend/src/http/common/userland-content-security.ts",
         "shared/media/token-media-frame.ts",
@@ -889,12 +885,10 @@ try {
         "shared/media/token-image-cache-source.ts",
         "backend/src/application/security/authorized-application.ts",
         "backend/src/infra/security/sqlite-accepted-operation.ts",
-        "backend/src/infra/security/sqlite-bidding-policy.ts",
-        "backend/src/infra/security/sqlite-bidding-policy-reads.ts",
         "backend/src/infra/queue/sqlite-backend-command-outbox.ts",
         "backend/src/infra/queue/backend-command-publisher.ts",
         "database/migrations/076_backend_command_outbox.sql",
-        "database/migrations/077_bidding_policy_generation.sql",
+        "database/migrations/087_retire_bidding_authorization.sql",
         "frontend/src/routes/connect/+page.svelte",
         "frontend/src/lib/backend-api.ts",
         "frontend/src/lib/session/browser-operation-recovery.ts",

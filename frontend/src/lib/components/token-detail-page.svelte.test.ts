@@ -131,7 +131,6 @@ describe('token detail page', () => {
 							lastError: null
 						},
 						biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Inactive,
-						biddingAuthorization: null,
 						ownMakerAddress: null,
 						bids: [
 							{

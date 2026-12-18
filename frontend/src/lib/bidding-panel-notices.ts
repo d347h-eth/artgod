@@ -248,7 +248,6 @@ function activeOfferOnchainCancelWindowExpiresAtMs(
 }
 
 export function buildBiddingPanelNotices(input: {
-	authorizationRecoveryMessage: string | null;
 	runtimeLastError: string | null;
 	policyDeferral: ApiBiddingJobPolicyDeferral | null | undefined;
 	traitOfferTrustRequired: boolean;
@@ -260,28 +259,19 @@ export function buildBiddingPanelNotices(input: {
 }): BiddingPanelNotice[] {
 	const notices: BiddingPanelNotice[] = [];
 
-	if (input.authorizationRecoveryMessage) {
+	if (input.runtimeLastError?.trim()) {
+		const formatted = formatBiddingPanelError(input.runtimeLastError);
 		notices.push({
-			id: 'authorization-recovery',
-			severity: 'warn',
-			label: 'authorization',
-			message: input.authorizationRecoveryMessage
+			id: 'runtime-error',
+			severity: 'error',
+			label: 'error',
+			message: formatted.message,
+			detail: formatted.detail
 		});
-	} else {
-		if (input.runtimeLastError?.trim()) {
-			const formatted = formatBiddingPanelError(input.runtimeLastError);
-			notices.push({
-				id: 'runtime-error',
-				severity: 'error',
-				label: 'error',
-				message: formatted.message,
-				detail: formatted.detail
-			});
-		}
-		const deferralNotice = formatPolicyDeferralNotice(input.policyDeferral, input.nowMs);
-		if (deferralNotice) {
-			notices.push(deferralNotice);
-		}
+	}
+	const deferralNotice = formatPolicyDeferralNotice(input.policyDeferral, input.nowMs);
+	if (deferralNotice) {
+		notices.push(deferralNotice);
 	}
 
 	if (input.traitOfferTrustRequired) {

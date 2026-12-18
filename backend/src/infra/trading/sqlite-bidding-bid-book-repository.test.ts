@@ -25,7 +25,6 @@ import {
     COLLECTION_BIDDING_BID_SCOPE_FILTER,
     COLLECTION_BIDDING_BID_BOOK_OWNERSHIP_FILTER,
     COLLECTION_BIDDING_TRAIT_FILTER_JOIN_MODE,
-    TRADING_BIDDING_AUTHORIZATION_STATUS,
     TRADING_BIDDING_BID_BOOK_SOURCE,
     TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE,
     TRADING_BIDDING_BID_BOOK_PRICE_KIND,
@@ -726,7 +725,7 @@ describe("SqliteBiddingBidBookRepository", () => {
             bidBook.biddingBotStatus,
             TRADING_BOT_LIFECYCLE_STATUS.Inactive,
         );
-        assert.equal(bidBook.biddingAuthorization, null);
+        assert.ok(!("biddingAuthorization" in bidBook));
         assert.ok(
             apm.spans.some(
                 (span) =>
@@ -797,7 +796,7 @@ describe("SqliteBiddingBidBookRepository", () => {
             bidBook.biddingBotStatus,
             TRADING_BOT_LIFECYCLE_STATUS.Starting,
         );
-        assert.equal(bidBook.biddingAuthorization, null);
+        assert.ok(!("biddingAuthorization" in bidBook));
     });
 
     it("renders local job intent before the first bidding runtime identity exists", () => {
@@ -912,9 +911,9 @@ describe("SqliteBiddingBidBookRepository", () => {
         assert.deepEqual(publicBook.bids, []);
     });
 
-    it("keeps bot feed and active collection authorization as independent signals", () => {
+    it("shows queued intent when the bot heartbeat is live without a collection allowlist", () => {
         const repository = new SqliteBiddingBidBookRepository();
-        seedBiddingRuntime(collectionId, false);
+        seedBiddingRuntime(collectionId);
         insertProjectedState(collectionId, Date.now());
 
         const bidBook = repository.listCollectionBidBook({
@@ -931,47 +930,12 @@ describe("SqliteBiddingBidBookRepository", () => {
             bidBook.state.source,
             TRADING_BIDDING_BID_BOOK_SOURCE.BotSnapshot,
         );
-        assert.deepEqual(bidBook.biddingAuthorization, {
-            status: TRADING_BIDDING_AUTHORIZATION_STATUS.NotIncluded,
-            maxUnitBidWei: null,
-            maxQuantity: null,
-        });
         assert.equal(
             bidBook.bids[0]?.materialization.kind ===
                 TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent
                 ? bidBook.bids[0].materialization.phase
                 : null,
-            TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.AuthorizationRequired,
-        );
-    });
-
-    it("requires a new authorization when canonical collection identity changed", () => {
-        const repository = new SqliteBiddingBidBookRepository();
-        seedBiddingRuntime(collectionId, true, {
-            contractAddress: "0x2222222222222222222222222222222222222222",
-        });
-
-        const bidBook = repository.listCollectionBidBook({
-            chainId: 1,
-            collectionId,
-            includeOwnJobContext: true,
-            scopeFilter: COLLECTION_BIDDING_BID_SCOPE_FILTER.Collection,
-            traitFilterJoinMode: COLLECTION_BIDDING_TRAIT_FILTER_JOIN_MODE.Or,
-            selectedTraits: [],
-            selectedTraitRanges: [],
-        });
-
-        assert.deepEqual(bidBook.biddingAuthorization, {
-            status: TRADING_BIDDING_AUTHORIZATION_STATUS.UpdateRequired,
-            maxUnitBidWei: "200",
-            maxQuantity: 1,
-        });
-        assert.equal(
-            bidBook.bids[0]?.materialization.kind ===
-                TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent
-                ? bidBook.bids[0].materialization.phase
-                : null,
-            TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.AuthorizationRequired,
+            TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Queued,
         );
     });
 
@@ -1706,10 +1670,10 @@ describe("SqliteBiddingBidBookRepository", () => {
             ),
         ),
     )(
-        "keeps an unauthorized tracked token bid unconfirmed and cancellable through $status after spec edit=$editSpec with previous verification=$verifiedAt",
+        "keeps a stopped bot’s tracked token bid unconfirmed and cancellable through $status after spec edit=$editSpec with previous verification=$verifiedAt",
         ({ editSpec, status, verifiedAt }) => {
             const jobs = new SqliteBiddingJobsRepository();
-            const activeOrderId = "tracked-unauthorized-order";
+            const activeOrderId = "tracked-order";
             const input = {
                 chainId: 1,
                 collectionId,
@@ -1724,8 +1688,8 @@ describe("SqliteBiddingBidBookRepository", () => {
                 created.commands.map((command) => command.commandKind),
                 [TRADING_JOB_COMMAND_KIND.JobCreated],
             );
-            // A fresh boot clears verification, but retains durable active-order evidence.
-            seedBiddingBotRuntimeState(TRADING_BOT_RUNTIME_STATE.Running);
+            // The last order remains cancellable after Stop, even after a later job edit.
+            seedBiddingBotRuntimeState(TRADING_BOT_RUNTIME_STATE.Stopped);
             seedJobRuntimeState({
                 jobId: created.job.jobId,
                 currentPriceWei: "150",
@@ -1753,10 +1717,6 @@ describe("SqliteBiddingBidBookRepository", () => {
                 readCanonicalTraits: () => [],
                 includeOwnJobContext: true,
             });
-            assert.equal(
-                book.biddingAuthorization?.status,
-                TRADING_BIDDING_AUTHORIZATION_STATUS.NotIncluded,
-            );
             const tracked = book.bids.find(
                 (bid) => bid.orderId === activeOrderId,
             );
@@ -1775,7 +1735,7 @@ describe("SqliteBiddingBidBookRepository", () => {
                     book.bids.find(
                         (bid) => bid.isOwn && bid.orderId !== activeOrderId,
                     )?.materialization.phase,
-                    TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.AuthorizationRequired,
+                    TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.WaitingForBot,
                 );
             }
 
@@ -1942,10 +1902,6 @@ describe("SqliteBiddingBidBookRepository", () => {
             bidBook.biddingBotStatus,
             TRADING_BOT_LIFECYCLE_STATUS.Inactive,
         );
-        assert.equal(
-            bidBook.biddingAuthorization?.status,
-            TRADING_BIDDING_AUTHORIZATION_STATUS.Inactive,
-        );
 
         assert.deepEqual(
             ownRows.map((bid) => ({
@@ -1969,10 +1925,7 @@ describe("SqliteBiddingBidBookRepository", () => {
 
     it("keeps real own indexed orders as market rows when only orders fallback has live evidence", () => {
         const repository = new SqliteBiddingBidBookRepository();
-        seedBiddingBotRuntimeState(
-            TRADING_BOT_RUNTIME_STATE.Running,
-            collectionId,
-        );
+        seedBiddingBotRuntimeState(TRADING_BOT_RUNTIME_STATE.Running);
         db.prepare(
             "UPDATE trading_bot_runtime_state SET heartbeat_at = ? WHERE bot_kind = ?",
         ).run("2026-05-17T00:00:00Z", TRADING_BOT_KIND.Bidding);
@@ -2119,10 +2072,7 @@ describe("SqliteBiddingBidBookRepository", () => {
             ceilingWei: "450",
             traits: targetTraits,
         });
-        seedBiddingBotRuntimeState(
-            TRADING_BOT_RUNTIME_STATE.Stopped,
-            collectionId,
-        );
+        seedBiddingBotRuntimeState(TRADING_BOT_RUNTIME_STATE.Stopped);
         db.prepare(
             "UPDATE trading_jobs SET revision = @revision, updated_at = @updatedAt WHERE job_id = @jobId",
         ).run({
@@ -2243,10 +2193,7 @@ describe("SqliteBiddingBidBookRepository", () => {
                 ceilingWei: "500",
                 traits: targetTraits,
             });
-            seedBiddingBotRuntimeState(
-                TRADING_BOT_RUNTIME_STATE.Running,
-                collectionId,
-            );
+            seedBiddingBotRuntimeState(TRADING_BOT_RUNTIME_STATE.Running);
             db.prepare(
                 "UPDATE trading_jobs SET revision = @revision, updated_at = @updatedAt WHERE job_id = @jobId",
             ).run({
@@ -2361,10 +2308,7 @@ describe("SqliteBiddingBidBookRepository", () => {
             ceilingWei: "450",
             traits: [{ type: "Biome", value: "42" }],
         });
-        seedBiddingBotRuntimeState(
-            TRADING_BOT_RUNTIME_STATE.Stopped,
-            collectionId,
-        );
+        seedBiddingBotRuntimeState(TRADING_BOT_RUNTIME_STATE.Stopped);
         db.prepare("UPDATE trading_jobs SET revision = 2 WHERE job_id = ?").run(
             jobId,
         );
@@ -2462,7 +2406,6 @@ describe("SqliteBiddingBidBookRepository", () => {
                 source === TRADING_BIDDING_BID_BOOK_SOURCE.BotSnapshot
                     ? TRADING_BOT_RUNTIME_STATE.Running
                     : TRADING_BOT_RUNTIME_STATE.Stopped,
-                collectionId,
             );
             db.prepare(
                 "UPDATE trading_jobs SET revision = 2 WHERE job_id = ?",
@@ -2798,10 +2741,7 @@ describe("SqliteBiddingBidBookRepository", () => {
         const jobsRepository = new SqliteBiddingJobsRepository();
         const bidBookRepository = new SqliteBiddingBidBookRepository();
         const targetTraits = [{ type: "Biome", value: "42" }];
-        seedBiddingBotRuntimeState(
-            TRADING_BOT_RUNTIME_STATE.Running,
-            collectionId,
-        );
+        seedBiddingBotRuntimeState(TRADING_BOT_RUNTIME_STATE.Running);
         insertProjectedState(collectionId, Date.now());
 
         const created = jobsRepository.upsertCollectionJob({
@@ -3034,10 +2974,7 @@ describe("SqliteBiddingBidBookRepository", () => {
     it("keeps the active own market row visible after price tier reapply until fresh runtime arrives", () => {
         const jobsRepository = new SqliteBiddingJobsRepository();
         const bidBookRepository = new SqliteBiddingBidBookRepository();
-        seedBiddingBotRuntimeState(
-            TRADING_BOT_RUNTIME_STATE.Running,
-            collectionId,
-        );
+        seedBiddingBotRuntimeState(TRADING_BOT_RUNTIME_STATE.Running);
         insertProjectedState(collectionId, Date.now());
 
         const created = jobsRepository.upsertTokenJob({
@@ -3510,20 +3447,9 @@ describe("SqliteBiddingBidBookRepository", () => {
     });
 });
 
-function seedBiddingRuntime(
-    collectionId: number,
-    authorizeCollection: boolean = true,
-    authorizationIdentity: {
-        contractAddress?: string;
-        openseaSlug?: string;
-    } = {},
-): void {
+function seedBiddingRuntime(collectionId: number): void {
     seedCollectionBiddingJob(collectionId);
-    seedBiddingBotRuntimeState(
-        TRADING_BOT_RUNTIME_STATE.Running,
-        authorizeCollection ? collectionId : undefined,
-        authorizationIdentity,
-    );
+    seedBiddingBotRuntimeState();
 }
 
 function seedCollectionBiddingJob(collectionId: number): void {
@@ -3546,38 +3472,17 @@ function seedCollectionBiddingJob(collectionId: number): void {
 
 function seedBiddingBotRuntimeState(
     state: TradingBotRuntimeState = TRADING_BOT_RUNTIME_STATE.Running,
-    authorizedCollectionId?: number,
-    authorizationIdentity: {
-        contractAddress?: string;
-        openseaSlug?: string;
-    } = {},
 ): void {
-    const sessionId = "bidding-runtime-session";
     db.prepare(
         "INSERT INTO trading_bot_runtime_state " +
-            "(bot_kind, chain_id, wallet_id, address, runtime_session_id, state, heartbeat_at, started_at, updated_at, last_error) " +
-            "VALUES (?, 1, 'wallet-1', ?, ?, ?, ?, ?, ?, NULL)",
+            "(bot_kind, chain_id, wallet_id, address, state, heartbeat_at, started_at, updated_at, last_error) " +
+            "VALUES (?, 1, 'wallet-1', ?, ?, ?, ?, ?, NULL)",
     ).run(
         TRADING_BOT_KIND.Bidding,
         BIDDING_MAKER_ADDRESS,
-        sessionId,
         state,
         new Date().toISOString(),
         new Date().toISOString(),
-        new Date().toISOString(),
-    );
-    if (authorizedCollectionId === undefined) {
-        return;
-    }
-    db.prepare(
-        "INSERT INTO trading_bidding_runtime_authorized_collections " +
-            "(runtime_session_id, chain_id, wallet_id, collection_id, contract_address, opensea_slug, max_unit_bid_wei, max_quantity, published_at) " +
-            "VALUES (?, 1, 'wallet-1', ?, ?, ?, '200', 1, ?)",
-    ).run(
-        sessionId,
-        authorizedCollectionId,
-        authorizationIdentity.contractAddress ?? COLLECTION_ADDRESS,
-        authorizationIdentity.openseaSlug ?? BID_BOOK_FIXTURE_OPENSEA_SLUG,
         new Date().toISOString(),
     );
 }

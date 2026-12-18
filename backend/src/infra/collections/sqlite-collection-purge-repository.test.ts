@@ -378,63 +378,22 @@ describe("SqliteCollectionPurgeRepository", () => {
         );
     });
 
-    it("preserves accepted receipts, authorizations and uncertain leases instead of triggering a foreign-key deletion failure", () => {
-        const jobId = `job-${collectionId}`;
+    it("keeps request replay receipts independent of collection cleanup", () => {
         db.prepare(
             "INSERT INTO runtime_accepted_operations(operation_id,client_operation_id,principal_id,session_handle,epoch,action,resource,payload_digest,accepted_at) VALUES ('accepted','client','operator','session','epoch',?,'{}',?,CURRENT_TIMESTAMP)",
         ).run(RUNTIME_SECURITY.scopes.biddingConfigure, "ab".repeat(32));
-        const revision = db
-            .prepare(
-                "INSERT INTO bidding_policy_revisions(accepted_operation_id) VALUES ('accepted')",
-            )
-            .run().lastInsertRowid;
-        db.prepare(
-            "INSERT INTO bidding_job_authorizations(job_id,job_revision,policy_revision,accepted_operation_id,contract_address,opensea_slug) VALUES (?,1,?,'accepted',?,'fixture')",
-        ).run(jobId, revision, COLLECTION_ADDRESS);
-        db.prepare(
-            "INSERT INTO bidding_signature_leases(lease_id,epoch,job_id,job_revision,policy_revision,order_digest,content_digest,chain_id,maker_address,order_hash,expires_at,outcome) VALUES ('lease','epoch',?,1,?,?,?,1,?,?,1,?)",
-        ).run(
-            jobId,
-            revision,
-            "ab".repeat(32),
-            "cd".repeat(32),
-            MAKER_ADDRESS,
-            "0x" + "ef".repeat(32),
-            RUNTIME_SECURITY.signingLeaseOutcomes.uncertain,
+        new SqliteCollectionPurgeRepository().purgeCollectionData({
+            chainId: 1,
+            collectionId,
+        });
+        assert.equal(countRows("collections", collectionId), 0);
+        assert.ok(
+            db
+                .prepare(
+                    "SELECT 1 FROM runtime_accepted_operations WHERE operation_id='accepted'",
+                )
+                .get(),
         );
-        const repository = new SqliteCollectionPurgeRepository();
-        for (const outcome of [
-            RUNTIME_SECURITY.signingLeaseOutcomes.uncertain,
-            RUNTIME_SECURITY.signingLeaseOutcomes.submitted,
-            RUNTIME_SECURITY.signingLeaseOutcomes.rejectedBeforeSign,
-        ]) {
-            db.prepare(
-                "UPDATE bidding_signature_leases SET outcome=? WHERE lease_id='lease'",
-            ).run(outcome);
-            assert.throws(
-                () =>
-                    repository.purgeCollectionData({
-                        chainId: 1,
-                        collectionId,
-                    }),
-                PurgeCollectionConflictError,
-            );
-            assert.equal(countRows("collections", collectionId), 1);
-            for (const table of [
-                "runtime_accepted_operations",
-                "bidding_job_authorizations",
-                "bidding_signature_leases",
-            ]) {
-                assert.equal(
-                    (
-                        db
-                            .prepare(`SELECT count(*) AS count FROM ${table}`)
-                            .get() as { count: number }
-                    ).count,
-                    1,
-                );
-            }
-        }
     });
 });
 

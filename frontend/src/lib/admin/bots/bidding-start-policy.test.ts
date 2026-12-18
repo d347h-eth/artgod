@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BIDDING_CONFIG_ENV_KEY } from '@artgod/shared/config/bidding';
 import type { AdminConfigField, AdminConfigState } from '$lib/admin/configuration/ports';
 import {
-	buildActiveBiddingPolicySummary,
+	buildActiveWalletLimitsSummary,
 	buildBiddingSettingsSummary
 } from './bidding-start-policy';
 
@@ -164,8 +164,8 @@ describe('buildBiddingSettingsSummary', () => {
 		expect(() => buildBiddingSettingsSummary(missingField)).toThrow(key);
 	});
 
-	it('formats the generation-frozen active policy with exact units and scope', () => {
-		const summary = buildActiveBiddingPolicySummary(makeConfig(), {
+	it('formats the active wallet limits with exact units and scope', () => {
+		const summary = buildActiveWalletLimitsSummary(makeConfig(), {
 			wethAllowanceCapWei: '1500000000000000000',
 			trustOpenSeaSignedZoneTraitOffers: true,
 			wethApproval: {
@@ -204,7 +204,7 @@ describe('buildBiddingSettingsSummary', () => {
 			current.find((entry) => entry.key === BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth)?.value
 		).toBe('disabled (waits 5 min for offchain cancel)');
 
-		const active = buildActiveBiddingPolicySummary(makeConfig(), {
+		const active = buildActiveWalletLimitsSummary(makeConfig(), {
 			wethAllowanceCapWei: '1500000000000000000',
 			trustOpenSeaSignedZoneTraitOffers: true,
 			wethApproval: {

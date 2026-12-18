@@ -25,12 +25,12 @@ import {
 } from "../../utils/bidding-log.js";
 import { BIDDING_ONCHAIN_CANCEL_ERROR_CODE } from "../../application/use-cases/bidding/bidding-service.js";
 import {
-    applyMandatedGasLimitHeadroom,
+    applyGasLimitHeadroom,
     assertAuthorizedTransactionFeeBounds,
     createTransactionPolicyEventLogger,
     freezeTransactionPolicyConfig,
     readRequiredPositiveGasEstimate,
-} from "./viem-mandated-transaction.js";
+} from "./viem-transaction-limits.js";
 
 const log = createBiddingComponentLogger(
     BIDDING_LOG_COMPONENT.SeaportOrderCancelService,
@@ -72,7 +72,7 @@ export class SeaportOnchainCancelDisabledError extends Error {
     }
 }
 
-// Raised when the estimated worst-case network fee exceeds the mandate's onchain-cancel gas cap.
+// Raised when the estimated worst-case network fee exceeds the reviewed onchain cancellation fee cap.
 export class SeaportOnchainCancelGasCapExceededError extends Error {
     public readonly code = BIDDING_ONCHAIN_CANCEL_ERROR_CODE.GasCapExceeded;
     public readonly worstCaseGasFeeWei: bigint;
@@ -154,7 +154,7 @@ type SeaportCancelWriteClient = {
     }): Promise<Hash>;
 };
 
-// Direct Seaport 1.6 onchain order cancellation bounded by ArtGod's native custody mandate.
+// Direct Seaport 1.6 onchain order cancellation bounded by the wallet limits reviewed at unlock.
 export class ViemSeaportOrderCancelService implements SeaportOrderCancelPort {
     private readonly seaportAddress: Address;
     private readonly authorization: Readonly<SeaportOrderCancelAuthorization>;
@@ -289,7 +289,7 @@ export class ViemSeaportOrderCancelService implements SeaportOrderCancelPort {
                 fromAddress: makerAddress,
             }),
         ]);
-        const gasLimit = applyMandatedGasLimitHeadroom(gasEstimate);
+        const gasLimit = applyGasLimitHeadroom(gasEstimate);
         const worstCaseGasFeeWei = gasLimit * preparedPolicy.maxFeePerGasWei;
 
         if (worstCaseGasFeeWei > this.authorization.maxTotalGasFeeWei) {
