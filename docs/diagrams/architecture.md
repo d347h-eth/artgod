@@ -64,7 +64,6 @@ flowchart LR
 
     LocalUI -->|same-origin HTTPS| Gateway
     Gateway <-->|mutual TLS| Backend
-    Trading -->|private bidding policy and leases| Backend
     HostedUI -->|read-only backend contract| Backend
     Backend -->|read models and transactions| DB
     Backend <--> Cache

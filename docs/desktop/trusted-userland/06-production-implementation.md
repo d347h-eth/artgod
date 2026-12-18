@@ -34,9 +34,9 @@ host-only and SameSite Strict. Passive polling does not renew idle expiry. A loc
 session disables the mounted workspace while preserving drafts for reconnection.
 
 Native acceptance is the linearization point for a new interactive operation.
-Revocation denies subsequent admissions; accepted work may still finish. Durable
-commands retain nonsecret provenance. Automation stop, policy changes and external
-settlement have separate domain semantics.
+Revocation denies subsequent admissions; accepted work may still finish. Backend
+retains operation receipts separately from bidding commands. Stopping the
+bot and settling outstanding orders have separate domain semantics.
 
 Catalog mutations commit desired state, the final response and queued work in one
 SQLite transaction. External identity probes run before that transaction, then
@@ -64,13 +64,13 @@ Private backend ports enforce their permitted service roles. Browser operations
 enter the common application authority through the gateway, which preserves CSRF
 and operation IDs, strips supplied authority headers and injects the actual session.
 
-## Canonical bidding and recovery
+## Bidding and command recovery
 
-Saved Userland jobs own their target, strategy, collection identity, quantity and
-price limits. Admin no longer collects duplicate per-bot manifests. Native startup
-still owns wallet unlock, recipient integrity, allowance cap, fees, nonce policy
-and SignedZone trust. Accepted bidding changes atomically persist the desired
-revision, policy, receipt and command.
+Backend checks the installed Userland session and permission through native
+authority, validates the input and commits the request receipt, result,
+job revision and durable commands in one transaction. Replaying an operation
+returns the original result. Its digest compares inputs for deduplication.
+It provides no independent proof of authenticity to Trading.
 
 ### Browser commands
 
@@ -103,60 +103,34 @@ panel reports confirmed changes and the counts still unconfirmed or skipped.
 OpenSea collection identity verification has a deadline before the mutation
 transaction. A late response cannot start that transaction after timeout.
 
-### Bounded policy reads
+### Job processing and wallet limits
 
-Backend returns a summary to Userland and the private runtime. The browser can
-filter the pending submission count by job. Native startup reads collection
-limits and the outstanding count. Admin assembles its display from additional
-pages of enabled jobs and unresolved submissions. Trading keeps the enabled
-job identities for synchronization and checks both count and identity against
-its active schedule before acknowledging a revision.
+Admin requests a manual start. Native unlock freezes the recipient, wallet,
+chain, WETH allowance, fees, nonce behavior and SignedZone trust. The v5
+handoff carries these settings and the service identity. There is no job
+list, collection selection, startup grant or periodic synchronization.
 
-Each job or collection page is pinned to the requested revision and content
-digest. A concurrent change invalidates that traversal. A separate cursor
-advances recovery through live signing leases for the assigned wallet. All
-responses respect the existing byte limit. Previously saved enabled jobs that
-exceed it individually are excluded from bidding and counted for review.
-Activation validates the expanded job, including its immutable trait preset,
-before commit. Pause and archive remain available.
+Trading loads enabled declarations from SQLite after unlock. New Userland
+writes wake it over authenticated NATS. Startup and polling also read pending
+commands. A strategy pass keeps its individual job revision. Later edits
+produce another command and leave other jobs alone. The bot checks the SDK
+order against that job and the frozen wallet limits. Its unlocked wallet key
+signs EIP-712 Seaport order data for submission to OpenSea. Backend never
+receives that key or signs on the wallet's behalf.
 
-The security migrations retain their original filenames when integrated with
-the metadata and orderbook changes. The migration ledger keys on full filenames,
-so matching numeric prefixes do not cause reruns. In particular,
-`077_bidding_policy_generation.sql` maintains a transactional generation stamp for the canonical
-inputs. Backend streams the declaration into the digest when those inputs
-change. Lease and acknowledgement writes leave the cached declaration usable.
-Current job, receipt and lease checks still read SQLite in their owning
-transactions.
+Stopping the bot leaves cancellation commands pending. A normal manual
+start processes them even with no enabled jobs. Live startup can change the
+WETH allowance in this case. Normal market discovery and tracked-order
+recovery remain. If OpenSea receives an offer but Trading misses its response,
+there may be no local order ID to cancel. See the [runtime contract](../../trading/01-bidding-runtime-and-jobs.md).
 
-Immediately before signing, the signer requests one current job and validates the
-exact job revision and final typed order. A SQLite lease atomically binds the full
-policy digest, requested revision, job revision, maker, Seaport order hash and
-expiry. It remains open through SDK submission. Canonical collection identity
-changes invalidate accepted jobs until the user reviews and saves them again.
+Ordinary jobs, job revisions, commands and tracked orders survive the
+upgrade without a re-save. Intermediate policy and unresolved submission
+records are discarded. Terminal command failures stay terminal.
 
-Requested and effective revisions describe the signer's rules for new offers;
-already published offers and cancellations retain their separate bid-book lifecycle.
-Older signatures and unknown
-submission results may keep earlier limits effective. Failed completion receipts
-block another signature until recorded. Browser expiry, restart and local time do
-not clear uncertainty. For the assigned wallet, finalized chain evidence of
-expiration, cancellation or full fill resolves unknown orders. Recovery verifies
-the chain and finalized block identity. The status call uses
-[EIP-1898](https://eips.ethereum.org/EIPS/eip-1898) with the finalized block hash
-and `requireCanonical: true`; unsupported RPC endpoints leave recovery pending.
-This retains the configured-RPC trust
-assumption. Current trading services can recover old-epoch leases.
-
-An empty startup grant permits recovery only. The recovery loop starts its first
-finality check one polling interval after startup and advances past failed reads
-before revisiting them. That path creates no transaction
-client, allowance action, marketplace SDK or command consumer. After enabling a
-job, stop and start the bot to activate normal bidding.
-
-Installed collection purge fails closed: a disabled collection or DB snapshot
-cannot prove that all workers and external effects have stopped. Recovery records
-are retained until a supervisor-owned quiescence protocol permits deletion.
+Installed collection purge remains blocked because a disabled collection or a
+database snapshot cannot prove that all workers and external effects have
+stopped. Job, command and order records remain intact.
 The installed workspace omits the unavailable purge action. This is an explicit
 operational limitation; BKL-065 remains open.
 
@@ -203,7 +177,7 @@ yarn check:runtime-security
 yarn build:userland
 yarn build:desktop-runtime
 yarn test:security:browser-ui
-yarn test:bidding:authorization
+yarn test:bidding:wallet
 yarn test:security:content
 yarn node src-tauri/crates/artgod-runtime-identity/tests/browser-trust.mjs
 yarn test:security:installed-runtime "$ARTGOD_TEST_NATS_BINARY"
@@ -214,7 +188,15 @@ uses production native authority, compiled backend, SQLite migrations and real
 NATS. Admission replies stay in a private pipe; never copy tickets, profiles or
 keys into tracked evidence. See the [native driver contract](../../../src-tauri/crates/artgod-runtime-authority/examples/installed_fixture.md).
 
-### December 15 policy and command verification
+The installed gate sends an authenticated job edit through the real browser,
+Backend and NATS listener to the Trading command reconciler. Its synthetic
+marketplace returns a tracked order. The browser pauses the job while Trading
+is stopped. The next start with no enabled jobs must cancel it exactly once.
+
+The dated records below describe earlier builds. Their collection review,
+schedule revision and submission recovery mechanisms have since been retired.
+
+### December 15 historical policy and command verification
 
 The Linux x64 no-bundle release build at `720bf91f` passed release-adjacent
 runtime comparison, native dependency loads and staged NATS loopback checks.
@@ -287,7 +269,7 @@ host-context runs. They establish no host-trust installation, GUI launch, signed
 package, hosted image, live wallet/order or exact-commit remote CI result.
 
 Four medium findings were deferred on November 10. The current
-[policy and recovery contracts](#canonical-bidding-and-recovery) supersede the
+[bidding and recovery contracts](#bidding-and-command-recovery) supersede the
 first two historical limitations.
 
 - **SL-003:** policy snapshots can exceed the mandatory reader cap. A bounded

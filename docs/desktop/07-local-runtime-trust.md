@@ -72,11 +72,11 @@ distinguishes transport authentication from API deployment scope.
 | Boundary                | Current owner and behavior                                                                                                                                                                                                                     |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Browser ingress         | Native authority/gateway owns HTTPS, pairing, admission, expiry, revocation and bounded streaming connections. Backend operations enforce admitted permissions.                                                                                |
-| Private HTTP            | Exact epoch and permitted client/server identities protect backend, native authority, readiness and signing-policy reads.                                                                                                                      |
+| Private HTTP            | Exact epoch and permitted client/server identities protect Backend, native authority and readiness checks.                                                                                                                      |
 | NATS/RPC                | Generated permissions consume queue/consumer contracts. The domain worker's actual global outbox destinations determine its concrete publication rights, including main/gap work. Consumer payload isolation has the limitation below.         |
 | Process launch/lifetime | Native containment and parent channels fence managed children. Shared protected Node arguments disable signal-started inspection for backend, workers, maintenance and bots. Packaged child environments remove ambient Node loader variables. |
 | Admin/native            | Local Tauri capabilities govern trust, admission, runtime and wallet actions. Browser Userland has no generic native bridge.                                                                                                                   |
-| Signing                 | Rust retains keystores, unlock and recipient integrity. The signer checks canonical job/revision/policy and the final typed order before acquiring a durable lease.                                                                            |
+| Signing                 | Rust retains keystores, unlock and recipient integrity. The bot checks the SDK order against the strategy's job and wallet limits before using the wallet key to sign Seaport order data for OpenSea.                                                                            |
 | Images/artwork          | Cached originals carry a passive response sandbox and no-sniff header, including direct SVG navigation. Script-enabled artwork uses a separate opaque renderer. Passive resource loading is not a blanket egress sandbox.                      |
 | Build policy            | Installed artifacts select immutable native authentication. Full/public artifacts have a separate policy and explicit mode. Child environment changes cannot downgrade installed authentication.                                               |
 
@@ -89,17 +89,18 @@ separately authenticate live endpoints.
 
 ## Wallet and Durable-Work Semantics
 
-Userland saves canonical bidding jobs/policy through backend use cases. Admin does
-not maintain a duplicate job manifest. Native startup still owns wallet unlock,
-approved recipients and native startup limits. The
+The installed Backend validates the session, permission and domain input
+for each Userland job edit. Admin and native unlock review wallet settings
+without querying jobs. Each enabled job can run, including jobs saved before
+the upgrade and jobs edited after unlock. The
 [wallet threat model](03-wallet-keystore-and-bot-unlock.md) and
 [bidding runtime](../trading/01-bidding-runtime-and-jobs.md) own those limits.
 
-Native acceptance serializes with revocation. A command accepted first may finish
-its database transaction afterward. Revocation rejects later admissions; it does
-not retract accepted work, signatures/orders or establish settlement. Interactive
-expiry is distinct from stopping durable automation. Requested/effective policy
-revisions preserve unresolved signing/submission obligations.
+Revocation blocks subsequent admission. An accepted command may finish
+afterward. Browser expiry leaves jobs and tracked orders in place. An update
+arriving during strategy processing queues the next job revision. The current
+operation retains its earlier terms. A lost marketplace response can leave
+an untracked order.
 
 Direct app-data/SQLite and process-memory access are separate capabilities from an
 unauthorized loopback client. File permissions do not isolate arbitrary same-user
@@ -135,10 +136,10 @@ actual outbox publisher's rights and the hosted Node pin. The
 [implementation record](trusted-userland/06-production-implementation.md) records
 verification separately from historical gates.
 
-The [policy and recovery contracts](trusted-userland/06-production-implementation.md#canonical-bidding-and-recovery)
-address SL-003 and SL-004. The bot reads individual jobs before signing and
-uses bounded pages for synchronization. Userland releases confirmed rejections
-and checks for a committed receipt when a response is lost.
+The [bidding and recovery contracts](trusted-userland/06-production-implementation.md#bidding-and-command-recovery)
+address SL-003 and SL-004. There is no cross-process job catalog to exceed
+the message limit. Userland releases confirmed rejections and checks for a
+committed request receipt when a response is lost.
 
 Two high-priority findings remain open.
 

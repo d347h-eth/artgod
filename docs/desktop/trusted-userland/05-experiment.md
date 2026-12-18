@@ -223,14 +223,11 @@ remain historical.
    operation receipts. Gate: real NATS cross-role denial/reconnect tests, wrong
    listener/epoch tests, rejection without DB effects, response-loss/idempotency
    recovery, and platform ACL/owner-death tests. No legacy anonymous mutation lane.
-3. **Userland and canonical bidding policy, BKL-052.** Add production session
-   state/recovery, restrictive compatible CSP and hostile-media fixtures. Route
-   browser config through owning use cases; derive signer policy from that same
-   versioned state. Retain native unlock, final SDK payload/allowance/fee checks
-   and exact chain/collection identity. Gate: browser configure/start/edit/stop
-   without duplicate native entry; reject stale/reordered/restrictive policy
-   races and hostile content; verify normal extension-wallet connections with
-   test-only profiles/accounts and no real-wallet operations.
+3. **Userland and bidding commands, BKL-052.** Route browser writes through
+   authenticated Backend use cases. Keep wallet unlock native. Verify job
+   edits while running, checks on the SDK order and wallet limits, cancellation
+   after restart and the browser feedback path. Use synthetic marketplace
+   inputs and test-only profiles. See the [installed gate](06-production-implementation.md#local-gates-and-remaining-evidence).
 4. **Durable operations and shutdown, BKL-064 / BKL-065.** Implement accepted-work
    ownership and fencing separately from browser session expiry. Preserve
    cancellation/result receipts through restart and purge. Gate: revoke/stop at

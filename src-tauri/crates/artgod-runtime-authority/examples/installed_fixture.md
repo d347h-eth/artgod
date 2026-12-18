@@ -46,11 +46,12 @@ service role. The runner must never print or persist either reply, expose bidder
 credentials to the browser or include them in test diagnostics. Status contains only public origin,
 issuer metadata, session handles/scopes, and managed child PIDs.
 
-The bidding policy check seeds synthetic jobs through the repository with a
-fixture admission double, then uses the trading mTLS adapter against the running
-backend. It exercises oversized history, archival, stale reads, lease recovery
-across restart and compact browser status. Finality evidence is synthetic.
-The fixture starts no bidding bot and never signs or submits orders.
+The browser saves a job via the installed Backend. Trading's authenticated NATS
+listener wakes its command reconciler. The strategy uses an in-memory marketplace
+and records the synthetic order in the same disposable SQLite store. The browser
+reads the order and pauses the job while Trading is stopped. A fresh reconciler
+starts with no enabled jobs and drains the cancellation. The fixture uses no
+wallet and sends no marketplace or Ethereum requests.
 
 The browser runner may enroll `browser-root.pem` only in isolated test NSS/profile
 stores, using the maintained identity browser-test namespace pattern. It must not

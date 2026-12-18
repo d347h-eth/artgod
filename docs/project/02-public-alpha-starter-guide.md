@@ -170,9 +170,7 @@ the release you downloaded; the verification transcripts below are examples.
 
     ![Creating a small bidding job for one NFT](../assets/operator-guide/artgod-guide-12-create-bid.png)
 
-12. After creating the first bidding job, return to Admin and refresh the **Bots** page to load the bidding authorization request. Select each collection you intend to authorize, review its limits, confirm the assigned wallet, and start the bot.
-
-    ![Bidding authorization request ready for review in Admin Bots](../assets/operator-guide/artgod-guide-13-admin-start-bot.png)
+12. Return to **Bots** in Admin, confirm the assigned wallet and check the bidding settings. Start the bot, review the wallet limits in the native prompt and enter the passphrase. All enabled jobs can run, including jobs you add or edit later.
 
 13. Confirm that the offer appears as expected. While the bot is still active, pause or archive the job and confirm that the offer is cancelled.
 
@@ -326,21 +324,21 @@ To start the bidding bot, ArtGod needs:
 
 An eligible collection must be `live`, have an OpenSea slug, and have completed its initial OpenSea snapshot at least once.
 
-### Bidding Authorization
+### Wallet limits
 
-Every bot start includes a native bidding-authorization review. It freezes the following values for that bot run:
+Every bot start requires a fresh wallet review and unlock. Check the chain,
+WETH allowance for the OpenSea conduit, transaction fee limits, pending
+transaction behavior and whether to trust OpenSea SignedZone for trait offers.
+To change those limits, save your settings and restart the bot. A live start
+can change the onchain allowance even if you have no enabled jobs.
 
-- chain identity
-- exact WETH allowance for the OpenSea conduit
-- WETH-approval fee and pending-transaction policy
-- whether OpenSea SignedZone is trusted for trait offers
-- the exact identity of each selected collection
-- the maximum WETH allowed for any one NFT
-- the current one-NFT-per-offer quantity limit
+Manage jobs and prices in Userland. Each job has a ceiling per NFT. There is
+no combined budget across open offers. Changing a job can leave an offer
+already in progress under its earlier terms.
 
-These are per-offer safety limits. They are not a cumulative spending budget across all jobs and open orders.
-
-To change the active authorization, stop the bot and start it again. Every start requires a fresh review and wallet unlock. Existing OpenSea orders and the onchain WETH allowance are not automatically removed when the bot stops.
+If you pause or archive while the bot is stopped, start it again to process
+pending cancellations. Check that the offers are cancelled. Stopping the bot
+leaves existing orders and the onchain allowance in place.
 
 ### Trait Bidding
 

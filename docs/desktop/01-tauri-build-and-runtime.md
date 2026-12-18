@@ -230,7 +230,7 @@ contract rather than combining independently distributed package trees with
    Wallet-bound trading bots are supervised separately and stop only when they
    crash or when one of their declared critical dependencies becomes unhealthy.
 9. Bot starts are generation-fenced from before unlock through controller
-   publication. Stop remains available during authorization review and startup,
+   publication. Stop remains available during wallet review and startup,
    cancels pending work, and waits for that generation to unwind.
 10. Trading bots are parent-contained: stdin remains open after one exact
     secret frame as a portable liveness lease, with Linux and Windows native
@@ -835,9 +835,9 @@ Trading bot runtime keys:
 - `OPENSEA_STREAM_SECRET_KEY` (bot stream lane; separate from indexer `OPENSEA_API_KEY`)
 - `OPENSEA_BIDDING_SECRET_KEY` (bot order placement/cancellation lane)
 - `OPENSEA_SNAPSHOT_SECRET_KEY` (bot collection-offer snapshot polling lane)
-- `BIDDING_WETH_ALLOWANCE_ETH` (exact startup WETH approval target for the OpenSea conduit, in Ether units; `0` forces no allowance and revokes any existing approval). Rust freezes it into the native-reviewed start mandate.
-- `BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH`, `BIDDING_TX_MIN_PRIORITY_FEE_GWEI`, `BIDDING_TX_MAX_FEE_GWEI`, and `BIDDING_TX_PENDING_NONCE_POLICY` are likewise frozen into the mandate as the WETH-approval fee and nonce authority.
-- `BIDDING_TX_FEE_HISTORY_BLOCKS`, `BIDDING_TX_FEE_HISTORY_REWARD_PERCENTILE`, and `BIDDING_TX_BASE_FEE_MULTIPLIER` remain estimator tuning; they cannot exceed the mandate's per-gas and total-fee caps.
+- `BIDDING_WETH_ALLOWANCE_ETH` (exact startup WETH approval target for the OpenSea conduit, in Ether units; `0` forces no allowance and revokes any existing approval). Rust freezes it into the reviewed wallet limits.
+- `BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH`, `BIDDING_TX_MIN_PRIORITY_FEE_GWEI`, `BIDDING_TX_MAX_FEE_GWEI`, and `BIDDING_TX_PENDING_NONCE_POLICY` are likewise frozen at start for WETH approval transactions.
+- `BIDDING_TX_FEE_HISTORY_BLOCKS`, `BIDDING_TX_FEE_HISTORY_REWARD_PERCENTILE`, and `BIDDING_TX_BASE_FEE_MULTIPLIER` remain estimator tuning; they cannot exceed the reviewed per-gas and total-fee caps.
 - `BIDDING_COMMAND_POLL_MS`, `BIDDING_COMMAND_BATCH_SIZE`, `BIDDING_COMMAND_MAX_ATTEMPTS`, and `BIDDING_COMMAND_CLAIM_TIMEOUT_MS` (DB Outbox recovery scan and retry policy for live job reconciliation)
 - `BIDDING_BID_BOOK_*` and `BIDDING_RUNTIME_HEARTBEAT_*` (bot snapshot projection, backend source freshness, UI bid-book live-refresh cadence, and bot heartbeat liveness)
 - `BIDDING_*` tuning keys for dry-run mode, poll intervals, bootstrap concurrency, offer expiration, snapshot cadence, and trait-refresh maps
@@ -961,7 +961,7 @@ During long bidder warmup, bots move from `starting` to `bootstrapping`; the sup
 Each bot start reserves a monotonic lifecycle generation before dependency
 waiting, prompt, decrypt, or process spawn. After prompt completion and again
 after decrypt, Rust revalidates the exact launch config, wallet assignment,
-canonical bidding authorization, core generation, and critical dependencies.
+frozen wallet limits, core generation, and critical dependencies.
 The controller is published under that generation before a worker barrier lets
 the bot consume wallet material; worker state updates and cleanup are accepted
 only from the matching generation.
@@ -1309,7 +1309,6 @@ Tauri commands used by desktop frontend runtime UI/state:
 - `wallet_export`
 - `wallet_remove`
 - `bot_list`
-- `bot_list_bidding_collections`
 - `bot_assign_wallet`
 - `bot_start`
 - `bot_stop`
