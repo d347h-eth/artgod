@@ -60,7 +60,16 @@ const stories = [
 		name: 'p5.js + three.js',
 		title: 'Two libraries, 63 uploads',
 		story:
-			'The busiest stretch belongs to a pair of creative coding tools. Mathcastles split p5.js and three.js into strings small enough to store in separate transactions. Another contract can ask for a library by name and read the chunks back in order, without a web host.',
+			'To celebrate Ethereum’s Merge and the studio’s first anniversary, Mathcastles put two creative coding libraries in Ethereum’s storage. They uploaded p5.js in 37 chunks and three.js in 26. Other artists can retrieve either library by name and build it into their own work without relying on a web host.',
+		posts: {
+			author: '@mathcastles',
+			links: [
+				{
+					label: 'Art supplies for Runtime Art',
+					href: 'https://x.com/mathcastles/status/1570675435285151744'
+				}
+			]
+		},
 		steps: [
 			step('LibraryStorage v1.0', 28),
 			step('LibraryStorage proxy', 29),
@@ -70,9 +79,15 @@ const stories = [
 	},
 	{
 		name: 'ZERO',
-		title: 'The address that became ZERO',
+		title: 'A drawing no one can see',
 		story:
-			'Five contracts appeared in under two minutes. The second one is the link to ZERO. It is a proxy, an address that can keep its tokens while the code behind it changes. On New Year’s Eve the deployer pointed it at Zero_V2. The other three deployments have no confirmed project attribution here.',
+			'Can you prove a drawing exists without showing it to anyone? Mathcastles introduced ZERO as a way to do just that, using zero-knowledge proofs called zk-SNARKs. The studio announced 13 Protoforms. The second of that morning’s five deployments was the proxy that would issue them on New Year’s Eve.',
+		posts: {
+			author: '@mathcastles',
+			links: [
+				{ label: 'Introducing ZERO', href: 'https://x.com/mathcastles/status/1600088927737503744' }
+			]
+		},
 		steps: [
 			step('Original token implementation', 93),
 			step('Future ZERO proxy', 94),
@@ -84,7 +99,7 @@ const stories = [
 		name: 'ZERO · mint',
 		title: 'Thirteen Protoforms, one vault',
 		story:
-			'ZERO’s first thirteen tokens went to a single contract, ZeroVault. Each mint took a separate transaction. The new renderer called the tokens Protoforms and gave them all the same pre-reveal image, with their numbers in the metadata.',
+			'Twenty-five days after announcing ZERO, Mathcastles minted all 13 Protoforms to ZeroVault, one transaction at a time. Each token carried its own number in the metadata, yet all 13 displayed the same pre-reveal image.',
 		steps: [
 			step('ZeroVault', 98),
 			step('Vault proxy', 99),
@@ -130,9 +145,16 @@ const stories = [
 	},
 	{
 		name: 'Angelus',
-		title: 'A price hidden in an image',
+		title: 'A price hidden in a painting',
 		story:
-			'In Angelus, the price of the artwork is encoded in a 32 × 32 image. A buyer can prove they know the price without publicly revealing the image. Four separate verifiers check proofs about the price, purchase, image and reveal. The deployer also stored the contract’s interface onchain.',
+			'Mathcastles encoded the price of Angelus, a one-of-one artwork, in a 32 × 32 image. A buyer can prove they know the price without revealing the image. Drawing a parallel with Monet’s paintings of Rouen Cathedral, 0x113d described this use of zero-knowledge proofs as a new form of abstraction in painting.',
+		posts: {
+			author: '@0x113d',
+			links: [
+				{ label: 'On painting', href: 'https://x.com/0x113d/status/1741307235052007610' },
+				{ label: 'Deployment note', href: 'https://x.com/0x113d/status/1740955182949921081' }
+			]
+		},
 		steps: [
 			step('Price verifier', 137),
 			step('Proxy administrator and price proxy', 138, [

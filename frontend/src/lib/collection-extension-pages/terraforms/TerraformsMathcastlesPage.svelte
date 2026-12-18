@@ -120,6 +120,16 @@
 			</div>
 			<h2 id="burst-title">{active.title}</h2>
 			<p class="story">{active.story}</p>
+			{#if active.posts}
+				<div class="token-detail-sources posts" role="group" aria-labelledby="post-author">
+					<span id="post-author">{active.posts.author} on X</span>
+					{#each active.posts.links as post (post.href)}
+						<a href={post.href} target="_blank" rel="noopener noreferrer">
+							{post.label}<span aria-hidden="true">↗</span>
+						</a>
+					{/each}
+				</div>
+			{/if}
 			<h3>
 				{active.transactions.length} {active.transactions.length === 1 ? 'transaction' : 'transactions'} ·
 				{active.deployments} {active.deployments === 1 ? 'contract' : 'contracts'} created · UTC
@@ -236,6 +246,11 @@
 	}
 	.story {
 		line-height: 1.65;
+		color: var(--c-sand);
+	}
+	.posts {
+		justify-content: flex-start;
+		margin-top: 0.6rem;
 		color: var(--c-sand);
 	}
 	h3 {
