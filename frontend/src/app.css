@@ -2807,6 +2807,7 @@ a.bid-book-own-status:focus-visible {
 
 .token-grid-own-statuses {
 	display: flex;
+	flex-wrap: wrap;
 	justify-content: center;
 	gap: 0.3rem;
 	margin-top: 0.25rem;
