@@ -1,24 +1,20 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
     getAddress,
-    hashTypedData,
-    hashStruct,
     maxUint256,
     type Address,
     type Hex,
     type WalletClient,
 } from "viem";
 import { mainnet } from "viem/chains";
-import { SEAPORT_ORDER_TYPES } from "@artgod/shared/evm/seaport-order-components";
-import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
-import type { SigningLease } from "@artgod/shared/security/bidding-policy";
-import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
-import type { BiddingSigningAuthority } from "../../application/use-cases/bidding/bidding-signing-authority.js";
-import { requirePlacedOrderIdentity } from "./open-sea-client.js";
 import {
-    BiddingMandate,
-    BiddingMandateViolationError,
-} from "../../domain/bidding-mandate.js";
+    SEAPORT_ORDER_TYPES,
+    extractSeaportOrderComponentsFromRawOrder,
+    hashSeaportOrderComponents,
+} from "@artgod/shared/evm/seaport-order-components";
+import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
+import { requirePlacedOrderIdentity } from "./open-sea-client.js";
+import type { BiddingStartPolicy } from "../../domain/bidding-start-policy.js";
 import {
     BIDDER_TARGET_TYPE,
     bidderTargetRequiresOpenSeaSignedZoneTrust,
@@ -92,17 +88,14 @@ export type OpenSeaOfferSigningAuthorization = {
 
 export type OpenSeaPolicyWalletOptions = {
     wethAddress: string;
-    biddingMandate: BiddingMandate;
-    signingAuthority?: BiddingSigningAuthority;
+    biddingStartPolicy: BiddingStartPolicy;
 };
 
 type OfferSigningSession = {
     intent: typeof OPEN_SEA_SIGNING_INTENT.Offer;
     active: boolean;
     expectation: OfferSigningExpectation;
-    authorization: OpenSeaOfferSigningAuthorization;
-    lease?: SigningLease;
-    signatureIssued: boolean;
+    orderHash?: Hex;
     signatureState: (typeof OPEN_SEA_SIGNATURE_STATE)[keyof typeof OPEN_SEA_SIGNATURE_STATE];
 };
 
@@ -125,7 +118,7 @@ type CancellationSigningSession = {
 
 type SigningSession = OfferSigningSession | CancellationSigningSession;
 
-// Raised whenever the SDK asks ArtGod to sign or transact outside the active bidding policy.
+// Raised when the SDK requests an action outside the job or wallet limits.
 export class OpenSeaPolicyViolationError extends Error {
     constructor(message: string) {
         super(`OpenSea wallet policy rejected request: ${message}`);
@@ -139,8 +132,7 @@ export class OpenSeaPolicyWallet {
 
     private readonly makerAddress: Address;
     private readonly wethAddress: Address;
-    private readonly biddingMandate: BiddingMandate;
-    private readonly signingAuthority?: BiddingSigningAuthority;
+    private readonly biddingStartPolicy: BiddingStartPolicy;
     private readonly signingSessions = new AsyncLocalStorage<SigningSession>();
 
     constructor(
@@ -160,8 +152,7 @@ export class OpenSeaPolicyWallet {
             OPENSEA_MAINNET_SECURITY_POLICY.wethAddress,
             "configured WETH address",
         );
-        this.biddingMandate = options.biddingMandate;
-        this.signingAuthority = options.signingAuthority;
+        this.biddingStartPolicy = options.biddingStartPolicy;
         const restrictedAccount = Object.freeze({
             address: this.makerAddress,
             type: "local",
@@ -195,16 +186,14 @@ export class OpenSeaPolicyWallet {
         authorization: OpenSeaOfferSigningAuthorization,
         work: () => Promise<T>,
     ): Promise<T> {
-        const frozenAuthorization = structuredClone(authorization);
-        const expectation =
-            this.createOfferSigningExpectation(frozenAuthorization);
+        // Take primitive values from the running strategy pass. A later job edit
+        // applies on its next pass, never halfway through SDK order construction.
+        const expectation = this.createOfferSigningExpectation(authorization);
         return await this.runSigningSession(
             {
                 intent: OPEN_SEA_SIGNING_INTENT.Offer,
                 active: true,
                 expectation,
-                authorization: frozenAuthorization,
-                signatureIssued: false,
                 signatureState: OPEN_SEA_SIGNATURE_STATE.Available,
             },
             work,
@@ -247,7 +236,6 @@ export class OpenSeaPolicyWallet {
         work: () => Promise<T>,
     ): Promise<T> {
         return await this.signingSessions.run(session, async () => {
-            let submitted = false;
             try {
                 const result = await work();
                 if (
@@ -257,15 +245,16 @@ export class OpenSeaPolicyWallet {
                         `authorized ${session.intent} completed with 0 signatures`,
                     );
                 }
-                if (
-                    session.intent === OPEN_SEA_SIGNING_INTENT.Offer &&
-                    session.lease
-                ) {
-                    // An empty or unrelated SDK result leaves this signed order unresolved.
+                if (session.intent === OPEN_SEA_SIGNING_INTENT.Offer) {
+                    // Track only the exact Seaport order that the wallet approved.
+                    if (!session.orderHash)
+                        throw new OpenSeaPolicyViolationError(
+                            "missing Seaport order identity",
+                        );
                     const identity = requirePlacedOrderIdentity(result);
                     assertBytes32Equals(
                         identity.orderHash,
-                        session.lease.orderHash,
+                        session.orderHash,
                         "submitted order hash",
                     );
                     assertAddressEquals(
@@ -274,36 +263,9 @@ export class OpenSeaPolicyWallet {
                         "submitted protocol address",
                     );
                 }
-                submitted = true;
                 return result;
             } finally {
                 session.active = false;
-                if (
-                    session.intent === OPEN_SEA_SIGNING_INTENT.Offer &&
-                    session.lease
-                ) {
-                    await this.signingAuthority!.complete({
-                        leaseId: session.lease.leaseId,
-                        ...(submitted
-                            ? {
-                                  outcome:
-                                      RUNTIME_SECURITY.signingLeaseOutcomes
-                                          .submitted,
-                                  unitPriceWei: (
-                                      session.expectation.totalAmountWei /
-                                      session.expectation.quantity
-                                  ).toString(),
-                                  placedAt: new Date().toISOString(),
-                              }
-                            : {
-                                  outcome: session.signatureIssued
-                                      ? RUNTIME_SECURITY.signingLeaseOutcomes
-                                            .uncertain
-                                      : RUNTIME_SECURITY.signingLeaseOutcomes
-                                            .rejectedBeforeSign,
-                              }),
-                    });
-                }
             }
         });
     }
@@ -311,22 +273,6 @@ export class OpenSeaPolicyWallet {
     private createOfferSigningExpectation(
         authorization: OpenSeaOfferSigningAuthorization,
     ): OfferSigningExpectation {
-        try {
-            // Enforce native collection identity and caps at the final signing boundary.
-            if (!this.signingAuthority) {
-                this.biddingMandate.assertOfferAuthorized(
-                    authorization.job,
-                    authorization.totalAmountWei,
-                );
-            }
-        } catch (error) {
-            if (error instanceof BiddingMandateViolationError) {
-                throw new OpenSeaPolicyViolationError(
-                    `native bidding mandate rejected offer: ${error.message}`,
-                );
-            }
-            throw error;
-        }
         if (authorization.totalAmountWei <= 0n) {
             throw new OpenSeaPolicyViolationError(
                 "offer amount must be positive",
@@ -334,10 +280,10 @@ export class OpenSeaPolicyWallet {
         }
         if (
             authorization.totalAmountWei >
-            this.biddingMandate.startPolicy.wethAllowanceCapWei
+            this.biddingStartPolicy.wethAllowanceCapWei
         ) {
             throw new OpenSeaPolicyViolationError(
-                `offer amount ${authorization.totalAmountWei} exceeds authorized WETH allowance cap ${this.biddingMandate.startPolicy.wethAllowanceCapWei}`,
+                `offer amount ${authorization.totalAmountWei} exceeds authorized WETH allowance cap ${this.biddingStartPolicy.wethAllowanceCapWei}`,
             );
         }
         if (
@@ -358,7 +304,7 @@ export class OpenSeaPolicyWallet {
             );
         if (
             requiresSignedZoneTrust &&
-            !this.biddingMandate.startPolicy.trustOpenSeaSignedZoneTraitOffers
+            !this.biddingStartPolicy.trustOpenSeaSignedZoneTraitOffers
         ) {
             throw new OpenSeaPolicyViolationError(
                 "trait offer requires explicit OpenSea SignedZone trust",
@@ -366,16 +312,24 @@ export class OpenSeaPolicyWallet {
         }
 
         const target = authorization.job.target;
+        const quantity =
+            target.type === BIDDER_TARGET_TYPE.Token
+                ? 1n
+                : requireTargetQuantity(target.quantity);
+        if (
+            authorization.totalAmountWei >
+            authorization.job.config.ceiling * quantity
+        )
+            throw new OpenSeaPolicyViolationError(
+                "offer exceeds the job ceiling per NFT",
+            );
         return {
             collectionAddress,
             tokenId:
                 target.type === BIDDER_TARGET_TYPE.Token
                     ? requireUint(target.tokenId, "authorized token id")
                     : null,
-            quantity:
-                target.type === BIDDER_TARGET_TYPE.Token
-                    ? 1n
-                    : normalizeTargetQuantity(target.quantity),
+            quantity,
             requiresSignedZoneTrust,
             totalAmountWei: authorization.totalAmountWei,
             expirationTime: authorization.expirationTime,
@@ -403,63 +357,31 @@ export class OpenSeaPolicyWallet {
         const typedData = normalizeTypedDataInput(input);
         if (session.intent === OPEN_SEA_SIGNING_INTENT.Offer) {
             this.assertOfferTypedData(typedData, session.expectation);
+            // Hash the same frozen SDK message the wallet receives. The shared
+            // Seaport adapter also verifies this identity during cancellation.
+            const order = extractSeaportOrderComponentsFromRawOrder({
+                parameters: typedData.message,
+            });
+            if (!order) {
+                throw new OpenSeaPolicyViolationError(
+                    "invalid Seaport order components",
+                );
+            }
+            session.orderHash = hashSeaportOrderComponents(order);
         } else {
             this.assertCancellationTypedData(typedData, session);
         }
 
+        // Even a failed wallet attempt consumes this single SDK operation.
         session.signatureState = OPEN_SEA_SIGNATURE_STATE.Pending;
-        try {
-            if (
-                session.intent === OPEN_SEA_SIGNING_INTENT.Offer &&
-                this.signingAuthority
-            ) {
-                session.lease = await this.signingAuthority.acquire(
-                    {
-                        ...session.authorization,
-                        makerAddress: this.makerAddress,
-                        orderHash: hashStruct({
-                            data: typedData.message,
-                            types: typedData.types,
-                            primaryType: typedData.primaryType,
-                        } as Parameters<typeof hashStruct>[0]),
-                        expiresAt: session.expectation.expirationTime,
-                    },
-                    hashTypedData(
-                        typedData as Parameters<typeof hashTypedData>[0],
-                    ),
-                );
-                if (!session.active) {
-                    await this.signingAuthority.complete({
-                        leaseId: session.lease.leaseId,
-                        outcome:
-                            RUNTIME_SECURITY.signingLeaseOutcomes
-                                .rejectedBeforeSign,
-                    });
-                    throw new OpenSeaPolicyViolationError(
-                        "authorized offer is no longer active",
-                    );
-                }
-            }
-            // Forward only the validated EIP-712 payload, never the SDK-provided account object.
-            const signature = await this.signer.signTypedData(typedData);
-            if (session.intent === OPEN_SEA_SIGNING_INTENT.Offer)
-                session.signatureIssued = true;
-            if (!session.active) {
-                throw new OpenSeaPolicyViolationError(
-                    `authorized ${session.intent} is no longer active`,
-                );
-            }
-            session.signatureState = OPEN_SEA_SIGNATURE_STATE.Complete;
-            return signature;
-        } catch (error) {
-            // A leased attempt cannot be reused even if the SDK catches a signing failure.
-            session.signatureState =
-                session.intent === OPEN_SEA_SIGNING_INTENT.Offer &&
-                session.lease
-                    ? OPEN_SEA_SIGNATURE_STATE.Pending
-                    : OPEN_SEA_SIGNATURE_STATE.Available;
-            throw error;
+        const signature = await this.signer.signTypedData(typedData);
+        if (!session.active) {
+            throw new OpenSeaPolicyViolationError(
+                `authorized ${session.intent} is no longer active`,
+            );
         }
+        session.signatureState = OPEN_SEA_SIGNATURE_STATE.Complete;
+        return signature;
     }
 
     private assertOfferTypedData(
@@ -838,13 +760,11 @@ function assertConstantItemAmount(
     assertUintEquals(item.endAmount, expected, `${label} end`);
 }
 
-function normalizeTargetQuantity(value: number): bigint {
-    const quantity = Math.max(1, Math.floor(value));
-    if (!Number.isSafeInteger(quantity)) {
+function requireTargetQuantity(quantity: number): bigint {
+    if (!Number.isSafeInteger(quantity) || quantity <= 0)
         throw new OpenSeaPolicyViolationError(
-            "authorized target quantity must resolve to a safe integer",
+            "offer quantity must be a positive safe integer",
         );
-    }
     return BigInt(quantity);
 }
 

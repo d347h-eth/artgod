@@ -3,8 +3,6 @@
 	import { TRADING_BOT_KIND } from '@artgod/shared/types';
 	import AdminSectionFrame from '$lib/admin/components/AdminSectionFrame.svelte';
 	import { createTauriAdminBotPort } from '$lib/admin/bots/adapters/tauri-admin-bot-port';
-	import CanonicalBiddingPolicyPanel from '$lib/admin/bots/CanonicalBiddingPolicyPanel.svelte';
-	import type { CanonicalBiddingPolicy } from '@artgod/shared/security/bidding-policy';
 	import InfoTooltip from '$lib/components/InfoTooltip.svelte';
 	import type {
 		AdminBotKind,
@@ -12,9 +10,8 @@
 		AdminBotRecord
 	} from '$lib/admin/bots/ports';
 	import { formatAdminBotState, isAdminBotActive } from '$lib/admin/bots/ports';
-	import { formatBiddingChainIdentity } from '$lib/admin/bots/bidding-policy-display';
 	import {
-		buildActiveBiddingPolicySummary,
+		buildActiveWalletLimitsSummary,
 		buildBiddingSettingsSummary,
 		type BiddingSettingEntry
 	} from '$lib/admin/bots/bidding-start-policy';
@@ -36,8 +33,7 @@
 		finishAdminBotRefreshFailure,
 		finishAdminBotRefreshSuccess,
 		isCurrentAdminBotRefresh,
-		publishAdminBotActionError,
-		type AdminBotRefreshRequest
+		publishAdminBotActionError
 	} from '$lib/admin/bots/admin-bot-view-state';
 	import type { AdminConfigState } from '$lib/admin/configuration/ports';
 	import { createTauriAdminWalletPort } from '$lib/admin/wallets/adapters/tauri-admin-wallet-port';
@@ -46,20 +42,19 @@
 	let {
 		config,
 		configLoading = false,
+		infraRunning,
 		botPort = createTauriAdminBotPort(),
 		walletPort = createTauriAdminWalletPort()
 	}: {
 		config: AdminConfigState | null;
 		configLoading?: boolean;
+		infraRunning: boolean;
 		botPort?: AdminBotPort;
 		walletPort?: AdminWalletPort;
 	} = $props();
 
 	let bots = $state<AdminBotRecord[]>([]);
 	let wallets = $state<AdminWalletRecord[]>([]);
-	let biddingPolicy = $state<CanonicalBiddingPolicy | null>(null);
-	let biddingPolicyError = $state<string | null>(null);
-	let biddingPolicyLoading = $state(true);
 	let baseStateCurrent = $state(false);
 	let biddingSettingsProjection = $derived.by((): {
 		entries: BiddingSettingEntry[];
@@ -150,20 +145,20 @@
 		return `missing: ${unhealthy.map((dependency) => dependency.process).join(', ')}`;
 	}
 
-	function projectActiveBiddingPolicy(bot: AdminBotRecord): {
+	function projectActiveWalletLimits(bot: AdminBotRecord): {
 		entries: BiddingSettingEntry[];
 		error: string | null;
 	} {
-		if (!config || !bot.biddingMandate) return { entries: [], error: null };
+		if (!config || !bot.biddingStartPolicy) return { entries: [], error: null };
 		try {
 			return {
-				entries: buildActiveBiddingPolicySummary(config, bot.biddingMandate.startPolicy),
+				entries: buildActiveWalletLimitsSummary(config, bot.biddingStartPolicy),
 				error: null
 			};
 		} catch {
 			return {
 				entries: [],
-				error: 'Active bidding authorization could not be displayed. Stop the bot and see desktop-app logs.'
+				error: 'Active wallet limits could not be displayed. Stop the bot and check the desktop logs.'
 			};
 		}
 	}
@@ -174,10 +169,8 @@
 			bot.assignedWallet !== null &&
 			!isAdminBotActive(bot.state) &&
 			baseStateCurrent &&
-			biddingPolicy !== null &&
-			!biddingPolicyLoading &&
-			biddingPolicyError === null &&
-			(biddingPolicy.collections.length > 0 || biddingPolicy.unresolvedLeases.length > 0)
+			infraRunning &&
+			!biddingSettingsProjection.error
 		);
 	}
 
@@ -187,7 +180,6 @@
 			[botKind]: value
 		};
 	}
-
 
 	async function refreshState(
 		options: { initialLoad?: boolean; clearActionErrorOnSuccess?: boolean } = {}
@@ -204,11 +196,7 @@
 			refreshing = true;
 		}
 
-		biddingPolicy = null;
-		biddingPolicyError = null;
-		biddingPolicyLoading = true;
 		baseStateCurrent = false;
-		void refreshBiddingPolicy(refreshRequest);
 
 		try {
 			const [nextBots, nextWallets] = await Promise.all([
@@ -235,27 +223,6 @@
 			if (isCurrentAdminBotRefresh(viewState, refreshRequest)) {
 				loading = false;
 				refreshing = false;
-			}
-		}
-	}
-
-	async function refreshBiddingPolicy(
-		refreshRequest: AdminBotRefreshRequest
-	): Promise<void> {
-		try {
-			const nextPolicy = await botPort.loadBiddingPolicy();
-			if (!isCurrentAdminBotRefresh(viewState, refreshRequest)) return;
-			biddingPolicy = nextPolicy;
-		} catch (error) {
-			if (isCurrentAdminBotRefresh(viewState, refreshRequest)) {
-				biddingPolicyError = toErrorMessage(
-					error,
-					'Bidding authorization could not be prepared. Use refresh to try again.'
-				);
-			}
-		} finally {
-			if (isCurrentAdminBotRefresh(viewState, refreshRequest)) {
-				biddingPolicyLoading = false;
 			}
 		}
 	}
@@ -371,7 +338,7 @@
 					<p class="muted">Loading bot runtime state…</p>
 				{/if}
 				{#if !configLoading && config === null}
-					<p class="runtime-error" role="alert">Effective bot policy could not be loaded.</p>
+					<p class="runtime-error" role="alert">Bidding settings could not be loaded. Restart the desktop app to retry.</p>
 				{/if}
 			</section>
 
@@ -379,7 +346,7 @@
 				<div class="admin-bots-list" aria-label="Configured bot runtimes">
 					{#each bots as bot (bot.botKind)}
 						{@const botActive = isAdminBotActive(bot.state)}
-						{@const activePolicyProjection = projectActiveBiddingPolicy(bot)}
+						{@const activeWalletLimits = projectActiveWalletLimits(bot)}
 						<article class="admin-bot-runtime">
 							<section class="runtime-section" aria-label="Bot state">
 								<h3>bot state</h3>
@@ -411,33 +378,22 @@
 								{/if}
 								{#if bot.disabledReason}
 									<p class="runtime-error" role="alert">{bot.disabledReason}</p>
+								{:else if !infraRunning}
+									<p class="runtime-warn" role="status">Start infra to start the bidding bot.</p>
 								{/if}
 							</section>
 
-							{#if bot.botKind === TRADING_BOT_KIND.Bidding && bot.biddingMandate}
+							{#if bot.botKind === TRADING_BOT_KIND.Bidding && bot.biddingStartPolicy}
 								<section
 									class="runtime-section bidding-start-policy"
-									aria-label="Active bidding authorization"
+									aria-label="Active wallet limits"
 								>
-									<h3>
-										active bidding authorization
-										{#if biddingPolicy}
-											· {formatBiddingChainIdentity(
-												biddingPolicy.chain,
-												bot.biddingMandate.chainId
-											)}
-										{:else}
-											· chain ID #{bot.biddingMandate.chainId}
-										{/if}
-									</h3>
-									{#if bot.biddingMandate.collections.length === 0}
-										<p class="runtime-warn" role="status">Checking pending offers only. To resume bidding, enable a job in Userland and restart this bot.</p>
-									{/if}
-									{#if activePolicyProjection.error}
-										<p class="runtime-error" role="alert">{activePolicyProjection.error}</p>
+									<h3>active wallet limits</h3>
+									{#if activeWalletLimits.error}
+										<p class="runtime-error" role="alert">{activeWalletLimits.error}</p>
 									{:else}
 										<dl class="admin-setting-list">
-											{#each activePolicyProjection.entries as entry (entry.key)}
+											{#each activeWalletLimits.entries as entry (entry.key)}
 												<div class="admin-setting-row">
 													<dt class="admin-setting-label-cell">
 														<span>{entry.label}</span>
@@ -455,13 +411,12 @@
 							{/if}
 
 							{#if bot.botKind === TRADING_BOT_KIND.Bidding}
-
 								<section
 									class="runtime-section bidding-start-policy"
 									aria-label="Bidding settings"
 								>
 									<h3>
-										{botActive && bot.biddingMandate
+										{botActive && bot.biddingStartPolicy
 											? 'next-start bidding settings'
 											: 'bidding settings'}
 									</h3>
@@ -484,15 +439,6 @@
 									</dl>
 								</section>
 
-								<section class="runtime-section bidding-start-policy" aria-label="Userland bidding policy">
-									{#if biddingPolicyLoading}
-										<p class="muted">Loading Userland bidding policy…</p>
-									{:else if biddingPolicyError}
-										<p class="runtime-error" role="alert">{biddingPolicyError}</p>
-									{:else if biddingPolicy}
-										<CanonicalBiddingPolicyPanel policy={biddingPolicy} {botActive} />
-									{/if}
-								</section>
 							{/if}
 
 							<div class="admin-bot-controls">

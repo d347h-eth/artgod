@@ -61,7 +61,6 @@
 		resolveDefaultBiddingDeltaEth,
 		validateBiddingDeltaInput
 	} from '$lib/bidding-delta-input';
-	import { biddingAuthorizationRecoveryMessage } from '$lib/bidding-authorization';
 	import { ownBiddingJobStateBadges } from '$lib/bidding-bid-book-own-status';
 	import {
 		buildBiddingPanelNotices,
@@ -90,8 +89,6 @@
 	import { isKeyboardTextEntryTarget } from '$lib/components/keyboard-targets';
 	import PlaceBidIcon from '$lib/components/PlaceBidIcon.svelte';
 	import BiddingPanelNotices from '$lib/components/BiddingPanelNotices.svelte';
-	import BiddingPolicyStatus from '$lib/components/BiddingPolicyStatus.svelte';
-	import { IS_INSTALLED_USERLAND_TARGET } from '$lib/runtime/frontend-target';
 	import { TEST_IDS } from '$lib/test-ids';
 
 	const BIDDING_PANEL_SELECTION_ACTION_PREFIX = 'selection-job';
@@ -213,11 +210,6 @@
 		!trustOpenSeaSignedZoneTraitOffers && isBiddingAutomationTraitTarget({ draft, job: currentJob })
 	);
 	const bidStateBadges = $derived(ownBiddingJobStateBadges(currentJob, bidBook, noticeNowMs));
-	const authorizationRecoveryMessage = $derived(
-		currentJob?.status === TRADING_JOB_STATUS.Enabled && collection
-			? biddingAuthorizationRecoveryMessage(bidBook?.biddingAuthorization ?? null, collection.slug)
-			: null
-	);
 	const selectedPriceTier = $derived(resolveSelectedPriceTier());
 	const displayedFloorEth = $derived(
 		pricingMode === BIDDING_AUTOMATION_PRICING_MODE.Tier
@@ -377,7 +369,6 @@
 	);
 	const panelNotices = $derived(
 		buildBiddingPanelNotices({
-			authorizationRecoveryMessage,
 			runtimeLastError: currentJob?.runtime?.lastError ?? null,
 			policyDeferral: currentJob?.runtime?.policyDeferral ?? null,
 			traitOfferTrustRequired,
@@ -1154,9 +1145,6 @@
 						{/each}
 					</span>
 				</div>
-			{/if}
-			{#if IS_INSTALLED_USERLAND_TARGET}
-				<BiddingPolicyStatus jobId={currentJob?.jobId} />
 			{/if}
 		</div>
 

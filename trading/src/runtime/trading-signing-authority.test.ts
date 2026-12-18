@@ -175,9 +175,9 @@ describe("consumeTradingSigningAuthority", () => {
         expectEveryByteZero(fixture.frame);
     });
 
-    it("wipes when the current bidding mandate is invalid", () => {
+    it("wipes when the current bidding start policy is invalid", () => {
         const fixture = createSecretEnvelopeTestFrame({
-            biddingMandate: null,
+            biddingStartPolicy: null,
         });
 
         expect(() =>
@@ -185,7 +185,7 @@ describe("consumeTradingSigningAuthority", () => {
                 fixture.frame,
                 TRADING_BOT_KIND.Bidding,
             ),
-        ).toThrow("mandate is missing");
+        ).toThrow("start policy is missing");
 
         expectEveryByteZero(fixture.frame);
     });

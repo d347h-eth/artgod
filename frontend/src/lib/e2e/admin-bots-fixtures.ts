@@ -1,16 +1,10 @@
 import { BIDDING_CONFIG_ENV_KEY } from '@artgod/shared/config/bidding';
 import { EVM_PENDING_NONCE_POLICY } from '@artgod/shared/evm/transactions';
-import type { CanonicalBiddingPolicy } from '@artgod/shared/security/bidding-policy';
-import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
-import {
-	TRADING_JOB_STATUS,
-	TRADING_JOB_TARGET_KIND,
-	TRADING_BOT_KIND
-} from '@artgod/shared/types';
+import { TRADING_BOT_KIND } from '@artgod/shared/types';
 import type { AdminConfigField, AdminConfigState } from '$lib/admin/configuration/ports';
 import {
 	ADMIN_BOT_STATE,
-	type AdminBiddingMandate,
+	type AdminBiddingStartPolicy,
 	type AdminBotKind,
 	type AdminBotPort,
 	type AdminBotRecord,
@@ -18,29 +12,21 @@ import {
 } from '$lib/admin/bots/ports';
 import type { AdminWalletPort, AdminWalletRecord } from '$lib/admin/wallets/ports';
 
-// Query key owned by the deterministic Admin bidding authorization harness.
-export const ADMIN_BOTS_AUTHORIZATION_SCENARIO_QUERY_PARAM = 'scenario';
+// Query key owned by the deterministic Admin wallet limits harness.
+export const ADMIN_BOTS_SCENARIO_QUERY_PARAM = 'scenario';
 
-// Mirrors the native recovery returned when authorization data cannot reach infra.
-export const ADMIN_BOTS_INFRASTRUCTURE_OFFLINE_MESSAGE =
-	'Start infra to prepare bidding authorization.';
-
-// Materially different Admin states covered by rendered authorization verification.
-export const ADMIN_BOTS_AUTHORIZATION_SCENARIO = {
+export const ADMIN_BOTS_SCENARIO = {
 	Stopped: 'stopped',
-	Legacy: 'legacy',
-	Draft: 'draft',
+	Starting: 'starting',
 	AwaitingUnlock: 'awaiting_unlock',
 	Bootstrapping: 'bootstrapping',
 	Active: 'active',
 	ConfigDrift: 'config_drift',
-	RecoveryOnly: 'recovery_only',
 	ValidationError: 'validation_error',
 	InfrastructureOffline: 'infrastructure_offline'
 } as const;
 
-export type AdminBotsAuthorizationScenario =
-	(typeof ADMIN_BOTS_AUTHORIZATION_SCENARIO)[keyof typeof ADMIN_BOTS_AUTHORIZATION_SCENARIO];
+export type AdminBotsScenario = (typeof ADMIN_BOTS_SCENARIO)[keyof typeof ADMIN_BOTS_SCENARIO];
 
 const WALLET: AdminWalletRecord = {
 	walletId: '11111111-1111-4111-8111-111111111111',
@@ -50,162 +36,49 @@ const WALLET: AdminWalletRecord = {
 	status: 'stored'
 };
 
-const TOKEN_SCOPE = {
-	label: 'token range',
-	items: [
-		{ label: 'start token', value: '0' },
-		{ label: 'total supply', value: '9911' }
-	]
-};
-
-const POLICY: CanonicalBiddingPolicy = {
-	chain: { chainId: 1, name: 'Ethereum' },
-	requestedRevision: 4,
-	effectiveRevision: 4,
-	contentDigest: 'test-policy-digest',
-	legacyJobCount: 0,
-	invalidatedJobCount: 0,
-	unresolvedLeases: [],
-	collections: [
-		{
-			collectionId: 7,
-			name: 'Example',
-			slug: 'example',
-			contractAddress: '0x2222222222222222222222222222222222222222',
-			openseaSlug: 'example-opensea',
-			tokenScope: TOKEN_SCOPE,
-			maxUnitBidWei: '1250000000000000000',
-			maxQuantity: 1
-		}
-	],
-	jobs: [
-		{
-			jobId: 'test-job',
-			revision: 4,
-			acceptedOperationId: 'test-accepted-operation',
-			status: TRADING_JOB_STATUS.Enabled,
-			collectionId: 7,
-			contractAddress: '0x2222222222222222222222222222222222222222',
-			openseaSlug: 'example-opensea',
-			target: {
-				targetKind: TRADING_JOB_TARGET_KIND.Token,
-				tokenId: '42',
-				quantity: 1,
-				targetTraits: [],
-				competitorTraits: []
-			},
-			config: {
-				floorWei: '100000000000000000',
-				ceilingWei: '1250000000000000000',
-				deltaWei: '10000000000000000'
-			},
-			competitionPreset: null
-		}
-	]
-};
-
-const ACTIVE_MANDATE: AdminBiddingMandate = {
-	chainId: 1,
-	startPolicy: {
-		wethAllowanceCapWei: '500000000000000000',
-		trustOpenSeaSignedZoneTraitOffers: true,
-		wethApproval: {
-			minPriorityFeePerGasWei: '100000000',
-			maxFeePerGasWei: '10000000000',
-			maxTotalGasFeeWei: '10000000000000000',
-			pendingNoncePolicy: EVM_PENDING_NONCE_POLICY.Fail
-		},
-		onchainCancelMaxGasFeeWei: '10000000000000000'
+const ACTIVE_LIMITS: AdminBiddingStartPolicy = {
+	wethAllowanceCapWei: '500000000000000000',
+	trustOpenSeaSignedZoneTraitOffers: true,
+	wethApproval: {
+		minPriorityFeePerGasWei: '100000000',
+		maxFeePerGasWei: '10000000000',
+		maxTotalGasFeeWei: '10000000000000000',
+		pendingNoncePolicy: EVM_PENDING_NONCE_POLICY.Fail
 	},
-	collections: [
-		{
-			collectionId: 7,
-			artgodSlug: 'example',
-			contractAddress: '0x2222222222222222222222222222222222222222',
-			openseaSlug: 'example-opensea',
-			tokenScope: TOKEN_SCOPE,
-			maxUnitBidWei: '1250000000000000000',
-			maxQuantity: 1
-		}
-	]
+	onchainCancelMaxGasFeeWei: '10000000000000000'
 };
 
 // Resolves and validates the requested deterministic harness state.
-export function parseAdminBotsAuthorizationScenario(
-	searchParams: URLSearchParams
-): AdminBotsAuthorizationScenario {
-	const requested = searchParams.get(ADMIN_BOTS_AUTHORIZATION_SCENARIO_QUERY_PARAM);
-	const scenarios = Object.values(ADMIN_BOTS_AUTHORIZATION_SCENARIO);
-	return scenarios.includes(requested as AdminBotsAuthorizationScenario)
-		? (requested as AdminBotsAuthorizationScenario)
-		: ADMIN_BOTS_AUTHORIZATION_SCENARIO.Stopped;
+export function parseAdminBotsScenario(searchParams: URLSearchParams): AdminBotsScenario {
+	const requested = searchParams.get(ADMIN_BOTS_SCENARIO_QUERY_PARAM);
+	const scenarios = Object.values(ADMIN_BOTS_SCENARIO);
+	return scenarios.includes(requested as AdminBotsScenario)
+		? (requested as AdminBotsScenario)
+		: ADMIN_BOTS_SCENARIO.Stopped;
 }
 
 // Builds faithful injected Admin ports and Config state for one rendered scenario.
-export function createAdminBotsAuthorizationFixture(scenario: AdminBotsAuthorizationScenario): {
+export function createAdminBotsFixture(scenario: AdminBotsScenario): {
 	config: AdminConfigState;
+	infraRunning: boolean;
 	botPort: AdminBotPort;
 	walletPort: AdminWalletPort;
 } {
-	let record = botRecord(
-		resolveState(scenario),
-		hasActiveMandate(scenario) ? ACTIVE_MANDATE : null
-	);
+	let record = botRecord(resolveState(scenario), hasActiveLimits(scenario) ? ACTIVE_LIMITS : null);
 	const botPort: AdminBotPort = {
 		async listBots() {
 			return [record];
-		},
-		async loadBiddingPolicy() {
-			if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.InfrastructureOffline) {
-				throw new Error(ADMIN_BOTS_INFRASTRUCTURE_OFFLINE_MESSAGE);
-			}
-			if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.Legacy) {
-				return {
-					...POLICY,
-					requestedRevision: 0,
-					effectiveRevision: null,
-					legacyJobCount: 2,
-					collections: [],
-					jobs: []
-				};
-			}
-			if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.RecoveryOnly) {
-				return {
-					...POLICY,
-					invalidatedJobCount: 1,
-					requestedRevision: 5,
-					effectiveRevision: 4,
-					collections: [],
-					jobs: [],
-					unresolvedLeases: [
-						{
-							leaseId: 'fixture-unresolved-signature',
-							epoch: 'previous-fixture-epoch',
-							jobId: POLICY.jobs[0].jobId,
-							jobRevision: 4,
-							policyRevision: 4,
-							contentDigest: POLICY.contentDigest,
-							orderDigest: `0x${'a'.repeat(64)}`,
-							makerAddress: WALLET.address,
-							orderHash: `0x${'b'.repeat(64)}`,
-							expiresAt: 1800000000,
-							outcome: RUNTIME_SECURITY.signingLeaseOutcomes.uncertain
-						}
-					]
-				};
-			}
-			return POLICY;
 		},
 		async assignWallet(_botKind: AdminBotKind, walletId: string | null) {
 			record = { ...record, assignedWallet: walletId ? assignedWallet() : null };
 			return record;
 		},
 		async startBot() {
-			record = { ...record, state: ADMIN_BOT_STATE.Starting, biddingMandate: ACTIVE_MANDATE };
+			record = { ...record, state: ADMIN_BOT_STATE.Starting, biddingStartPolicy: ACTIVE_LIMITS };
 			return record;
 		},
 		async stopBot() {
-			record = { ...record, state: ADMIN_BOT_STATE.Stopped, biddingMandate: null };
+			record = { ...record, state: ADMIN_BOT_STATE.Stopped, biddingStartPolicy: null };
 			return record;
 		},
 		async onStateChanged() {
@@ -234,36 +107,40 @@ export function createAdminBotsAuthorizationFixture(scenario: AdminBotsAuthoriza
 		}
 	};
 
-	return { config: configState(scenario), botPort, walletPort };
+	return {
+		config: configState(scenario),
+		infraRunning: scenario !== ADMIN_BOTS_SCENARIO.InfrastructureOffline,
+		botPort,
+		walletPort
+	};
 }
 
-function resolveState(scenario: AdminBotsAuthorizationScenario): AdminBotState {
-	if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.AwaitingUnlock) {
+function resolveState(scenario: AdminBotsScenario): AdminBotState {
+	if (scenario === ADMIN_BOTS_SCENARIO.Starting) return ADMIN_BOT_STATE.Starting;
+	if (scenario === ADMIN_BOTS_SCENARIO.AwaitingUnlock) {
 		return ADMIN_BOT_STATE.AwaitingUnlock;
 	}
-	if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.Bootstrapping) {
+	if (scenario === ADMIN_BOTS_SCENARIO.Bootstrapping) {
 		return ADMIN_BOT_STATE.Bootstrapping;
 	}
-	if (
-		scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.Active ||
-		scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.ConfigDrift
-	) {
+	if (scenario === ADMIN_BOTS_SCENARIO.Active || scenario === ADMIN_BOTS_SCENARIO.ConfigDrift) {
 		return ADMIN_BOT_STATE.Running;
 	}
 	return ADMIN_BOT_STATE.Stopped;
 }
 
-function hasActiveMandate(scenario: AdminBotsAuthorizationScenario): boolean {
+function hasActiveLimits(scenario: AdminBotsScenario): boolean {
 	return (
-		scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.Bootstrapping ||
-		scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.Active ||
-		scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.ConfigDrift
+		scenario === ADMIN_BOTS_SCENARIO.Starting ||
+		scenario === ADMIN_BOTS_SCENARIO.Bootstrapping ||
+		scenario === ADMIN_BOTS_SCENARIO.Active ||
+		scenario === ADMIN_BOTS_SCENARIO.ConfigDrift
 	);
 }
 
 function botRecord(
 	state: AdminBotState,
-	biddingMandate: AdminBiddingMandate | null
+	biddingStartPolicy: AdminBiddingStartPolicy | null
 ): AdminBotRecord {
 	return {
 		botKind: TRADING_BOT_KIND.Bidding,
@@ -273,7 +150,7 @@ function botRecord(
 		disabledReason: null,
 		criticalDependencies: [],
 		assignedWallet: assignedWallet(),
-		biddingMandate
+		biddingStartPolicy
 	};
 }
 
@@ -286,7 +163,7 @@ function assignedWallet() {
 	};
 }
 
-function configState(scenario: AdminBotsAuthorizationScenario): AdminConfigState {
+function configState(scenario: AdminBotsScenario): AdminConfigState {
 	const values: Record<string, string> = {
 		[BIDDING_CONFIG_ENV_KEY.TrustOpenSeaSignedZoneTraitOffers]: 'true',
 		[BIDDING_CONFIG_ENV_KEY.WethAllowanceCapEth]: '0.5',
@@ -298,7 +175,7 @@ function configState(scenario: AdminBotsAuthorizationScenario): AdminConfigState
 		[BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds]: '13920',
 		[BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds]: '13920'
 	};
-	if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.ConfigDrift) {
+	if (scenario === ADMIN_BOTS_SCENARIO.ConfigDrift) {
 		Object.assign(values, {
 			[BIDDING_CONFIG_ENV_KEY.TrustOpenSeaSignedZoneTraitOffers]: 'false',
 			[BIDDING_CONFIG_ENV_KEY.WethAllowanceCapEth]: '9',
@@ -308,7 +185,7 @@ function configState(scenario: AdminBotsAuthorizationScenario): AdminConfigState
 			[BIDDING_CONFIG_ENV_KEY.OnchainCancelMaxGasFeeEth]: '0'
 		});
 	}
-	if (scenario === ADMIN_BOTS_AUTHORIZATION_SCENARIO.ValidationError) {
+	if (scenario === ADMIN_BOTS_SCENARIO.ValidationError) {
 		delete values[BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds];
 	}
 	const fields = biddingSettingFields();

@@ -90,12 +90,14 @@ export async function bootstrapTradingBot(
                     `Secret envelope chain mismatch: expected ${config.chainId}, received ${metadata.chainId}`,
                 );
             }
-            if (!metadata.biddingMandate) {
-                throw new Error("Bidding secret envelope mandate is missing");
+            if (!metadata.biddingStartPolicy) {
+                throw new Error(
+                    "Bidding secret envelope start policy is missing",
+                );
             }
             assertBiddingPolicyMatchesConfig(
                 config.bidding,
-                metadata.biddingMandate,
+                metadata.biddingStartPolicy,
             );
 
             const lifecycle = createBiddingLifecyclePort(
@@ -112,7 +114,7 @@ export async function bootstrapTradingBot(
                     walletId: metadata.walletId,
                     lifecycle,
                     metrics: runtimeMetrics.metrics,
-                    biddingMandate: metadata.biddingMandate,
+                    biddingStartPolicy: metadata.biddingStartPolicy,
                 });
 
                 try {

@@ -7,7 +7,7 @@ import {
 	TRADING_BIDDING_CANCELLATION_METHOD,
 	TRADING_BIDDING_JOB_RUNTIME_BID_POSITION,
 	TRADING_BIDDING_JOB_RUNTIME_CONSTRAINT,
-	resolveTradingBiddingAuthorizationJobPhase,
+	TRADING_BOT_LIFECYCLE_STATUS,
 	TRADING_JOB_STATUS,
 	TRADING_BIDDING_JOB_PRICING_SOURCE_KIND,
 	type CollectionBiddingBidBookPriceTierFilter,
@@ -20,6 +20,7 @@ import {
 import {
 	biddingBidBookOwnStates,
 	isBiddingBidBookOrderLifecyclePhase,
+	resolveBiddingBidBookIntentPhase,
 	type BiddingBidBookOwnStateSignals
 } from '@artgod/shared/trading/bid-book-own-state';
 import type { BidBookFilterTab } from '$lib/bid-book-view-models';
@@ -34,8 +35,6 @@ const OWN_JOB_INTENT_PHASE_LABELS = {
 	[TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Cancelled]: 'cancelled',
 	[TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.CancelFailed]: 'cancel failed',
 	[TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Canceling]: 'canceling',
-	[TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.AuthorizationRequired]: 'authorization required',
-	[TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.AuthorizationUnavailable]: 'authorization unavailable',
 	[TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Paused]: 'paused',
 	[TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Queued]: 'queued',
 	[TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.WaitingForBot]: 'waiting for bidding bot',
@@ -170,12 +169,8 @@ export function ownBiddingJobStateBadges(
 	if (!job) {
 		return [];
 	}
-	const authorizationPhase =
-		job.status === TRADING_JOB_STATUS.Enabled && bidBook?.biddingAuthorization
-			? resolveTradingBiddingAuthorizationJobPhase(bidBook.biddingAuthorization.status)
-			: null;
 	const marketBid = bidBook?.bids.find(
-		(bid) => !authorizationPhase && bid.maker.isOwn && bid.ownStatus?.job?.jobId === job.jobId
+		(bid) => bid.maker.isOwn && bid.ownStatus?.job?.jobId === job.jobId
 	);
 	if (marketBid) {
 		return ownBidStatusBadges(marketBid, nowMs);
@@ -188,15 +183,12 @@ export function ownBiddingJobStateBadges(
 			bid.materialization.jobId === job.jobId
 	);
 	// A saved order or its cancellation belongs to the existing job, even when
-	// an edited declaration sorts ahead of it or needs new boot authorization.
+	// an edited declaration sorts ahead of it.
 	const trackedOrderBid = ownIntentBids?.find((bid) =>
 		isBiddingBidBookOrderLifecyclePhase(bid.materialization.phase)
 	);
 	if (trackedOrderBid) {
 		return ownBidStatusBadges(trackedOrderBid, nowMs);
-	}
-	if (authorizationPhase) {
-		return [ownJobIntentPhaseBadge(authorizationPhase)];
 	}
 	const ownIntentBid = ownIntentBids?.[0];
 	if (ownIntentBid) {
@@ -207,11 +199,14 @@ export function ownBiddingJobStateBadges(
 		return [];
 	}
 
-	if (job.status === TRADING_JOB_STATUS.Paused) {
-		return [ownJobIntentPhaseBadge(TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Paused)];
-	}
-
-	return [ownJobIntentPhaseBadge(TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Queued)];
+	return [
+		ownJobIntentPhaseBadge(
+			resolveBiddingBidBookIntentPhase(
+				job.status,
+				bidBook?.biddingBotStatus === TRADING_BOT_LIFECYCLE_STATUS.Active
+			)
+		)
+	];
 }
 
 // Tier inventory is collection-wide so state changes do not remove choices.

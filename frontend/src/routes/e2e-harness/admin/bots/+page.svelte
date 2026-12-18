@@ -1,14 +1,15 @@
 <script lang="ts">
 	import AdminBotsPanel from '$lib/admin/bots/AdminBotsPanel.svelte';
-	import { createAdminBotsAuthorizationFixture } from '$lib/e2e/admin-bots-authorization-fixtures';
+	import { createAdminBotsFixture } from '$lib/e2e/admin-bots-fixtures';
 
 	let { data } = $props();
-	let fixture = $derived(createAdminBotsAuthorizationFixture(data.scenario));
+	let fixture = $derived(createAdminBotsFixture(data.scenario));
 </script>
 
 <main class="admin-bots-e2e-harness">
 	<AdminBotsPanel
 		config={fixture.config}
+		infraRunning={fixture.infraRunning}
 		botPort={fixture.botPort}
 		walletPort={fixture.walletPort}
 	/>

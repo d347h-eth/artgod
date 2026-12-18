@@ -35,24 +35,7 @@ export const runtimeContract = {
         "activity": "/auth/activity",
         "authorityAccept": "/v1/authority/accept",
         "authorityValidate": "/v1/authority/validate",
-        "biddingPolicy": "/v1/internal/bidding-policy",
-        "biddingPolicyJobs": "/v1/internal/bidding-policy/jobs",
-        "biddingPolicyJob": "/v1/internal/bidding-policy/job",
-        "biddingPolicyCollections": "/v1/internal/bidding-policy/collections",
-        "biddingPolicyLeases": "/v1/internal/bidding-policy/leases",
-        "biddingLeaseAcquire": "/v1/internal/bidding-policy/leases/acquire",
-        "biddingLeaseComplete": "/v1/internal/bidding-policy/leases/complete",
-        "biddingPolicyAcknowledge": "/v1/internal/bidding-policy/acknowledge",
-        "biddingLeaseReconcile": "/v1/internal/bidding-policy/leases/reconcile",
-        "biddingPolicyStatus": "/api/bidding/policy",
         "healthRuntime": "/health/runtime"
-    },
-    "biddingPolicyQuery": {
-        "requestedRevision": "requestedRevision",
-        "contentDigest": "contentDigest",
-        "cursor": "cursor",
-        "makerAddress": "makerAddress",
-        "jobId": "jobId"
     },
     "headers": {
         "session": "x-artgod-session",
@@ -112,8 +95,6 @@ export const runtimeContract = {
         "pairings": 2048,
         "tickets": 2048,
         "requestBodyBytes": 1048576,
-        "biddingPageItems": 128,
-        "biddingLeasePageItems": 32,
         "maxConnections": 128,
         "headerTimeoutSeconds": 10,
         "bodyTimeoutSeconds": 15,
@@ -126,15 +107,6 @@ export const runtimeContract = {
     },
     "tls": {
         "principalSuffix": "artgod.internal"
-    },
-    "signingLeaseOutcomes": {
-        "active": "active",
-        "submitted": "submitted",
-        "rejectedBeforeSign": "rejected-before-sign",
-        "uncertain": "uncertain",
-        "expired": "expired",
-        "cancelled": "cancelled",
-        "filled": "filled"
     },
     "roles": {
         "tradingBidding": "trading-bidding-bot",

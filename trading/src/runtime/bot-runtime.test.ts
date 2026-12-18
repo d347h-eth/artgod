@@ -90,7 +90,7 @@ describe("bootstrapTradingBot", () => {
             const bidding = botKind === TRADING_BOT_KIND.Bidding;
             mocks.frame = createSecretEnvelopeTestFrame({
                 botKind,
-                biddingMandate: bidding ? undefined : null,
+                biddingStartPolicy: bidding ? undefined : null,
             }).frame;
             const shutdown = vi.fn(async () => {});
             if (bidding)

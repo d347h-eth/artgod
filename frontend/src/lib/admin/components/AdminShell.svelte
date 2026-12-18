@@ -449,7 +449,7 @@
 				{:else if activeTab === 'browser'}
 					<AdminSessionsPanel port={sessionPort} {infraRunning} />
 				{:else}
-					<AdminBotsPanel {config} {configLoading} />
+					<AdminBotsPanel {config} {configLoading} {infraRunning} />
 				{/if}
 			</section>
 		{/if}

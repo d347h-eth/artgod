@@ -10,8 +10,8 @@ import { createBiddingComponentLogger } from "../../utils/bidding-log.js";
 
 const BASIS_POINTS_DENOMINATOR = 10_000n;
 
-// Deterministic gas-limit headroom (+20%) applied above RPC estimates on mandated write transactions.
-export const MANDATED_TX_GAS_LIMIT_HEADROOM_BPS = 12_000n;
+// Deterministic gas-limit headroom (+20%) applied above RPC estimates on wallet write transactions.
+export const TX_GAS_LIMIT_HEADROOM_BPS = 12_000n;
 
 type ComponentLogger = Pick<
     ReturnType<typeof createBiddingComponentLogger>,
@@ -19,9 +19,9 @@ type ComponentLogger = Pick<
 >;
 
 // Rounds up a gas estimate by basis points (e.g. 12_000 bps -> 1.2x).
-export function applyMandatedGasLimitHeadroom(
+export function applyGasLimitHeadroom(
     gasEstimate: bigint,
-    headroomBps: bigint = MANDATED_TX_GAS_LIMIT_HEADROOM_BPS,
+    headroomBps: bigint = TX_GAS_LIMIT_HEADROOM_BPS,
 ): bigint {
     return (
         (gasEstimate * headroomBps + BASIS_POINTS_DENOMINATOR - 1n) /
@@ -57,7 +57,7 @@ export async function readRequiredPositiveGasEstimate(params: {
     }
 }
 
-// Verifies final fee parameters against the mandate's fee caps and total-gas budget immediately before broadcast.
+// Verifies final fee parameters against the reviewed fee caps and total-gas budget immediately before broadcast.
 export function assertAuthorizedTransactionFeeBounds(params: {
     label: string;
     gasLimit: bigint;
@@ -92,7 +92,7 @@ export function assertAuthorizedTransactionFeeBounds(params: {
     }
 }
 
-// Creates a structured EvmTransactionPolicyService event logger shared across mandated write adapters.
+// Creates a structured EvmTransactionPolicyService event logger shared across wallet write adapters.
 export function createTransactionPolicyEventLogger(params: {
     log: ComponentLogger;
     warningMessage: string;

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::AppHandle;
 
+use super::ETHEREUM_MAINNET_CHAIN_ID;
 use super::app_config::ensure_desktop_config_paths;
 use super::env_keys::{RPC_AUTO_SOURCING_TRACKING_POLICY_ENV_KEY, RPC_ENDPOINT_LIST_ENV_KEY};
 use crate::private_file::write_private_file_atomic;
@@ -20,7 +21,6 @@ const CHAINLIST_SOURCE_DESCRIPTION_SAVED: &str = "saved Chainlist file";
 const CHAINLIST_SOURCE_DESCRIPTION_EMBEDDED: &str = "embedded Chainlist file";
 const CHAINLIST_SOURCE_DESCRIPTION_FRESH: &str = "fresh Chainlist download";
 const RPC_ENDPOINT_SOURCE_DESCRIPTION_CONFIGURED: &str = "configured RPC_URL_LIST";
-const ETHEREUM_MAINNET_CHAIN_ID: u64 = 1;
 const CHAINLIST_RPC_TEMPLATE_MARKER: &str = "${";
 const HTTP_RPC_SCHEME: &str = "http";
 const HTTPS_RPC_SCHEME: &str = "https";

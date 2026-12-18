@@ -2,7 +2,6 @@
 	import { page } from '$app/state';
 	import AdminShell from '$lib/admin/components/AdminShell.svelte';
 	import { createRuntimeRecoveryFixture } from '$lib/e2e/runtime-recovery-fixture';
-	import BiddingPolicyStatus from '$lib/components/BiddingPolicyStatus.svelte';
 	import type { AdminSessionPort } from '$lib/admin/sessions/ports';
 	import { fixtureBrowserSession, fixtureNativeSession, SESSION_HARNESS } from '$lib/e2e/browser-session-fixtures';
 	const native = fixtureNativeSession();
@@ -46,12 +45,6 @@
 	{#if hold}
 		<button type="button" onclick={() => approval.resolve(false)}>reject test approval</button>
 	{/if}
-{:else if page.url.searchParams.get(SESSION_HARNESS.surfaceParameter) === SESSION_HARNESS.policySurface}
-	<div class="runtime-section bidding-automation-panel">
-		<div class="runtime-kv-grid token-bidding-runtime-grid">
-			<BiddingPolicyStatus />
-		</div>
-	</div>
 {:else}
 	<label>{SESSION_HARNESS.draftLabel}<input bind:value={draft} /></label>
 {/if}

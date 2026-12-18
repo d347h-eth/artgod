@@ -161,7 +161,7 @@
         "test:bidding:automation:headed": "yarn workspace @artgod/frontend test:bidding:automation:headed",
         "test:terraforms:media": "yarn workspace @artgod/frontend test:terraforms:media",
         "test:bidding:automation:public": "yarn workspace @artgod/frontend test:bidding:automation:public",
-        "test:bidding:authorization": "yarn workspace @artgod/frontend test:bidding:authorization",
+        "test:bidding:wallet": "yarn workspace @artgod/frontend test:bidding:wallet",
         "test:bootstrap:probe": "yarn workspace @artgod/frontend test:bootstrap:probe",
         "test:terraforms:hypercastle": "yarn workspace @artgod/frontend test:terraforms:hypercastle",
         "test:runtime:recovery": "yarn workspace @artgod/frontend test:runtime:recovery",

@@ -21,7 +21,7 @@ const BIDDING_SETTINGS_SUMMARY_KEYS = new Set<string>([
 	BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds
 ]);
 
-const ACTIVE_BIDDING_POLICY_KEYS = new Set<string>([
+const ACTIVE_WALLET_LIMIT_KEYS = new Set<string>([
 	BIDDING_CONFIG_ENV_KEY.TrustOpenSeaSignedZoneTraitOffers,
 	BIDDING_CONFIG_ENV_KEY.WethAllowanceCapEth,
 	BIDDING_CONFIG_ENV_KEY.TxMinPriorityFeeGwei,
@@ -38,7 +38,7 @@ export type BiddingSettingEntry = {
 	value: string;
 };
 
-// Builds the effective-policy summary from the same schema and values as Config.
+// Builds the next-start bidding settings from the same schema and values as Config.
 export function buildBiddingSettingsSummary(
 	config: Pick<AdminConfigState, 'groups' | 'values'>
 ): BiddingSettingEntry[] {
@@ -54,14 +54,14 @@ export function buildBiddingSettingsSummary(
 	}));
 }
 
-// Builds active authorization copy from the generation-frozen mandate and Config-owned labels/help.
-export function buildActiveBiddingPolicySummary(
+// Use the wallet limits frozen at unlock with the same labels and help as Config.
+export function buildActiveWalletLimitsSummary(
 	config: Pick<AdminConfigState, 'groups'>,
 	policy: AdminBiddingStartPolicy
 ): BiddingSettingEntry[] {
 	const selectedFields = selectPolicyFields(
 		config.groups.flatMap((group) => group.fields),
-		ACTIVE_BIDDING_POLICY_KEYS
+		ACTIVE_WALLET_LIMIT_KEYS
 	);
 	return selectedFields.map((field) => ({
 		key: field.key,
@@ -146,11 +146,11 @@ function formatActivePolicyValue(key: string, policy: AdminBiddingStartPolicy): 
 	}
 	if (key === BIDDING_CONFIG_ENV_KEY.TxPendingNoncePolicy) {
 		if (policy.wethApproval.pendingNoncePolicy !== EVM_PENDING_NONCE_POLICY.Fail) {
-			throw new Error(`Unsupported active bidding policy setting ${key}`);
+			throw new Error(`Unsupported active wallet setting ${key}`);
 		}
 		return 'fail if the wallet already has pending transactions';
 	}
-	throw new Error(`Unsupported active bidding policy field ${key}`);
+	throw new Error(`Unsupported active wallet field ${key}`);
 }
 
 function formatOnchainCancelMaxGasFee(ethValue: string): string {
@@ -162,7 +162,7 @@ function formatOnchainCancelMaxGasFee(ethValue: string): string {
 
 function formatBaseUnits(value: string, decimals: number, key: string): string {
 	if (!/^(0|[1-9]\d*)$/.test(value)) {
-		throw new Error(`Invalid active bidding policy setting ${key}`);
+		throw new Error(`Invalid active wallet setting ${key}`);
 	}
 	const padded = value.padStart(decimals + 1, '0');
 	const whole = padded.slice(0, -decimals).replace(/^0+(?=\d)/, '');

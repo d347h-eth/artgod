@@ -1,5 +1,4 @@
 import type { EvmPendingNoncePolicy } from '@artgod/shared/evm/transactions';
-import type { CanonicalBiddingPolicy } from '@artgod/shared/security/bidding-policy';
 
 export type AdminBotKind = 'bidding' | 'sniping';
 
@@ -55,30 +54,6 @@ export type AdminBotCriticalDependency = {
 	healthy: boolean;
 };
 
-export type AdminBiddingTokenScopeSummary = {
-	label: string;
-	items: Array<{ label: string; value: string }>;
-};
-
-export type AdminBiddingChainIdentity = {
-	chainId: number;
-	name: string;
-};
-
-// Identity fields shared by catalog candidates and active authorizations.
-export type AdminBiddingCollectionIdentity = {
-	collectionId: number;
-	artgodSlug: string;
-	contractAddress: string;
-	openseaSlug: string;
-	tokenScope: AdminBiddingTokenScopeSummary;
-};
-
-export type AdminBiddingCollectionMandate = AdminBiddingCollectionIdentity & {
-	maxUnitBidWei: string;
-	maxQuantity: number;
-};
-
 export type AdminBiddingWethApprovalPolicy = {
 	minPriorityFeePerGasWei: string;
 	maxFeePerGasWei: string;
@@ -93,12 +68,6 @@ export type AdminBiddingStartPolicy = {
 	onchainCancelMaxGasFeeWei: string;
 };
 
-export type AdminBiddingMandate = {
-	chainId: number;
-	startPolicy: AdminBiddingStartPolicy;
-	collections: AdminBiddingCollectionMandate[];
-};
-
 export type AdminBotRecord = {
 	botKind: AdminBotKind;
 	processName: string;
@@ -107,14 +76,13 @@ export type AdminBotRecord = {
 	disabledReason: string | null;
 	criticalDependencies: AdminBotCriticalDependency[];
 	assignedWallet: AdminBotAssignedWallet | null;
-	biddingMandate: AdminBiddingMandate | null;
+	biddingStartPolicy: AdminBiddingStartPolicy | null;
 };
 
 export type AdminBotStateListener = () => void;
 
 export interface AdminBotPort {
 	listBots(): Promise<AdminBotRecord[]>;
-	loadBiddingPolicy(): Promise<CanonicalBiddingPolicy>;
 	assignWallet(botKind: AdminBotKind, walletId: string | null): Promise<AdminBotRecord>;
 	startBot(botKind: AdminBotKind): Promise<AdminBotRecord>;
 	stopBot(botKind: AdminBotKind): Promise<AdminBotRecord>;

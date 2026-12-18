@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
 	COLLECTION_BIDDING_BID_BOOK_OWN_STATE_FILTER as FILTER,
-	TRADING_BIDDING_AUTHORIZATION_STATUS as AUTHORIZATION,
 	TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE as PHASE,
 	TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND as MATERIALIZATION,
 	TRADING_BIDDING_BID_BOOK_OWN_STATE as STATE,
 	TRADING_BIDDING_CANCELLATION_METHOD as CANCEL_METHOD,
 	TRADING_BIDDING_JOB_RUNTIME_BID_POSITION as POSITION,
+	TRADING_BOT_LIFECYCLE_STATUS as BOT,
 	TRADING_JOB_STATUS as STATUS
 } from '@artgod/shared/types';
 import { countBiddingBidBookOwnStates } from '@artgod/shared/trading/bid-book-own-state';
@@ -25,47 +25,53 @@ import {
 } from './e2e/bidding-automation-fixtures';
 
 describe('saved order and cancellation states in the job panel', () => {
-	it.each(Object.values(AUTHORIZATION).filter((status) => status !== AUTHORIZATION.Included))(
-		'keeps a saved order unconfirmed with %s authorization after a spec edit',
-		(status) => {
-			const data = buildBiddingE2eTokenDetailData(
-				BIDDING_E2E_UNCONFIRMED_BID.TokenId,
-				new URLSearchParams({
-					[BIDDING_E2E_SCENARIO_QUERY_PARAM]: BIDDING_E2E_SCENARIO.UnconfirmedBid
-				})
-			);
-			const bidBook = data.tokenBiddingBidBook!;
-			bidBook.biddingAuthorization!.status = status;
-			expect(data.tokenBiddingJob?.runtime).toBeNull();
-			expect(bidBook.bids[0].materialization.phase).toBe(PHASE.AuthorizationRequired);
-			expect(ownBiddingJobStateBadges(data.tokenBiddingJob, bidBook)).toEqual([
-				{ kind: PHASE.Unconfirmed, label: 'unconfirmed' }
-			]);
-			bidBook.bids.reverse();
-			expect(ownBiddingJobStateBadges(data.tokenBiddingJob, bidBook)[0].kind).toBe(
-				PHASE.Unconfirmed
-			);
-		}
-	);
+	it.each([
+		[BOT.Inactive, PHASE.WaitingForBot],
+		[BOT.Starting, PHASE.WaitingForBot],
+		[BOT.Active, PHASE.Queued]
+	] as const)('uses the %s heartbeat when a saved job has no visible bid row', (status, phase) => {
+		const data = buildBiddingE2eTokenDetailData(
+			BIDDING_E2E_UNCONFIRMED_BID.TokenId,
+			new URLSearchParams({
+				[BIDDING_E2E_SCENARIO_QUERY_PARAM]: BIDDING_E2E_SCENARIO.UnconfirmedBid
+			})
+		);
+		const book = { ...data.tokenBiddingBidBook!, biddingBotStatus: status, bids: [] };
+		expect(ownBiddingJobStateBadges(data.tokenBiddingJob, book)[0].kind).toBe(phase);
+	});
+
+	it('keeps a saved order unconfirmed while the bot is stopped after a spec edit', () => {
+		const data = buildBiddingE2eTokenDetailData(
+			BIDDING_E2E_UNCONFIRMED_BID.TokenId,
+			new URLSearchParams({
+				[BIDDING_E2E_SCENARIO_QUERY_PARAM]: BIDDING_E2E_SCENARIO.UnconfirmedBid
+			})
+		);
+		const bidBook = data.tokenBiddingBidBook!;
+		expect(data.tokenBiddingJob?.runtime).toBeNull();
+		expect(bidBook.bids[0].materialization.phase).toBe(PHASE.WaitingForBot);
+		expect(ownBiddingJobStateBadges(data.tokenBiddingJob, bidBook)).toEqual([
+			{ kind: PHASE.Unconfirmed, label: 'unconfirmed' }
+		]);
+		bidBook.bids.reverse();
+		expect(ownBiddingJobStateBadges(data.tokenBiddingJob, bidBook)[0].kind).toBe(PHASE.Unconfirmed);
+	});
 
 	it.each([
 		{ scenario: BIDDING_E2E_SCENARIO.UnconfirmedBidCanceling, phase: PHASE.Canceling },
 		{ scenario: BIDDING_E2E_SCENARIO.UnconfirmedBidCancelFailed, phase: PHASE.CancelFailed },
 		{ scenario: BIDDING_E2E_SCENARIO.UnconfirmedBidCancelled, phase: PHASE.Cancelled }
-	])(
-		'keeps the existing job cancellation phase $phase without authorization',
-		({ scenario, phase }) => {
-			const data = buildBiddingE2eTokenDetailData(
-				BIDDING_E2E_UNCONFIRMED_BID.TokenId,
-				new URLSearchParams({ [BIDDING_E2E_SCENARIO_QUERY_PARAM]: scenario })
-			);
-			// An enabled job must not replace explicit cancellation evidence with an auth message.
-			const job = { ...data.tokenBiddingJob!, status: STATUS.Enabled };
-			expect(
-				ownBiddingJobStateBadges(job, data.tokenBiddingBidBook).map((badge) => badge.kind)
-			).toContain(phase);
-		}
-	);
+	])('keeps the existing job cancellation phase $phase after a job edit', ({ scenario, phase }) => {
+		const data = buildBiddingE2eTokenDetailData(
+			BIDDING_E2E_UNCONFIRMED_BID.TokenId,
+			new URLSearchParams({ [BIDDING_E2E_SCENARIO_QUERY_PARAM]: scenario })
+		);
+		// An enabled job must not replace explicit cancellation evidence with a queue status.
+		const job = { ...data.tokenBiddingJob!, status: STATUS.Enabled };
+		expect(
+			ownBiddingJobStateBadges(job, data.tokenBiddingBidBook).map((badge) => badge.kind)
+		).toContain(phase);
+	});
 
 	it('renders deferred offchain countdowns and active onchain labels on canceling badges', () => {
 		const data = buildBiddingE2eTokenDetailData(

@@ -15,12 +15,12 @@ import {
     toErrorLogFields,
 } from "../../utils/bidding-log.js";
 import {
-    applyMandatedGasLimitHeadroom,
+    applyGasLimitHeadroom,
     assertAuthorizedTransactionFeeBounds,
     createTransactionPolicyEventLogger,
     freezeTransactionPolicyConfig,
     readRequiredPositiveGasEstimate,
-} from "./viem-mandated-transaction.js";
+} from "./viem-transaction-limits.js";
 
 const APPROVAL_RECEIPT_WAIT_LOG_INTERVAL_MS = 15_000;
 const WETH_APPROVAL_LOG_FIELD = {
@@ -110,7 +110,7 @@ export type EnsureWethAllowanceInput = {
     onProgress?: (detail: string) => void;
 };
 
-// Carries the exact mandate-owned authority for one WETH approval lane.
+// Carries the frozen wallet limits for one WETH approval lane.
 export type WethApprovalAuthorization = {
     allowanceWei: bigint;
     transactionPolicy: EvmTransactionPolicyConfig;
@@ -355,7 +355,7 @@ export class ViemWethAllowanceApprovalService {
                 maxPriorityFeePerGas:
                     preparedApproval.transactionPolicy.maxPriorityFeePerGasWei,
             };
-            // Reassert the complete mandate authority immediately before the state-changing call.
+            // Reassert the allowance and fee limits immediately before the state-changing call.
             this.assertAuthorizedApprovalSubmission(
                 submission,
                 preparedApproval,
@@ -505,7 +505,7 @@ export class ViemWethAllowanceApprovalService {
             throw error;
         }
 
-        const gasLimit = applyMandatedGasLimitHeadroom(gasEstimate);
+        const gasLimit = applyGasLimitHeadroom(gasEstimate);
         const worstCaseGasFeeWei = gasLimit * transactionPolicy.maxFeePerGasWei;
         if (worstCaseGasFeeWei > this.authorization.maxTotalGasFeeWei) {
             throw new Error(

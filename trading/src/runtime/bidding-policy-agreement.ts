@@ -1,14 +1,13 @@
 import type { EvmTransactionPolicyConfig } from "@artgod/shared/evm/transactions";
 import type { EnabledBiddingConfig } from "../config/trading-config.js";
 import { BIDDING_RUNTIME_ENV_KEY } from "../config/bidding-defaults.js";
-import type { BiddingMandate } from "../domain/bidding-mandate.js";
+import type { BiddingStartPolicy } from "../domain/bidding-start-policy.js";
 
 // Rejects typed config drift before any transaction-capable runtime adapter is composed.
 export function assertBiddingPolicyMatchesConfig(
     config: EnabledBiddingConfig,
-    mandate: BiddingMandate,
+    policy: BiddingStartPolicy,
 ): void {
-    const policy = mandate.startPolicy;
     assertEqual(
         BIDDING_RUNTIME_ENV_KEY.WethAllowanceCapEth,
         config.wethAllowanceCapWei,
@@ -46,16 +45,16 @@ export function assertBiddingPolicyMatchesConfig(
     );
 }
 
-// Combines mandate-owned limits with config-owned estimator tuning.
-export function buildMandateApprovalTransactionPolicy(
+// Combines wallet limits with config-owned estimator tuning.
+export function buildApprovalTransactionPolicy(
     config: EnabledBiddingConfig,
-    mandate: BiddingMandate,
+    policy: BiddingStartPolicy,
 ): EvmTransactionPolicyConfig {
     return {
         fees: {
             minPriorityFeePerGasWei:
-                mandate.startPolicy.wethApproval.minPriorityFeePerGasWei,
-            maxFeePerGasWei: mandate.startPolicy.wethApproval.maxFeePerGasWei,
+                policy.wethApproval.minPriorityFeePerGasWei,
+            maxFeePerGasWei: policy.wethApproval.maxFeePerGasWei,
             priorityFeeHistoryBlockCount:
                 config.transactionPolicy.fees.priorityFeeHistoryBlockCount,
             priorityFeeHistoryRewardPercentile:
@@ -65,8 +64,7 @@ export function buildMandateApprovalTransactionPolicy(
                 config.transactionPolicy.fees.baseFeeMultiplierBps,
         },
         nonce: {
-            pendingNoncePolicy:
-                mandate.startPolicy.wethApproval.pendingNoncePolicy,
+            pendingNoncePolicy: policy.wethApproval.pendingNoncePolicy,
         },
     };
 }
@@ -74,9 +72,9 @@ export function buildMandateApprovalTransactionPolicy(
 function assertEqual<T extends bigint | boolean | string>(
     setting: string,
     configValue: T,
-    mandateValue: T,
+    reviewedValue: T,
 ): void {
-    if (configValue !== mandateValue) {
+    if (configValue !== reviewedValue) {
         throw new Error(
             `Bidding start policy does not match typed runtime config for ${setting}`,
         );

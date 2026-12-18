@@ -11,7 +11,6 @@ export const SESSION_HARNESS = {
 	adminSurface: 'admin',
 	admissionParameter: 'admission',
 	heldAdmission: 'hold',
-	policySurface: 'policy',
 	workspaceSurface: 'workspace',
 	challenge: 'a'.repeat(64),
 	origin: 'https://fixture.localhost:42710',

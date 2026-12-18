@@ -3,7 +3,6 @@ import {
     ApplicationAuthorizationError,
     ApplicationOperationConflictError,
 } from "@artgod/shared/security/application-authority";
-import { BiddingPolicyConflictError } from "@artgod/shared/security/bidding-policy";
 import { OpenSeaCollectionVerificationTimeoutError } from "../../application/open-sea/open-sea-collection-identity-verifier.js";
 import {
     CommandInProgressError,
@@ -57,13 +56,6 @@ export function mapApiError(
         return {
             statusCode: 503,
             error: PUBLIC_BLOCKSPACE_UNAVAILABLE_ERROR,
-            message: error.message,
-        };
-    }
-    if (error instanceof BiddingPolicyConflictError) {
-        return {
-            statusCode: 409,
-            error: "bidding_policy_conflict",
             message: error.message,
         };
     }

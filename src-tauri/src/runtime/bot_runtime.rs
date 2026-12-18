@@ -1,10 +1,10 @@
 use serde::Serialize;
 
-use super::bidding_mandate::BiddingMandate;
+use super::bidding_start_policy::BiddingStartPolicy;
 use crate::wallet::domain::{BotKind, WalletId, WalletPrivateKey};
 
 const SECRET_ENVELOPE_MAGIC: &[u8; 8] = b"AGBOTKEY";
-const SECRET_ENVELOPE_VERSION: u8 = 4;
+const SECRET_ENVELOPE_VERSION: u8 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,7 +34,7 @@ pub struct BotRuntimeSnapshot {
     pub state: BotRuntimeState,
     pub last_error: Option<String>,
     pub critical_dependencies: Vec<BotCriticalDependencyStatus>,
-    pub bidding_mandate: Option<BiddingMandate>,
+    pub bidding_start_policy: Option<BiddingStartPolicy>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +71,7 @@ struct TradingSecretEnvelopeMetadata<'a> {
     address: String,
     bot_kind: BotKind,
     chain_id: u64,
-    bidding_mandate: Option<&'a BiddingMandate>,
+    bidding_start_policy: Option<&'a BiddingStartPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     runtime_bootstrap: Option<&'a artgod_runtime_authority::RuntimeBootstrap>,
 }
@@ -89,7 +89,7 @@ pub fn build_trading_secret_envelope(
     address: &str,
     bot_kind: BotKind,
     chain_id: u64,
-    bidding_mandate: Option<&BiddingMandate>,
+    bidding_start_policy: Option<&BiddingStartPolicy>,
     private_key: &WalletPrivateKey,
 ) -> Result<Vec<u8>, String> {
     build_trading_secret_envelope_with_runtime(
@@ -97,7 +97,7 @@ pub fn build_trading_secret_envelope(
         address,
         bot_kind,
         chain_id,
-        bidding_mandate,
+        bidding_start_policy,
         private_key,
         None,
     )
@@ -108,16 +108,16 @@ pub fn build_trading_secret_envelope_with_runtime(
     address: &str,
     bot_kind: BotKind,
     chain_id: u64,
-    bidding_mandate: Option<&BiddingMandate>,
+    bidding_start_policy: Option<&BiddingStartPolicy>,
     private_key: &WalletPrivateKey,
     runtime_bootstrap: Option<&artgod_runtime_authority::RuntimeBootstrap>,
 ) -> Result<Vec<u8>, String> {
-    match (bot_kind, bidding_mandate) {
+    match (bot_kind, bidding_start_policy) {
         (BotKind::Bidding, None) => {
-            return Err("Bidding bot secret envelope requires a native mandate.".to_owned());
+            return Err("Bidding bot secret envelope requires wallet settings.".to_owned());
         }
         (BotKind::Sniping, Some(_)) => {
-            return Err("Sniping bot secret envelope cannot carry a bidding mandate.".to_owned());
+            return Err("Sniping bot secret envelope cannot carry bidding settings.".to_owned());
         }
         _ => {}
     }
@@ -126,7 +126,7 @@ pub fn build_trading_secret_envelope_with_runtime(
         address: address.to_owned(),
         bot_kind,
         chain_id,
-        bidding_mandate,
+        bidding_start_policy,
         runtime_bootstrap,
     };
     let metadata_json = zeroize::Zeroizing::new(
@@ -162,14 +162,14 @@ mod tests {
         address: String,
         bot_kind: String,
         chain_id: u64,
-        bidding_mandate: BiddingMandate,
+        bidding_start_policy: BiddingStartPolicy,
         private_key_hex: String,
         payload_hex: String,
     }
 
     fn load_fixture() -> TradingSecretEnvelopeFixture {
         let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../trading/src/runtime/fixtures/secret-envelope-v4.json");
+            .join("../trading/src/runtime/fixtures/secret-envelope-v5.json");
         let raw = fs::read_to_string(&fixture_path).expect("fixture file should load");
         serde_json::from_str(&raw).expect("fixture json should parse")
     }
@@ -187,7 +187,7 @@ mod tests {
             "0x1111111111111111111111111111111111111111",
             BotKind::Bidding,
             1,
-            Some(&test_bidding_mandate()),
+            Some(&load_fixture().bidding_start_policy),
             &private_key,
         )
         .unwrap();
@@ -200,6 +200,11 @@ mod tests {
         let metadata: Value = serde_json::from_slice(&payload[13..metadata_end]).unwrap();
         assert_eq!(metadata["walletId"], "11111111-1111-4111-8111-111111111111");
         assert_eq!(metadata["botKind"], "bidding");
+        assert_eq!(
+            metadata["biddingStartPolicy"]["wethAllowanceCapWei"],
+            "500000000000000000"
+        );
+        assert!(metadata["biddingStartPolicy"].get("collections").is_none());
         assert_eq!(payload.len() - metadata_end, WalletPrivateKey::BYTE_LENGTH);
     }
 
@@ -221,46 +226,11 @@ mod tests {
             fixture.address.as_str(),
             bot_kind,
             fixture.chain_id,
-            Some(&fixture.bidding_mandate),
+            Some(&fixture.bidding_start_policy),
             &private_key,
         )
         .unwrap();
 
         assert_eq!(hex::encode(payload), fixture.payload_hex);
-    }
-
-    fn test_bidding_mandate() -> BiddingMandate {
-        use super::super::bidding_mandate::{
-            BIDDING_MANDATE_MAX_OFFER_QUANTITY, BiddingCollectionMandate,
-            BiddingCollectionTokenScopeSummary, BiddingPendingNoncePolicy, BiddingStartPolicy,
-            BiddingWethApprovalPolicy,
-        };
-
-        BiddingMandate {
-            chain_id: 1,
-            start_policy: BiddingStartPolicy {
-                weth_allowance_cap_wei: "500000000000000000".to_owned(),
-                trust_open_sea_signed_zone_trait_offers: true,
-                weth_approval: BiddingWethApprovalPolicy {
-                    min_priority_fee_per_gas_wei: "100000000".to_owned(),
-                    max_fee_per_gas_wei: "10000000000".to_owned(),
-                    max_total_gas_fee_wei: "10000000000000000".to_owned(),
-                    pending_nonce_policy: BiddingPendingNoncePolicy::Fail,
-                },
-                onchain_cancel_max_gas_fee_wei: "10000000000000000".to_owned(),
-            },
-            collections: vec![BiddingCollectionMandate {
-                collection_id: 7,
-                artgod_slug: "example".to_owned(),
-                contract_address: "0x1111111111111111111111111111111111111111".to_owned(),
-                opensea_slug: "example-opensea".to_owned(),
-                token_scope: BiddingCollectionTokenScopeSummary {
-                    label: "all contract tokens".to_owned(),
-                    items: Vec::new(),
-                },
-                max_unit_bid_wei: "1250000000000000000".to_owned(),
-                max_quantity: BIDDING_MANDATE_MAX_OFFER_QUANTITY,
-            }],
-        }
     }
 }

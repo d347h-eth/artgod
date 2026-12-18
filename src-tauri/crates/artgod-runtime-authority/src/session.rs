@@ -325,8 +325,8 @@ impl Authority {
     }
 
     /// This lock-protected decision is the admission linearization point. A
-    /// successful receipt remains accepted after interactive revocation; domain
-    /// policy revision and explicit operation stop fences govern its later work.
+    /// successful receipt remains accepted after interactive revocation. Domain
+    /// command processing and explicit stops govern its later work.
     pub fn accept(&self, operation: AcceptOperation) -> Result<Acceptance, String> {
         let validation = self.validate_scope(ValidateScope {
             session_token: operation.session_token,

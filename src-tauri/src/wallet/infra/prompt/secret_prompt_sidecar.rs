@@ -13,7 +13,7 @@ use artgod_secret_prompt_protocol::{
     ExportConfirmSecretPromptRequest, ExportRevealAcknowledgedResponse,
     ExportRevealSecretPromptRequest, ImportSecretPromptRequest, RemoveConfirmSecretPromptRequest,
     SECRET_PROMPT_MAX_REQUEST_BYTES, SECRET_PROMPT_MAX_RESPONSE_BYTES, SecretPromptAction,
-    SecretPromptErrorCode, SecretPromptRequest, SecretPromptResponse, UnlockBiddingMandateSummary,
+    SecretPromptErrorCode, SecretPromptRequest, SecretPromptResponse, UnlockBiddingSettings,
     UnlockSecretPromptRequest,
 };
 use artgod_sensitive_process::{ChildProcessContainment, prepare_process_containment};
@@ -137,7 +137,7 @@ impl SecretPromptSidecar {
         wallet_label: String,
         wallet_address: String,
         reason: String,
-        bidding_mandate: Option<UnlockBiddingMandateSummary>,
+        bidding_settings: Option<UnlockBiddingSettings>,
         cancellation: &dyn SecretPromptCancellation,
     ) -> Result<UnlockPromptOutput, SecretPromptError> {
         let response = self
@@ -147,7 +147,7 @@ impl SecretPromptSidecar {
                     wallet_label,
                     wallet_address,
                     reason,
-                    bidding_mandate,
+                    bidding_settings,
                 }),
                 Some(cancellation),
             )
@@ -1608,7 +1608,7 @@ mod tests {
                 wallet_label: "Fixture wallet".to_owned(),
                 wallet_address: "0x0000000000000000000000000000000000000001".to_owned(),
                 reason: "test prompt lifecycle".to_owned(),
-                bidding_mandate: None,
+                bidding_settings: None,
             }),
             SecretPromptAction::RemoveConfirm => {
                 SecretPromptRequest::RemoveConfirm(RemoveConfirmSecretPromptRequest {

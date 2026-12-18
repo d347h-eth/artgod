@@ -12,10 +12,7 @@ import {
     authorizeApplicationPort,
     withApplicationCaller,
 } from "../../application/security/authorized-application.js";
-import {
-    acceptedWriteTransaction,
-    persistAcceptedOperation,
-} from "./sqlite-accepted-operation.js";
+import { acceptedWriteTransaction } from "./sqlite-accepted-operation.js";
 
 const authority: ApplicationAuthorityPort = {
     accept: async ({ sessionToken, ...input }) => ({
@@ -63,12 +60,11 @@ describe("accepted command transaction", () => {
 
     function application() {
         const write = acceptedWriteTransaction((value: string) => {
-            const operation = persistAcceptedOperation();
             const row = db
                 .prepare<
-                    [string, string | null]
-                >("INSERT INTO trading_job_commands(value, accepted_operation_id) VALUES (?, ?)")
-                .run(value, operation);
+                    [string]
+                >("INSERT INTO trading_job_commands(value) VALUES (?)")
+                .run(value);
             if (value === "rollback")
                 throw new Error("simulated persistence failure");
             return { commandId: Number(row.lastInsertRowid), value };
@@ -114,7 +110,7 @@ describe("accepted command transaction", () => {
         const row = db
             .prepare<
                 []
-            >("SELECT o.principal_id, o.result_json FROM trading_job_commands c JOIN runtime_accepted_operations o ON o.operation_id = c.accepted_operation_id")
+            >("SELECT principal_id, result_json FROM runtime_accepted_operations")
             .get() as { principal_id: string; result_json: string };
         expect(row.principal_id).toBe("alice");
         expect(JSON.parse(row.result_json).result).toEqual(first);

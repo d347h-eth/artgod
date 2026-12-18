@@ -1,20 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { BiddingMandate } from "../domain/bidding-mandate.js";
+import { BiddingStartPolicy } from "../domain/bidding-start-policy.js";
 import type { EnabledBiddingConfig } from "../config/trading-config.js";
 import {
     assertBiddingPolicyMatchesConfig,
-    buildMandateApprovalTransactionPolicy,
+    buildApprovalTransactionPolicy,
 } from "./bidding-policy-agreement.js";
 
 describe("bidding policy agreement", () => {
-    it("accepts exact typed agreement and keeps estimator tuning outside the mandate", () => {
+    it("accepts exact typed agreement and keeps estimator tuning outside the policy", () => {
         const config = biddingConfig();
-        const mandate = biddingMandate();
+        const policy = reviewedLimits();
 
         expect(() =>
-            assertBiddingPolicyMatchesConfig(config, mandate),
+            assertBiddingPolicyMatchesConfig(config, policy),
         ).not.toThrow();
-        expect(buildMandateApprovalTransactionPolicy(config, mandate)).toEqual(
+        expect(buildApprovalTransactionPolicy(config, policy)).toEqual(
             config.transactionPolicy,
         );
     });
@@ -55,40 +55,23 @@ describe("bidding policy agreement", () => {
         mutate(config);
 
         expect(() =>
-            assertBiddingPolicyMatchesConfig(config, biddingMandate()),
+            assertBiddingPolicyMatchesConfig(config, reviewedLimits()),
         ).toThrow("does not match typed runtime config");
     });
 });
 
-function biddingMandate(): BiddingMandate {
-    return BiddingMandate.parse(
-        {
-            chainId: 1,
-            startPolicy: {
-                wethAllowanceCapWei: "100",
-                trustOpenSeaSignedZoneTraitOffers: true,
-                wethApproval: {
-                    minPriorityFeePerGasWei: "1",
-                    maxFeePerGasWei: "10",
-                    maxTotalGasFeeWei: "1000",
-                    pendingNoncePolicy: "fail",
-                },
-                onchainCancelMaxGasFeeWei: "2000",
-            },
-            collections: [
-                {
-                    collectionId: 7,
-                    artgodSlug: "example",
-                    contractAddress:
-                        "0x1111111111111111111111111111111111111111",
-                    openseaSlug: "example-opensea",
-                    maxUnitBidWei: "100",
-                    maxQuantity: 1,
-                },
-            ],
+function reviewedLimits(): BiddingStartPolicy {
+    return BiddingStartPolicy.parse({
+        wethAllowanceCapWei: "100",
+        trustOpenSeaSignedZoneTraitOffers: true,
+        wethApproval: {
+            minPriorityFeePerGasWei: "1",
+            maxFeePerGasWei: "10",
+            maxTotalGasFeeWei: "1000",
+            pendingNoncePolicy: "fail",
         },
-        1,
-    );
+        onchainCancelMaxGasFeeWei: "2000",
+    });
 }
 
 function biddingConfig(): EnabledBiddingConfig {

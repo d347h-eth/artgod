@@ -19,8 +19,6 @@ import { openSeaEncodedTokenIdsContain } from "@artgod/shared/trading/open-sea-b
 import { OPEN_SEA_ONCHAIN_CANCEL_WINDOW_MS } from "@artgod/shared/trading/open-sea-offer-price";
 import { db } from "@artgod/shared/database";
 import type { BetterSqlite3NamedStatement } from "@artgod/shared/database";
-import { getRuntimeBootstrap } from "@artgod/shared/security/runtime-bootstrap";
-import { SqliteBiddingPolicy } from "../security/sqlite-bidding-policy.js";
 import {
     NOOP_APM,
     type ApmPort,
@@ -34,6 +32,7 @@ import {
 } from "@artgod/shared/trading/runtime-state";
 import {
     isBiddingBidBookCancellationPhase,
+    resolveBiddingBidBookIntentPhase,
     resolveBiddingBidBookOrderPhase,
 } from "@artgod/shared/trading/bid-book-own-state";
 import {
@@ -44,7 +43,6 @@ import {
     COLLECTION_BIDDING_BID_SCOPE_FILTER,
     COLLECTION_BIDDING_BID_BOOK_OWNERSHIP_FILTER,
     COLLECTION_BIDDING_TRAIT_FILTER_JOIN_MODE,
-    TRADING_BIDDING_AUTHORIZATION_STATUS,
     TRADING_BIDDING_BID_BOOK_SOURCE,
     TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE,
     TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND,
@@ -57,13 +55,11 @@ import {
     TRADING_JOB_TARGET_KIND,
     formatTradingBiddingBidScopeLabel,
     normalizeTradingTraitText,
-    resolveTradingBiddingAuthorizationJobPhase,
     isTradingBiddingJobRuntimeBidPosition,
     isTradingBiddingJobRuntimeConstraint,
     type CollectionBiddingBidScopeFilter,
     type CollectionBiddingBidBookOwnershipFilter,
     type CollectionBiddingTraitFilterJoinMode,
-    type TradingBiddingAuthorization,
     type TradingBiddingBidBookOwnCancellation,
     type TradingBiddingBidBookSource,
     type TradingBiddingBidScopeKind,
@@ -128,19 +124,6 @@ type ProjectionStateRow = {
 type BotRuntimeStateRow = {
     state: TradingBotRuntimeState;
     heartbeat_at: string | null;
-    runtime_session_id: string | null;
-    authorization_collection_id: number | null;
-    authorization_contract_address: string | null;
-    authorization_opensea_slug: string | null;
-    authorization_max_unit_bid_wei: string | null;
-    authorization_max_quantity: number | null;
-    current_contract_address: string;
-    current_opensea_slug: string | null;
-};
-
-type BiddingBotReadContext = {
-    lifecycleStatus: TradingBotLifecycleStatus;
-    authorization: TradingBiddingAuthorization;
 };
 
 type KnownBiddingMakerRow = {
@@ -206,7 +189,6 @@ type BiddingJobSignal = {
     activeOrder: BiddingJobRuntimeSignal | null;
     runtime: BiddingJobRuntimeSignal | null;
     runtimeHeartbeatLive: boolean;
-    authorizationPhase?: (typeof TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE)[keyof typeof TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE];
     phaseOverride?: (typeof TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE)[keyof typeof TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE];
     cancellationDetail?: TradingBiddingBidBookOwnCancellation;
 };
@@ -344,7 +326,6 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
     }>;
     private readonly selectBiddingBotRuntimeState: BetterSqlite3NamedStatement<{
         chainId: number;
-        collectionId: number;
         botKind: typeof TRADING_BOT_KIND.Bidding;
     }>;
     private readonly selectKnownBiddingMaker: BetterSqlite3NamedStatement<{
@@ -435,28 +416,14 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
 
         this.selectBiddingBotRuntimeState = db.prepare<{
             chainId: number;
-            collectionId: number;
             botKind: typeof TRADING_BOT_KIND.Bidding;
         }>(
-            "SELECT r.state, r.heartbeat_at, r.runtime_session_id, " +
-                "a.collection_id AS authorization_collection_id, " +
-                "a.contract_address AS authorization_contract_address, " +
-                "a.opensea_slug AS authorization_opensea_slug, " +
-                "a.max_unit_bid_wei AS authorization_max_unit_bid_wei, " +
-                "a.max_quantity AS authorization_max_quantity, " +
-                "c.address AS current_contract_address, c.opensea_slug AS current_opensea_slug " +
-                "FROM trading_bot_runtime_state r " +
-                "JOIN collections c ON c.chain_id = @chainId AND c.collection_id = @collectionId " +
-                "LEFT JOIN trading_bidding_runtime_authorized_collections a " +
-                "ON a.runtime_session_id = r.runtime_session_id " +
-                "AND a.chain_id = r.chain_id AND a.wallet_id = r.wallet_id " +
-                "AND a.collection_id = @collectionId " +
+            "SELECT r.state, r.heartbeat_at FROM trading_bot_runtime_state r " +
                 "WHERE r.chain_id = @chainId AND r.bot_kind = @botKind " +
                 "ORDER BY r.heartbeat_at DESC " +
                 "LIMIT 1",
         ) as BetterSqlite3NamedStatement<{
             chainId: number;
-            collectionId: number;
             botKind: typeof TRADING_BOT_KIND.Bidding;
         }>;
 
@@ -645,11 +612,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
                   () => this.loadKnownBiddingMakerAddress(params.chainId),
               )
             : null;
-        const biddingBotContext = this.resolveBiddingBotContext(params);
-        const biddingBotStatus = biddingBotContext.lifecycleStatus;
-        const biddingAuthorization = params.includeOwnJobContext
-            ? biddingBotContext.authorization
-            : null;
+        const biddingBotStatus = this.resolveBiddingBotStatus(params);
         const runtimeHeartbeatLive =
             biddingBotStatus === TRADING_BOT_LIFECYCLE_STATUS.Active;
         const source = this.apm.withSyncSpan(
@@ -666,13 +629,11 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
                       params.chainId,
                       params.collectionId,
                       biddingBotStatus,
-                      biddingAuthorization,
                   )
                 : this.loadIndexedOrdersBidBook(
                       params.chainId,
                       params.collectionId,
                       biddingBotStatus,
-                      biddingAuthorization,
                   );
         const markedBidBook = this.apm.withSyncSpan(
             "backend.bidding.repository.mark_own",
@@ -691,7 +652,6 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
                   params.collectionId,
                   knownMakerAddress,
                   runtimeHeartbeatLive,
-                  biddingAuthorization,
               )
             : [];
         const cancelledOwnOrderIds = this.loadCompletedOwnCancellationOrderIds(
@@ -802,7 +762,6 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
         return {
             state: bidBook.state,
             biddingBotStatus: bidBook.biddingBotStatus,
-            biddingAuthorization: bidBook.biddingAuthorization,
             ownMakerAddress: bidBook.ownMakerAddress,
             bids: finalBids,
             attributedPriceTierIds: [
@@ -835,11 +794,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
                   () => this.loadKnownBiddingMakerAddress(params.chainId),
               )
             : null;
-        const biddingBotContext = this.resolveBiddingBotContext(params);
-        const biddingBotStatus = biddingBotContext.lifecycleStatus;
-        const biddingAuthorization = params.includeOwnJobContext
-            ? biddingBotContext.authorization
-            : null;
+        const biddingBotStatus = this.resolveBiddingBotStatus(params);
         const runtimeHeartbeatLive =
             biddingBotStatus === TRADING_BOT_LIFECYCLE_STATUS.Active;
         const source = this.apm.withSyncSpan(
@@ -856,13 +811,11 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
                       params.chainId,
                       params.collectionId,
                       biddingBotStatus,
-                      biddingAuthorization,
                   )
                 : this.loadIndexedOrdersBidBook(
                       params.chainId,
                       params.collectionId,
                       biddingBotStatus,
-                      biddingAuthorization,
                       true,
                   );
         const markedBidBook = this.apm.withSyncSpan(
@@ -882,7 +835,6 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
                   params.collectionId,
                   knownMakerAddress,
                   runtimeHeartbeatLive,
-                  biddingAuthorization,
               )
             : [];
         const cancelledOwnOrderIds = this.loadCompletedOwnCancellationOrderIds(
@@ -932,7 +884,6 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
         return {
             state: bidBook.state,
             biddingBotStatus: bidBook.biddingBotStatus,
-            biddingAuthorization: bidBook.biddingAuthorization,
             ownMakerAddress: bidBook.ownMakerAddress,
             bids: this.apm.withSyncSpan(
                 "backend.bidding.repository.own_signals",
@@ -965,10 +916,10 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
         return hasEnabledJobs && runtimeHeartbeatLive;
     }
 
-    private resolveBiddingBotContext(params: {
+    private resolveBiddingBotStatus(params: {
         chainId: number;
         collectionId: number;
-    }): BiddingBotReadContext {
+    }): TradingBotLifecycleStatus {
         const attributes = baseCollectionSpanAttributes(params);
         // Resolve one bounded lifecycle for source selection, own-runtime verification, and the API read model.
         const runtimeState = this.apm.withSyncSpan(
@@ -977,11 +928,10 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
             () =>
                 this.selectBiddingBotRuntimeState.get({
                     chainId: params.chainId,
-                    collectionId: params.collectionId,
                     botKind: TRADING_BOT_KIND.Bidding,
                 }) as BotRuntimeStateRow | undefined,
         );
-        const lifecycleStatus = resolveTradingBotLifecycleStatus(
+        return resolveTradingBotLifecycleStatus(
             runtimeState
                 ? {
                       state: runtimeState.state,
@@ -991,41 +941,6 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
             Date.now(),
             this.config.runtimeHeartbeatStaleMs,
         );
-        return {
-            lifecycleStatus,
-            authorization: getRuntimeBootstrap()
-                ? this.resolveCanonicalAuthorization(params, lifecycleStatus)
-                : resolveBiddingAuthorization(runtimeState, lifecycleStatus),
-        };
-    }
-
-    private resolveCanonicalAuthorization(
-        params: { chainId: number; collectionId: number },
-        lifecycleStatus: TradingBotLifecycleStatus,
-    ): TradingBiddingAuthorization {
-        if (lifecycleStatus === TRADING_BOT_LIFECYCLE_STATUS.Inactive)
-            return emptyBiddingAuthorization(
-                TRADING_BIDDING_AUTHORIZATION_STATUS.Inactive,
-            );
-        const policy = new SqliteBiddingPolicy().collectionAuthorization(
-            params.chainId,
-            getRuntimeBootstrap()!.epoch,
-            params.collectionId,
-        );
-        const { collection } = policy;
-        if (!collection)
-            return emptyBiddingAuthorization(
-                TRADING_BIDDING_AUTHORIZATION_STATUS.NotIncluded,
-            );
-        return {
-            status:
-                lifecycleStatus === TRADING_BOT_LIFECYCLE_STATUS.Active &&
-                policy.effectiveRevision === policy.requestedRevision
-                    ? TRADING_BIDDING_AUTHORIZATION_STATUS.Included
-                    : TRADING_BIDDING_AUTHORIZATION_STATUS.UpdateRequired,
-            maxUnitBidWei: collection.maxUnitBidWei,
-            maxQuantity: collection.maxQuantity,
-        };
     }
 
     private hasEnabledBiddingJobs(params: {
@@ -1075,13 +990,11 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
         collectionId: number,
         ownMakerAddress: string | null,
         runtimeHeartbeatLive: boolean,
-        biddingAuthorization: TradingBiddingAuthorization | null,
     ): BiddingJobSignal[] {
         const activeJobs = this.loadActiveBiddingJobs(
             chainId,
             collectionId,
             runtimeHeartbeatLive,
-            biddingAuthorization,
         );
         const cancellationJobs = this.loadIncompleteOwnCancellationJobs(
             chainId,
@@ -1106,7 +1019,6 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
         chainId: number,
         collectionId: number,
         runtimeHeartbeatLive: boolean,
-        biddingAuthorization: TradingBiddingAuthorization | null,
     ): BiddingJobSignal[] {
         // Load declared jobs once so own-bid row signals can be computed from backend read models.
         const attributes = {
@@ -1132,10 +1044,7 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
             },
             () =>
                 rows.map((row) =>
-                    applyBiddingAuthorizationPhase(
-                        mapBiddingJobSignalRow(row, runtimeHeartbeatLive),
-                        biddingAuthorization,
-                    ),
+                    mapBiddingJobSignalRow(row, runtimeHeartbeatLive),
                 ),
         );
     }
@@ -1188,7 +1097,6 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
         chainId: number,
         collectionId: number,
         biddingBotStatus: TradingBotLifecycleStatus,
-        biddingAuthorization: TradingBiddingAuthorization | null,
     ): PersistedBiddingBidBook {
         const attributes = {
             ...baseCollectionSpanAttributes({ chainId, collectionId }),
@@ -1229,7 +1137,6 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
                 ? mapProjectionStateRow(stateRow, this.config.snapshotStaleMs)
                 : emptyState(TRADING_BIDDING_BID_BOOK_SOURCE.BotSnapshot),
             biddingBotStatus,
-            biddingAuthorization,
             ownMakerAddress: null,
             bids,
         };
@@ -1239,7 +1146,6 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
         chainId: number,
         collectionId: number,
         biddingBotStatus: TradingBotLifecycleStatus,
-        biddingAuthorization: TradingBiddingAuthorization | null,
         sellerQuote = false,
     ): PersistedBiddingBidBook {
         // A token's seller quote excludes restricted offers across venues.
@@ -1282,89 +1188,10 @@ export class SqliteBiddingBidBookRepository implements BiddingBidBookRepositoryP
                 rowCount: bids.length,
             },
             biddingBotStatus,
-            biddingAuthorization,
             ownMakerAddress: null,
             bids,
         };
     }
-}
-
-function resolveBiddingAuthorization(
-    runtimeState: BotRuntimeStateRow | undefined,
-    lifecycleStatus: TradingBotLifecycleStatus,
-): TradingBiddingAuthorization {
-    if (lifecycleStatus === TRADING_BOT_LIFECYCLE_STATUS.Inactive) {
-        return emptyBiddingAuthorization(
-            TRADING_BIDDING_AUTHORIZATION_STATUS.Inactive,
-        );
-    }
-    if (!runtimeState?.runtime_session_id) {
-        return emptyBiddingAuthorization(
-            TRADING_BIDDING_AUTHORIZATION_STATUS.Unavailable,
-        );
-    }
-    if (runtimeState.authorization_collection_id === null) {
-        return emptyBiddingAuthorization(
-            TRADING_BIDDING_AUTHORIZATION_STATUS.NotIncluded,
-        );
-    }
-    if (
-        !runtimeState.authorization_contract_address ||
-        !runtimeState.authorization_opensea_slug ||
-        !runtimeState.authorization_max_unit_bid_wei ||
-        runtimeState.authorization_max_quantity === null
-    ) {
-        return emptyBiddingAuthorization(
-            TRADING_BIDDING_AUTHORIZATION_STATUS.Unavailable,
-        );
-    }
-
-    const authorization = {
-        maxUnitBidWei: runtimeState.authorization_max_unit_bid_wei,
-        maxQuantity: runtimeState.authorization_max_quantity,
-    };
-    const identityMatches =
-        normalizeRuntimeIdentity(
-            runtimeState.authorization_contract_address,
-        ) === normalizeRuntimeIdentity(runtimeState.current_contract_address) &&
-        normalizeRuntimeIdentity(runtimeState.authorization_opensea_slug) ===
-            normalizeRuntimeIdentity(runtimeState.current_opensea_slug);
-    return {
-        status: identityMatches
-            ? TRADING_BIDDING_AUTHORIZATION_STATUS.Included
-            : TRADING_BIDDING_AUTHORIZATION_STATUS.UpdateRequired,
-        ...authorization,
-    };
-}
-
-function emptyBiddingAuthorization(
-    status:
-        | typeof TRADING_BIDDING_AUTHORIZATION_STATUS.Inactive
-        | typeof TRADING_BIDDING_AUTHORIZATION_STATUS.NotIncluded
-        | typeof TRADING_BIDDING_AUTHORIZATION_STATUS.Unavailable,
-): TradingBiddingAuthorization {
-    return {
-        status,
-        maxUnitBidWei: null,
-        maxQuantity: null,
-    };
-}
-
-function normalizeRuntimeIdentity(value: string | null): string {
-    return value?.trim().toLowerCase() ?? "";
-}
-
-function applyBiddingAuthorizationPhase(
-    job: BiddingJobSignal,
-    authorization: TradingBiddingAuthorization | null,
-): BiddingJobSignal {
-    if (!authorization) {
-        return job;
-    }
-    const authorizationPhase = resolveTradingBiddingAuthorizationJobPhase(
-        authorization.status,
-    );
-    return authorizationPhase ? { ...job, authorizationPhase } : job;
 }
 
 function baseCollectionSpanAttributes(params: {
@@ -2166,11 +1993,9 @@ function resolveCurrentJobIntentPhase(
             verifiedPhase: TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Queued,
         });
     }
-    if (job.status === TRADING_JOB_STATUS.Paused) {
-        return TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Paused;
-    }
-    return (
-        job.authorizationPhase ?? TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Queued
+    return resolveBiddingBidBookIntentPhase(
+        job.status,
+        job.runtimeHeartbeatLive,
     );
 }
 
@@ -2189,7 +2014,9 @@ function resolveActiveOrderLifecyclePhase(
 }
 
 function isOrderVerificationExpected(job: BiddingJobSignal): boolean {
-    return job.status === TRADING_JOB_STATUS.Enabled && !job.authorizationPhase;
+    return (
+        job.status === TRADING_JOB_STATUS.Enabled && job.runtimeHeartbeatLive
+    );
 }
 
 function resolveJobBidScope(job: BiddingJobSignal): {
@@ -2389,7 +2216,6 @@ function isActiveOrderVerified(
 ): boolean {
     return Boolean(
         job.runtimeHeartbeatLive &&
-        !job.authorizationPhase &&
         runtime?.activeOrderId &&
         runtime.activeOrderVerifiedAt,
     );

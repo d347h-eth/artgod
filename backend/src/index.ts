@@ -102,7 +102,6 @@ import { GetRuntimeHealthUseCase } from "./application/use-cases/health/get-runt
 import { ResolveOwnerRefUseCase } from "./application/use-cases/owners/resolve-owner-ref.js";
 import { ListCollectionBiddingBidBookUseCase } from "./application/use-cases/trading/list-collection-bidding-bid-book.js";
 import { ListCollectionBiddingPriceTiersUseCase } from "./application/use-cases/trading/list-collection-bidding-price-tiers.js";
-import { ListBiddingJobCeilingPrefillsUseCase } from "./application/use-cases/trading/list-bidding-job-ceiling-prefills.js";
 import { GetTokenBiddingJobUseCase } from "./application/use-cases/trading/get-token-bidding-job.js";
 import { GetTokenBiddingBidBookUseCase } from "./application/use-cases/trading/get-token-bidding-bid-book.js";
 import { BiddingJobTargetLookupUseCase } from "./application/use-cases/trading/bidding-job-target-lookup.js";
@@ -159,7 +158,6 @@ import { SqlitePublicBlockspaceCoverage } from "./infra/sync-backfill/sqlite-pub
 import { SqliteSyncBackfillRepository } from "./infra/sync-backfill/sqlite-sync-backfill-repository.js";
 import { NatsTradingJobCommandSignalPublisher } from "./infra/trading/nats-trading-job-command-signals.js";
 import { SqliteBiddingBidBookRepository } from "./infra/trading/sqlite-bidding-bid-book-repository.js";
-import { SqliteBiddingJobCeilingPrefillsRead } from "./infra/trading/sqlite-bidding-job-ceiling-prefills-read.js";
 import { SqliteBiddingJobsRepository } from "./infra/trading/sqlite-bidding-jobs-repository.js";
 import { SqliteBiddingPriceTiersRepository } from "./infra/trading/sqlite-bidding-price-tiers-repository.js";
 import {
@@ -173,11 +171,6 @@ import {
     releaseRuntimeParentChannel,
 } from "@artgod/shared/security/runtime-bootstrap";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
-import { CanonicalBiddingPolicyUseCase } from "./application/use-cases/trading/canonical-bidding-policy.js";
-import { SqliteBiddingPolicy } from "./infra/security/sqlite-bidding-policy.js";
-import { registerCanonicalBiddingPolicyRoutes } from "./http/handlers/trading/canonical-bidding-policy.js";
-import { authorizeApplicationPort } from "./application/security/authorized-application.js";
-import { NativeApplicationAuthority } from "./infra/security/native-application-authority.js";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
@@ -304,8 +297,6 @@ export function createBackendApp(
         backendRpcClient,
     );
     const biddingJobsRepository = new SqliteBiddingJobsRepository();
-    const biddingJobCeilingPrefillsRead =
-        new SqliteBiddingJobCeilingPrefillsRead();
     const biddingBidBookRepository = new SqliteBiddingBidBookRepository(
         backendObservability.apm,
         {
@@ -675,12 +666,6 @@ export function createBackendApp(
             biddingPriceTiersRepository,
             collectionSettingsRepository,
         );
-    const listBiddingJobCeilingPrefillsUseCase =
-        new ListBiddingJobCeilingPrefillsUseCase(
-            config.defaultChainId,
-            chainsReadModel,
-            biddingJobCeilingPrefillsRead,
-        );
     const nativeTokenRead = new SqliteNativeTokenRead(
         extensionAwareCollectionsReadModel,
     );
@@ -863,7 +848,6 @@ export function createBackendApp(
         updateCollectionCustomizationUseCase,
         listCollectionBiddingBidBookUseCase,
         listCollectionBiddingPriceTiersUseCase,
-        listBiddingJobCeilingPrefillsUseCase,
         getTokenBiddingJobUseCase,
         getTokenBiddingBidBookUseCase,
         biddingJobTargetLookupUseCase,
@@ -914,23 +898,6 @@ export function createBackendApp(
               )
             : undefined,
     );
-    if (installedRuntime) {
-        const policy = new CanonicalBiddingPolicyUseCase(
-            new SqliteBiddingPolicy(),
-            config.defaultChainId,
-            installedRuntime.epoch,
-        );
-        registerCanonicalBiddingPolicyRoutes(
-            app,
-            policy,
-            authorizeApplicationPort(
-                policy,
-                RUNTIME_SECURITY.scopes.biddingRead,
-                new NativeApplicationAuthority(installedRuntime),
-                "canonicalBiddingPolicy",
-            ),
-        );
-    }
     collectionDetail.lifecycle?.start();
     app.addHook("preClose", async () => {
         await Promise.all([

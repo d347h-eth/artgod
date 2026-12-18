@@ -16,7 +16,6 @@ export const TRADING_API_ROUTE_TEMPLATE = {
         "/api/:chain_ref/:collection_ref/bidding/competition-presets/:preset_id/reapply-preview",
     CompetitionPresetReapply:
         "/api/:chain_ref/:collection_ref/bidding/competition-presets/:preset_id/reapply",
-    BiddingJobCeilingPrefills: "/api/:chain_ref/bidding/jobs/ceiling-prefills",
     LookupBatchTokenBiddingJobs:
         "/api/:chain_ref/:collection_ref/bidding/jobs/tokens/lookup",
 } as const;
