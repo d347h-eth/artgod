@@ -2458,7 +2458,7 @@ test.describe('bidding automation fixture harness', () => {
 					);
 					if (!isTradingNumericTraitRange(criterion)) {
 						await expect(row.getByRole('link', { name: criterion.value, exact: true })).toHaveCount(
-							scope.navigable ? 1 : 0
+							1
 						);
 					}
 				}
@@ -2469,10 +2469,6 @@ test.describe('bidding automation fixture harness', () => {
 				});
 				await expect(page.getByTestId(TEST_IDS.BidBookTraitBucketBid)).toHaveCount(0);
 				await expect(page.getByTestId(TEST_IDS.BidBookRowBid)).toHaveCount(0);
-				if (!scope.navigable) {
-					await expect(action).toHaveCount(0);
-					return;
-				}
 				const action = page.getByTestId(
 					entry === 'collection' ? TEST_IDS.BidBookTraitBucketFilter : TEST_IDS.BidBookRowFilter
 				);
