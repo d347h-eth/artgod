@@ -169,48 +169,41 @@ export const BIDDING_E2E_TRAIT_TEXT_SCOPES: ReadonlyArray<{
 	scenario: BiddingE2eScenario;
 	traits: ApiBiddingBidBookRow['scope']['traits'];
 }> = [
-	navigable: boolean;
 	{
 		scenario: BIDDING_E2E_SCENARIO.TraitValueComma,
 		traits: [
 			{ type: 'Palette', value: 'Red,Blue' },
 			{ type: 'Level', min: 1, max: 2 }
-		],
-		navigable: false
+		]
 	},
 	{
 		scenario: BIDDING_E2E_SCENARIO.TraitKeyComma,
 		traits: [
 			{ type: 'Trait,Kind', value: 'Rare' },
 			{ type: 'Level', min: 1, max: 2 }
-		],
-		navigable: false
+		]
 	},
 	{
 		scenario: BIDDING_E2E_SCENARIO.TraitKeyColon,
 		traits: [
 			{ type: 'Trait:Kind', value: 'Rare' },
 			{ type: 'Level', min: 1, max: 2 }
-		],
-		navigable: false
+		]
 	},
 	{
 		scenario: BIDDING_E2E_SCENARIO.NumericTraitKeyComma,
-		traits: [{ type: 'Level,Height', min: 1, max: 2 }],
-		navigable: false
+		traits: [{ type: 'Level,Height', min: 1, max: 2 }]
 	},
 	{
 		scenario: BIDDING_E2E_SCENARIO.NumericTraitKeyColon,
-		traits: [{ type: 'Level:Height', min: 1, max: 2 }],
-		navigable: false
+		traits: [{ type: 'Level:Height', min: 1, max: 2 }]
 	},
 	{
 		scenario: BIDDING_E2E_SCENARIO.SafeTraitPunctuation,
 		traits: [
 			{ type: 'Palette & Édition/%+?#', value: 'Red:Blue + 50% & /?# 🟦' },
 			{ type: 'Level & Édition/%+?#', min: 1, max: 2 }
-		],
-		navigable: true
+		]
 	}
 ];
 
