@@ -5,6 +5,7 @@
 	let {
 		Page,
 		chain,
+		blockExplorer,
 		collection,
 		media,
 		basePath,
@@ -15,4 +16,4 @@
 	} = $props();
 </script>
 
-<Page {chain} {collection} {media} {basePath} {page} {actions} />
+<Page {chain} {blockExplorer} {collection} {media} {basePath} {page} {actions} />

@@ -102,6 +102,7 @@
 		<CollectionExtensionPageOutlet
 			Page={resolvedPage.TopActions}
 			{chain}
+			{blockExplorer}
 			{collection}
 			{media}
 			{basePath}
@@ -138,6 +139,7 @@
 		<CollectionExtensionPageOutlet
 			Page={resolvedPage.Page}
 			{chain}
+			{blockExplorer}
 			{collection}
 			{media}
 			{basePath}

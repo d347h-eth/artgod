@@ -2,7 +2,7 @@
 
 Terraforms is the first bundled collection extension. It demonstrates how one
 collection can own chain events, enrichment, media choices, trait presentation,
-activity rendering, and a collection page without placing Terraforms literals
+activity rendering, and collection pages without placing Terraforms literals
 or rules in generic indexer, backend, or frontend modules.
 
 ## Identity and Installation
@@ -10,7 +10,7 @@ or rules in generic indexer, backend, or frontend modules.
 `shared/extensions/terraforms.ts` owns the extension key, Ethereum mainnet
 contract, deployment block, collection/OpenSea slug, ERC-721 standard, token
 scope, contract addresses, renderer versions, event vocabulary, trait keys,
-media variants, and page reference.
+media variants, and page references.
 
 Bootstrap requests resolve the embedded match from chain, contract, standard,
 and approved token scope. The requested extension key is persisted in the run
@@ -87,9 +87,9 @@ token media preview even though both use the shared sandboxed modal frame.
 Raw extension event facts remain immutable. User-facing activity can group or
 coalesce presentation without changing source-event identity.
 
-## Hypercastle Page
+## Collection Pages
 
-The extension contributes `hypercastle` through the generic collection-page
+The extension contributes `hypercastle` and `mathcastles` through the generic collection-page
 registry. Standard mode uses:
 
 ```text
@@ -104,8 +104,40 @@ Public single-collection mode uses:
 
 The generic loader verifies that the extension is enabled. The shared page host
 then resolves the bundled page registration before rendering. The Terraforms
-page receives collection context, media state, a base path, and page-local
-action scope; it does not own a privileged top-level route.
+page receives collection context, media state, the configured block explorer,
+a base path and page-local action scope.
+
+## Mathcastles Page
+
+The timeline covers the Terraforms Deployer’s 167 outgoing Ethereum transactions
+from nonce 0 through 166, as of finalized block 26,653,047 on 17 December 2026.
+Each mark represents one transaction. The 56 direct contract creations include
+implementations and proxies. Incoming transfers, internal calls and activity on
+other networks are outside the count.
+
+The ten groups are editorial. For example, the September 2022 group pairs
+the storage deployment with the next day’s p5.js and three.js uploads.
+The April and July 2024 transfers share one OP airdrop entry. Optimism
+receipts connect the claim, OP transfer and swaps to the address that bridged
+USDC back to Ethereum. Only the two Ethereum transactions count toward the total.
+
+Links use the first UTC date in the group for `burst`, such as
+`burst=2023-12-29` for Angelus. The last date also resolves to the same group,
+preserving the original July link. A missing or unknown date opens the first group.
+Expanding a group of transactions is temporary. Timestamps link to transactions
+and contract names link to deployed addresses using the configured explorer.
+
+The extension bundles the records in `mathcastles-transactions.ts` and the
+interpretation in `mathcastles.ts` under
+`frontend/src/lib/collection-extension-pages/terraforms/`. The records came from
+Etherscan’s normal transaction history for
+`0x9f400619b85eaca2f1f76f4f7e44ab7e5ee12cfa`. Receipts, inputs, block times and
+the sender nonce were checked against Ethereum mainnet. Project names come from
+verified source, proxy upgrades and decoded calls. The two March 2024 creations
+are linked by constructor data but remain unattributed. The page uses the usual
+collection context and adds no sync job, RPC request or explorer API dependency.
+
+## Hypercastle Page
 
 ### Structure Source
 
@@ -172,7 +204,7 @@ Retained product-depth decisions are tracked as `BKL-054` and `BKL-055` in the
 
 Source-level coverage includes shared structure/extension tests, indexer
 extension and lifecycle tests, frontend helper/component tests, navigation
-tests, and the deterministic Hypercastle Playwright suite.
+tests, and the deterministic Hypercastle and Mathcastles Playwright journeys.
 
 ```sh
 yarn workspace @artgod/shared test

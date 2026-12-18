@@ -15,11 +15,11 @@ export const load: PageLoad = ({ params }) => {
 	}
 	if (
 		params.extension_key !== TERRAFORMS_EXTENSION_KEY ||
-		params.page_ref !== TERRAFORMS_EXTENSION_PAGE_REFS.Hypercastle
+		!Object.values(TERRAFORMS_EXTENSION_PAGE_REFS).some((ref) => ref === params.page_ref)
 	) {
 		throw error(404, 'Not found');
 	}
 
 	// Feed deterministic extension-page data into the production collection page shell.
-	return buildTerraformsExtensionPageE2eData();
+	return buildTerraformsExtensionPageE2eData(params.page_ref);
 };

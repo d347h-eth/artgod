@@ -12,10 +12,7 @@ import {
     TERRAFORMS_ZONE_ATTRIBUTE_KEY,
 } from "./terraforms-structure.js";
 import { normalizeAddressRef } from "../utils/ref-resolver.js";
-import {
-    COLLECTION_STANDARD,
-    COLLECTION_STATUS,
-} from "../types/browse.js";
+import { COLLECTION_STANDARD, COLLECTION_STATUS } from "../types/browse.js";
 
 export * from "./terraforms-structure.js";
 
@@ -77,6 +74,7 @@ export const TERRAFORMS_EXTENSION_EVENT_KEYS = {
 // Terraforms collection page refs exposed through the frontend extension page port.
 export const TERRAFORMS_EXTENSION_PAGE_REFS = {
     Hypercastle: "hypercastle",
+    Mathcastles: "mathcastles",
 } as const;
 
 // Terraforms beacon rows use one feed with token-owner and Mathcastles admin groups.

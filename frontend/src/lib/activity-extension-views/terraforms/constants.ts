@@ -12,7 +12,7 @@ export const TERRAFORMS_ACTIVITY_EVENT_NAVIGATION_GROUP_LABELS = {
 
 // Navigation group labels owned by Terraforms collection page views.
 export const TERRAFORMS_EXTENSION_PAGE_NAVIGATION_GROUP_LABELS = {
-	CollectionPages: 'terraforms'
+	CollectionPages: 'about'
 } as const;
 
 // Navigation group ids owned by Terraforms activity event views.
@@ -39,7 +39,8 @@ export const TERRAFORMS_ACTIVITY_EVENT_NAVIGATION_TAB_IDS = {
 
 // Navigation tab ids owned by Terraforms collection page views.
 export const TERRAFORMS_EXTENSION_PAGE_NAVIGATION_TAB_IDS = {
-	Hypercastle: 'terraforms-hypercastle'
+	Hypercastle: 'terraforms-hypercastle',
+	Mathcastles: 'terraforms-mathcastles'
 } as const;
 
 // Field labels used by the Terraforms beacon filter form.

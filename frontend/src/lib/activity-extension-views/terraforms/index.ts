@@ -113,6 +113,15 @@ export function registerTerraformsCollectionNavigation(
 					extensionKey: TERRAFORMS_EXTENSION_KEY,
 					pageRef: TERRAFORMS_EXTENSION_PAGE_REFS.Hypercastle
 				}
+			},
+			{
+				id: TERRAFORMS_EXTENSION_PAGE_NAVIGATION_TAB_IDS.Mathcastles,
+				label: TERRAFORMS_EXTENSION_PAGE_LABELS.Mathcastles,
+				target: {
+					kind: COLLECTION_EXTENSION_NAVIGATION_TAB_TARGET_KIND.ExtensionPage,
+					extensionKey: TERRAFORMS_EXTENSION_KEY,
+					pageRef: TERRAFORMS_EXTENSION_PAGE_REFS.Mathcastles
+				}
 			}
 		]
 	});

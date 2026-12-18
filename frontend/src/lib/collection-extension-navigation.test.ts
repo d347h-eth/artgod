@@ -128,7 +128,7 @@ describe('resolveCollectionExtensionNavigationGroups', () => {
 		});
 	});
 
-	it('places the Terraforms Hypercastle page before Terraforms event feeds', () => {
+	it('places the Terraforms pages before Terraforms event feeds', () => {
 		installBuiltInCollectionExtensions();
 
 		const groups = resolveCollectionExtensionNavigationGroups({
@@ -156,7 +156,8 @@ describe('resolveCollectionExtensionNavigationGroups', () => {
 		expect(pageGroupIndex).toBeGreaterThanOrEqual(0);
 		expect(eventGroupIndex).toBeGreaterThan(pageGroupIndex);
 		expect(groups[pageGroupIndex].tabs.map((tab) => tab.label)).toEqual([
-			TERRAFORMS_EXTENSION_PAGE_LABELS.Hypercastle
+			TERRAFORMS_EXTENSION_PAGE_LABELS.Hypercastle,
+			TERRAFORMS_EXTENSION_PAGE_LABELS.Mathcastles
 		]);
 		expect(collectionExtensionNavigationTabPage(groups[pageGroupIndex].tabs[0]!)).toMatchObject({
 			extensionKey: TERRAFORMS_EXTENSION_KEY,
