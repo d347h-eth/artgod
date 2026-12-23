@@ -19,7 +19,7 @@ artifact's immutable authentication policy.
 
 ## Installed Desktop Transport
 
-The ordinary browser reaches native's installation-specific HTTPS gateway.
+The browser reaches the native HTTPS gateway at the configured workspace address.
 Native owns trust, pairing, scoped sessions, expiry and revocation. The gateway
 strips supplied authority headers and forwards the real session over private
 mutual TLS; backend application ports request native permission/operation

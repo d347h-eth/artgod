@@ -136,7 +136,15 @@ the release you downloaded; the verification transcripts below are examples.
 
     ![Admin Config with OpenSea credentials and bidding settings](../assets/operator-guide/artgod-guide-03-admin-config-opensea.png)
 
-4. Start the infrastructure. After it starts successfully, select **Enter the Userland**.
+4. Open **Browser** in Admin. Choose the browser profile or login Keychain
+   you use and select **Install**. This lets the browser recognize your local
+   ArtGod certificate. If the profile is missing, open the browser once, close
+   it and refresh. Start the infrastructure and select **Enter the Userland**.
+
+   In the browser, choose **Create connection code**. Paste the code into
+   **Browser** in Admin, review permissions and select **Connect browser**.
+   Complete the connection in the same browser profile. If you see a certificate
+   warning, stop and check the [browser trust setup](../desktop/07-local-runtime-trust.md#linux-and-macos-browser-qa).
 
     ![Admin showing healthy infrastructure and the Enter the Userland action](../assets/operator-guide/artgod-guide-04-admin-started-infra.png)
 

@@ -9,10 +9,10 @@ Rust/TypeScript bindings must be generated from one wire-contract owner.
 
 ## Installation identity and trust boundary
 
-Native setup generates installation-specific keys and an unpredictable hostname
-under `.localhost` where resolution is verified. It enrolls only the installation's
-public trust material before any browser handoff. The gateway binds numeric
-loopback; the URL uses the canonical certificate hostname and reserved port.
+Native setup generates installation-specific keys for `artgod.localhost` or
+an explicitly suffixed development address. The operator enrolls the
+installation's public CA before opening Userland. The gateway binds to
+loopback and checks the canonical hostname and configured port.
 Browser TLS validates the chain, time, and hostname normally on every connection.
 Native recovery is available without a working browser session.
 
@@ -29,8 +29,8 @@ The intended protected principal is one admitted browser profile at the exact
 installation origin, with a random session ID, generation, expiration and allowed
 action families. It is not a tab or an individual click. Cookies are host-scoped,
 not port-scoped: enforce one canonical gateway origin and do not issue the same
-hostname/key to unrelated services. Separate installation hostnames avoid cookie
-collisions. Browser sessions never confer Tauri IPC, wallet export, generic shell,
+hostname/key to unrelated services. Separate developer hostnames avoid cookie
+collisions. See [browser trust and workspace address](../07-local-runtime-trust.md#browser-trust-and-workspace-address). Browser sessions never confer Tauri IPC, wallet export, generic shell,
 SQL, or broker administration permissions.
 
 ## Bootstrap ceremony

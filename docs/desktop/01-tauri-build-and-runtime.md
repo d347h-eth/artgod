@@ -620,7 +620,7 @@ Responsibilities:
 - leaves `XDG_CACHE_HOME` and Corepack's cache unchanged; packaging tools do not
   need a generated Node package scope
 - wraps the pinned AppImage output plugin with the repository-owned host-library
-  policy; the adapter runs after all GTK/media input plugins and then forwards
+  policy. The adapter stages the browser trust helper after all GTK/media input plugins and then forwards
   the original arguments and verified runtime to the unchanged pinned plugin
 - verifies every downloaded tool's exact size and repository-owned SHA-256 before making it executable
 - atomically replaces stale or Tauri-mutated cache entries before each release bundle
@@ -629,6 +629,35 @@ Responsibilities:
 These controls cover the maintained Linux bundle command. Other build,
 development, and CI inputs still have
 [documented pinning gaps](../development/01-local-development.md#build-input-controls-and-remaining-gaps).
+
+### Linux browser trust packaging
+
+The Debian control file must require `libnss3-tools`. The AppImage output
+adapter adds a private `usr/libexec/artgod-browser-trust` directory after
+linuxdeploy finishes collecting WebView libraries. Only the helper process
+gets that library path. Both regular and local AppImages use the same adapter.
+Development and system installs use the system utility.
+
+`config/linux-browser-trust.json` pins the Ubuntu 22.04 amd64 security
+snapshot, InRelease digest, main and universe indexes, and the matching
+`libnss3-tools`, `libnss3` and `libnspr4` package bytes. The shared build
+input owner rechecks size, SHA-256 and the minimum age before use, including
+offline builds. The snapshot time is an upper bound on publication.
+The package list and release metadata must agree with the pins. The build
+extracts only the selected files and notices. It compiles the SQLite library
+for the NSS software token from the same locked SQLite source and version
+floor as the application. No package installation scripts run.
+
+When updating, verify the Ubuntu InRelease signature against the Ubuntu archive
+keyring, check its SHA-256 entries for both compressed indexes, and use the
+exact amd64 filenames, versions, digests and sizes from those indexes. The
+current snapshot was checked with the Ubuntu Archive Automatic Signing Key
+(2018), fingerprint `F6ECB3762474EDA9D21B7022871920D1991BC93C`. Refresh the
+pins and run `yarn prepare:tauri-linux-tools` and `yarn check:linux-release-build`.
+The final verifier compares the extracted private files, confirms which
+libraries load, exercises the native trust lifecycle in isolated stores and
+checks Debian dependency metadata. Automated update monitoring is tracked as
+`BKL-085`. See the [Ubuntu snapshot service](https://snapshot.ubuntu.com/).
 
 ### `scripts/build/linux-appimage-host-libraries.mjs`
 

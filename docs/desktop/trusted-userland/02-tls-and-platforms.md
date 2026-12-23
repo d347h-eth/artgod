@@ -96,8 +96,9 @@ validated on release platforms by this discovery.
 
 ## Scope of the local trust anchor
 
-Use a unique hostname within `.localhost` per installation where browser
-resolution is verified, and exact allowed Origin/Host/SNI handling at the gateway.
+Use `artgod.localhost` for a standard installation and a suffixed hostname
+for an independent [development identity](../../development/01-local-development.md#development-browser-identity).
+Validate Origin and Host against the configured gateway.
 The naming behavior is supported by [RFC 6761 section 6.3][localhost-rfc]. A
 loopback IP SAN is a separate identity; include it only if that literal is an
 intended entrypoint. Do not add wildcard public DNS names or broad local-network
@@ -110,8 +111,10 @@ DNS constraints alone leave IP SANs unrestricted. For a DNS-only identity,
 explicitly exclude all IPv4 and IPv6 addresses; also exclude subdomains when the
 intended authority is one exact hostname rather than its entire DNS subtree.
 Generate an otherwise-valid certificate outside those constraints and prove each
-supported browser rejects it. A valid certificate from a different installation
-must also fail for the intended origin. Test an exact name mismatch separately
+supported browser rejects it. Check rejection of an issuer outside the trusted set.
+Two trusted issuers covering the same name can both authenticate it. The
+[enrollment checks](../07-local-runtime-trust.md#browser-trust-and-workspace-address)
+address recognizable ArtGod conflicts. Test an exact name mismatch separately
 from an untrusted issuer: each exercises a different validation step.
 
 Do not claim that writing `nameConstraints` on a self-signed root makes its
