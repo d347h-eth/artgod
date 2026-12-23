@@ -4,7 +4,7 @@
 	import { createRuntimeRecoveryFixture } from '$lib/e2e/runtime-recovery-fixture';
 	import type { AdminSessionPort } from '$lib/admin/sessions/ports';
 	import { fixtureBrowserSession, fixtureNativeSession, SESSION_HARNESS } from '$lib/e2e/browser-session-fixtures';
-	const native = fixtureNativeSession();
+	const native = fixtureNativeSession(page.url.searchParams.has(SESSION_HARNESS.trustProfileParameter));
 	const hold = page.url.searchParams.get(SESSION_HARNESS.admissionParameter) === SESSION_HARNESS.heldAdmission;
 	const approval = Promise.withResolvers<boolean>();
 	let statusCalls = $state(0);

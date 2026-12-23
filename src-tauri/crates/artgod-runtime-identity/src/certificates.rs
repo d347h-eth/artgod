@@ -20,6 +20,50 @@ use zeroize::{Zeroize, Zeroizing};
 const IDENTITY_FILE: &str = "identity.json";
 const PUBLIC_ROOT_FILE: &str = "issuer.pem";
 const IDENTITY_VERSION: u32 = 1;
+const DEFAULT_HOST: &str = "artgod.localhost";
+pub(crate) const ISSUER_PREFIX: &str = "ArtGod Userland ";
+
+/// Selects the public address independently of the random installation ID.
+/// An explicit suffix isolates a development certificate and its trust ledger.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub struct BrowserHost(Option<String>);
+
+impl BrowserHost {
+    pub fn development(suffix: &str) -> Result<Self> {
+        if validate_label(suffix).is_err() || suffix.len() > 63 - "artgod-".len() {
+            return Err(IdentityError::InvalidInput(
+                "Use 1 to 56 lowercase letters, digits or internal hyphens for the development hostname suffix",
+            ));
+        }
+        Ok(Self(Some(suffix.to_owned())))
+    }
+
+    pub fn hostname(&self) -> String {
+        match &self.0 {
+            None => DEFAULT_HOST.to_owned(),
+            Some(suffix) => format!("artgod-{suffix}.localhost"),
+        }
+    }
+
+    pub fn directory(&self, security: &Path) -> PathBuf {
+        match &self.0 {
+            None => security.join("userland"),
+            Some(suffix) => security.join(format!("userland-{suffix}")),
+        }
+    }
+
+    fn from_hostname(hostname: &str) -> Result<Self> {
+        if hostname == DEFAULT_HOST {
+            return Ok(Self::default());
+        }
+        let suffix = hostname
+            .strip_prefix("artgod-")
+            .and_then(|s| s.strip_suffix(".localhost"))
+            .ok_or(IdentityError::RepairRequired("invalid Userland hostname"))?;
+        Self::development(suffix)
+    }
+}
+
 const ROOT_DAYS: i64 = 365 * 3;
 const LEAF_DAYS: i64 = 30;
 const RENEW_BEFORE_DAYS: i64 = 7;
@@ -74,6 +118,7 @@ pub struct BrowserIdentity {
     directory: PathBuf,
     stored: StoredIdentity,
     summary: BrowserIdentitySummary,
+    requested_host: BrowserHost,
     _lock: storage::DirectoryLock,
 }
 
@@ -84,16 +129,20 @@ impl BrowserIdentity {
 
     /// The clock parameter supports deterministic expiry/recovery verification.
     pub fn load_or_create_at(directory: &Path, clock: SystemTime) -> Result<Self> {
-        Self::load(directory, clock, true)
+        Self::load(directory, clock, true, &BrowserHost::default())
+    }
+
+    pub fn load_or_create_for(directory: &Path, host: &BrowserHost) -> Result<Self> {
+        Self::load(directory, SystemTime::now(), true, host)
     }
 
     /// Opens a valid stored identity even after expiry so native setup can remove
     /// its exact trust. It never silently replaces corrupt or missing secret state.
-    pub fn load_for_repair(directory: &Path) -> Result<Self> {
+    pub fn load_for_repair(directory: &Path, host: &BrowserHost) -> Result<Self> {
         if !directory.join(IDENTITY_FILE).is_file() {
             return Err(IdentityError::RepairRequired("identity state is missing"));
         }
-        Self::load(directory, SystemTime::now(), false)
+        Self::load(directory, SystemTime::now(), false, host)
     }
 
     /// Public recovery identity remains available if its secret bundle is damaged.
@@ -110,6 +159,7 @@ impl BrowserIdentity {
     pub fn replace_damaged_after_trust_removal(
         directory: &Path,
         expected_fingerprint: &str,
+        host: &BrowserHost,
     ) -> Result<Self> {
         storage::private_directory(directory)?;
         let lock = storage::lock_directory(directory)?;
@@ -124,13 +174,13 @@ impl BrowserIdentity {
             &directory.join(format!("retired-{}.pem", previous.root_fingerprint)),
             &pem,
         )?;
-        let generated = generate_browser(OffsetDateTime::now_utc())?;
+        let generated = generate_browser(OffsetDateTime::now_utc(), host)?;
         save(directory, &generated)?;
         drop(lock);
-        Self::load_or_create(directory)
+        Self::load_or_create_for(directory, host)
     }
 
-    fn load(directory: &Path, clock: SystemTime, renew: bool) -> Result<Self> {
+    fn load(directory: &Path, clock: SystemTime, renew: bool, host: &BrowserHost) -> Result<Self> {
         if !cfg!(unix) {
             return Err(IdentityError::InvalidInput(
                 "private identity storage is currently supported on Linux and macOS",
@@ -150,13 +200,24 @@ impl BrowserIdentity {
                     "issuer exists but identity state is missing",
                 ));
             }
-            let generated = generate_browser(OffsetDateTime::from(clock))?;
+            let generated = generate_browser(OffsetDateTime::from(clock), host)?;
             save(directory, &generated)?;
             generated
         };
         let summary = validate_browser(&stored)?;
+        // Existing development data can still remove the old issuer before
+        // explicitly replacing it. Never change the trusted address on load.
+        if summary.hostname != host.hostname()
+            && !(host.0.is_none()
+                && summary.hostname == format!("artgod-{}.localhost", stored.installation_id))
+        {
+            return Err(IdentityError::RepairRequired(
+                "unexpected hostname for the selected identity",
+            ));
+        }
         let mut identity = Self {
             directory: directory.to_owned(),
+            requested_host: host.clone(),
             stored,
             summary,
             _lock: lock,
@@ -260,7 +321,7 @@ impl BrowserIdentity {
             .directory
             .join(format!("retired-{}.pem", self.root_fingerprint()));
         storage::atomic_write(&previous, self.root_certificate_pem().as_bytes())?;
-        let generated = generate_browser(OffsetDateTime::now_utc())?;
+        let generated = generate_browser(OffsetDateTime::now_utc(), &self.requested_host)?;
         let summary = validate_browser(&generated)?;
         save(&self.directory, &generated)?;
         self.stored = generated;
@@ -418,12 +479,12 @@ fn issue(
     })
 }
 
-fn generate_browser(now: OffsetDateTime) -> Result<StoredIdentity> {
+fn generate_browser(now: OffsetDateTime, host: &BrowserHost) -> Result<StoredIdentity> {
     let id = storage::random_id();
-    let hostname = format!("artgod-{id}.localhost");
+    let hostname = host.hostname();
     let key = KeyPair::generate()?;
     let params = ca_params(
-        &format!("ArtGod Userland {id}"),
+        &format!("{ISSUER_PREFIX}{id}"),
         &hostname,
         true,
         now,
@@ -491,7 +552,6 @@ fn validate_browser(stored: &StoredIdentity) -> Result<BrowserIdentitySummary> {
             "unknown identity format or installation ID",
         ));
     }
-    let hostname = format!("artgod-{}.localhost", stored.installation_id);
     let root_der = pem_der(&stored.root_certificate_pem)?;
     let leaf_der = pem_der(&stored.leaf_certificate_pem)?;
     let (_, root) = parse_x509_certificate(&root_der)
@@ -527,7 +587,7 @@ fn validate_browser(stored: &StoredIdentity) -> Result<BrowserIdentitySummary> {
         .extended_key_usage()
         .map_err(|_| IdentityError::RepairRequired("invalid server usage"))?
         .ok_or(IdentityError::RepairRequired("missing server usage"))?;
-    if sans.value.general_names != [GeneralName::DNSName(&hostname)]
+    if sans.value.general_names != [GeneralName::DNSName(&public.hostname)]
         || !eku.value.server_auth
         || eku.value.client_auth
         || eku.value.any
@@ -549,7 +609,7 @@ fn validate_browser(stored: &StoredIdentity) -> Result<BrowserIdentitySummary> {
     })
 }
 
-fn validate_public_root(pem: &str) -> Result<BrowserIdentitySummary> {
+pub(crate) fn validate_public_root(pem: &str) -> Result<BrowserIdentitySummary> {
     let der = pem_der(pem)?;
     let (_, root) = parse_x509_certificate(&der)
         .map_err(|_| IdentityError::RepairRequired("issuer cannot be parsed"))?;
@@ -564,7 +624,7 @@ fn validate_public_root(pem: &str) -> Result<BrowserIdentitySummary> {
             "issuer installation name is missing",
         ))?;
     let id = common_name
-        .strip_prefix("ArtGod Userland ")
+        .strip_prefix(ISSUER_PREFIX)
         .ok_or(IdentityError::RepairRequired(
             "issuer installation name is invalid",
         ))?;
@@ -577,7 +637,6 @@ fn validate_public_root(pem: &str) -> Result<BrowserIdentitySummary> {
             "issuer installation ID is invalid",
         ));
     }
-    let hostname = format!("artgod-{id}.localhost");
     let basic = root
         .basic_constraints()
         .map_err(|_| IdentityError::RepairRequired("invalid issuer constraints"))?
@@ -603,9 +662,18 @@ fn validate_public_root(pem: &str) -> Result<BrowserIdentitySummary> {
         .excluded_subtrees
         .as_ref()
         .ok_or(IdentityError::RepairRequired("missing excluded identities"))?;
+    let [allowed] = permitted.as_slice() else {
+        return Err(IdentityError::RepairRequired(
+            "expected one permitted hostname",
+        ));
+    };
+    let GeneralName::DNSName(name) = allowed.base else {
+        return Err(IdentityError::RepairRequired(
+            "expected a permitted DNS hostname",
+        ));
+    };
+    let hostname = BrowserHost::from_hostname(name)?.hostname();
     if !constraints.critical
-        || permitted.len() != 1
-        || permitted[0].base != GeneralName::DNSName(&hostname)
         || excluded.len() != 3
         || !excluded
             .iter()

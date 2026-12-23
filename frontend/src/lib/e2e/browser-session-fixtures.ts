@@ -13,7 +13,8 @@ export const SESSION_HARNESS = {
 	heldAdmission: 'hold',
 	workspaceSurface: 'workspace',
 	challenge: 'a'.repeat(64),
-	origin: 'https://fixture.localhost:42710',
+	origin: 'https://artgod.localhost:42710',
+	trustProfileParameter: 'trust_profiles',
 	installationId: 'fixture-installation',
 	epoch: 'fixture-epoch',
 	draftLabel: 'unsaved job name'
@@ -36,7 +37,7 @@ export function fixtureBrowserSession(active: boolean): BrowserSessionStatus {
 	};
 }
 
-export function fixtureNativeSession(): NativeBrowserSessionStatus {
+export function fixtureNativeSession(showPackagedProfiles = false): NativeBrowserSessionStatus {
 	return {
 		origin: SESSION_HARNESS.origin,
 		installationId: SESSION_HARNESS.installationId,
@@ -51,7 +52,25 @@ export function fixtureNativeSession(): NativeBrowserSessionStatus {
 					available: true,
 					enrolled: false,
 					message: null
-				}
+				},
+				...(showPackagedProfiles
+					? [
+							{
+								id: 'snap-firefox',
+								label: 'Firefox (Snap) — Personal',
+								available: false,
+								enrolled: false,
+								message: `Another ArtGod certificate covers artgod.localhost (SHA-256 ${'cd'.repeat(32)}). Verify the fingerprint before removing the old CA, or choose another store.`
+							},
+							{
+								id: 'flatpak-chromium',
+								label: 'Chromium (Flatpak)',
+								available: true,
+								enrolled: true,
+								message: null
+							}
+						]
+					: [])
 			]
 		},
 		availableScopes: RUNTIME_SECURITY.installedScopeKeys.map((key) => {

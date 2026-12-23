@@ -8,7 +8,9 @@ mod certificates;
 mod storage;
 pub mod trust;
 
-pub use certificates::{BrowserIdentity, BrowserIdentitySummary, RuntimeIdentity, TlsIdentity};
+pub use certificates::{
+    BrowserHost, BrowserIdentity, BrowserIdentitySummary, RuntimeIdentity, TlsIdentity,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum IdentityError {

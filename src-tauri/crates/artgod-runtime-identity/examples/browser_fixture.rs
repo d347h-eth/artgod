@@ -8,7 +8,10 @@ use rcgen::{
     Issuer, KeyPair, KeyUsagePurpose, SanType,
 };
 use serde_json::json;
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, path::PathBuf};
+#[path = "../tests/support/mod.rs"]
+mod support;
+use support::{test_certutil, test_certutil_command};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let directory = PathBuf::from(
@@ -89,7 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let firefox_base = home.join(".mozilla/firefox");
     let firefox_profile = firefox_base.join("fixture");
     fs::create_dir_all(&firefox_profile)?;
-    if !Command::new("/usr/bin/certutil")
+    if !test_certutil_command()
         .args(["-N", "-d"])
         .arg(format!("sql:{}", firefox_profile.display()))
         .arg("--empty-password")
@@ -107,7 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         TrustPaths {
             home: home.clone(),
             data_home: None,
-            certutil: Some("/usr/bin/certutil".into()),
+            certutil: Some(test_certutil()),
         },
     )?;
     for target in manager.status()?.targets {
@@ -115,7 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let control = directory.join("control-nss");
     fs::create_dir(&control)?;
-    if !Command::new("/usr/bin/certutil")
+    if !test_certutil_command()
         .args(["-N", "-d"])
         .arg(format!("sql:{}", control.display()))
         .arg("--empty-password")
@@ -124,7 +127,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("NSS control initialization failed".into());
     }
-    if !Command::new("/usr/bin/certutil")
+    if !test_certutil_command()
         .args(["-A", "-d"])
         .arg(format!("sql:{}", control.display()))
         .args(["-n", "Unconstrained fixture control", "-t", "C,,", "-i"])
