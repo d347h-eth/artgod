@@ -78,6 +78,8 @@ jobs:
                       libxdo-dev \
                       patchelf \
                       squashfs-tools \
+                      libnss3-tools \
+                      xz-utils \
                       file \
                       xdg-utils \
                       python3 \

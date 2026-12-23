@@ -1,9 +1,15 @@
 #!/usr/bin/env node
-import { mkdtemp, mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import {
+    APPIMAGE_NSS_DIRECTORY,
+    NSS_STAGING_NAME,
+    verifyPackagedBrowserTrust,
+} from "./linux-browser-trust.mjs";
+import { TAURI_LOCAL_TOOLS_DIRECTORY_NAME } from "./prepare-tauri-linux-bundler-tools.mjs";
 import { verifyAppImageHostLibraries } from "./linux-appimage-host-libraries.mjs";
 import {
     WALLET_RECIPIENT_INTEGRITY_SNAPSHOT_FILE_NAME,
@@ -22,6 +28,15 @@ const linuxSharedResourcesDirectoryName = "share";
 const linuxPrivateResourcesDirectoryName = "lib";
 const maximumCapturedCommandOutputBytes = 1024;
 
+export function assertDebianTrustDependency(dependencies) {
+    if (
+        !dependencies
+            .split(",")
+            .some((dep) => /^libnss3-tools(?:\s*\([^)]+\))?$/.test(dep.trim()))
+    )
+        throw new Error("Debian package must require libnss3-tools.");
+}
+
 // Verifies that Linux packaging preserved every staged runtime byte and file type.
 export async function verifyLinuxBundledRuntime({
     bundleRoot,
@@ -29,6 +44,13 @@ export async function verifyLinuxBundledRuntime({
     integritySnapshotPath,
     productName,
     commandRunner = runCommand,
+    stagedTrustRoot = path.resolve(
+        bundleRoot,
+        "../../..",
+        TAURI_LOCAL_TOOLS_DIRECTORY_NAME,
+        NSS_STAGING_NAME,
+    ),
+    probeTrust = verifyPackagedBrowserTrust,
     temporaryRoot = os.tmpdir(),
 }) {
     const integritySnapshot = await readWalletRecipientIntegritySnapshot(
@@ -98,6 +120,24 @@ export async function verifyLinuxBundledRuntime({
             appImageExtractedDirectoryName,
         );
         await verifyAppImageHostLibraries(appDir);
+        const browserTrust = path.join(appDir, APPIMAGE_NSS_DIRECTORY);
+        await compareRuntimeTrees(stagedTrustRoot, browserTrust);
+        await probeTrust(browserTrust);
+        const dependencies = await commandRunner(
+            "dpkg-deb",
+            ["--field", debPath, "Depends"],
+            extractionRoot,
+            { captureStdout: true },
+        );
+        assertDebianTrustDependency(dependencies);
+        if (
+            await lstat(
+                path.join(debExtractionRoot, APPIMAGE_NSS_DIRECTORY),
+            ).catch((error) => {
+                if (error.code !== "ENOENT") throw error;
+            })
+        )
+            throw new Error("Debian package must use the system certutil.");
         const appImageRuntimeRoot = path.join(
             appDir,
             "usr",

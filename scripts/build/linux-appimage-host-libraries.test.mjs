@@ -23,6 +23,10 @@ import {
     TAURI_LINUX_BUNDLER_TOOL_FILE_NAMES,
     TAURI_LOCAL_TOOLS_DIRECTORY_NAME,
 } from "./prepare-tauri-linux-bundler-tools.mjs";
+import {
+    APPIMAGE_NSS_DIRECTORY,
+    NSS_STAGING_NAME,
+} from "./linux-browser-trust.mjs";
 import { runRedactedCommand } from "./secret-output-redaction.mjs";
 
 test("omits Wayland files and links across native library layouts, preserving WebKit", async () => {
@@ -132,6 +136,16 @@ test("output adapter forwards probes, applies policy before packing, and preserv
         }
         // Exercise shell quoting in generated paths without executing their text.
         const buildCacheDirectory = await stageTauriLinuxBundleTools({
+            async stageTrust({ localToolsDirectory }) {
+                await writeFixtureFile(
+                    path.join(
+                        localToolsDirectory,
+                        NSS_STAGING_NAME,
+                        "certutil",
+                    ),
+                    "private trust tool",
+                );
+            },
             cacheDirectory,
             localToolsDirectory: path.join(
                 temporaryRoot,
@@ -164,6 +178,13 @@ test("output adapter forwards probes, applies policy before packing, and preserv
         await runRedactedCommand(adapter, ["--appdir", appDir], {
             env: environment,
         });
+        assert.equal(
+            await readFile(
+                path.join(appDir, APPIMAGE_NSS_DIRECTORY, "certutil"),
+                "utf8",
+            ),
+            "private trust tool",
+        );
         assert.equal(
             await readFile(path.join(appDir, "packed-runtime.txt"), "utf8"),
             environment[TAURI_LINUX_APPIMAGE_RUNTIME_ENV_KEY],

@@ -21,6 +21,11 @@ import {
     materializePinnedInput,
     verifyGithubReleaseInputProvenance,
 } from "./pinned-build-inputs.mjs";
+import {
+    prepareBrowserTrustArchives,
+    stageBrowserTrust,
+    NSS_STAGING_NAME,
+} from "./linux-browser-trust.mjs";
 import { GITHUB_METADATA_MEDIA_TYPE } from "./github-api.mjs";
 import { runRedactedCommand } from "./secret-output-redaction.mjs";
 import {
@@ -90,6 +95,7 @@ async function main() {
         );
     }
     await preparePinnedTauriLinuxBundlerTools();
+    await prepareBrowserTrustArchives(resolveTauriToolsCacheDirectory());
     console.log(
         `Verified Linux bundler inputs are cached. Build with yarn ${TAURI_LINUX_BUNDLE_BUILD_SCRIPT_NAME}.`,
     );
@@ -110,6 +116,7 @@ export async function buildPinnedTauriLinuxBundle(options = {}) {
     await stageTauriLinuxBundleTools({
         cacheDirectory,
         localToolsDirectory,
+        stageTrust: options.stageTrust,
     });
     const runBuild = options.runBuild ?? runRedactedCommand;
     await buildLockedTauri(
@@ -177,6 +184,7 @@ export async function resolveTauriCargoTargetDirectory({
 export async function stageTauriLinuxBundleTools({
     cacheDirectory,
     localToolsDirectory,
+    stageTrust = stageBrowserTrust,
 }) {
     await mkdir(localToolsDirectory, {
         recursive: true,
@@ -203,6 +211,8 @@ export async function stageTauriLinuxBundleTools({
         await rm(destinationPath, { force: true });
         await copyFile(path.join(cacheDirectory, fileName), destinationPath);
     }
+    await stageTrust({ cacheDirectory, localToolsDirectory });
+    const trust = path.join(localToolsDirectory, NSS_STAGING_NAME);
     const outputPluginPath = path.join(
         localToolsDirectory,
         TAURI_LINUX_APPIMAGE_OUTPUT_PLUGIN_FILE_NAME,
@@ -222,7 +232,7 @@ export async function stageTauriLinuxBundleTools({
         [
             "#!/bin/sh",
             "set -eu",
-            `${shellQuote(process.execPath)} ${shellQuote(policyScriptPath)} "$@"`,
+            `${shellQuote(process.execPath)} ${shellQuote(policyScriptPath)} ${shellQuote(trust)} "$@"`,
             `exec ${shellQuote(pinnedOutputPluginPath)} "$@"`,
             "",
         ].join("\n"),

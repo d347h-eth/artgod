@@ -9,6 +9,7 @@ import {
     TAURI_LINUX_BUNDLER_TARGET,
 } from "./prepare-tauri-linux-bundler-tools.mjs";
 import { ENV_DESKTOP_RELEASE_NOTES_PATH } from "./desktop-release-notes.mjs";
+import { DESKTOP_CARGO_PROJECTS } from "./cargo-projects.mjs";
 import { projectYarnCommand } from "./project-yarn-command.mjs";
 import {
     LINUX_RELEASE_BUILD_CHECKS,
@@ -965,6 +966,27 @@ test("runs the resolved WebView shell ACL test in build and release lanes", asyn
         "utf8",
     );
     assert.ok(workflow.includes(webviewShellAclTestCommand));
+});
+
+test("Linux build, reproduction and release check the browser trust dependency", async () => {
+    const command =
+        "cargo test --manifest-path " +
+        DESKTOP_CARGO_PROJECTS.RuntimeIdentity.manifestPath +
+        " --locked";
+    assertLinuxPrerequisiteCommand(command);
+    for (const file of ["tauri-build-check.yml", "tauri-release.yml"]) {
+        const workflow = await readFile(
+            path.join(workflowsDirectory, file),
+            "utf8",
+        );
+        assert.ok(workflow.includes("libnss3-tools"));
+        if (file === "tauri-release.yml") assert.ok(workflow.includes(command));
+    }
+    const recipe = await readFile(
+        new URL("./linux-release-reproduction/Dockerfile", import.meta.url),
+        "utf8",
+    );
+    assert.ok(recipe.includes("libnss3-tools"));
 });
 
 test("tests the Linux runtime resource layout in build and release lanes", async () => {
