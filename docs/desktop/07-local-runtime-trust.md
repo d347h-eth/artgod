@@ -15,8 +15,8 @@ not establish merge or release readiness.
 
 ## Current Boundary
 
-The browser connects to the native HTTPS gateway at a stable, installation-specific
-hostname. Its listener binds numeric IPv4 loopback. Native provisions separate
+New standard installations serve Userland at `https://artgod.localhost:42710`
+by default. The gateway binds only to IPv4 loopback. Native provisions separate
 private HTTPS listeners for backend/authority traffic and a role-authenticated
 NATS TLS listener. The [port catalog](../ports/01-port-catalog.md) and settings
 manifest own configured ports; private endpoints come from native bootstrap.
@@ -33,6 +33,59 @@ There are two distinct identity lifetimes:
 
 The [identity contract](../../src-tauri/crates/artgod-runtime-identity/README.md)
 owns constraints, storage, renewal and supported trust adapters.
+
+### Browser trust and workspace address
+
+The first Browser status check or infrastructure start generates an
+installation ID, a local certificate authority (CA) and an HTTPS server
+certificate. The ID and keys are random even when the address is familiar.
+Admin's **Browser → Install** adds just the public CA certificate to the
+selected store. The server certificate is limited to the exact workspace
+hostname. Trust lets that browser verify HTTPS. Connecting the browser
+separately grants application permissions.
+
+The standard identity lives in `security/userland` in the application data
+directory. Normal desktop development shares it with the installed app.
+Multiple copies of the executable do not indicate multiple identities. There
+is no reliable machine-wide installation count. Different ports on one host
+still share host cookies. Reuse of the exact origin can also reuse browser
+storage and site permissions. For a second independent workspace use a
+[development suffix](../development/01-local-development.md#development-browser-identity)
+or a separate trust store and browser profile.
+
+Admin checks each discovered store before enrollment. A different ArtGod
+issuer covering the same host triggers a warning with the other fingerprint
+and blocks installing or repairing into that store. Remove the obsolete
+issuer through the installation that owns it, then refresh. If that
+installation is gone, verify the fingerprint in the browser's certificate
+manager before removing it. Changing the port alone will not resolve a clash.
+These checks cover recognizable ArtGod entries in accessible stores. They
+cannot detect another account's data, an arbitrary renamed NSS entry or every
+external trust source. They do not protect against a compromised trust store.
+
+Opening earlier test data keeps its original address. To switch, use **Remove**
+on each installed target, **Replace certificate identity**, then **Install**.
+Replacement stops infrastructure and invalidates sessions. Restart infrastructure
+and reconnect. Removing an AppImage alone leaves the browser trust entry intact.
+
+### Linux and macOS browser QA
+
+1. Start the intended browser profile once, then close it. In Admin open
+   **Browser**, refresh and check the workspace address and CA fingerprint.
+   Choose the entry for the actual browser packaging and profile. On macOS
+   choose the login Keychain entry and accept the system prompt if shown.
+2. Select **Install**, confirm installed status, then start infrastructure.
+   Reopen the browser and use **Enter the Userland**. Stop on any certificate
+   warning. Verify the displayed address and complete pairing in the same
+   browser profile. The operating system opens the approval in its default
+   browser, so a different default profile can prevent ticket redemption.
+3. Restart ArtGod. Verify that the address and fingerprint persist and a new
+   session is required. Test **Repair** and **Remove** with the browser closed.
+   After removal and browser restart, a fresh HTTPS visit should no longer be
+   trusted. Reinstall only if needed. Verify unrelated trust entries remain.
+4. On Snap and Flatpak, also check the selected store after a browser update.
+   On macOS, verify actual browser acceptance and rejection outside the
+   permitted name on both architectures before declaring support.
 
 ### Startup and browser operations
 

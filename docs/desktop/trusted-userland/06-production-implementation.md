@@ -7,7 +7,7 @@ packaged release QA remain separate gates; this work does not authorize a releas
 ## Runtime and browser boundary
 
 The native [runtime authority](../../../src-tauri/crates/artgod-runtime-authority/src/lib.rs)
-terminates public HTTPS at a unique installation hostname. Its constrained
+terminates public HTTPS at the [configured workspace address](../07-local-runtime-trust.md#browser-trust-and-workspace-address). Its constrained
 [browser identity](../../../src-tauri/crates/artgod-runtime-identity/README.md)
 persists across restarts. A different private CA authenticates each runtime epoch,
 backend, gateway, supervisor, worker and broker role. Readiness checks require the

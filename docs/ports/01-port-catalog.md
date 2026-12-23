@@ -13,8 +13,8 @@ and `.env.observability.example`. The tables below list default ports.
 ## Installed Desktop Binding Scope
 
 Native owns the installation’s browser-facing HTTPS origin on
-`127.0.0.1:42710` by default. The configured hostname remains stable across
-launches. The private backend and native authority each use a separate
+`127.0.0.1:42710` by default. The default hostname is `artgod.localhost`. A developer can select a
+[separate hostname](../development/01-local-development.md#development-browser-identity). The private backend and native authority each use a separate
 OS-assigned IPv4 loopback port. Native passes those endpoints to the services
 with their credentials for the current runtime epoch.
 

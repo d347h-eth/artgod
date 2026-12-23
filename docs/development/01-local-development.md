@@ -116,6 +116,7 @@ Prerequisites:
 - Rust toolchain matching `rust-toolchain.toml`.
 - Linux: Tauri WebKit/GTK dependencies plus `libfuse2`, `libssl-dev`,
   `libxdo-dev`, `patchelf`, `file`, `xdg-utils`, `python3`, `make`, and `g++`.
+- Linux browser trust and bundle preparation use `certutil` from NSS tools, GNU `ar`, `tar`, `xz` and a C compiler.
 - Linux bundle verification: `unsquashfs` from `squashfs-tools` and `dpkg-deb`
   to extract the AppImage and `.deb` with their stored permissions.
 - macOS: Xcode Command Line Tools.
@@ -144,11 +145,15 @@ through Yarn so its PnP API is available, including with a custom unplugged path
 Linux x64 bundle:
 
 ```sh
-sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libfuse2 libssl-dev libxdo-dev patchelf squashfs-tools file xdg-utils python3 make g++
+sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libfuse2 libssl-dev libxdo-dev patchelf squashfs-tools libnss3-tools xz-utils file xdg-utils python3 make g++
 yarn build:desktop:linux-bundle
 yarn check:desktop-runtime-resources
 yarn check:linux-bundled-runtime src-tauri/target/x86_64-unknown-linux-gnu/release/bundle
 ```
+
+The AppImage also carries a [private NSS tool and libraries](../desktop/01-tauri-build-and-runtime.md#linux-browser-trust-packaging).
+The Debian package requires `libnss3-tools`. Installed users choose a browser
+in Admin before opening Userland.
 
 The bundle command prepares all six packaging inputs from
 `config/tauri-linux-bundler-tools.json`, enforces their 30-day minimum age, and
@@ -669,6 +674,25 @@ yarn cargo:age-gate
 - CI runs `yarn install --immutable --mode=skip-build` before this alias for
   the same fresh-checkout package-script install-state reason.
 
+## Development Browser Identity
+
+Default desktop launches share the installed application data and use
+`https://artgod.localhost:42710` for new identities. To isolate a developer's
+browser identity, set the suffix on a debug or local-observability launch.
+
+```sh
+ARTGOD_DEV_USERLAND_SUFFIX=qa yarn dev:composition:observability
+```
+
+This selects `https://artgod-qa.localhost:42710` and stores its own CA, keys and
+enrollment history under `security/userland-qa` in application data. Use 1–56
+lowercase ASCII letters, digits or internal hyphens. Select the same suffix
+on subsequent launches. Remove the development issuer in Admin before
+discarding its data. Omit the variable to return to the standard identity.
+Production release builds ignore the variable. The setting only separates
+browser identities. It does not change wallets, jobs, databases or ports.
+Stop the other composition before using the same data and listeners.
+
 ## Build Input Controls And Remaining Gaps
 
 The dependency policy applies to build tools and their nested downloads as well
@@ -678,7 +702,7 @@ days. A moving tag, automatic latest-version selection, or a newly rebuilt
 artifact from an old commit does not satisfy that policy. Existing version-specific
 Yarn/Cargo security exceptions remain separate from the packaging-input gate.
 
-`config/tauri-linux-bundler-tools.json` owns all six inputs for the maintained
+`config/tauri-linux-bundler-tools.json` owns the six Tauri tools for the maintained
 Linux x64 AppImage/`.deb` command:
 
 | Input                                               | Retained reference                                | Publication evidence                                           |

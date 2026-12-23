@@ -6,7 +6,9 @@ No startup path enrolls a certificate in a browser or OS trust store.
 
 The browser issuer uses ECDSA P-256, a three-year lifetime, critical CA path-length
 zero and critical name constraints. Its only permitted DNS identity is
-`artgod-<random-installation-id>.localhost`; all its subdomains and all IPv4/IPv6
+the standard `artgod.localhost` or one explicitly selected
+`artgod-<suffix>.localhost` for development. The random installation ID remains
+independent of the configured address. All subdomains and IPv4/IPv6
 addresses are excluded. The leaf is server-auth only, valid for 30 days, renewed
 seven days before expiry under the same issuer. Renewal works offline and changes
 neither hostname nor trust. The native adapter refreshes active TLS material.
@@ -28,11 +30,33 @@ automatic cleanup cannot prove the old fingerprint and must remain blocked.
 Trust operations require a native-discovered target ID and the displayed SHA-256
 issuer fingerprint. Linux uses NSS `certutil`: Chromium's existing legacy database
 takes precedence over its newer XDG data location; Firefox targets come from its
-profile registry. No browser profile is automatically created. An unavailable
-`certutil` or a locked/corrupt store produces an actionable unavailable/error
-state. System package provisioning is an installer/administrator responsibility.
-Snap/Flatpak and custom Firefox profile locations outside the user home have not
-been implemented as supported discovery targets.
+profile registry. The AppImage has a private copy of the tool. Debian packaging requires
+`libnss3-tools`. Source builds use a host installation of NSS tools.
+No browser profile is automatically created. Initialize the profile in the
+browser first. Admin checks other recognizable ArtGod issuers for overlapping
+hostnames and reports their fingerprint before enrollment.
+
+The Linux adapter checks existing Firefox profile registries and NSS stores
+in the following roots. Firefox profiles must resolve within the corresponding
+root and contain a real `cert9.db`.
+
+- Standard Firefox uses `.mozilla/firefox` and `.config/mozilla/firefox` under
+  the user home directory.
+- Firefox Snap uses the same paths under `snap/firefox/common`. Firefox
+  Flatpak checks `.mozilla/firefox` and `config/mozilla/firefox` under
+  `.var/app/org.mozilla.firefox`. See [Mozilla's Linux profile locations](https://support.mozilla.org/en-US/kb/install-firefox-linux).
+- Chromium Snap checks `.pki/nssdb` and the newer `.local/share/pki/nssdb`
+  under `snap/chromium/current` and `snap/chromium/common`. The current revision
+  is resolved before approval. Old enrolled targets remain available for removal.
+- Chromium and Chrome Flatpak check existing `.pki/nssdb` or `data/pki/nssdb`
+  under `.var/app/org.chromium.Chromium` and `.var/app/com.google.Chrome`.
+  See [Flatpak directories](https://docs.flatpak.org/en/latest/conventions.html).
+  Browser versions may use another store. Only a real HTTPS visit in that
+  profile can establish that its browser consumes this enrollment.
+
+The [QA steps](../../../docs/desktop/07-local-runtime-trust.md#linux-and-macos-browser-qa)
+apply to each packaging type. The automated layout tests use synthetic profiles.
+They do not establish Snap or Flatpak compatibility on a real installation.
 
 On macOS the adapter calls the built-in `security` tool, enrolls in the login
 Keychain with **user-domain SSL-only** trust, and deletes only the exact SHA-256
@@ -52,7 +76,12 @@ cleanup; repair of missing trust merely re-enrolls the existing issuer. Removing
 the app by deleting its bundle does not run an uninstall hook: remove its trust
 through native setup before deleting its application data.
 
-Run the maintained Linux checks from the repository root:
+The Linux bundle verifier also runs the lifecycle tests with the extracted
+AppImage tool. To use the helper for the browser harness, set
+`ARTGOD_TEST_APPIMAGE_USR` to the extracted AppImage's absolute `usr` directory
+when running the last command below. This override exists only in test code.
+
+Run the maintained Linux checks from the repository root.
 
 ```sh
 cargo test --offline --manifest-path src-tauri/crates/artgod-runtime-identity/Cargo.toml --target-dir tmp/runtime-identity/target
