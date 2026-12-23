@@ -10,7 +10,7 @@ use artgod_runtime_authority::{
     AdmissionInput, NativeRuntime, RuntimeBootstrap, Scope, SessionView, contract,
 };
 use artgod_runtime_identity::{
-    BrowserIdentity,
+    BrowserHost, BrowserIdentity,
     trust::{TrustManager, TrustPaths, TrustStatus},
 };
 use serde::Serialize;
@@ -18,10 +18,32 @@ use tauri::AppHandle;
 
 use super::{DesktopRuntimeConfig, ensure_desktop_config_paths, load_effective_app_config_values};
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct UserlandManager {
     inner: Arc<Mutex<Inner>>,
+    host: Result<BrowserHost, String>,
 }
+
+impl Default for UserlandManager {
+    fn default() -> Self {
+        Self {
+            inner: Arc::default(),
+            host: configured_browser_host(),
+        }
+    }
+}
+
+fn configured_browser_host() -> Result<BrowserHost, String> {
+    #[cfg(any(debug_assertions, feature = "desktop-local-observability"))]
+    if let Some(value) = std::env::var_os(super::env_keys::DEV_USERLAND_SUFFIX) {
+        let suffix = value
+            .to_str()
+            .ok_or("Invalid development hostname suffix")?;
+        return BrowserHost::development(suffix).map_err(|error| error.to_string());
+    }
+    Ok(BrowserHost::default())
+}
+
 #[derive(Default)]
 struct Inner {
     browser: Option<BrowserIdentity>,
@@ -137,14 +159,25 @@ pub struct UserlandStatus {
 }
 
 impl UserlandManager {
-    fn initialize_identity(inner: &mut Inner, directory: &Path) -> Result<(), String> {
+    fn host(&self) -> Result<&BrowserHost, String> {
+        self.host.as_ref().map_err(Clone::clone)
+    }
+
+    fn identity_directory(&self, app: &AppHandle) -> Result<PathBuf, String> {
+        let security = ensure_desktop_config_paths(app)?
+            .app_data_dir
+            .join("security");
+        Ok(self.host()?.directory(&security))
+    }
+
+    fn initialize_identity(&self, inner: &mut Inner, directory: &Path) -> Result<(), String> {
         if inner.browser.is_none() {
-            match BrowserIdentity::load_or_create(directory) {
+            match BrowserIdentity::load_or_create_for(directory, self.host()?) {
                 Ok(browser) => inner.browser = Some(browser),
                 Err(error) => {
                     // Expiry must not hide native removal/replacement controls.
                     // A malformed bundle is handled through its public issuer only.
-                    inner.browser = BrowserIdentity::load_for_repair(directory).ok();
+                    inner.browser = BrowserIdentity::load_for_repair(directory, self.host()?).ok();
                     return Err(error.to_string());
                 }
             }
@@ -158,7 +191,7 @@ impl UserlandManager {
         config: &DesktopRuntimeConfig,
     ) -> Result<Arc<NativeRuntime>, String> {
         self.start_generation(
-            &identity_directory(app)?,
+            &self.identity_directory(app)?,
             config.backend_port,
             config.nats_port,
         )
@@ -178,7 +211,7 @@ impl UserlandManager {
             previous.stop();
         }
         inner.maintenance_error = None;
-        Self::initialize_identity(&mut inner, directory)?;
+        self.initialize_identity(&mut inner, directory)?;
         if let Err(error) = maintain_certificates(&mut inner) {
             inner.maintenance_error = Some(error.clone());
             return Err(error);
@@ -214,7 +247,7 @@ impl UserlandManager {
     pub fn status(&self, app: &AppHandle) -> Result<UserlandStatus, String> {
         let port = super::config::userland_port(&load_effective_app_config_values(app)?)?;
         self.status_at(
-            &identity_directory(app)?,
+            &self.identity_directory(app)?,
             port,
             TrustPaths::current_user().map_err(|error| error.to_string())?,
         )
@@ -233,7 +266,7 @@ impl UserlandManager {
                 .inner
                 .lock()
                 .map_err(|_| "Native Userland state is unavailable")?;
-            let error = Self::initialize_identity(&mut inner, directory).err();
+            let error = self.initialize_identity(&mut inner, directory).err();
             let summary = match &inner.browser {
                 Some(browser) => browser.summary(),
                 None => {
@@ -330,8 +363,8 @@ impl UserlandManager {
             .inner
             .lock()
             .map_err(|_| "Native Userland state is unavailable")?;
-        let directory = identity_directory(app)?;
-        let _ = Self::initialize_identity(&mut inner, &directory);
+        let directory = self.identity_directory(app)?;
+        let _ = self.initialize_identity(&mut inner, &directory);
         Self::discover_trust(
             &inner,
             &directory,
@@ -359,7 +392,7 @@ impl UserlandManager {
         expected_fingerprint: &str,
     ) -> Result<UserlandStatus, String> {
         self.replace_identity_at(
-            &identity_directory(app)?,
+            &self.identity_directory(app)?,
             TrustPaths::current_user().map_err(|error| error.to_string())?,
             expected_fingerprint,
         )?;
@@ -375,7 +408,7 @@ impl UserlandManager {
             .inner
             .lock()
             .map_err(|_| "Native Userland state is unavailable")?;
-        let _ = Self::initialize_identity(&mut inner, directory);
+        let _ = self.initialize_identity(&mut inner, directory);
         let manager = Self::discover_trust(&inner, directory, paths)?;
         let removal_guard = manager
             .assert_removed(expected_fingerprint)
@@ -392,6 +425,7 @@ impl UserlandManager {
                     BrowserIdentity::replace_damaged_after_trust_removal(
                         directory,
                         expected_fingerprint,
+                        self.host()?,
                     )
                     .map_err(|error| error.to_string())?,
                 )
@@ -406,11 +440,6 @@ impl UserlandManager {
     }
 }
 
-fn identity_directory(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(ensure_desktop_config_paths(app)?
-        .app_data_dir
-        .join("security/userland"))
-}
 fn lifetime(key: &str) -> Result<u64, String> {
     contract()
         .get("lifetimes")
@@ -427,6 +456,31 @@ mod tests {
     use super::*;
     use crate::runtime::runtime_roles::TRADING_BIDDING;
     use std::net::{Ipv4Addr, TcpListener};
+
+    #[test]
+    fn developer_suffix_selects_the_same_address_before_and_after_start() {
+        let home = tempfile::tempdir().unwrap();
+        let host = BrowserHost::development("qa").unwrap();
+        let directory = host.directory(home.path());
+        let manager = UserlandManager {
+            inner: Arc::default(),
+            host: Ok(host),
+        };
+        let paths = TrustPaths {
+            home: home.path().to_owned(),
+            data_home: None,
+            certutil: None,
+        };
+        let initial = manager.status_at(&directory, 0, paths).unwrap();
+        assert_eq!(initial.origin, "https://artgod-qa.localhost:0");
+        let runtime = manager.start_generation(&directory, 0, 0).unwrap();
+        assert!(runtime.origin().starts_with("https://artgod-qa.localhost:"));
+        assert_eq!(
+            initial.installation_id,
+            runtime.authority.lock().unwrap().installation_id()
+        );
+        manager.stop();
+    }
 
     #[test]
     fn stopped_status_and_identity_replacement_leave_the_gateway_closed() {

@@ -4,6 +4,10 @@ pub(crate) const BACKEND_HOST_ENV_KEY: &str = "BACKEND_HOST";
 /// Stable public port of the installed Userland gateway.
 pub(crate) const BACKEND_PORT_ENV_KEY: &str = "BACKEND_PORT";
 
+/// Development-only selection of a separate Userland trust identity.
+#[cfg(any(debug_assertions, feature = "desktop-local-observability"))]
+pub(crate) const DEV_USERLAND_SUFFIX: &str = "ARTGOD_DEV_USERLAND_SUFFIX";
+
 // Env key for the NATS server URL shared by desktop runtime children.
 pub(crate) const NATS_URL_ENV_KEY: &str = "NATS_URL";
 /// Configured namespace used by the native jobs store migration and queue workers.

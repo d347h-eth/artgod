@@ -24,10 +24,11 @@ const fixture = join(run, "fixture");
 const manifest = join(workspace, "src-tauri/crates/artgod-runtime-identity/Cargo.toml");
 const data = JSON.parse(execFileSync("cargo", ["run", "--offline", "--locked", "--quiet", "--manifest-path", manifest, "--target-dir", join(base, "target"), "--example", "browser_fixture", "--", fixture], { encoding: "utf8" }));
 const evidence = { date: new Date().toISOString(), platform: process.platform, architecture: process.arch,
+    hostname: data.hostname, bundledCertutil: !!process.env.ARTGOD_TEST_APPIMAGE_USR,
     productionIdentity: true, productionNssEnrollment: true, hostTrustModified: false, personalProfilesUsed: false,
     ignoreHTTPSErrors: false, browsers: {}, assertions: [],
     limitations: ["No macOS, installer, wallet extension or browser session authorization tested."] };
-evidence.sources = Object.fromEntries(["Cargo.toml", "Cargo.lock", "src/certificates.rs", "src/storage.rs", "src/trust.rs", "examples/browser_fixture.rs", "tests/browser-trust.mjs"]
+evidence.sources = Object.fromEntries(["Cargo.toml", "Cargo.lock", "src/certificates.rs", "src/storage.rs", "src/trust.rs", "examples/browser_fixture.rs", "tests/support/mod.rs", "tests/browser-trust.mjs"]
     .map(name => [name, createHash("sha256").update(readFileSync(join(source, "..", name))).digest("hex")]));
 const cleanup = [];
 const check = (name, value = true) => { assert.ok(value, name); evidence.assertions.push(name); console.log(`PASS ${name}`); };

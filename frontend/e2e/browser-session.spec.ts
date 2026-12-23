@@ -293,6 +293,31 @@ test('preserves an unconfirmed pause for a safe manual retry', async ({ page }, 
 	await page.screenshot({ path: info.outputPath('job-paused.png'), fullPage: true });
 });
 
+test('identifies the conflicting issuer only in the affected browser store', async ({
+	page
+}, info) => {
+	await page.goto(
+		`${SESSION_HARNESS.path}?${SESSION_HARNESS.surfaceParameter}=${SESSION_HARNESS.adminSurface}&${SESSION_HARNESS.trustProfileParameter}`
+	);
+	await page.getByRole('button', { name: 'browser', exact: true }).click();
+	const trust = page.getByRole('region', { name: 'Browser trust' });
+	await expect(trust).toContainText('cd'.repeat(32));
+	await expect(
+		trust.getByRole('button', { name: 'install for Firefox (Snap) — Personal' })
+	).toBeDisabled();
+	await expect(
+		trust.getByRole('button', { name: 'install for Test browser profile' })
+	).toBeEnabled();
+	await expect(trust.getByRole('button', { name: 'remove Chromium (Flatpak)' })).toBeEnabled();
+	for (const width of [768, 480]) {
+		await page.setViewportSize({ width, height: 1024 });
+		await expect
+			.poll(() => trust.evaluate((panel) => panel.scrollWidth - panel.clientWidth))
+			.toBeLessThanOrEqual(1);
+		await page.screenshot({ path: info.outputPath(`trust-profiles-${width}.png`), fullPage: true });
+	}
+});
+
 test('reviews exact trust identity, permissions and admission duration', async ({ page }, info) => {
 	await page.goto(
 		`${SESSION_HARNESS.path}?${SESSION_HARNESS.surfaceParameter}=${SESSION_HARNESS.adminSurface}`

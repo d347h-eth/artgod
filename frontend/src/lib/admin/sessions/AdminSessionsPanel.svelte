@@ -121,11 +121,11 @@
 						<span class="admin-setting-value">{status.origin}</span>
 					</div>
 					<div class="admin-setting-row">
-						<span class="admin-setting-label-cell">certificate fingerprint</span>
+						<span class="admin-setting-label-cell">CA certificate fingerprint</span>
 						<span class="admin-setting-value">{fingerprint}</span>
 					</div>
 					<div class="admin-setting-row">
-						<span class="admin-setting-label-cell">certificate expires</span>
+						<span class="admin-setting-label-cell">CA certificate expires</span>
 						<span class="admin-setting-value">{new Date(status.trust.expiresAt * 1000).toLocaleString()}</span>
 					</div>
 					{#each status.trust.targets as target (target.id)}
@@ -151,7 +151,7 @@
 										'Browser trust removed.', 'Trust removal failed. Refresh and retry.', target.id)}>
 									{@render actionLabel('removeTrust', 'remove', 'removing', target.id)}
 								</button>
-								<button type="button" class="action-button-positive" disabled={busy || !target.available}
+								<button type="button" class="action-button-positive" disabled={busy || !target.available || !!target.message}
 									aria-label={`repair ${target.label}`}
 									onclick={() => void action('repairTrust', target.id,
 										() => port.repairTrust(target.id, fingerprint),
@@ -163,7 +163,7 @@
 									aria-label={`install for ${target.label}`}
 									onclick={() => void action('enrollTrust', target.id,
 										() => port.enrollTrust(target.id, fingerprint),
-										'Browser trust installed.', 'Accept the operating system prompt, then refresh and retry.', target.id)}>
+										'Browser trust installed.', 'Trust installation failed. Refresh, check the browser profile and retry.', target.id)}>
 									{@render actionLabel('enrollTrust', 'install', 'installing', target.id)}
 								</button>
 							{/if}

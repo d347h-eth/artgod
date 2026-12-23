@@ -1,6 +1,10 @@
 //! Explicit per-user trust operations. Discovery and status never create a trust
 //! database. Only targets discovered from native configuration may be mutated.
-use crate::{BrowserIdentity, IdentityError, Result, certificates::fingerprint, storage};
+use crate::{
+    BrowserIdentity, IdentityError, Result,
+    certificates::{ISSUER_PREFIX, fingerprint, validate_public_root},
+    storage,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -32,6 +36,43 @@ pub struct TrustTargetStatus {
     pub message: Option<String>,
 }
 
+/// Linux packaging and native discovery share this prefix-relative location.
+pub const APPIMAGE_NSS_DIRECTORY: &str = "libexec/artgod-browser-trust";
+
+/// A mounted or extracted AppImage has a private tool under its own usr/.
+/// The executable path is supplied by native code or the packaging tests.
+#[cfg(target_os = "linux")]
+pub fn bundled_certutil(executable: &Path) -> Result<Option<PathBuf>> {
+    let Some(bin) = executable.parent().filter(|dir| dir.ends_with("usr/bin")) else {
+        return Ok(None);
+    };
+    let usr = bin.parent().expect("usr/bin has a parent");
+    // Distribution packages use the distribution's NSS tool.
+    if usr == Path::new("/usr") {
+        return Ok(None);
+    }
+    let directory = usr.join(APPIMAGE_NSS_DIRECTORY);
+    if !directory.try_exists()? {
+        return Ok(None);
+    }
+    let tool = directory.join("certutil");
+    if !directory.is_dir()
+        || directory.canonicalize()? != directory
+        || !tool.is_file()
+        || tool.is_symlink()
+        || directory
+            .as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .any(|b| matches!(b, b':' | b';'))
+    {
+        return Err(IdentityError::Trust(
+            "Invalid bundled browser trust tool. Reinstall ArtGod.".to_owned(),
+        ));
+    }
+    Ok(Some(tool))
+}
+
 /// Paths come from native composition, never from a browser or command payload.
 /// Explicit paths also allow tests to use wholly isolated NSS databases.
 pub struct TrustPaths {
@@ -51,14 +92,15 @@ impl TrustPaths {
         let data_home = std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute());
-        let certutil = [
-            "/usr/bin/certutil",
-            "/opt/homebrew/bin/certutil",
-            "/usr/local/bin/certutil",
-        ]
-        .into_iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_file());
+        #[cfg(target_os = "linux")]
+        let certutil = bundled_certutil(&std::env::current_exe()?)?.or_else(|| {
+            ["/usr/bin/certutil", "/usr/local/bin/certutil"]
+                .into_iter()
+                .map(PathBuf::from)
+                .find(|p| p.is_file())
+        });
+        #[cfg(not(target_os = "linux"))]
+        let certutil = None;
         Ok(Self {
             home,
             data_home,
@@ -84,6 +126,7 @@ pub struct TrustManager {
     expires_at: i64,
     root_path: PathBuf,
     nickname: String,
+    hostname: String,
     certutil: Option<PathBuf>,
     targets: Vec<Target>,
     removal_only: bool,
@@ -126,9 +169,10 @@ impl TrustManager {
             expires_at: summary.root_expires_at,
             root_path,
             nickname: format!(
-                "ArtGod Userland {} {}",
+                "{ISSUER_PREFIX}{} {}",
                 summary.installation_id, summary.root_fingerprint
             ),
+            hostname: summary.hostname,
             certutil: paths.certutil,
             targets: Vec::new(),
             removal_only,
@@ -151,26 +195,51 @@ impl TrustManager {
                     create: true,
                 },
             );
-            for base in [
-                paths.home.join(".mozilla/firefox"),
-                paths.home.join(".config/mozilla/firefox"),
+            manager.firefox_targets("Firefox", &paths.home, ".config/mozilla/firefox")?;
+            for (label, relative, config) in [
+                (
+                    "Firefox (Snap)",
+                    "snap/firefox/common",
+                    ".config/mozilla/firefox",
+                ),
+                (
+                    "Firefox (Flatpak)",
+                    ".var/app/org.mozilla.firefox",
+                    "config/mozilla/firefox",
+                ),
             ] {
-                for (name, directory) in firefox_profiles(&base, &paths.home)? {
-                    manager.push(
-                        &format!("Firefox — {name}"),
-                        Store::Nss {
-                            directory,
-                            create: false,
-                        },
-                    );
+                if let Some(base) = package_directory(&paths.home, relative) {
+                    manager.firefox_targets(label, &base, config)?;
+                }
+            }
+            // Snap's current link changes with the installed revision. Resolve it
+            // before assigning a target ID, and never scan old revisions.
+            for (label, relative, flatpak) in [
+                ("Chromium (Snap)", "snap/chromium", false),
+                ("Chromium (Flatpak)", ".var/app/org.chromium.Chromium", true),
+                ("Chrome (Flatpak)", ".var/app/com.google.Chrome", true),
+            ] {
+                let Some(base) = package_directory(&paths.home, relative) else {
+                    continue;
+                };
+                if flatpak {
+                    manager.chromium_target(label, &base, &base, "data/pki/nssdb");
+                } else {
+                    for folder in ["current", "common"] {
+                        manager.chromium_target(
+                            label,
+                            &base,
+                            &base.join(folder),
+                            ".local/share/pki/nssdb",
+                        );
+                    }
                 }
             }
         } else if cfg!(target_os = "macos") {
-            // Both supported browsers consume user-domain SSL trust. Application
-            // and hostname policy-string restrictions are ignored/rejected by them;
-            // the critical X.509 constraints instead limit the issuer's authority.
+            // Keep trust in the login Keychain and restrict it to SSL.
+            // Browser acceptance and name constraints need macOS verification.
             manager.push(
-                "Chrome / Chromium / Firefox (login Keychain, SSL only)",
+                "macOS login Keychain (SSL only)",
                 Store::Keychain(paths.home.join("Library/Keychains/login.keychain-db")),
             );
         }
@@ -184,6 +253,39 @@ impl TrustManager {
             }
         }
         Ok(manager)
+    }
+
+    fn firefox_targets(&mut self, label: &str, base: &Path, config: &str) -> Result<()> {
+        for relative in [".mozilla/firefox", config] {
+            for (name, directory) in firefox_profiles(&base.join(relative), base)? {
+                self.push(
+                    &format!("{label} — {name}"),
+                    Store::Nss {
+                        directory,
+                        create: false,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn chromium_target(&mut self, label: &str, package: &Path, home: &Path, data_store: &str) {
+        let legacy = home.join(".pki/nssdb");
+        let path = if legacy.is_dir() {
+            legacy
+        } else {
+            home.join(data_store)
+        };
+        if let Some(directory) = existing_nss_store(&path, package) {
+            self.push(
+                label,
+                Store::Nss {
+                    directory,
+                    create: false,
+                },
+            );
+        }
     }
 
     fn ledger_path(&self) -> PathBuf {
@@ -253,24 +355,48 @@ impl TrustManager {
     }
 
     pub fn status(&self) -> Result<TrustStatus> {
-        let targets = self.targets.iter().map(|target| {
-            let available = match &target.store {
-                Store::Nss { .. } => self.certutil.as_ref().is_some_and(|p| p.is_file()),
-                Store::Keychain(path) => path.is_file() && Path::new("/usr/bin/security").is_file(),
-            };
-            let (enrolled, message) = if !available {
-                (false, Some("Trust tool or browser store is unavailable. Provision it, then refresh setup.".to_owned()))
-            } else { match self.enrolled(target) {
-                Ok(value) => (value, None),
-                Err(error) => (false, Some(error.to_string())),
-            }};
-            TrustTargetStatus { id: target.id.clone(), label: target.label.clone(), available, enrolled, message }
-        }).collect();
+        let targets = self
+            .targets
+            .iter()
+            .map(|target| self.target_status(target))
+            .collect();
         Ok(TrustStatus {
             fingerprint: self.fingerprint.clone(),
             expires_at: self.expires_at,
             targets,
         })
+    }
+
+    fn target_status(&self, target: &Target) -> TrustTargetStatus {
+        let unavailable = match &target.store {
+            Store::Nss { .. } if !self.certutil.as_ref().is_some_and(|p| p.is_file()) => {
+                Some("NSS certutil is missing. Install the NSS tools package, then refresh.")
+            }
+            Store::Keychain(path)
+                if !path.is_file() || !Path::new("/usr/bin/security").is_file() =>
+            {
+                Some("The login Keychain is unavailable. Check Keychain Access, then refresh.")
+            }
+            _ => None,
+        };
+        let (enrolled, message) = if let Some(reason) = unavailable {
+            (false, Some(reason.to_owned()))
+        } else {
+            match self.inspect(target) {
+                Ok((enrolled, conflict)) => {
+                    (enrolled, conflict.map(|id| self.conflict_message(&id)))
+                }
+                Err(error) => (false, Some(error.to_string())),
+            }
+        };
+        // Keep removal of our own issuer possible even if another one is present.
+        TrustTargetStatus {
+            id: target.id.clone(),
+            label: target.label.clone(),
+            available: enrolled || message.is_none(),
+            enrolled,
+            message,
+        }
     }
 
     pub fn enroll(&self, target_id: &str, expected_fingerprint: &str) -> Result<TrustStatus> {
@@ -286,6 +412,11 @@ impl TrustManager {
                 "expired issuer must be replaced before enrollment",
             ));
         }
+        // Admin may have displayed this store before another installation
+        // enrolled. Refuse overlapping grants even on a direct IPC retry.
+        if let Some(id) = self.inspect(target)?.1 {
+            return Err(IdentityError::Trust(self.conflict_message(&id)));
+        }
         // Record before mutation so even an interrupted or partially successful
         // platform operation remains discoverable during uninstall/replacement.
         self.remember(target)?;
@@ -295,7 +426,7 @@ impl TrustManager {
                 if !directory.join("cert9.db").is_file() {
                     if !create {
                         return Err(IdentityError::Trust(
-                            "Open this Firefox profile once, close it, then retry.".to_owned(),
+                            "Open this browser profile once, close it, then retry.".to_owned(),
                         ));
                     }
                     storage::private_directory(directory)?;
@@ -309,7 +440,7 @@ impl TrustManager {
                         ],
                     )?;
                 }
-                let present = self.nss_certificate(directory)?;
+                let present = self.nss_certificate(directory, &self.nickname)?;
                 if let Some(pem) = present {
                     self.assert_certificate(&pem)?;
                     checked(
@@ -358,7 +489,7 @@ impl TrustManager {
                 )?;
             }
         }
-        if !self.enrolled(target)? {
+        if !self.inspect(target)?.0 {
             return Err(IdentityError::Trust("Trust tool completed but the exact issuer is not trusted; close the browser and repair trust.".to_owned()));
         }
         self.status()
@@ -374,7 +505,7 @@ impl TrustManager {
         let target = self.confirmed_target(target_id, expected_fingerprint)?;
         match &target.store {
             Store::Nss { directory, .. } => {
-                if let Some(pem) = self.nss_certificate(directory)? {
+                if let Some(pem) = self.nss_certificate(directory, &self.nickname)? {
                     self.assert_certificate(&pem)?;
                     checked(
                         self.nss_tool()?,
@@ -397,7 +528,7 @@ impl TrustManager {
                         self.root_path.clone().into_os_string(),
                     ],
                 )?;
-                if self.keychain_contains(path)? {
+                if self.keychain_issuers(path)?.0 {
                     checked(
                         Path::new("/usr/bin/security"),
                         &[
@@ -448,7 +579,8 @@ impl TrustManager {
             IdentityError::Trust("NSS certutil is unavailable; provision it and retry.".to_owned())
         })
     }
-    fn nss_certificate(&self, directory: &Path) -> Result<Option<String>> {
+    fn nss_certificate(&self, directory: &Path, nickname: &str) -> Result<Option<String>> {
+        storage::reject_symlink(&directory.join("cert9.db"))?;
         if !directory.join("cert9.db").is_file() {
             return Ok(None);
         }
@@ -459,7 +591,7 @@ impl TrustManager {
                 "-d".into(),
                 nss_db(directory),
                 "-n".into(),
-                self.nickname.clone().into(),
+                nickname.into(),
                 "-a".into(),
             ],
         )?;
@@ -481,25 +613,66 @@ impl TrustManager {
             ))
         }
     }
-    fn enrolled(&self, target: &Target) -> Result<bool> {
+    fn conflict_message(&self, fingerprint: &str) -> String {
+        format!(
+            "Another ArtGod certificate covers {} (SHA-256 {}). Verify the fingerprint before removing the old CA, or choose another store.",
+            self.hostname, fingerprint
+        )
+    }
+
+    fn conflicting_issuer(&self, pem: &str) -> Option<String> {
+        let issuer = validate_public_root(pem).ok()?;
+        (issuer.hostname == self.hostname && issuer.root_fingerprint != self.fingerprint)
+            .then_some(issuer.root_fingerprint)
+    }
+
+    /// Detect other ArtGod issuers in the selected store, without treating a
+    /// matching nickname alone as proof of either trust or an address conflict.
+    fn inspect(&self, target: &Target) -> Result<(bool, Option<String>)> {
         match &target.store {
             Store::Nss { directory, .. } => {
-                let Some(pem) = self.nss_certificate(directory)? else {
-                    return Ok(false);
-                };
-                self.assert_certificate(&pem)?;
-                let output = checked(
+                let db = directory.join("cert9.db");
+                storage::reject_symlink(&db)?;
+                if !db.try_exists()? {
+                    return Ok((false, None));
+                }
+                let listing = checked(
                     self.nss_tool()?,
                     &["-L".into(), "-d".into(), nss_db(directory)],
                 )?;
-                Ok(output.lines().any(|line| {
-                    line.strip_prefix(&self.nickname)
-                        .is_some_and(|tail| tail.trim() == "C,,")
-                }))
+                let mut enrolled = false;
+                let mut conflict = None;
+                for line in listing
+                    .lines()
+                    .map(str::trim_end)
+                    .filter(|line| line.starts_with(ISSUER_PREFIX))
+                {
+                    let Some((name, flags)) = line.rsplit_once(char::is_whitespace) else {
+                        continue;
+                    };
+                    let name = name.trim_end();
+                    let trusted = flags.split(',').next().is_some_and(|tls| tls.contains('C'));
+                    if name != self.nickname && (!trusted || conflict.is_some()) {
+                        continue;
+                    }
+                    let pem = self.nss_certificate(directory, name)?.ok_or_else(|| {
+                        IdentityError::Trust(
+                            "Browser certificates changed. Refresh and retry.".to_owned(),
+                        )
+                    })?;
+                    if name == self.nickname {
+                        self.assert_certificate(&pem)?;
+                        enrolled = flags == "C,,";
+                    } else {
+                        conflict = self.conflicting_issuer(&pem);
+                    }
+                }
+                Ok((enrolled, conflict))
             }
             Store::Keychain(path) => {
-                if !self.keychain_contains(path)? {
-                    return Ok(false);
+                let (present, conflict) = self.keychain_issuers(path)?;
+                if !present {
+                    return Ok((false, conflict));
                 }
                 let output = run(
                     Path::new("/usr/bin/security"),
@@ -515,11 +688,11 @@ impl TrustManager {
                         path.clone().into_os_string(),
                     ],
                 )?;
-                Ok(output.success)
+                Ok((output.success, conflict))
             }
         }
     }
-    fn keychain_contains(&self, path: &Path) -> Result<bool> {
+    fn keychain_issuers(&self, path: &Path) -> Result<(bool, Option<String>)> {
         let output = run(
             Path::new("/usr/bin/security"),
             &[
@@ -534,10 +707,20 @@ impl TrustManager {
                 "Cannot read login Keychain.".to_owned(),
             ));
         }
-        Ok(output
+        let mut present = false;
+        let mut conflict = None;
+        for pem in output
             .stdout
             .split_inclusive("-----END CERTIFICATE-----")
-            .any(|pem| fingerprint(pem.trim()).ok().as_deref() == Some(&self.fingerprint)))
+            .map(str::trim)
+        {
+            if fingerprint(pem).ok().as_deref() == Some(&self.fingerprint) {
+                present = true;
+            } else if conflict.is_none() {
+                conflict = self.conflicting_issuer(pem);
+            }
+        }
+        Ok((present, conflict))
     }
 }
 
@@ -547,9 +730,30 @@ fn nss_db(path: &Path) -> OsString {
     value
 }
 
+// Inspect only explicit package roots. Never follow a package link out of
+// the user home or allow a package registry to select another browser's DB.
+fn package_directory(home: &Path, relative: &str) -> Option<PathBuf> {
+    let base = home.join(relative);
+    if !base.is_dir() {
+        return None;
+    }
+    let path = base.canonicalize().ok()?;
+    (path == home.canonicalize().ok()?.join(relative)).then_some(path)
+}
+
+fn existing_nss_store(path: &Path, boundary: &Path) -> Option<PathBuf> {
+    let path = path.canonicalize().ok()?;
+    let db = path.join("cert9.db");
+    (path.starts_with(boundary) && db.is_file() && !db.is_symlink()).then_some(path)
+}
+
 fn firefox_profiles(base: &Path, home: &Path) -> Result<Vec<(String, PathBuf)>> {
     let file = base.join("profiles.ini");
     if !file.is_file() {
+        return Ok(Vec::new());
+    }
+    let home = home.canonicalize()?;
+    if !file.canonicalize()?.starts_with(&home) {
         return Ok(Vec::new());
     }
     if fs::metadata(&file)?.len() > 256 * 1024 {
@@ -572,7 +776,6 @@ fn firefox_profiles(base: &Path, home: &Path) -> Result<Vec<(String, PathBuf)>> 
             sections[index].insert(key.trim().to_owned(), value.trim().to_owned());
         }
     }
-    let home = home.canonicalize()?;
     let mut profiles = Vec::new();
     for section in sections {
         let Some(path) = section.get("Path") else {
@@ -583,10 +786,7 @@ fn firefox_profiles(base: &Path, home: &Path) -> Result<Vec<(String, PathBuf)>> 
         } else {
             base.join(path)
         };
-        let Ok(path) = path.canonicalize() else {
-            continue;
-        };
-        if path.starts_with(&home) && path.join("cert9.db").is_file() {
+        if let Some(path) = existing_nss_store(&path, &home) {
             profiles.push((
                 section
                     .get("Name")
@@ -612,7 +812,23 @@ fn checked(binary: &Path, args: &[OsString]) -> Result<String> {
     Ok(output.stdout)
 }
 fn run(binary: &Path, args: &[OsString]) -> Result<CommandOutput> {
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    #[cfg(target_os = "linux")]
+    {
+        // AppRun adds WebView libraries to the desktop environment. Only
+        // certutil needs this private copy of NSS, NSPR and SQLite.
+        command
+            .env_remove("LD_PRELOAD")
+            .env_remove("LD_AUDIT")
+            .env_remove("LD_LIBRARY_PATH");
+        if let Some(directory) = binary
+            .parent()
+            .filter(|dir| dir.ends_with(APPIMAGE_NSS_DIRECTORY))
+        {
+            command.env("LD_LIBRARY_PATH", directory);
+        }
+    }
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
