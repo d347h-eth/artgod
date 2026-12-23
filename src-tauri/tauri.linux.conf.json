@@ -18,6 +18,7 @@
                     "libcups2 | libcups2t64",
                     "libgbm1",
                     "libnss3",
+                    "libnss3-tools",
                     "libxcomposite1",
                     "libxdamage1",
                     "libxfixes3",
