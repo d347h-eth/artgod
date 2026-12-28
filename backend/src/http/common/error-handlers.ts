@@ -16,10 +16,7 @@ import {
     BootstrapConflictError,
     BootstrapValidationError,
 } from "../../application/use-cases/bootstrap/types.js";
-import {
-    PurgeCollectionConflictError,
-    PurgeCollectionValidationError,
-} from "../../application/use-cases/collections/purge-collection.js";
+import { PurgeCollectionValidationError } from "../../application/use-cases/collections/purge-collection.js";
 import { TradingValidationError } from "../../application/use-cases/trading/types.js";
 import { logger } from "@artgod/shared/utils";
 import { toErrorMessage } from "../../utils/error-message.js";
@@ -91,13 +88,6 @@ export function mapApiError(
         return {
             statusCode: error.statusCode,
             error: "authorization_required",
-            message: error.message,
-        };
-    }
-    if (error instanceof PurgeCollectionConflictError) {
-        return {
-            statusCode: 409,
-            error: "collection_purge_conflict",
             message: error.message,
         };
     }

@@ -132,25 +132,21 @@ commands. Completed rows and rejected evidence have no automatic expiry.
 
 ## Collection Lifecycle Controls and Purge
 
-Current collection controls cover individual bootstrap steps, OpenSea stream
-ingestion, and bidding jobs, but do not establish a common collection shutdown
-boundary. Installed purge therefore returns a conflict without deleting any
-data. There is no override: closing browser admission or stopping one process
-does not prove that all indexer producers, claimed commands, and marketplace
-effects have settled. A future supervisor-owned quiescence guarantee is needed
-before installed purge can become available.
+An installed browser with **Manage collections** can purge a prepared or live
+collection after typing `purge`. The same deletion rules apply in development.
+The earlier blanket refusal described in BKL-065 has been lifted. Verified
+shutdown remains outstanding.
 
-The development/public maintenance path checks confirmation and rejects
-unarchived trading jobs, unfinished commands, active orders and unresolved
-cancellations. Backend request receipts are independent of Trading's
-job and command history.
+**Cancel outstanding marketplace orders and verify cancellation before purging.**
+Purge proceeds even with active jobs and unfinished work. It deletes local job
+specs, commands, order tracking and pending cancellations. A live offer can
+still be filled after ArtGod loses the records needed to track or cancel it.
 
-For eligible legacy state, `PurgeCollectionUseCase` commits database deletion,
-its accepted result, and a durable image-cache cleanup command together. This
-does not prove quiescence outside the installed fail-closed path. Deleting an
-outbox cannot retract messages already published to NATS; late work may still
-outlive a maintenance deletion. Increasing SQLite retry limits does not solve
-that lifecycle problem.
+`PurgeCollectionUseCase` commits database deletion, the installed request
+receipt and a durable image-cache cleanup command together. A retry of that
+operation returns its saved result. Already accepted Backend commands and
+messages published to NATS can still run. Workers may recreate data after
+the transaction commits.
 
 ### Deferred Design Constraints
 
@@ -185,8 +181,7 @@ design work, outside the regular SQLite contention baseline. The proposed
   database space reclamation a separate maintenance decision.
 
 Validate the eventual design with concurrent deliveries, restart during
-shutdown/deletion, and late messages after purge. `BKL-065` remains open; the
-installed denial is a safety fence, not verified purge. The maintenance
+shutdown/deletion, and late messages after purge. `BKL-065` remains open. The maintenance
 transaction remains a documented
 [SQLite policy outlier](../development/02-sqlite-write-contention.md#collection-purge-transaction).
 

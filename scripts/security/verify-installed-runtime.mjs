@@ -21,6 +21,11 @@ import {
     API_CSRF_HEADER_NAME,
 } from "../../shared/http/api-security.ts";
 import { BLOCKSPACE_CONTEXT_ANY } from "../../shared/config/blockspace.ts";
+import { COLLECTION_STATUS } from "../../shared/types/browse.ts";
+import {
+    TRADING_JOB_COMMAND_STATUS,
+    TRADING_JOB_STATUS,
+} from "../../shared/types/trading.ts";
 import { TOKEN_MEDIA_FRAME } from "../../shared/media/token-media-frame.ts";
 import { verifyInstalledBiddingCommands } from "../../backend/scripts/verify-installed-bidding-commands.ts";
 import {
@@ -255,6 +260,25 @@ try {
     );
     checkBackendTempEnvironment(status, "Initial");
     database = new Database(fixture.database, { readonly: true });
+    // Exercise the fresh-install option to remove the prepared collection.
+    // Keep the live collection for the bidding and restart checks below.
+    const prepared = database
+        .prepare(
+            "SELECT collection_id, slug FROM collections WHERE chain_id=1 AND status=?",
+        )
+        .get(COLLECTION_STATUS.Prepared);
+    assert.ok(
+        prepared,
+        "Expected the seeded collection in the disposable database",
+    );
+    const purge = { method: "DELETE", path: `/api/ethereum/${prepared.slug}` };
+    const confirmation = { confirmation: "purge" };
+    const hasPrepared = () =>
+        !!database
+            .prepare(
+                "SELECT 1 FROM collections WHERE chain_id=1 AND collection_id=?",
+            )
+            .get(prepared.collection_id);
     const tokenJobPath = `/api/ethereum/${fixture.collectionSlug}/1/bidding/job`;
     const receipts = () =>
         database
@@ -349,6 +373,11 @@ try {
         denied.status === 403 &&
             denied.outcome === contract.operationOutcomes.rejected &&
             receipts().length === 0,
+    );
+    check(
+        "A session without collection management cannot purge a collection",
+        (await mutate(page, randomUUID(), confirmation, purge)).status ===
+            403 && hasPrepared(),
     );
     const recoveryHeaders = {
         [contract.headers.operationRecovery]: contract.operationRecovery.lookup,
@@ -607,13 +636,73 @@ try {
     await page
         .getByRole("link", { name: fixture.collectionSlug, exact: true })
         .waitFor({ state: "visible" });
-    check(
-        "Installed workspace displays the collection and omits unavailable purge",
-        (await page
-            .getByRole("button", { name: "purge", exact: true })
-            .count()) === 0,
-    );
     await page.screenshot({ path: join(run, "connected.png"), fullPage: true });
+    const preparedLink = page.getByRole("link", {
+        name: prepared.slug,
+        exact: true,
+    });
+    const purgeButton = { name: "purge", exact: true };
+    await page
+        .getByRole("row")
+        .filter({ has: preparedLink })
+        .getByRole("button", purgeButton)
+        .click();
+    const dialog = page.getByRole("dialog", { name: "purge collection" });
+    const submit = dialog.getByRole("button", purgeButton);
+    const input = dialog.getByLabel("type purge");
+    await input.fill("wrong");
+    check(
+        "Purge identifies the selected collection and requires explicit confirmation",
+        (await dialog.getByText(prepared.slug, { exact: true }).isVisible()) &&
+            (await submit.isDisabled()) &&
+            hasPrepared(),
+    );
+    await page.screenshot({ path: join(run, "purge-confirmation.png") });
+    await input.fill(confirmation.confirmation);
+    await page.screenshot({ path: join(run, "purge-ready.png") });
+    const [removed] = await Promise.all([
+        page.waitForResponse(
+            (response) =>
+                response.request().method() === purge.method &&
+                response.url() === status.origin + purge.path,
+        ),
+        submit.click(),
+    ]);
+    assert.equal(removed.status(), 200, await removed.text());
+    await dialog.waitFor({ state: "hidden" });
+    await preparedLink.waitFor({ state: "hidden" });
+    await page.reload({ waitUntil: "networkidle" });
+    await page
+        .getByRole("link", { name: fixture.collectionSlug, exact: true })
+        .waitFor();
+    check(
+        "Confirmed purge removes only the selected collection and survives reload",
+        !hasPrepared() && (await preparedLink.count()) === 0,
+    );
+    await page.screenshot({ path: join(run, "purged.png"), fullPage: true });
+    const purgeId = await removed
+        .request()
+        .headerValue(contract.headers.operationId);
+    assert.ok(purgeId);
+    const purgeReplay = await mutate(page, purgeId, confirmation, purge);
+    const cleanup = () =>
+        database
+            .prepare(
+                "SELECT o.state FROM backend_command_outbox o JOIN runtime_accepted_operations a ON a.operation_id=o.accepted_operation_id WHERE a.client_operation_id=?",
+            )
+            .all(purgeId);
+    const cleanupDeadline = Date.now() + 10_000;
+    while (cleanup()[0]?.state !== "completed" && Date.now() < cleanupDeadline)
+        await delay(50);
+    check(
+        "A retry after deletion returns the saved result and completes only one media cleanup",
+        purgeReplay.status === 200 &&
+            purgeReplay.outcome === contract.operationOutcomes.committed &&
+            JSON.stringify(purgeReplay.body) ===
+                JSON.stringify(await removed.json()) &&
+            cleanup().length === 1 &&
+            cleanup()[0].state === "completed",
+    );
 
     hostile = http.createServer((_request, response) => {
         response.setHeader("Content-Type", "text/html");
@@ -795,6 +884,37 @@ try {
         commands,
         check,
     });
+    // The test bot has stopped. Leave one accepted job change waiting for it.
+    const pendingEdit = await mutate(
+        page,
+        randomUUID(),
+        {
+            ...tokenBody,
+            status: TRADING_JOB_STATUS.Enabled,
+        },
+        tokenCommand,
+    );
+    assert.equal(pendingEdit.status, 200);
+    assert.ok(
+        commands().some(
+            (row) =>
+                row.job_id === pendingEdit.body.job.jobId &&
+                row.status === TRADING_JOB_COMMAND_STATUS.Pending,
+        ),
+    );
+    const purgeLive = await mutate(page, randomUUID(), confirmation, {
+        ...purge,
+        path: `/api/ethereum/${fixture.collectionSlug}`,
+    });
+    check(
+        "Confirmed purge also removes a live collection with a pending bidding command",
+        purgeLive.status === 200 &&
+            purgeLive.body.collection.slug === fixture.collectionSlug &&
+            commands().length === 0 &&
+            !database
+                .prepare("SELECT 1 FROM collections WHERE collection_id=?")
+                .get(fixture.collectionId),
+    );
     status = await command("restart");
     checkBackendTempEnvironment(status, "After bidding");
     const session = await browserFetch(page, contract.routes.session);
@@ -876,6 +996,9 @@ try {
         "backend/src/http/common/runtime-security.ts",
         "backend/src/application/security/installed-command-executor.ts",
         "backend/src/application/security/command-targets.ts",
+        "backend/src/application/use-cases/collections/purge-collection.ts",
+        "backend/src/infra/collections/sqlite-collection-purge-repository.ts",
+        "backend/src/infra/media/sqlite-token-image-cache-maintenance.ts",
         "backend/src/http/common/token-image-cache-static.ts",
         "backend/src/http/common/userland-content-security.ts",
         "shared/media/token-media-frame.ts",

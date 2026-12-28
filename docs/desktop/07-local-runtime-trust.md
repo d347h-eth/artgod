@@ -199,8 +199,9 @@ Two high-priority findings remain open.
 - **SL-005** tracks [untrusted resource fetching](#untrusted-resource-fetching).
 - **SL-007** tracks [NATS consumer provisioning](#nats-consumer-provisioning).
 
-Installed purge remains hidden/rejected until producer/effect quiescence is
-proven. BKL-064/065 remain partial. Credential theft, same-origin script and
+Installed Userland supports [collection purge](../backend/01-api-and-application-architecture.md#collection-lifecycle-controls-and-purge).
+It cannot stop all producers or cancel marketplace orders. Work in progress
+can recreate data. BKL-064/065 remain partial. Credential theft, same-origin script and
 trusted-core compromise retain the stated threat-model limits; no full-machine
 compromise prevention is claimed.
 

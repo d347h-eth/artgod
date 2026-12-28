@@ -159,20 +159,6 @@ export function enqueueBackendQueueEnvelope(
     enqueueBackendCommand(BACKEND_COMMAND_ACTION.publish, envelope);
 }
 
-/** Retain collections while queued or claimed work can still recreate their state. */
-export function hasOutstandingCollectionCommand(input: {
-    chainId: number;
-    collectionId: number;
-}): boolean {
-    return Boolean(
-        db
-            .prepare<
-                [number, number]
-            >("SELECT 1 FROM backend_command_outbox WHERE state IN ('pending','claimed') AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.chainId')=? AND json_extract(payload_json,'$.collectionId')=? ELSE 1 END LIMIT 1")
-            .get(input.chainId, input.collectionId),
-    );
-}
-
 // Check the oldest due command without skipping a pending or claimed
 // predecessor for the same collection. A delayed head cannot stall other scopes.
 const NEXT_COMMAND = `SELECT o.enqueue_sequence FROM backend_command_outbox o

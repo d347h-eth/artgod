@@ -2,8 +2,9 @@
 
 The findings below refer to the reviewed versions. P3 through P5 and the
 recovery-only startup check describe code retired with the global bidding
-policy. The [current implementation](06-production-implementation.md#bidding-and-command-recovery)
-defines job revisions, wallet limits and the response-loss boundary.
+policy. P10 describes the earlier blanket refusal of installed purge.
+The [current implementation](06-production-implementation.md#bidding-and-command-recovery)
+defines job revisions, wallet limits, the response-loss boundary and current purge behavior.
 
 ## Production review, 2026-09-19
 
