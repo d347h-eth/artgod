@@ -2,7 +2,7 @@ import { insertFillFixture } from "@artgod/shared/testing/fills";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { strict as assert } from "node:assert";
-import { afterEach, beforeEach, describe, it, vi } from "vitest";
+import { beforeEach, describe, it } from "vitest";
 import { db, setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
@@ -10,7 +10,6 @@ import {
     TRADING_JOB_STATUS,
     TRADING_JOB_COMMAND_STATUS,
 } from "@artgod/shared/types/trading";
-import { PurgeCollectionConflictError } from "../../application/use-cases/collections/purge-collection.js";
 import { BACKEND_COMMAND_ACTION } from "../queue/sqlite-backend-command-outbox.js";
 import {
     TOKEN_ATTRIBUTE_METADATA_SOURCE_KEY,
@@ -44,13 +43,8 @@ async function createTempDbPath(): Promise<string> {
 describe("SqliteCollectionPurgeRepository", () => {
     let collectionId = 0;
     let otherCollectionId = 0;
-    afterEach(() => vi.unstubAllEnvs());
 
     beforeEach(async () => {
-        vi.stubEnv(
-            RUNTIME_SECURITY.env.runtimeMode,
-            RUNTIME_SECURITY.modes.development,
-        );
         setDbPath(await createTempDbPath());
         const migrationRunner = createMigrationRunner();
         await migrationRunner.runMigrations();
@@ -273,108 +267,40 @@ describe("SqliteCollectionPurgeRepository", () => {
         assert.equal(countTradingJobChildren(otherCollectionId), 4);
     });
 
-    it("refuses every installed purge without a supervisor quiescence guarantee", () => {
-        vi.stubEnv(
-            RUNTIME_SECURITY.env.runtimeMode,
-            RUNTIME_SECURITY.modes.installed,
-        );
-        assert.throws(
-            () =>
-                new SqliteCollectionPurgeRepository().purgeCollectionData({
-                    chainId: 1,
-                    collectionId,
-                }),
-            PurgeCollectionConflictError,
-        );
-        assert.equal(countRows("collections", collectionId), 1);
-        assert.equal(countRows("tokens", collectionId), 1);
-        assert.equal(countTradingJobChildren(collectionId), 4);
-    });
-
-    it("retains legacy queued, running, retrying and uncertain trading work", () => {
-        const repository = new SqliteCollectionPurgeRepository();
-        for (const status of [
-            TRADING_JOB_COMMAND_STATUS.Pending,
-            TRADING_JOB_COMMAND_STATUS.Processing,
-            TRADING_JOB_COMMAND_STATUS.FailedRetry,
-            TRADING_JOB_COMMAND_STATUS.FailedTerminal,
-        ]) {
-            db.prepare(
-                "UPDATE trading_job_commands SET status=? WHERE job_id=?",
-            ).run(status, `job-${collectionId}`);
-            assert.throws(
-                () =>
-                    repository.purgeCollectionData({
-                        chainId: 1,
-                        collectionId,
-                    }),
-                PurgeCollectionConflictError,
-            );
-            assert.equal(countRows("collections", collectionId), 1);
-            assert.equal(countTradingJobChildren(collectionId), 4);
-        }
-    });
-
-    it("does not treat archived jobs as proof that an active order was settled", () => {
+    it("allows purge with an active order and unfinished work without retracting accepted Backend commands", () => {
         db.prepare(
             "UPDATE trading_bidding_job_runtime_state SET active_order_id=? WHERE job_id=?",
         ).run("unsettled-order", `job-${collectionId}`);
-        assert.throws(
-            () =>
-                new SqliteCollectionPurgeRepository().purgeCollectionData({
-                    chainId: 1,
-                    collectionId,
-                }),
-            PurgeCollectionConflictError,
-        );
-        assert.equal(countRows("collections", collectionId), 1);
-        assert.equal(countTradingJobChildren(collectionId), 4);
-    });
-
-    it("retains pending and claimed collection commands without blocking unrelated or terminal history", () => {
-        const repository = new SqliteCollectionPurgeRepository();
-        // Deliberately assert the persisted outbox state and payload boundary.
-        db.prepare(
-            "INSERT INTO backend_command_outbox(command_id,action,payload_json,state,created_at) VALUES('command',?,?,'pending',1)",
-        ).run(
-            BACKEND_COMMAND_ACTION.publish,
-            JSON.stringify({ chainId: 1, collectionId }),
-        );
         for (const state of ["pending", "claimed"]) {
             db.prepare(
-                "UPDATE backend_command_outbox SET state=? WHERE command_id='command'",
-            ).run(state);
-            assert.throws(
-                () =>
-                    repository.purgeCollectionData({
-                        chainId: 1,
-                        collectionId,
-                    }),
-                PurgeCollectionConflictError,
+                "INSERT INTO backend_command_outbox(command_id,action,payload_json,state,created_at) VALUES(?,?,?,?,1)",
+            ).run(
+                state,
+                BACKEND_COMMAND_ACTION.publish,
+                JSON.stringify({ chainId: 1, collectionId }),
+                state,
             );
-            assert.equal(countRows("collections", collectionId), 1);
         }
-        db.prepare(
-            "UPDATE backend_command_outbox SET state='completed' WHERE command_id='command'",
-        ).run();
-        db.prepare(
-            "INSERT INTO backend_command_outbox(command_id,action,payload_json,state,created_at) VALUES('unrelated',?,?,'pending',1)",
-        ).run(
-            BACKEND_COMMAND_ACTION.publish,
-            JSON.stringify({ chainId: 1, collectionId: otherCollectionId }),
-        );
-        repository.purgeCollectionData({ chainId: 1, collectionId });
+        new SqliteCollectionPurgeRepository().purgeCollectionData({
+            chainId: 1,
+            collectionId,
+        });
         assert.equal(countRows("collections", collectionId), 0);
-        assert.equal(countRows("collections", otherCollectionId), 1);
+        assert.equal(countTradingJobChildren(collectionId), 0);
         assert.equal(
-            (
-                db
-                    .prepare(
-                        "SELECT count(*) AS count FROM backend_command_outbox",
-                    )
-                    .get() as { count: number }
-            ).count,
-            2,
+            countRows(
+                COLLECTION_PURGE_LATE_SCHEMA_TABLE.BiddingOrderCancellations,
+                collectionId,
+            ),
+            0,
+        );
+        assert.deepEqual(
+            db
+                .prepare(
+                    "SELECT state FROM backend_command_outbox ORDER BY enqueue_sequence",
+                )
+                .all(),
+            [{ state: "pending" }, { state: "claimed" }],
         );
     });
 
@@ -726,7 +652,7 @@ function seedTradingRows(collectionId: number): void {
         "INSERT INTO trading_jobs " +
             "(job_id, bot_kind, chain_id, collection_id, status, target_kind, token_id) " +
             "VALUES (?, 'bidding', 1, ?, ?, 'token', '1')",
-    ).run(jobId, collectionId, TRADING_JOB_STATUS.Archived);
+    ).run(jobId, collectionId, TRADING_JOB_STATUS.Enabled);
     db.prepare(
         "INSERT INTO trading_bidding_job_specs " +
             "(job_id, floor_wei, ceiling_wei, delta_wei, price_tier_id) " +
@@ -737,14 +663,14 @@ function seedTradingRows(collectionId: number): void {
     ).run(jobId);
     db.prepare(
         `INSERT INTO ${quoteIdentifier(COLLECTION_PURGE_LATE_SCHEMA_TABLE.BiddingOrderCancellations)} ` +
-            "(order_id, job_id, chain_id, collection_id, maker, requested_at, completed_at) " +
-            "VALUES (?, ?, 1, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+            "(order_id, job_id, chain_id, collection_id, maker, requested_at) " +
+            "VALUES (?, ?, 1, ?, ?, CURRENT_TIMESTAMP)",
     ).run(`cancel-${collectionId}`, jobId, collectionId, MAKER_ADDRESS);
     db.prepare(
         "INSERT INTO trading_job_commands " +
             "(job_id, bot_kind, command_kind, status, requested_revision, payload_json) " +
             "VALUES (?, 'bidding', 'job_created', ?, 1, '{}')",
-    ).run(jobId, TRADING_JOB_COMMAND_STATUS.Completed);
+    ).run(jobId, TRADING_JOB_COMMAND_STATUS.Pending);
     db.prepare(
         "INSERT INTO trading_bidding_bid_book_rows " +
             "(chain_id, collection_id, order_id, source, scope_kind, scope_label, maker, price_wei) " +

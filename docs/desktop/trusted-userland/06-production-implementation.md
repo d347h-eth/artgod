@@ -128,11 +128,12 @@ Ordinary jobs, job revisions, commands and tracked orders survive the
 upgrade without a re-save. Intermediate policy and unresolved submission
 records are discarded. Terminal command failures stay terminal.
 
-Installed collection purge remains blocked because a disabled collection or a
-database snapshot cannot prove that all workers and external effects have
-stopped. Job, command and order records remain intact.
-The installed workspace omits the unavailable purge action. This is an explicit
-operational limitation; BKL-065 remains open.
+Installed Userland exposes **purge** in the collection list. The operator
+must type `purge` and the session must have **Manage collections**.
+The [Backend transaction](../../backend/01-api-and-application-architecture.md#collection-lifecycle-controls-and-purge)
+deletes local data, including unfinished bidding commands and pending
+cancellations, and schedules media cleanup. A purge does not cancel live
+offers or stop in-flight work. BKL-065 remains open.
 
 ## Content and subsystem boundaries
 

@@ -41,14 +41,6 @@ export class PurgeCollectionValidationError extends Error {
     }
 }
 
-/** Destructive deletion must retain data when work cannot be proven settled. */
-export class PurgeCollectionConflictError extends Error {
-    constructor(message: string) {
-        super(message);
-        this.name = "PurgeCollectionConflictError";
-    }
-}
-
 // PurgeCollectionUseCase removes all collection-scoped database state after explicit confirmation.
 export class PurgeCollectionUseCase {
     constructor(
@@ -66,8 +58,8 @@ export class PurgeCollectionUseCase {
             ): CollectionListItem;
         },
         readonly collectionPurgePort: {
-            // Must reject atomically if producer quiescence or recovery retention
-            // cannot be guaranteed; a disabled admission flag is insufficient.
+            // Deletes local data in the mutation transaction. Workers may still
+            // deliver earlier work after commit (BKL-065).
             purgeCollectionData(
                 input: PurgeCollectionDataInput,
             ): PurgeCollectionDeletedRowCount[];

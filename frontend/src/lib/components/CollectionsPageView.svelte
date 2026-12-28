@@ -34,7 +34,6 @@
 	import { LIVE_REFRESH_RELATIVE_TIME_TICK_MS } from '$lib/live-refresh';
 	import ListPagesTabs from '$lib/components/ListPagesTabs.svelte';
 	import { APP_VERSION_WITH_COMMIT } from '$lib/runtime/app-version';
-	import { IS_INSTALLED_USERLAND_TARGET } from '$lib/runtime/frontend-target';
 	import {
 		COLLECTION_STATUS,
 		COLLECTION_STATUSES,
@@ -547,16 +546,14 @@
 												: 'resume opensea stream'}
 										</button>
 									{/if}
-									{#if !IS_INSTALLED_USERLAND_TARGET}
-										<button
-											type="button"
-											class="button-link collection-purge-button"
-											onclick={() => openPurgeModal(collection)}
-											disabled={collectionActionPending !== null}
-										>
-											purge
-										</button>
-									{/if}
+									<button
+										type="button"
+										class="button-link collection-purge-button"
+										onclick={() => openPurgeModal(collection)}
+										disabled={collectionActionPending !== null}
+									>
+										purge
+									</button>
 								</div>
 							</td>
 						</tr>
@@ -692,8 +689,9 @@
 			</dl>
 
 			<p class="collection-purge-warning">
-				this action will completely wipe all data related to this collection from the database and
-				local media cache
+				purge permanently deletes local collection data, bidding jobs and pending cancellations.
+				live offers can still be filled after ArtGod stops tracking them. cancel orders before
+				purging. work in progress may recreate data.
 			</p>
 
 			<form class="collection-purge-form" onsubmit={submitPurge}>

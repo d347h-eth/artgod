@@ -33,8 +33,9 @@ The NATS message wakes the consumer. Startup and polling also drain pending work
 including cancellations for paused and archived jobs. Changing jobs in Userland
 does not replace the running wallet's allowance or transaction limits.
 
-Installed collection purge remains denied until the supervisor can prove
-producers have stopped. Accepted history is retained.
+Installed collection purge requires a session with collection management
+permission and explicit confirmation. The receipt and media cleanup command
+commit with the deletion. Already published work can still recreate data.
 
 Focused checks (from the worktree root):
 
