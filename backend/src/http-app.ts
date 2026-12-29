@@ -326,18 +326,20 @@ export function createApiApp(
                 "useCase",
             ),
         );
+    // Bootstrap setup may initiate RPC and external fetches even for GETs.
+    // Keep passive run/status reads separate from these operator actions.
     const probeCollectionContractAdapter =
         new ProbeCollectionContractHttpAdapter(
             secure(
                 probeCollectionContractUseCase,
-                RUNTIME_SECURITY.scopes.catalogRead,
+                RUNTIME_SECURITY.scopes.catalogConfigure,
                 "probeCollectionContractUseCase",
             ),
         );
     const inspectBootstrapSampleAdapter = new InspectBootstrapSampleHttpAdapter(
         secure(
             inspectBootstrapSampleUseCase,
-            RUNTIME_SECURITY.scopes.catalogRead,
+            RUNTIME_SECURITY.scopes.catalogConfigure,
             "inspectBootstrapSampleUseCase",
         ),
     );
@@ -345,7 +347,7 @@ export function createApiApp(
         new EstimateBootstrapImageCacheHttpAdapter(
             secure(
                 estimateBootstrapImageCacheUseCase,
-                RUNTIME_SECURITY.scopes.catalogRead,
+                RUNTIME_SECURITY.scopes.catalogConfigure,
                 "estimateBootstrapImageCacheUseCase",
             ),
         );
@@ -353,7 +355,7 @@ export function createApiApp(
         new ProbeOpenSeaCollectionSlugHttpAdapter(
             secure(
                 probeOpenSeaCollectionSlugUseCase,
-                RUNTIME_SECURITY.scopes.catalogRead,
+                RUNTIME_SECURITY.scopes.catalogConfigure,
                 "probeOpenSeaCollectionSlugUseCase",
             ),
         );

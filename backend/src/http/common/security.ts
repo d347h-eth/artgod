@@ -93,17 +93,15 @@ export function createIssueCsrfTokenHandler(config: BackendSecurityConfig) {
 }
 
 export function isMutatingApiRequest(request: FastifyRequest): boolean {
+    // Fastify can dispatch a percent-encoded path to the same static route.
+    // Gate every write verb, independent of how the client spelled its URL.
     const method = request.method.toUpperCase();
-    if (
-        method !== "POST" &&
-        method !== "PUT" &&
-        method !== "PATCH" &&
-        method !== "DELETE"
-    ) {
-        return false;
-    }
-    const path = request.raw.url ?? "";
-    return path.startsWith("/api/");
+    return (
+        method === "POST" ||
+        method === "PUT" ||
+        method === "PATCH" ||
+        method === "DELETE"
+    );
 }
 
 function createCsrfToken(): string {

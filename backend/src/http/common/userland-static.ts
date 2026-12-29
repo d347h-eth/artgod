@@ -1,6 +1,7 @@
 import path from "node:path";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
+import { getRequestPathname } from "./request-query.js";
 import { TOKEN_MEDIA_FRAME } from "@artgod/shared/media/token-media-frame";
 import { tokenMediaFrameDocument, TOKEN_MEDIA_CONTENT_SECURITY_POLICY, userlandContentSecurityPolicy } from "./userland-content-security.js";
 
@@ -49,7 +50,7 @@ export function registerUserlandStaticRoutes(
     });
 
     app.get("/*", async (request, reply) => {
-        const pathname = normalizePathname(request);
+        const pathname = getRequestPathname(request);
         if (isApiOrHealthPath(pathname)) {
             return reply.callNotFound();
         }
@@ -60,16 +61,6 @@ export function registerUserlandStaticRoutes(
         }
         return sendFile(indexPath, reply);
     });
-}
-
-function normalizePathname(request: FastifyRequest): string {
-    const rawUrl = request.raw.url ?? "/";
-    const withoutQuery = rawUrl.split("?")[0] ?? "/";
-    try {
-        return decodeURIComponent(withoutQuery) || "/";
-    } catch {
-        return "/";
-    }
 }
 
 function isApiOrHealthPath(pathname: string): boolean {

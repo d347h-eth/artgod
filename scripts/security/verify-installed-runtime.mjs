@@ -25,6 +25,7 @@ import {
     API_CSRF_HEADER_NAME,
 } from "../../shared/http/api-security.ts";
 import { BLOCKSPACE_CONTEXT_ANY } from "../../shared/config/blockspace.ts";
+import { RUNTIME_API_ROUTES } from "../../shared/http/runtime-routes.ts";
 import { COLLECTION_STATUS } from "../../shared/types/browse.ts";
 import {
     TRADING_JOB_COMMAND_STATUS,
@@ -439,10 +440,29 @@ try {
         `Anonymous mutation response: ${JSON.stringify(anonymous.body)}`,
     );
     check("Anonymous browser cannot mutate SQLite", receipts().length === 0);
+    // Test the rendered paths as they actually traverse the HTTPS gateway.
+    const healthPaths = [
+        RUNTIME_API_ROUTES.Health,
+        "/%68ealth/runtime",
+        "/health/runtim%65",
+    ];
+    async function checkHealthAccess(expected) {
+        for (const path of healthPaths) {
+            const result = await browserFetch(page, path);
+            assert.equal(result.status, expected, path);
+            assert.equal(result.body?.readinessNonce, undefined);
+        }
+    }
+    await checkHealthAccess(401);
+    check("Runtime health requires a browser session on every path spelling");
     await checkPairingProfiles(page, status);
     if (process.argv.includes("--firefox"))
         await verifyFirefoxPairing(page, status, nss);
     const readOnlyId = await admit(page, status, [contract.scopes.biddingRead]);
+    await checkHealthAccess(403);
+    check(
+        "Runtime health requires inspection permission even on encoded paths",
+    );
     const disconnect = page.getByRole("button", {
         name: "disconnect",
         exact: true,
@@ -504,6 +524,34 @@ try {
         contract.scopes.runtimeInspect,
     ]);
     await workspace.click();
+    await checkHealthAccess(200);
+    check(
+        "Authorized runtime inspection works without exposing the readiness nonce",
+    );
+    const encodedMutation = {
+        ...fixture.mutation,
+        path: fixture.mutation.path.replace("/api/", "/ap%69/"),
+    };
+    const missingId = await browserFetch(page, encodedMutation.path, {
+        method: encodedMutation.method,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(fixture.mutation.body),
+    });
+    const missingCsrf = await browserFetch(page, encodedMutation.path, {
+        method: encodedMutation.method,
+        headers: {
+            "content-type": "application/json",
+            [contract.headers.operationId]: randomUUID(),
+        },
+        body: JSON.stringify(fixture.mutation.body),
+    });
+    check(
+        "Encoded API routes enforce operation identity, CSRF and definitive rejection",
+        missingId.status === 400 &&
+            missingCsrf.status === 403 &&
+            missingCsrf.outcome === contract.operationOutcomes.rejected &&
+            receipts().length === 0,
+    );
     await page
         .getByRole("link", { name: fixture.collectionSlug, exact: true })
         .waitFor();
@@ -599,11 +647,11 @@ try {
         page,
         randomUUID(),
         undefined,
-        undefined,
+        encodedMutation,
         contract.operationRecovery.lookup,
     );
     check(
-        "Looking up a missing receipt cannot issue a fresh command",
+        "Encoded receipt lookup cannot issue a fresh command",
         absent.status >= 400 &&
             absent.outcome === contract.operationOutcomes.unknown &&
             receipts().length === 0,
@@ -612,7 +660,7 @@ try {
         page,
         randomUUID(),
         undefined,
-        undefined,
+        encodedMutation,
         "invalid",
     );
     check(

@@ -111,8 +111,11 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     let mut found = None;
     for header in headers.get_all(axum::http::header::COOKIE) {
         for pair in header.to_str().ok()?.split(';') {
-            let (key, value) = pair.trim().split_once('=')?;
-            if key == name {
+            // Ignore unrelated flags and empty segments. A valueless target
+            // cookie is still an invalid credential, including alongside a valid one.
+            let mut fields = pair.trim().splitn(2, '=');
+            if fields.next()?.trim() == name {
+                let value = fields.next()?;
                 // Ambiguous cookies must not select an attacker-controlled twin.
                 if found.is_some()
                     || value.len() != 64
@@ -368,7 +371,7 @@ async fn proxy(state: &GatewayState, request: Request, token: String) -> Respons
         .flat_map(|value| value.split(';'))
         .filter(|pair| {
             pair.trim().split_once('=').is_some_and(|(name, _)| {
-                name != text("/cookies/session") && name != text("/cookies/pairing")
+                name.trim() != text("/cookies/session") && name.trim() != text("/cookies/pairing")
             })
         })
         .map(str::trim)
@@ -529,6 +532,34 @@ async fn private_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cookie_skips_empty_and_valueless_siblings_but_never_accepts_ambiguous_credentials() {
+        let token = "ab".repeat(32);
+        for name in [text("/cookies/pairing"), text("/cookies/session")] {
+            let mut headers = HeaderMap::new();
+            headers.append(
+                axum::http::header::COOKIE,
+                format!("flag; ; {name}={token}; other;").parse().unwrap(),
+            );
+            assert_eq!(cookie(&headers, name).as_deref(), Some(token.as_str()));
+            headers.append(
+                axum::http::header::COOKIE,
+                format!("{name}={token}").parse().unwrap(),
+            );
+            assert!(cookie(&headers, name).is_none());
+            for value in [
+                format!("{name}; {name}={token}"),
+                format!("{name}={token}; {name}"),
+                format!("{name}={token}; flag; {name}={token}"),
+                format!("{name}=bogus; {name}={token}"),
+            ] {
+                headers.insert(axum::http::header::COOKIE, value.parse().unwrap());
+                assert!(cookie(&headers, name).is_none());
+            }
+        }
+    }
+
     #[test]
     fn proxy_preserves_csrf_and_idempotency_without_forwarding_authority_credentials() {
         assert!(forwarded_request_header(text("/headers/csrf")));
