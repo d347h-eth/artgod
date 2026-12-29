@@ -7,7 +7,11 @@
 	import type { AdminSessionPort } from './ports';
 	import { createTauriAdminSessionPort } from './tauri-admin-session-port';
 
-	let { port = createTauriAdminSessionPort(), infraRunning }: { port?: AdminSessionPort; infraRunning: boolean } = $props();
+	let { port = createTauriAdminSessionPort(), infraRunning, infraStopped }: {
+		port?: AdminSessionPort;
+		infraRunning: boolean;
+		infraStopped: boolean;
+	} = $props();
 	let status = $state<NativeBrowserSessionStatus | null>(null);
 	let challenge = $state('');
 	let scopes = $state<string[]>([]);
@@ -22,7 +26,7 @@
 
 	// Stop invalidates codes and grants even when the Browser tab stays open.
 	$effect(() => {
-		if (!infraRunning && status?.epoch && pending !== 'replaceIdentity') {
+		if (!infraRunning && status?.epoch) {
 			actionRevision++;
 			pending = null;
 			feedback = null;
@@ -183,12 +187,19 @@
 						</div>
 						{@render result(target.id)}
 					{/each}
-					{#if !status.trust.targets.some((target) => target.enrolled)}
+					{#if status.trust.targets.length > 0 && status.trust.targets.every((target) => target.available && !target.enrolled && !target.message)}
+						{#if feedback?.section !== 'trust'}
+							<p class="muted">
+								{infraStopped
+									? 'Replacement creates a new CA certificate. Install browser trust again afterward.'
+									: 'Stop infra before replacing the certificate identity.'}
+							</p>
+						{/if}
 						<div class="runtime-controls">
-							<button type="button" class="action-button-negative" disabled={busy}
+							<button type="button" class="action-button-negative" disabled={busy || !infraStopped}
 								onclick={() => void action('replaceIdentity', 'trust', () => port.replaceIdentity(fingerprint),
 									'New certificate created. Install browser trust, then start infra.',
-									'Certificate replacement failed. Remove browser trust entries, then retry.')}>
+									'Replacement failed. Refresh, check that infra is stopped and remove any remaining trust entries.')}>
 								{@render actionLabel('replaceIdentity', 'replace certificate identity', 'replacing certificate')}
 							</button>
 						</div>
@@ -197,9 +208,11 @@
 				</section>
 
 				{#if !infraRunning || !status.epoch}
-					<p class="runtime-warn" role="status">
-						{infraRunning ? 'Refresh to connect a browser.' : 'Start infra, then refresh to connect a browser.'}
-					</p>
+					{#if feedback?.section !== 'trust'}
+						<p class="runtime-warn" role="status">
+							{infraRunning ? 'Refresh to connect a browser.' : infraStopped ? 'Start infra to connect a browser.' : 'Waiting for infra status…'}
+						</p>
+					{/if}
 				{:else}
 					<section class="runtime-section admin-config-group" aria-label="Connect a browser">
 						<h3>connect a browser</h3>

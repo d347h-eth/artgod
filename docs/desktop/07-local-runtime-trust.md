@@ -63,10 +63,11 @@ These checks cover recognizable ArtGod entries in accessible stores. They
 cannot detect another account's data, an arbitrary renamed NSS entry or every
 external trust source. They do not protect against a compromised trust store.
 
-Opening earlier test data keeps its original address. To switch, use **Remove**
-on each installed target, **Replace certificate identity**, then **Install**.
-Replacement stops infrastructure and invalidates sessions. Restart infrastructure
-and reconnect. Removing an AppImage alone leaves the browser trust entry intact.
+Opening earlier test data keeps its original address. To switch, select
+**Stop infra** and wait for shutdown. In **Browser**, use **Remove** on each
+installed target, then **Replace certificate identity**. Verify the new
+fingerprint and select **Install** for the intended profile. Start infra and
+reconnect. Removing an AppImage alone leaves the browser trust entry intact.
 
 ### Linux and macOS browser QA
 

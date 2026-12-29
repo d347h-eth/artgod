@@ -447,7 +447,12 @@
 				{:else if activeTab === 'wallets'}
 					<AdminWalletsPanel />
 				{:else if activeTab === 'browser'}
-					<AdminSessionsPanel port={sessionPort} {infraRunning} />
+					<AdminSessionsPanel
+						port={sessionPort}
+						{infraRunning}
+						infraStopped={$runtimeState.initialized && $runtimeState.busyAction === null &&
+							$runtimeState.status?.state === RUNTIME_STATUS_STATES.stopped}
+					/>
 				{:else}
 					<AdminBotsPanel {config} {configLoading} {infraRunning} />
 				{/if}

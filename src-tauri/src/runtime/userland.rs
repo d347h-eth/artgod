@@ -18,6 +18,9 @@ use tauri::AppHandle;
 
 use super::{DesktopRuntimeConfig, ensure_desktop_config_paths, load_effective_app_config_values};
 
+pub(super) const STOP_BEFORE_REPLACEMENT: &str =
+    "Stop infra before replacing the certificate identity.";
+
 #[derive(Clone)]
 pub struct UserlandManager {
     inner: Arc<Mutex<Inner>>,
@@ -384,9 +387,8 @@ impl UserlandManager {
         .map_err(|error| error.to_string())
     }
 
-    /// The command adapter first stops supervised children. Native replacement
-    /// independently proves old trust is absent and closes all interactive state.
-    pub fn replace_identity(
+    /// The supervisor holds the lifecycle lock while the old trust is checked.
+    pub(super) fn replace_identity(
         &self,
         app: &AppHandle,
         expected_fingerprint: &str,
@@ -408,14 +410,14 @@ impl UserlandManager {
             .inner
             .lock()
             .map_err(|_| "Native Userland state is unavailable")?;
+        if inner.runtime.is_some() {
+            return Err(STOP_BEFORE_REPLACEMENT.to_owned());
+        }
         let _ = self.initialize_identity(&mut inner, directory);
         let manager = Self::discover_trust(&inner, directory, paths)?;
         let removal_guard = manager
             .assert_removed(expected_fingerprint)
             .map_err(|error| error.to_string())?;
-        if let Some(runtime) = inner.runtime.take() {
-            runtime.stop();
-        }
         match &mut inner.browser {
             Some(browser) => browser
                 .replace_after_trust_removal(expected_fingerprint)
@@ -535,8 +537,22 @@ mod tests {
         assert_eq!(active.installation_id, initial.installation_id);
         assert_eq!(active.epoch, runtime.epoch());
         assert_eq!(active.sessions.len(), 1);
+        assert_eq!(
+            manager.replace_identity_at(&directory, paths(), &active.trust.fingerprint),
+            Err(STOP_BEFORE_REPLACEMENT.to_owned())
+        );
+        let unchanged = status(port);
+        assert_eq!(unchanged.epoch, active.epoch);
+        assert_eq!(unchanged.trust.fingerprint, active.trust.fingerprint);
+        assert_eq!(unchanged.sessions[0].id, active.sessions[0].id);
+        assert!(Arc::ptr_eq(&manager.current().unwrap(), &runtime));
         runtime.close_admission();
         assert!(manager.bootstrap(TRADING_BIDDING).is_err());
+        assert!(
+            manager
+                .replace_identity_at(&directory, paths(), &active.trust.fingerprint)
+                .is_err()
+        );
         manager.stop();
         let stopped = status(port);
         assert_eq!(stopped.origin, active.origin);
@@ -545,6 +561,12 @@ mod tests {
         assert!(manager.current().is_err());
         let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
         assert!(status(port).runtime_error.is_none());
+        assert!(
+            manager
+                .replace_identity_at(&directory, paths(), "stale")
+                .is_err()
+        );
+        assert_eq!(status(port).trust.fingerprint, stopped.trust.fingerprint);
         manager
             .replace_identity_at(&directory, paths(), &stopped.trust.fingerprint)
             .unwrap();

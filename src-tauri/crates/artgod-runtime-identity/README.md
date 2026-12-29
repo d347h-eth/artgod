@@ -70,9 +70,10 @@ Successful or interrupted enrollment targets remain in a private per-issuer
 ledger, even if Firefox later removes them from its registry. Before replacement,
 `assert_removed` requires every discovered/remembered target to be readable and
 unenrolled. Its guard must remain alive throughout replacement to exclude a
-concurrent enrollment. The native command stops supervised services, closes
-admission and revokes sessions first. The retired public issuer is retained for
-cleanup; repair of missing trust merely re-enrolls the existing issuer. Removing
+concurrent enrollment. Use **Stop infra** first. The supervisor rejects
+replacement unless infrastructure is stopped and holds the lifecycle lock
+through the change. The retired public issuer is retained for cleanup.
+Repair of missing trust merely re-enrolls the existing issuer. Removing
 the app by deleting its bundle does not run an uninstall hook: remove its trust
 through native setup before deleting its application data.
 
