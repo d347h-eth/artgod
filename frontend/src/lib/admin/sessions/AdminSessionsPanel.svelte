@@ -1,6 +1,13 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { BrowserSession, BrowserTrustStatus, NativeBrowserSessionStatus } from '@artgod/shared/security/browser-session';
+	import type {
+		BrowserSession,
+		BrowserTrustConflict,
+		BrowserTrustResolution,
+		BrowserTrustStatus,
+		BrowserTrustTarget,
+		NativeBrowserSessionStatus
+	} from '@artgod/shared/security/browser-session';
 	import LoadingBladeBar from '$lib/components/LoadingBladeBar.svelte';
 	import { canOpenWorkspace, WORKSPACE_SCOPE } from '$lib/session/browser-session-controller';
 	import AdminSectionFrame from '../components/AdminSectionFrame.svelte';
@@ -18,6 +25,8 @@
 	let pending = $state<keyof AdminSessionPort | null>(null);
 	let actionRevision = 0;
 	let targetId = $state<string>();
+	let details = $state<string>();
+	let review = $state<BrowserTrustResolution>();
 	let feedback = $state<{ section: string; message: string; failed: boolean } | null>(null);
 	const validChallenge = $derived(/^[a-f0-9]{64}$/.test(challenge.trim()));
 	const busy = $derived(pending !== null);
@@ -54,6 +63,8 @@
 		id?: string
 	) {
 		if (busy && !(pending === 'admit' && name === 'revokeAll')) return;
+		if (name !== 'resolveTrustConflict') review = undefined;
+		details = undefined;
 		const revision = ++actionRevision;
 		pending = name;
 		targetId = id;
@@ -68,16 +79,52 @@
 			if (name === 'admit' || name === 'revokeAll') challenge = '';
 			if (success) feedback = { section, message: success, failed: false };
 		} catch {
+			if (name === 'resolveTrustConflict' && review && revision === actionRevision) {
+				const requested = review;
+				const fresh = await port.status().catch(() => null);
+				if (revision !== actionRevision) return;
+				if (fresh) applyStatus(fresh);
+				else status = null;
+				const target = fresh?.trust.targets.find((item) => item.id === requested.target);
+				if (!target) section = 'status';
+				// Removal and installation are two OS operations. Only offer
+				// installation if the refreshed store is clear and readable.
+				if (!fresh) recovery = 'Trust could not be verified. Close the browser and refresh.';
+				else if (target?.available && !target.conflicts.length && !target.enrolled &&
+					fresh.trust.fingerprint === requested.expectedFingerprint && requested.installCurrent)
+					recovery = 'Previous trust removed. Close the browser and select install to finish.';
+			}
 			if (revision === actionRevision) {
 				if (name === 'admit') challenge = '';
 				feedback = { section, message: recovery, failed: true };
 			}
 		} finally {
 			if (revision === actionRevision) {
+				review = undefined;
 				pending = null;
 				targetId = undefined;
 			}
 		}
+	}
+
+	function reviewTrust(target: BrowserTrustTarget, previous: BrowserTrustConflict, installCurrent: boolean) {
+		if (!status || busy) return;
+		feedback = null;
+		review = {
+			target: target.id,
+			expectedFingerprint: status.trust.fingerprint,
+			previousFingerprint: previous.fingerprint,
+			installCurrent
+		};
+	}
+
+	function confirmTrust() {
+		if (!review || busy) return;
+		const input = { ...review };
+		return action('resolveTrustConflict', input.target, () => port.resolveTrustConflict(input),
+			input.installCurrent ? 'Browser trust replaced. Restart the browser.' : 'Previous trust removed.',
+			'Trust change could not be confirmed. Close the browser, refresh and check the certificates.',
+			input.target);
 	}
 
 	function refresh() {
@@ -107,6 +154,27 @@
 	{:else}
 		{label}
 	{/if}
+{/snippet}
+
+{#snippet removeCurrent(target: BrowserTrustTarget, fingerprint: string)}
+	<button type="button" class="action-button-negative" disabled={busy || !target.available}
+		aria-label={`remove ${target.label}`}
+		onclick={() => void action('removeTrust', target.id,
+			() => port.removeTrust(target.id, fingerprint),
+			'Browser trust removed.', 'Trust removal failed. Refresh and retry.', target.id)}>
+		{@render actionLabel('removeTrust', target.conflicts.length ? 'remove current trust' : 'remove', 'removing', target.id)}
+	</button>
+{/snippet}
+
+{#snippet certificateDetails(label: string, fingerprint: string, expiresAt: number)}
+	<div class="admin-setting-row">
+		<span class="admin-setting-label-cell">{label} CA fingerprint</span>
+		<span class="admin-setting-value">{fingerprint}</span>
+	</div>
+	<div class="admin-setting-row">
+		<span class="admin-setting-label-cell">{label} CA expires</span>
+		<span class="admin-setting-value">{new Date(expiresAt * 1000).toLocaleString()}</span>
+	</div>
 {/snippet}
 
 {#snippet result(section: string)}
@@ -146,12 +214,24 @@
 						<span class="admin-setting-value">{new Date(status.trust.expiresAt * 1000).toLocaleString()}</span>
 					</div>
 					{#each status.trust.targets as target (target.id)}
+						{@const previous = target.conflicts.find((item) => review?.target === target.id && review.previousFingerprint === item.fingerprint)}
 						<div class="admin-setting-row">
 							<span class="admin-setting-label-cell">browser profile</span>
 							<div class="admin-setting-value">
 								{target.label}
 								{#if target.message}
 									<p class="runtime-warn">{target.message}</p>
+								{:else if target.conflicts.length}
+									{#if target.enrolled}<p class="runtime-pass">installed</p>{/if}
+									{#if !previous}
+										<p class="runtime-warn">
+											{#if target.conflicts.length > 1}
+												Multiple ArtGod certificates cover {target.conflicts[0].hostname}. Open details to review each one.
+											{:else}
+												Another ArtGod certificate covers {target.conflicts[0].hostname}.
+											{/if}
+										</p>
+									{/if}
 								{:else}
 									<p class={target.enrolled ? 'runtime-pass' : 'muted'}>
 										{target.enrolled ? 'installed' : 'not installed'}
@@ -159,35 +239,79 @@
 								{/if}
 							</div>
 						</div>
-						<div class="runtime-controls">
-							{#if target.enrolled}
-								<button type="button" class="action-button-negative" disabled={busy || !target.available}
-									aria-label={`remove ${target.label}`}
-									onclick={() => void action('removeTrust', target.id,
-										() => port.removeTrust(target.id, fingerprint),
-										'Browser trust removed.', 'Trust removal failed. Refresh and retry.', target.id)}>
-									{@render actionLabel('removeTrust', 'remove', 'removing', target.id)}
-								</button>
-								<button type="button" class="action-button-positive" disabled={busy || !target.available || !!target.message}
-									aria-label={`repair ${target.label}`}
-									onclick={() => void action('repairTrust', target.id,
-										() => port.repairTrust(target.id, fingerprint),
-										'Browser trust repaired.', 'Trust repair failed. Refresh and retry.', target.id)}>
-									{@render actionLabel('repairTrust', 'repair', 'repairing', target.id)}
-								</button>
-							{:else}
-								<button type="button" class="action-button-positive" disabled={busy || !target.available}
-									aria-label={`install for ${target.label}`}
-									onclick={() => void action('enrollTrust', target.id,
-										() => port.enrollTrust(target.id, fingerprint),
-										'Browser trust installed.', 'Trust installation failed. Refresh, check the browser profile and retry.', target.id)}>
-									{@render actionLabel('enrollTrust', 'install', 'installing', target.id)}
-								</button>
+						{#if previous && review}
+							<p class="runtime-warn">
+								{#if review.installCurrent}
+									Trust this installation for {previous.hostname} instead?
+								{:else}
+									Remove the previous certificate for {previous.hostname} without installing a new one?
+								{/if}
+								This store will no longer trust the previous installation.
+							</p>
+							{@render certificateDetails('previous', previous.fingerprint, previous.expiresAt)}
+							{#if review.installCurrent}
+								{@render certificateDetails('current', fingerprint, status.trust.expiresAt)}
 							{/if}
-						</div>
+							<div class="runtime-controls">
+								<button type="button" class="action-button-negative" disabled={busy}
+									onclick={() => { review = undefined; }}>cancel</button>
+								<button type="button" class="action-button-positive" disabled={busy}
+									aria-busy={pending === 'resolveTrustConflict'} onclick={() => void confirmTrust()}>
+									{@render actionLabel('resolveTrustConflict', review.installCurrent ? 'replace trust' : 'remove previous trust',
+										review.installCurrent ? 'replacing' : 'removing', target.id)}
+								</button>
+							</div>
+						{:else if target.conflicts.length}
+							<div class="runtime-controls">
+								{#if target.enrolled}
+									{@render removeCurrent(target, fingerprint)}
+								{:else if target.canReplace}
+									<button type="button" class="action-button-positive" disabled={busy}
+										aria-label={`replace trust for ${target.label}`}
+										onclick={() => reviewTrust(target, target.conflicts[0], true)}>replace trust</button>
+								{/if}
+								<button type="button" class="action-button-neutral" disabled={busy}
+									aria-expanded={details === target.id} aria-label={`trust details for ${target.label}`}
+									onclick={() => { review = undefined; details = details === target.id ? undefined : target.id; }}>
+									{details === target.id ? 'hide details' : 'details'}
+								</button>
+							</div>
+							{#if details === target.id}
+								{@render certificateDetails('current', fingerprint, status.trust.expiresAt)}
+								{#each target.conflicts as other (other.fingerprint)}
+									{@render certificateDetails('previous', other.fingerprint, other.expiresAt)}
+									<div class="runtime-controls">
+										<button type="button" class="action-button-negative" disabled={busy}
+											aria-label={`remove previous trust for ${target.label} ${other.fingerprint}`}
+											onclick={() => reviewTrust(target, other, false)}>remove previous trust</button>
+									</div>
+								{/each}
+							{/if}
+						{:else}
+							<div class="runtime-controls">
+								{#if target.enrolled}
+									{@render removeCurrent(target, fingerprint)}
+									<button type="button" class="action-button-positive" disabled={busy || !target.available || !!target.message}
+										aria-label={`repair ${target.label}`}
+										onclick={() => void action('repairTrust', target.id,
+											() => port.repairTrust(target.id, fingerprint),
+											'Browser trust repaired.', 'Trust repair failed. Refresh and retry.', target.id)}>
+										{@render actionLabel('repairTrust', 'repair', 'repairing', target.id)}
+									</button>
+								{:else}
+									<button type="button" class="action-button-positive" disabled={busy || !target.available}
+										aria-label={`install for ${target.label}`}
+										onclick={() => void action('enrollTrust', target.id,
+											() => port.enrollTrust(target.id, fingerprint),
+											'Browser trust installed.', 'Trust installation failed. Refresh, check the browser profile and retry.', target.id)}>
+										{@render actionLabel('enrollTrust', 'install', 'installing', target.id)}
+									</button>
+								{/if}
+							</div>
+						{/if}
 						{@render result(target.id)}
 					{/each}
-					{#if status.trust.targets.length > 0 && status.trust.targets.every((target) => target.available && !target.enrolled && !target.message)}
+					{#if status.trust.targets.length > 0 && status.trust.targets.every((target) => target.available && !target.enrolled && !target.conflicts.length && !target.message)}
 						{#if feedback?.section !== 'trust'}
 							<p class="muted">
 								{infraStopped

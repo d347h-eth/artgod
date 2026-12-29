@@ -24,10 +24,13 @@ metafiles for the immutable policy and rejects the environment-selectable policy
 
 Admin displays the canonical HTTPS origin, issuer fingerprint, trust targets,
 scope names and session deadlines. Enrollment, repair and removal identify the
-exact issuer. Replacement requires stopped infrastructure and removal of every
-recorded trust enrollment. An unavailable store blocks replacement. The
-supervisor excludes Start and Restart during replacement. Native credentials
-never enter Admin JS.
+exact issuer. [Replace trust](../07-local-runtime-trust.md#browser-trust-and-workspace-address)
+switches one store from a previous installation to the current CA after
+confirmation. Native rechecks both fingerprints and the constrained hostname.
+Replacing the installation identity itself requires stopped infrastructure and
+removal of every recorded trust enrollment. An unavailable store blocks identity
+replacement. The supervisor excludes Start and Restart during that operation.
+Native credentials never enter Admin JS.
 
 **Enter the Userland** is the only Admin action that launches a browser.
 The two system tray shortcuts remain separate. A profile can also open the

@@ -22,6 +22,7 @@ export function createTauriAdminSessionPort(): AdminSessionPort {
 			invoke(commands.repairTrust, { target, expectedFingerprint }),
 		removeTrust: (target, expectedFingerprint) =>
 			invoke(commands.removeTrust, { target, expectedFingerprint }),
+		resolveTrustConflict: (input) => invoke(commands.resolveTrustConflict, input),
 		replaceIdentity: (expectedFingerprint) =>
 			invoke(commands.replaceIdentity, { expectedFingerprint })
 	};

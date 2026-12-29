@@ -293,29 +293,147 @@ test('preserves an unconfirmed pause for a safe manual retry', async ({ page }, 
 	await page.screenshot({ path: info.outputPath('job-paused.png'), fullPage: true });
 });
 
-test('identifies the conflicting issuer only in the affected browser store', async ({
-	page
-}, info) => {
-	await page.goto(
-		`${SESSION_HARNESS.path}?${SESSION_HARNESS.surfaceParameter}=${SESSION_HARNESS.adminSurface}&${SESSION_HARNESS.trustProfileParameter}`
-	);
+async function openTrustConflict(page: Page, scenario = '') {
+	const query = new URLSearchParams({
+		[SESSION_HARNESS.surfaceParameter]: SESSION_HARNESS.adminSurface,
+		[SESSION_HARNESS.trustProfileParameter]: scenario
+	});
+	await page.goto(`${SESSION_HARNESS.path}?${query}`);
 	await page.getByRole('button', { name: 'browser', exact: true }).click();
 	const trust = page.getByRole('region', { name: 'Browser trust' });
-	await expect(trust).toContainText('cd'.repeat(32));
-	await expect(
-		trust.getByRole('button', { name: 'install for Firefox (Snap) — Personal' })
-	).toBeDisabled();
+	const name = SESSION_HARNESS.conflictLabel;
+	const replace = trust.getByRole('button', { name: `replace trust for ${name}` });
+	const details = trust.getByRole('button', { name: `trust details for ${name}` });
+	await expect(details).toBeEnabled();
+	return { trust, replace, details, name };
+}
+
+test('replaces only the reviewed browser trust after inline confirmation', async ({
+	page
+}, info) => {
+	const { trust, replace, details, name } = await openTrustConflict(
+		page,
+		SESSION_HARNESS.holdInstall
+	);
+	const invocation = page.getByLabel('Harness invocation');
+	const old = trust.getByText(SESSION_HARNESS.previousFingerprint, { exact: true });
+	await expect(old).toHaveCount(0);
+	await expect(trust.getByRole('button', { name: `install for ${name}` })).toHaveCount(0);
 	await expect(
 		trust.getByRole('button', { name: 'install for Test browser profile' })
 	).toBeEnabled();
 	await expect(trust.getByRole('button', { name: 'remove Chromium (Flatpak)' })).toBeEnabled();
 	for (const width of [768, 480]) {
 		await page.setViewportSize({ width, height: 1024 });
+		await replace.scrollIntoViewIfNeeded();
+		await page.screenshot({ path: info.outputPath(`trust-profiles-${width}.png`) });
+		await replace.click();
+		await expect(old).toBeVisible();
+		const confirm = trust.getByRole('button', { name: 'replace trust', exact: true });
+		await confirm.scrollIntoViewIfNeeded();
+		await expect(trust.getByText('current CA expires')).toBeVisible();
+		await expect(trust.getByText('previous CA expires')).toBeVisible();
 		await expect
 			.poll(() => trust.evaluate((panel) => panel.scrollWidth - panel.clientWidth))
 			.toBeLessThanOrEqual(1);
-		await page.screenshot({ path: info.outputPath(`trust-profiles-${width}.png`), fullPage: true });
+		await page.screenshot({ path: info.outputPath(`replace-confirm-${width}.png`) });
+		await trust.getByRole('button', { name: 'cancel' }).click();
+		await expect(invocation).toBeEmpty();
+		await expect(details).toBeVisible();
 	}
+	await replace.click();
+	await trust.getByRole('button', { name: 'replace trust', exact: true }).click();
+	await expect(invocation).toHaveText(
+		JSON.stringify({
+			target: SESSION_HARNESS.conflictTarget,
+			expectedFingerprint: SESSION_HARNESS.currentFingerprint,
+			previousFingerprint: SESSION_HARNESS.previousFingerprint,
+			installCurrent: true
+		})
+	);
+	await expect(trust.getByRole('button', { name: /replacing/ })).toBeDisabled();
+	await expect(trust.getByRole('button', { name: 'cancel' })).toBeDisabled();
+	await page.screenshot({ path: info.outputPath('trust-progress.png') });
+	await page.getByRole('button', { name: 'finish test install' }).click();
+	await expect(trust.getByRole('button', { name: `repair ${name}` })).toBeEnabled();
+	await expect(trust.getByRole('button', { name: `remove ${name}` })).toBeEnabled();
+	await expect(
+		trust.getByRole('button', { name: 'install for Test browser profile' })
+	).toBeEnabled();
+	await expect(trust.getByRole('button', { name: 'remove Chromium (Flatpak)' })).toBeEnabled();
+	await expect(page.getByRole('button', { name: 'stop infra' })).toBeEnabled();
+	await expect(page.getByLabel('Userland launches')).toHaveText('0');
+	await expect(page.getByText(/Browser trust replaced/)).toBeVisible();
+	await page.screenshot({ path: info.outputPath('trust-replaced.png') });
+});
+
+test('details allow removing the previous trust without installing the current CA', async ({
+	page
+}, info) => {
+	const { trust, details, name } = await openTrustConflict(page);
+	await details.click();
+	await expect(details).toHaveAttribute('aria-expanded', 'true');
+	await expect(trust.getByText(SESSION_HARNESS.previousFingerprint, { exact: true })).toBeVisible();
+	await expect(trust.getByText(SESSION_HARNESS.currentFingerprint, { exact: true })).toHaveCount(2);
+	const remove = trust.getByRole('button', { name: /remove previous trust for/ });
+	await remove.scrollIntoViewIfNeeded();
+	await page.screenshot({ path: info.outputPath('trust-details.png') });
+	await remove.click();
+	await expect(page.getByLabel('Harness invocation')).toBeEmpty();
+	await expect(trust.getByText(/without installing/)).toBeVisible();
+	const confirm = trust.getByRole('button', { name: 'remove previous trust', exact: true });
+	await confirm.scrollIntoViewIfNeeded();
+	await page.screenshot({ path: info.outputPath('remove-confirm.png') });
+	await confirm.click();
+	await expect(trust.getByRole('button', { name: `install for ${name}` })).toBeEnabled();
+	await expect(page.getByLabel('Harness invocation')).toHaveText(
+		JSON.stringify({
+			target: SESSION_HARNESS.conflictTarget,
+			expectedFingerprint: SESSION_HARNESS.currentFingerprint,
+			previousFingerprint: SESSION_HARNESS.previousFingerprint,
+			installCurrent: false
+		})
+	);
+});
+
+test('multiple old certificates require a separate decision for each one', async ({
+	page
+}, info) => {
+	const { trust, details, replace } = await openTrustConflict(
+		page,
+		SESSION_HARNESS.multipleIssuers
+	);
+	await expect(replace).toHaveCount(0);
+	await details.click();
+	const choices = trust.getByRole('button', { name: /remove previous trust for/ });
+	await expect(choices).toHaveCount(2);
+	await choices.last().scrollIntoViewIfNeeded();
+	await page.screenshot({ path: info.outputPath('trust-multiple.png') });
+	await choices.last().click();
+	await trust.getByRole('button', { name: 'remove previous trust', exact: true }).click();
+	await expect(replace).toBeEnabled();
+	await details.click();
+	await expect(trust.getByText(SESSION_HARNESS.previousFingerprint, { exact: true })).toBeVisible();
+	await expect(choices).toHaveCount(1);
+});
+
+test('an interrupted replacement refreshes trust and offers install for the same store', async ({
+	page
+}, info) => {
+	const { trust, replace, name } = await openTrustConflict(
+		page,
+		SESSION_HARNESS.interruptedInstall
+	);
+	await replace.click();
+	await trust.getByRole('button', { name: 'replace trust', exact: true }).click();
+	await expect(trust.getByRole('alert')).toContainText('select install');
+	await expect(replace).toHaveCount(0);
+	await expect(page.getByLabel('Status calls')).toHaveText('2');
+	const retry = trust.getByRole('button', { name: `install for ${name}` });
+	await retry.scrollIntoViewIfNeeded();
+	await page.screenshot({ path: info.outputPath('trust-retry.png') });
+	await retry.click();
+	await expect(trust.getByRole('button', { name: `repair ${name}` })).toBeEnabled();
 });
 
 test('reviews exact trust identity, permissions and admission duration', async ({ page }, info) => {

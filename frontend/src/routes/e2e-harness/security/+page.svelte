@@ -9,6 +9,18 @@
 	const native = fixtureNativeSession(page.url.searchParams.has(SESSION_HARNESS.trustProfileParameter));
 	const hold = page.url.searchParams.get(SESSION_HARNESS.admissionParameter) === SESSION_HARNESS.heldAdmission;
 	const approval = Promise.withResolvers<boolean>();
+	const trustScenario = page.url.searchParams.get(SESSION_HARNESS.trustProfileParameter);
+	const install = Promise.withResolvers<void>();
+	function store(id: string) {
+		const target = native.trust.targets.find((item) => item.id === id);
+		if (!target) throw new Error('Unknown fixture profile');
+		return target;
+	}
+	if (trustScenario === SESSION_HARNESS.multipleIssuers) {
+		const target = store(SESSION_HARNESS.conflictTarget);
+		target.conflicts.push({ ...target.conflicts[0], fingerprint: '12'.repeat(32) });
+		target.canReplace = false;
+	}
 	let statusCalls = $state(0);
 	const fixture = createRuntimeRecoveryFixture();
 	onMount(() => { window.runtimeRecoveryFixture = fixture; });
@@ -37,11 +49,26 @@
 		revokeAll: async () => { native.sessions = []; return sessionStatus(); },
 		enrollTrust: async (target, expectedFingerprint) => {
 			lastAction = JSON.stringify({ target, expectedFingerprint });
-			native.trust.targets[0].enrolled = true;
+			store(target).enrolled = true;
 			return structuredClone(native.trust);
 		},
 		repairTrust: async () => structuredClone(native.trust),
-		removeTrust: async () => { native.trust.targets[0].enrolled = false; return structuredClone(native.trust); },
+		removeTrust: async (target) => { store(target).enrolled = false; return structuredClone(native.trust); },
+		resolveTrustConflict: async (input) => {
+			lastAction = JSON.stringify(input);
+			const target = store(input.target);
+			if (native.trust.fingerprint !== input.expectedFingerprint ||
+				!target.conflicts.some((other) => other.fingerprint === input.previousFingerprint))
+				throw new Error('Stale confirmation');
+			if (trustScenario === SESSION_HARNESS.holdInstall) await install.promise;
+			target.conflicts = target.conflicts.filter((other) => other.fingerprint !== input.previousFingerprint);
+			target.available = !target.conflicts.length;
+			target.canReplace = target.conflicts.length === 1;
+			if (input.installCurrent && trustScenario === SESSION_HARNESS.interruptedInstall)
+				throw new Error('Fixture installation failed after removal');
+			target.enrolled = input.installCurrent;
+			return structuredClone(native.trust);
+		},
 		replaceIdentity: async (fingerprint) => {
 			lastAction = fingerprint;
 			if (fixture.status().state !== RUNTIME_STATUS_STATES.stopped || fingerprint !== native.trust.fingerprint)
@@ -57,6 +84,9 @@
 	<output hidden aria-label="Harness invocation">{lastAction}</output>
 	<output hidden aria-label="Userland launches">{launches}</output>
 	<output hidden aria-label="Status calls">{statusCalls}</output>
+	{#if trustScenario === SESSION_HARNESS.holdInstall}
+		<button type="button" onclick={() => install.resolve()}>finish test install</button>
+	{/if}
 	{#if hold}
 		<button type="button" onclick={() => approval.resolve(false)}>reject test approval</button>
 	{/if}
