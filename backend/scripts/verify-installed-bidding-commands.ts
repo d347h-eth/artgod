@@ -45,6 +45,7 @@ type Fixture = {
     streamPrefix: string;
     bootstrap: unknown;
     save(status: TokenBiddingJobMutationStatus): Promise<Reply>;
+    purge(): Promise<void>;
     read(): Promise<Reply>;
     commands(): {
         command_id: number;
@@ -69,7 +70,10 @@ function createBidder(market: BiddingService) {
         market,
         maker,
         BIDDING_DEFAULT_SCAN_SLEEP_MS,
-        { dryRun: false },
+        {
+            dryRun: false,
+            getEnabledRevision: (jobId) => source.getEnabledRevision(jobId),
+        },
         undefined,
         undefined,
         state,
@@ -265,6 +269,22 @@ async function exerciseCommands(fixture: Fixture, natsUrl: string) {
                 job.status === TRADING_JOB_STATUS.Paused &&
                 job.revision === paused.body.job.revision &&
                 !job.runtime?.activeOrderId,
+        );
+        // An enabled job can be resident before its startup command is drained.
+        // Purge from the browser and exercise Trading before another signal.
+        const enabled = await fixture.save(TRADING_JOB_STATUS.Enabled);
+        assert.equal(enabled.status, 200);
+        const [resident] = await restarted.source.loadEnabledJobs();
+        assert.equal(resident.id, enabled.body.job.jobId);
+        await restarted.bidder.addJob(resident);
+        await fixture.purge();
+        await restarted.bidder.scanOnce();
+        await restarted.reconciler.processPendingCommands(
+            BIDDING_COMMAND_TRIGGER.Poll,
+        );
+        fixture.check(
+            "A purged resident job cannot replace its offer and leaves the running schedule",
+            placements.length === 1 && !restarted.bidder.getJob(resident.id),
         );
         return {
             placements: placements.length,

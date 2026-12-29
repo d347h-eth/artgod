@@ -50,6 +50,7 @@ import {
 } from "./bidding-work-observability.js";
 import {
     BIDDING_ONCHAIN_CANCEL_ERROR_CODE,
+    computeOffchainCancelEligibleAtIso,
     BIDDING_ORDER_RECOVERY_REASON,
     BIDDING_ORDER_RECOVERY_STATUS,
     type BiddingCancelOfferResult,
@@ -290,7 +291,7 @@ describe("Bidder stream refresh", () => {
                     onMarketActionFinished: (action) => actions.push(action),
                 }),
             );
-            bidder.addJob(
+            await bidder.addJob(
                 makeJob("job", "terraforms", {
                     type: BIDDER_TARGET_TYPE.Token,
                     tokenId: "1",
@@ -371,7 +372,7 @@ describe("Bidder stream refresh", () => {
                 { floor: 15n, ceiling: 15n },
             );
             job.state.activeOrderId = "mine";
-            bidder.addJob(job);
+            await bidder.addJob(job);
             await bidder.refreshJob(job.id);
             assert.deepEqual(decisions, [decision]);
             assert.equal(effects, 0);
@@ -434,7 +435,7 @@ describe("Bidder stream refresh", () => {
             }),
         );
         for (const id of ["first", "second"])
-            bidder.addJob(
+            await bidder.addJob(
                 makeJob(id, "terraforms", {
                     type: BIDDER_TARGET_TYPE.Token,
                     tokenId: id,
@@ -489,7 +490,7 @@ describe("Bidder stream refresh", () => {
                     onMarketActionFinished: (value) => effects.push(value),
                 }),
             );
-            bidder.addJob(
+            await bidder.addJob(
                 makeJob("job", "terraforms", {
                     type: BIDDER_TARGET_TYPE.Token,
                     tokenId: "1",
@@ -513,7 +514,7 @@ describe("Bidder stream refresh", () => {
             assert.equal(effects[0]?.succeeded, dryRun);
             assert.equal(effects[0]?.dryRun, dryRun);
             assert.deepEqual(service.placedAmounts, []);
-            bidder.removeJob("job");
+            await bidder.removeJob("job");
             assert.equal(
                 Object.values(bidder.readPositionHealth().positions).reduce(
                     (sum, value) => sum + value,
@@ -524,7 +525,7 @@ describe("Bidder stream refresh", () => {
         },
     );
 
-    it("returns unique token IDs from token-targeted jobs only", () => {
+    it("returns unique token IDs from token-targeted jobs only", async () => {
         const bidder = new Bidder(
             new FakeBiddingService() as any,
             "0xmaker",
@@ -532,19 +533,19 @@ describe("Bidder stream refresh", () => {
             { dryRun: true },
         );
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-a", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "123",
             }),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-b", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "456",
             }),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("collection-job", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Collection,
                 quantity: 1,
@@ -563,13 +564,13 @@ describe("Bidder stream refresh", () => {
         );
         const refreshedJobIds: string[] = [];
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("collection-job", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Collection,
                 quantity: 1,
             }),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("trait-job", "terraforms", {
                 type: BIDDER_TARGET_TYPE.CompetitiveTrait,
                 quantity: 1,
@@ -577,7 +578,7 @@ describe("Bidder stream refresh", () => {
                 competitorTraits: [{ type: "Artifact" }],
             }),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("other-collection-job", "digidaigaku", {
                 type: BIDDER_TARGET_TYPE.Collection,
                 quantity: 1,
@@ -608,7 +609,7 @@ describe("Bidder stream refresh", () => {
         });
         const refreshedJobIds: string[] = [];
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-hit", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "123",
@@ -641,7 +642,7 @@ describe("Bidder stream refresh", () => {
         );
         const refreshedJobIds: string[] = [];
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-low-ceiling",
                 "terraforms",
@@ -689,7 +690,7 @@ describe("Bidder stream refresh", () => {
             tokenId: "123",
         });
 
-        bidder.addJob(job);
+        await bidder.addJob(job);
         bidder.refreshJob = async (jobId: string) => {
             refreshedJobIds.push(jobId);
         };
@@ -728,7 +729,7 @@ describe("Bidder stream refresh", () => {
             tokenId: "123",
         });
 
-        bidder.addJob(job);
+        await bidder.addJob(job);
 
         await bidder.bootstrapCurrentPrices();
 
@@ -756,7 +757,7 @@ describe("Bidder stream refresh", () => {
         });
 
         for (let index = 0; index < 8; index++) {
-            bidder.addJob(
+            await bidder.addJob(
                 makeJob(`token-${index}`, "terraforms", {
                     type: BIDDER_TARGET_TYPE.Token,
                     tokenId: `${index}`,
@@ -795,19 +796,19 @@ describe("Bidder stream refresh", () => {
             maxConcurrentJobs: 2,
         });
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-1", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "1",
             }),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-2", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "2",
             }),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-3", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "3",
@@ -835,13 +836,13 @@ describe("Bidder stream refresh", () => {
             undefined,
             makeScanObservability(scanResults),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-1", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "1",
             }),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-2", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "2",
@@ -874,13 +875,13 @@ describe("Bidder stream refresh", () => {
             undefined,
             makeScanObservability(scanResults),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-success", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "1",
             }),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-failure", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "2",
@@ -935,7 +936,7 @@ describe("Bidder stream refresh", () => {
                 },
             }),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-1", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "1",
@@ -993,7 +994,7 @@ describe("Bidder stream refresh", () => {
                 },
             }),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-1", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "1",
@@ -1018,7 +1019,7 @@ describe("Bidder stream refresh", () => {
             undefined,
             makeScanObservability(scanResults),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-1", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "1",
@@ -1058,7 +1059,7 @@ describe("Bidder stream refresh", () => {
             maxConcurrentJobs: 2,
         });
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-hit", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "123",
@@ -1093,7 +1094,7 @@ describe("Bidder stream refresh", () => {
         const bidder = new Bidder(biddingService as any, "0xmaker", 1000, {
             dryRun: true,
         });
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-hit", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "123",
@@ -1134,7 +1135,7 @@ describe("Bidder stream refresh", () => {
         const bidder = new Bidder(biddingService as any, "0xmaker", 1000, {
             dryRun: false,
         });
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-hit",
                 "terraforms",
@@ -1195,14 +1196,14 @@ describe("Bidder stream refresh", () => {
                 onRefreshPressureChanged: (input) => pressure.push(input),
             }),
         );
-        jobIds.forEach((id, index) =>
-            bidder.addJob(
+        for (const [index, id] of jobIds.entries()) {
+            await bidder.addJob(
                 makeJob(id, "terraforms", {
                     type: BIDDER_TARGET_TYPE.Token,
                     tokenId: String(index + 1),
                 }),
-            ),
-        );
+            );
+        }
 
         bidder.start();
         await started;
@@ -1258,7 +1259,7 @@ describe("Bidder stream refresh", () => {
                 dryRun: false,
                 maxConcurrentJobs: 1,
             });
-            bidder.addJob(
+            await bidder.addJob(
                 makeJob(jobId, "terraforms", {
                     type: BIDDER_TARGET_TYPE.Token,
                     tokenId: "1",
@@ -1307,7 +1308,7 @@ describe("Bidder stream refresh", () => {
             dryRun: true,
             maxConcurrentJobs: 1,
         });
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(jobId, "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "1",
@@ -1336,7 +1337,7 @@ describe("Bidder stream refresh", () => {
         const bidder = new Bidder(service as any, "0xmaker", 1000, {
             dryRun: true,
         });
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(jobId, "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "1",
@@ -1396,7 +1397,7 @@ describe("Bidder stream refresh", () => {
             observability,
         );
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-hit", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "123",
@@ -1446,7 +1447,7 @@ describe("Bidder stream refresh", () => {
         const bidder = new Bidder(biddingService as any, "0xmaker", 1000, {
             dryRun: true,
         });
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("collection-hit", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Collection,
                 quantity: 1,
@@ -1482,7 +1483,7 @@ describe("Bidder stream refresh", () => {
         const bidder = new Bidder(biddingService as any, "0xmaker", 1000, {
             dryRun: true,
         });
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-hit", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "123",
@@ -1502,13 +1503,13 @@ describe("Bidder stream refresh", () => {
             dryRun: true,
         });
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-hit", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "123",
             }),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-other", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "999",
@@ -1537,7 +1538,7 @@ describe("Bidder stream refresh", () => {
         );
         const refreshedJobIds: string[] = [];
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-hit",
                 "terraforms",
@@ -1545,7 +1546,7 @@ describe("Bidder stream refresh", () => {
                 5n,
             ),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-miss",
                 "terraforms",
@@ -1580,7 +1581,7 @@ describe("Bidder stream refresh", () => {
         );
         const refreshedJobIds: string[] = [];
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-hit",
                 "terraforms",
@@ -1588,7 +1589,7 @@ describe("Bidder stream refresh", () => {
                 5n,
             ),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-price-skip",
                 "terraforms",
@@ -1596,7 +1597,7 @@ describe("Bidder stream refresh", () => {
                 7n,
             ),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-other-collection",
                 "digidaigaku",
@@ -1635,7 +1636,7 @@ describe("Bidder stream refresh", () => {
             releaseFirstRefresh = resolve;
         });
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-one",
                 "terraforms",
@@ -1643,7 +1644,7 @@ describe("Bidder stream refresh", () => {
                 5n,
             ),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-two",
                 "terraforms",
@@ -1693,7 +1694,7 @@ describe("Bidder stream refresh", () => {
             makerWethBalanceService as any,
         );
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-hit", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "123",
@@ -1749,7 +1750,7 @@ describe("Bidder stream refresh", () => {
                     delta: parseEther("0.01"),
                 },
             );
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             if (trigger === BIDDER_REFRESH_TRIGGER.FullScan) {
                 await bidder.scanOnce();
@@ -1867,7 +1868,7 @@ describe("Bidder stream refresh", () => {
                     delta: parseEther("0.01"),
                 },
             );
-            bidder.addJob(job);
+            await bidder.addJob(job);
             const refresh = () =>
                 trigger === BIDDER_REFRESH_TRIGGER.FullScan
                     ? bidder.scanOnce()
@@ -1973,7 +1974,7 @@ describe("Bidder stream refresh", () => {
                 delta: parseEther("0.01"),
             },
         );
-        bidder.addJob(job);
+        await bidder.addJob(job);
         await bidder.scanOnce();
 
         assert.deepEqual(service.placedAmounts, [parseEther("1.3")]);
@@ -2022,7 +2023,7 @@ describe("Bidder stream refresh", () => {
                     delta: parseEther("0.01"),
                 },
             );
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             try {
                 await bidder.refreshJobForCommand(job.id);
@@ -2054,7 +2055,7 @@ describe("Bidder stream refresh", () => {
             dryRun: false,
         });
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-hit",
                 "terraforms",
@@ -2081,7 +2082,7 @@ describe("Bidder stream refresh", () => {
             dryRun: false,
         });
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-hit",
                 "terraforms",
@@ -2127,7 +2128,7 @@ describe("Bidder stream refresh", () => {
             1000,
             { dryRun: false },
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-hit", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "123",
@@ -2151,7 +2152,7 @@ describe("Bidder stream refresh", () => {
             1000,
             { dryRun: false },
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("token-hit", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "123",
@@ -2175,7 +2176,7 @@ describe("Bidder stream refresh", () => {
             dryRun: false,
         });
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-hit",
                 "terraforms",
@@ -2218,7 +2219,7 @@ describe("Bidder stream refresh", () => {
             makerWethBalanceService as any,
         );
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-hit",
                 "terraforms",
@@ -2276,13 +2277,13 @@ describe("Bidder stream refresh", () => {
             maxConcurrentJobs: 1,
         });
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("blocker", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "1",
             }),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "target",
                 "terraforms",
@@ -2363,13 +2364,13 @@ describe("Bidder stream refresh", () => {
             makerWethBalanceService as any,
         );
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob("blocker", "terraforms", {
                 type: BIDDER_TARGET_TYPE.Token,
                 tokenId: "1",
             }),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "target",
                 "terraforms",
@@ -2428,7 +2429,7 @@ describe("Bidder stream refresh", () => {
             maxConcurrentJobs: 1,
         });
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "target",
                 "terraforms",
@@ -2469,7 +2470,7 @@ describe("Bidder stream refresh", () => {
             makerWethBalanceService as any,
         );
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-hit",
                 "terraforms",
@@ -2527,7 +2528,7 @@ describe("Bidder stream refresh", () => {
             },
         );
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-hit",
                 "terraforms",
@@ -2586,7 +2587,7 @@ describe("Bidder stream refresh", () => {
             undefined,
             { floor: 1n, ceiling: 20n, delta: 1n },
         );
-        bidder.addJob(job);
+        await bidder.addJob(job);
 
         await bidder.refreshJob("token-hit");
 
@@ -2619,7 +2620,7 @@ describe("Bidder stream refresh", () => {
             undefined,
             { floor: 1n, ceiling: 20n, delta: 1n },
         );
-        bidder.addJob(job);
+        await bidder.addJob(job);
 
         await assert.rejects(
             () => bidder.refreshJobForCommand("token-hit"),
@@ -2657,7 +2658,7 @@ describe("Bidder stream refresh", () => {
             undefined,
             { floor: 1n, ceiling: 20n, delta: 1n },
         );
-        bidder.addJob(job);
+        await bidder.addJob(job);
 
         await bidder.refreshJob("token-hit");
 
@@ -2807,7 +2808,7 @@ describe("Bidder stream refresh", () => {
             },
         );
         job.state.activeOrderId = "0xmine";
-        bidder.addJob(job);
+        await bidder.addJob(job);
 
         await bidder.scanOnce();
 
@@ -2896,7 +2897,7 @@ describe("Bidder stream refresh", () => {
                     delta: parseEther("0.01"),
                 },
             );
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             await bidder.refreshJob(job.id);
 
@@ -2960,7 +2961,7 @@ describe("Bidder stream refresh", () => {
             { floor: 1n, ceiling: 20n, delta: 1n },
         );
 
-        bidder.addJob(job);
+        await bidder.addJob(job);
 
         await bidder.refreshJob("token-hit");
 
@@ -3003,7 +3004,7 @@ describe("Bidder stream refresh", () => {
         job.state.activeOrderId = "0xmine";
         job.state.activeProtocolAddress = "0xprotocol";
         job.state.activeExpirationTimeMs = knownExpirationTimeMs;
-        bidder.addJob(job);
+        await bidder.addJob(job);
 
         await bidder.refreshJob("token-hit");
 
@@ -3045,7 +3046,7 @@ describe("Bidder stream refresh", () => {
         job.state.activeOrderId = "0xmine-low";
         job.state.activeProtocolAddress = "0xprotocol-low";
         job.state.activeExpirationTimeMs = futureExpirationTime * 1000;
-        bidder.addJob(job);
+        await bidder.addJob(job);
 
         await bidder.refreshJob("token-hit");
 
@@ -3151,7 +3152,7 @@ describe("Bidder stream refresh", () => {
             },
         );
         job.state.activeOrderId = "0xmine";
-        bidder.addJob(job);
+        await bidder.addJob(job);
 
         await bidder.scanOnce();
         await bidder.scanOnce();
@@ -3218,7 +3219,7 @@ describe("Bidder stream refresh", () => {
         job.state.activeOrderId = "0xmine-high";
         job.state.activeProtocolAddress = "0xprotocol-high";
         job.state.activeExpirationTimeMs = futureExpirationTime * 1000;
-        bidder.addJob(job);
+        await bidder.addJob(job);
 
         await bidder.refreshJob("collection-hit");
 
@@ -3271,7 +3272,7 @@ describe("Bidder stream refresh", () => {
         job.state.activeOrderId = "0xmine-token";
         job.state.activeProtocolAddress = "0xprotocol-token";
         job.state.activeExpirationTimeMs = futureExpirationTime * 1000;
-        bidder.addJob(job);
+        await bidder.addJob(job);
 
         await bidder.refreshJob("token-hit");
 
@@ -3326,7 +3327,7 @@ describe("Bidder stream refresh", () => {
             const bidder = new Bidder(service as any, "0xmaker", 1000, {
                 dryRun: false,
             });
-            bidder.addJob(job);
+            await bidder.addJob(job);
             await bidder.refreshJob(job.id);
             assert.ok(!service.canceledOrderIds.includes("own-subset"));
             assert.ok(!service.canceledOrderIds.includes("own-extra"));
@@ -3394,7 +3395,7 @@ describe("Bidder stream refresh", () => {
                 const bidder = new Bidder(service as any, "0xmaker", 1000, {
                     dryRun: false,
                 });
-                bidder.addJob(job);
+                await bidder.addJob(job);
                 await bidder.refreshJob(job.id);
                 assert.deepEqual(service.placedAmounts, [7n]);
                 assert.deepEqual(
@@ -3434,7 +3435,7 @@ describe("Bidder stream refresh", () => {
         );
         job.state.activeOrderId = "0xmine";
         job.state.activeProtocolAddress = "0xprotocol";
-        bidder.addJob(job);
+        await bidder.addJob(job);
 
         await (bidder as any).refreshCachedMakerWethBalance();
         await bidder.refreshJob("token-hit");
@@ -3776,7 +3777,7 @@ describe("Bidder stream refresh", () => {
         );
         const refreshedJobIds: string[] = [];
 
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-hit",
                 "terraforms",
@@ -3784,7 +3785,7 @@ describe("Bidder stream refresh", () => {
                 5n,
             ),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-metadata-miss",
                 "terraforms",
@@ -3792,7 +3793,7 @@ describe("Bidder stream refresh", () => {
                 5n,
             ),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-no-metadata",
                 "terraforms",
@@ -3800,7 +3801,7 @@ describe("Bidder stream refresh", () => {
                 5n,
             ),
         );
-        bidder.addJob(
+        await bidder.addJob(
             makeJob(
                 "token-price-skip",
                 "terraforms",
@@ -3850,7 +3851,7 @@ describe("Bidder stream refresh", () => {
                     delta: parseEther("0.01"),
                 },
             );
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             await bidder.refreshJob(job.id);
 
@@ -3888,7 +3889,7 @@ describe("Bidder stream refresh", () => {
                     delta: parseEther("0.01"),
                 },
             );
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             await bidder.refreshJob(job.id);
 
@@ -3965,7 +3966,7 @@ describe("Bidder stream refresh", () => {
                 },
             );
             job.state.activeOrderId = "0xmine";
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             await bidder.refreshJob(job.id);
 
@@ -4018,7 +4019,7 @@ describe("Bidder stream refresh", () => {
                 },
             );
             job.state.activeOrderId = "0xmine";
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             await bidder.refreshJob(job.id);
 
@@ -4076,7 +4077,7 @@ describe("Bidder stream refresh", () => {
                 },
             );
             job.state.activeOrderId = "0xexpiring";
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             // Scan 1: places renewed offer at 1.34 and lets 0xexpiring expire naturally (0 cancels).
             await bidder.refreshJob(job.id);
@@ -4188,7 +4189,7 @@ describe("Bidder stream refresh", () => {
                     delta: parseEther("0.01"),
                 },
             );
-            erc1155Bidder.addJob(erc1155Job);
+            await erc1155Bidder.addJob(erc1155Job);
             await erc1155Bidder.refreshJob(erc1155Job.id);
             assert.deepEqual(erc1155Service.canceledOrderIds, [
                 "0xerc1155-old",
@@ -4231,7 +4232,7 @@ describe("Bidder stream refresh", () => {
                     delta: parseEther("0.01"),
                 },
             );
-            overCapBidder.addJob(overCapJob);
+            await overCapBidder.addJob(overCapJob);
             await overCapBidder.refreshJob(overCapJob.id);
             assert.deepEqual(overCapService.canceledOrderIds, [
                 "0xovercap-erc721",
@@ -4292,7 +4293,7 @@ describe("Bidder stream refresh", () => {
                     delta: parseEther("0.01"),
                 },
             );
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             await bidder.refreshJobForCommand(job.id);
 
@@ -4341,7 +4342,7 @@ describe("Bidder stream refresh", () => {
                     recordJobOfferCancellation: () => undefined,
                 },
             );
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             // Command refresh hits repost cooldown near 1.3 ETH -> deferred cleanly without throwing.
             await bidder.refreshJobForCommand(job.id);
@@ -4416,7 +4417,7 @@ describe("Bidder stream refresh", () => {
                     delta: parseEther("0.01"),
                 },
             );
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             await bidder.refreshJobForCommand(job.id);
 
@@ -4447,7 +4448,7 @@ describe("Bidder stream refresh", () => {
                 until: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
                 blockedPriceWei: parseEther("1.05").toString(),
             };
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             const refreshed: string[] = [];
             bidder.refreshJob = async (jobId) => {
@@ -4547,7 +4548,7 @@ describe("Bidder stream refresh", () => {
                     delta: parseEther("0.01"),
                 },
             );
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             await bidder.refreshJobForCommand(job.id);
             assert.equal(cancelCalls.length, 1);
@@ -4682,6 +4683,73 @@ describe("Bidder stream refresh", () => {
             assert.ok(finalRow?.nextRetryAt);
         });
 
+        it.each([false, true])(
+            "hands gas-capped explicit cancellation to offchain recovery only after saving it (write fails: %s)",
+            async (failWrite) => {
+                const service = new FakeOpenSeaBiddingService();
+                const placedAt = new Date().toISOString();
+                const order: Order = {
+                    id: "0xrecent-gas-capped",
+                    price: parseEther("1"),
+                    maker: "0xmaker",
+                    protocolAddress: "0xseaport",
+                    placedAt,
+                    expirationTime: Math.floor(Date.now() / 1000) + 14_400,
+                    offerScope: "item",
+                };
+                service.activeOffers = [order];
+                service.cancelError = Object.assign(
+                    new Error("Estimated fee exceeds cap"),
+                    {
+                        code: BIDDING_ONCHAIN_CANCEL_ERROR_CODE.GasCapExceeded,
+                    },
+                );
+                const recorded: BiddingJobOfferCancellationSnapshot[] = [];
+                const bidder = new Bidder(
+                    service as any,
+                    order.maker,
+                    60_000,
+                    { dryRun: false },
+                    undefined,
+                    undefined,
+                    {
+                        persistJobRuntimeState: () => undefined,
+                        recordJobOfferCancellation: (snapshot) => {
+                            if (failWrite && snapshot.nextRetryAt)
+                                throw new Error("retry record write failed");
+                            recorded.push(snapshot);
+                        },
+                    },
+                );
+                const job = makeJob("gas-capped", "terraforms", {
+                    type: BIDDER_TARGET_TYPE.Token,
+                    tokenId: "123",
+                });
+                job.state.activeOrderId = order.id;
+                if (failWrite) {
+                    await assert.rejects(
+                        bidder.cancelActiveOffersForCommand(job),
+                    );
+                    assert.equal(job.state.activeOrderId, order.id);
+                    return;
+                }
+                await bidder.cancelActiveOffersForCommand(job);
+                assert.equal(recorded.length, 2);
+                const deferred = recorded.at(-1)!;
+                assert.equal(deferred.orderId, order.id);
+                assert.equal(deferred.completedAt, null);
+                assert.equal(deferred.onchainTxHash, null);
+                assert.equal(
+                    deferred.cancellationError,
+                    service.cancelError.message,
+                );
+                assert.equal(
+                    deferred.nextRetryAt,
+                    computeOffchainCancelEligibleAtIso(placedAt),
+                );
+            },
+        );
+
         it("preserves tracked activeOrderPlacedAt on deferred strategy cancellations after AdjustUp replaces an order", async () => {
             const service = new FakeOpenSeaBiddingService();
             const oldPlacedAtMs = Date.now() - 2 * 60 * 1000;
@@ -4729,7 +4797,7 @@ describe("Bidder stream refresh", () => {
             job.state.activeOrderId = "0xold-order-no-placed-at";
             job.state.activeOrderPlacedAt = oldPlacedAt;
             job.state.currentPrice = parseEther("0.0007");
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             await bidder.scanOnce();
 
@@ -4777,7 +4845,7 @@ describe("Bidder stream refresh", () => {
                     delta: parseEther("0.01"),
                 },
             );
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             await bidder.refreshJobForCommand(job.id);
 
@@ -4827,7 +4895,7 @@ describe("Bidder stream refresh", () => {
                     delta: parseEther("0.001"),
                 },
             );
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             await bidder.refreshJobForCommand(job.id);
 
@@ -4867,7 +4935,7 @@ describe("Bidder stream refresh", () => {
                     delta: parseEther("0.0001"),
                 },
             );
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             await bidder.refreshJobForCommand(job.id);
 
@@ -4953,7 +5021,7 @@ describe("Bidder stream refresh", () => {
             job.state.activeOrderId = order0007.id;
             job.state.activeOrderPlacedAt = placedAt;
             job.state.currentPrice = order0007.price;
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             // Step 1: Up to 0.0009 -> places 0.0009 and retires 0x0007-original into deferred cancel.
             await bidder.refreshJobForCommand(job.id);
@@ -5090,7 +5158,7 @@ describe("Bidder stream refresh", () => {
             );
             job.state.activeOrderId = retiredOrder.id;
             job.state.currentPrice = retiredOrder.price;
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             await assert.rejects(() => bidder.refreshJobForCommand(job.id));
             assert.equal(placeAttempts, 1);

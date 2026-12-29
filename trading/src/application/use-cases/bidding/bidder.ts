@@ -77,6 +77,11 @@ export interface BidderOptions {
     maxConcurrentJobs?: number;
     bootstrapConcurrency?: number;
     offerPolicyGate?: OfferPolicyGate;
+    getEnabledRevision?: (jobId: string) => number | null;
+    prepareOfferAllowance?: (
+        job: BidderJob,
+        unitPriceWei: bigint,
+    ) => Promise<boolean>;
 }
 
 // Stable refresh origins keep bidding pressure metrics low-cardinality.
@@ -153,6 +158,7 @@ export const BIDDER_STRATEGY_SAFEGUARD = {
     AdoptExistingOrder: "adopt_existing_order",
     StrategyCancelDeferredOffchain: "strategy_cancel_deferred_offchain",
     ExplicitCancelOptedOutDeferred: "explicit_cancel_opted_out_deferred",
+    ExplicitCancelGasCapDeferred: "explicit_cancel_gas_cap_deferred",
 } as const;
 
 export type BidderStrategySafeguard =
@@ -396,9 +402,14 @@ const BIDDER_LOG_ACTION = {
     TrackedActiveOfferAlreadyAbsent: "trackedActiveOfferAlreadyAbsent",
 } as const;
 
-// Bidder is the pure bidding core ported from the production bot with mechanical renames only.
+class StalePlacement extends Error {
+    constructor() {
+        super("The bidding job changed during offer preparation");
+    }
+}
 export class Bidder implements BidderRefreshPort, BidderActivationPort {
     private readonly jobs = new Map<string, BidderJob>();
+    private watchesChanged = false;
     private readonly tokenJobIdByCollectionToken = new Map<string, string>();
     private readonly tokenJobIdsByCollection = new Map<string, Set<string>>();
     private readonly jobExecutionStates = new Map<string, JobExecutionState>();
@@ -459,7 +470,11 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         this.reportRefreshPressure();
     }
 
-    public addJob(job: BidderJob): void {
+    public async addJob(job: BidderJob): Promise<void> {
+        await this.getJobMutex(job.id).runExclusive(() => this.installJob(job));
+    }
+
+    private installJob(job: BidderJob): void {
         const existingJob = this.jobs.get(job.id);
         if (existingJob) {
             if (this.hasSameTargetIdentity(existingJob, job)) {
@@ -468,10 +483,12 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                     job,
                 );
                 const mergedState: BidderJob["state"] = {
-                    ...existingJob.state,
+                    // The DB snapshot was read before waiting for this job's lock.
+                    // A placement (or cancellation) may have just finished.
                     ...job.state,
+                    ...existingJob.state,
                 };
-                if (!sameDeclaration && !job.state.activeOrderVerifiedAt) {
+                if (!sameDeclaration) {
                     mergedState.activeOrderVerifiedAt = undefined;
                 }
                 job.state = mergedState;
@@ -510,7 +527,50 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         return { positions, constraints };
     }
 
-    public removeJob(jobId: string): BidderJob | undefined {
+    public removeJob(
+        jobId: string,
+        throughRevision?: number,
+    ): Promise<BidderJob | undefined> {
+        return this.getJobMutex(jobId).runExclusive(() => {
+            const current = this.jobs.get(jobId);
+            if (
+                throughRevision !== undefined &&
+                current &&
+                current.revision > throughRevision
+            )
+                return;
+            return this.detachJob(jobId);
+        });
+    }
+
+    // Startup and polling also run when purge removed the commands themselves.
+    public async pruneSchedule(
+        enabled: ReadonlyMap<string, number>,
+    ): Promise<boolean> {
+        for (const [id, job] of this.jobs) {
+            if (enabled.has(id)) continue;
+            await this.getJobMutex(id).runExclusive(() => {
+                if (this.jobs.get(id) === job) this.detachJob(id);
+            });
+        }
+        return this.watchesChanged;
+    }
+
+    public invalidateWatches(): void {
+        this.watchesChanged = true;
+    }
+
+    public async reconcileWatches(sync: () => Promise<void>): Promise<void> {
+        this.watchesChanged = false;
+        try {
+            await sync();
+        } catch (error) {
+            this.watchesChanged = true;
+            throw error;
+        }
+    }
+
+    private detachJob(jobId: string): BidderJob | undefined {
         const existingJob = this.jobs.get(jobId);
         if (!existingJob) {
             return undefined;
@@ -519,6 +579,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         this.clearRuntimeOverride(jobId);
         this.removeJobFromIndexes(existingJob);
         this.jobs.delete(jobId);
+        this.watchesChanged = true;
         this.adjustJobTargetCount(existingJob.target.type, -1);
         this.reportJobInventory();
         return existingJob;
@@ -528,96 +589,123 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         job: BidderJob,
         requestContext: BiddingServiceCancelContext = {},
     ): Promise<number> {
-        const jobMutex = this.getJobMutex(job.id);
-        return await jobMutex.runExclusive(async () => {
-            const jobRef = formatBidderJobReference(job);
-            log.info(
-                "discoverActiveMakerOffersForCancellation",
-                "Discovering active maker offers for cancellation",
-                {
-                    jobId: job.id,
-                    jobRef,
-                    collectionSlug: job.collectionSlug,
-                    targetType: job.target.type,
-                },
-            );
-            // Fetch active offers through the bidding service so cancellation uses the same market scope as normal refreshes.
-            const offers = await this.readActiveOffers(job, requestContext);
-            const trackedOrderId = job.state.activeOrderId;
-            const trackedOrder = await this.resolveTrackedActiveOrder(
-                job,
-                offers,
-                jobRef,
-                false,
-                requestContext,
-            );
-            const cancellationCandidates =
-                trackedOrder &&
-                !offers.some((offer) => offer.id === trackedOrder.id)
-                    ? [...offers, trackedOrder]
-                    : offers;
-            const makerAddress = this.makerAddress.toLowerCase();
-            const makerOffers = cancellationCandidates.filter(
-                (offer) =>
-                    offer.maker.toLowerCase() === makerAddress &&
-                    (this.isOfferManagedByJob(job, offer) ||
-                        offer.id === trackedOrderId),
-            );
-            if (makerOffers.length === 0) {
-                if (trackedOrderId) {
-                    const completedAt = new Date().toISOString();
-                    log.info(
-                        BIDDER_LOG_ACTION.TrackedActiveOfferAlreadyAbsent,
-                        "Tracked active offer is already absent; treating cancellation as complete",
-                        {
-                            jobId: job.id,
-                            jobRef,
-                            collectionSlug: job.collectionSlug,
-                            targetType: job.target.type,
-                            orderId: trackedOrderId,
-                        },
-                    );
-                    this.recordTrackedOrderCancellation(job, {
-                        requestedAt: completedAt,
-                        completedAt,
-                        cancellationError: null,
-                    });
-                    this.clearTrackedOrder(job);
-                    return 0;
-                }
+        return this.getJobMutex(job.id).runExclusive(() =>
+            this.cancelLocked(job, requestContext),
+        );
+    }
 
+    // Load the durable order and decide whether to detach only after any
+    // submitted order has finished updating the live state for this job.
+    public reconcileCancellation(
+        jobId: string,
+        prepare: (resident: BidderJob | undefined) => Promise<{
+            job?: BidderJob;
+            unschedule: boolean;
+            priorOrderOnly?: boolean;
+        }>,
+    ): Promise<number> {
+        return this.getJobMutex(jobId).runExclusive(async () => {
+            const { job, unschedule, priorOrderOnly } = await prepare(
+                this.jobs.get(jobId),
+            );
+            if (unschedule) this.detachJob(jobId);
+            if (!job) return 0;
+            return this.cancelLocked(
+                job,
+                BIDDING_COMMAND_REQUEST_CONTEXT,
+                priorOrderOnly,
+            );
+        });
+    }
+
+    private async cancelLocked(
+        job: BidderJob,
+        requestContext: BiddingServiceCancelContext,
+        priorOrderOnly = false,
+    ): Promise<number> {
+        const jobRef = formatBidderJobReference(job);
+        log.info(
+            "discoverActiveMakerOffersForCancellation",
+            "Discovering active maker offers for cancellation",
+            {
+                jobId: job.id,
+                jobRef,
+                collectionSlug: job.collectionSlug,
+                targetType: job.target.type,
+            },
+        );
+        // Fetch active offers through the bidding service so cancellation uses the same market scope as normal refreshes.
+        const offers = await this.readActiveOffers(job, requestContext);
+        const trackedOrderId = job.state.activeOrderId;
+        const trackedOrder = await this.resolveTrackedActiveOrder(
+            job,
+            offers,
+            jobRef,
+            false,
+            requestContext,
+        );
+        const cancellationCandidates =
+            trackedOrder &&
+            !offers.some((offer) => offer.id === trackedOrder.id)
+                ? [...offers, trackedOrder]
+                : offers;
+        const makerAddress = this.makerAddress.toLowerCase();
+        const makerOffers = cancellationCandidates.filter(
+            (offer) =>
+                offer.maker.toLowerCase() === makerAddress &&
+                (offer.id === trackedOrderId ||
+                    (!priorOrderOnly && this.isOfferManagedByJob(job, offer))),
+        );
+        if (makerOffers.length === 0) {
+            if (trackedOrderId) {
+                const completedAt = new Date().toISOString();
                 log.info(
-                    "noActiveMakerOffersForCancellation",
-                    "No active maker offers found for cancellation",
+                    BIDDER_LOG_ACTION.TrackedActiveOfferAlreadyAbsent,
+                    "Tracked active offer is already absent; treating cancellation as complete",
                     {
                         jobId: job.id,
                         jobRef,
                         collectionSlug: job.collectionSlug,
                         targetType: job.target.type,
+                        orderId: trackedOrderId,
                     },
                 );
-                this.clearTrackedOrder(job);
+                this.recordTrackedOrderCancellation(job, {
+                    requestedAt: completedAt,
+                    completedAt,
+                    cancellationError: null,
+                });
+                if (!priorOrderOnly) this.clearTrackedOrder(job);
                 return 0;
             }
 
             log.info(
-                "cancelActiveMakerOffers",
-                "Cancelling active maker offers",
+                "noActiveMakerOffersForCancellation",
+                "No active maker offers found for cancellation",
                 {
                     jobId: job.id,
                     jobRef,
                     collectionSlug: job.collectionSlug,
                     targetType: job.target.type,
-                    offerCount: makerOffers.length,
                 },
             );
-            await this.cancelMakerOffers(job, makerOffers, undefined, {
-                ...requestContext,
-                cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
-            });
-            this.clearTrackedOrder(job);
-            return makerOffers.length;
+            if (!priorOrderOnly) this.clearTrackedOrder(job);
+            return 0;
+        }
+
+        log.info("cancelActiveMakerOffers", "Cancelling active maker offers", {
+            jobId: job.id,
+            jobRef,
+            collectionSlug: job.collectionSlug,
+            targetType: job.target.type,
+            offerCount: makerOffers.length,
         });
+        await this.cancelMakerOffers(job, makerOffers, undefined, {
+            ...requestContext,
+            cancelOrigin: TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand,
+        });
+        if (!priorOrderOnly) this.clearTrackedOrder(job);
+        return makerOffers.length;
     }
 
     public async cancelActiveOffersForCommand(job: BidderJob): Promise<number> {
@@ -733,10 +821,14 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                         total: warmCandidates.length,
                     },
                 );
-                const warmed = await this.tryWarmCurrentPrice(job, {
-                    sequence: candidateIndex + 1,
-                    total: warmCandidates.length,
-                });
+                const warmed = await this.getJobMutex(job.id).runExclusive(
+                    () =>
+                        this.jobs.get(job.id) === job &&
+                        this.tryWarmCurrentPrice(job, {
+                            sequence: candidateIndex + 1,
+                            total: warmCandidates.length,
+                        }),
+                );
                 completedCount++;
                 log.debug(
                     BIDDER_LOG_ACTION.CurrentPriceBootstrapCandidateComplete,
@@ -1383,9 +1475,9 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
     ): Promise<void> {
         const startedAt = Date.now();
         let failed = false;
+        const job = this.jobs.get(jobId);
         let targetType: BidderJob["target"]["type"] | undefined;
         try {
-            const job = this.jobs.get(jobId);
             if (!job) {
                 return;
             }
@@ -1399,8 +1491,11 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 errorMessage,
                 ...errorFields,
             });
-            const job = this.jobs.get(jobId);
-            if (job) {
+            if (job && this.jobs.get(jobId) === job) {
+                if (this.options.getEnabledRevision?.(jobId) === null) {
+                    this.detachJob(jobId);
+                    return;
+                }
                 this.persistJobRuntimeState(job, String(errorMessage));
             }
             if (options.throwOnFailure) {
@@ -1422,12 +1517,23 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         }
     }
 
+    // Called under this job's mutex. Keep the prior order through an edit
+    // until its command installs the replacement, but never bid on stale terms.
+    private canPlace(job: BidderJob): boolean {
+        if (this.jobs.get(job.id) !== job) return false;
+        if (!this.options.getEnabledRevision) return true;
+        const current = this.options.getEnabledRevision(job.id);
+        if (current === null) this.detachJob(job.id);
+        return current === job.revision;
+    }
+
     private async executeJobStrategyPass(
         job: BidderJob,
         context: ProgressContext | undefined,
         options: JobExecutionOptions,
         allowMinOutbidRaceRetry: boolean,
     ): Promise<void> {
+        if (!this.canPlace(job)) return;
         const runtimeOverride = this.getRuntimeOverride(job.id);
         const counter = context
             ? { sequence: context.sequence, total: context.total }
@@ -3029,6 +3135,12 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             }
         }
 
+        if (!this.canPlace(job)) return false;
+        if (this.options.prepareOfferAllowance) {
+            if (!(await this.options.prepareOfferAllowance(job, amount)))
+                return false;
+            if (!this.canPlace(job)) return false;
+        }
         let placedOrder: {
             orderHash: string;
             protocolAddress: string;
@@ -3036,12 +3148,14 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             expirationTime?: number;
         };
         try {
-            placedOrder = await this.biddingService.placeOffer(
-                job,
-                amount,
-                requestContext,
-            );
+            placedOrder = await this.biddingService.placeOffer(job, amount, {
+                ...requestContext,
+                verifyPlacement: () => {
+                    if (!this.canPlace(job)) throw new StalePlacement();
+                },
+            });
         } catch (error) {
+            if (error instanceof StalePlacement) return false;
             if (
                 classifyOpenSeaError(error).category ===
                 OPEN_SEA_ERROR_CATEGORY.OrderAlreadyExists
@@ -3295,7 +3409,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         });
         const requestedAt = new Date().toISOString();
         let submittedOnchainTxHash: string | null = null;
-        this.recordJobOfferCancellation(job, order, {
+        await this.recordJobOfferCancellation(job, order, {
             requestedAt,
             completedAt: null,
             cancellationError: null,
@@ -3314,7 +3428,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 cancelOrigin,
                 onOnchainTxSubmitted: (txHash) => {
                     submittedOnchainTxHash = txHash;
-                    this.recordJobOfferCancellation(job, order, {
+                    void this.recordJobOfferCancellation(job, order, {
                         requestedAt,
                         completedAt: null,
                         cancellationError: null,
@@ -3344,7 +3458,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 ? computeOffchainCancelEligibleAtIso(placedAt, Date.now())
                 : null;
 
-            this.recordJobOfferCancellation(job, order, {
+            const recorded = await this.recordJobOfferCancellation(job, order, {
                 requestedAt,
                 completedAt: null,
                 cancellationError: message,
@@ -3383,21 +3497,30 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 return;
             }
 
+            // The command can settle only once recovery owns the deferred work.
             if (
                 cancelOrigin ===
                     TRADING_BIDDING_CANCEL_ORIGIN.ExplicitCommand &&
-                onchainErrorCode ===
-                    BIDDING_ONCHAIN_CANCEL_ERROR_CODE.Disabled &&
+                (onchainErrorCode ===
+                    BIDDING_ONCHAIN_CANCEL_ERROR_CODE.Disabled ||
+                    onchainErrorCode ===
+                        BIDDING_ONCHAIN_CANCEL_ERROR_CODE.GasCapExceeded) &&
+                !submittedOnchainTxHash &&
+                recorded &&
                 nextRetryAt
             ) {
                 this.reportStrategySafeguard(
                     job,
-                    BIDDER_STRATEGY_SAFEGUARD.ExplicitCancelOptedOutDeferred,
+                    onchainErrorCode ===
+                        BIDDING_ONCHAIN_CANCEL_ERROR_CODE.Disabled
+                        ? BIDDER_STRATEGY_SAFEGUARD.ExplicitCancelOptedOutDeferred
+                        : BIDDER_STRATEGY_SAFEGUARD.ExplicitCancelGasCapDeferred,
                 );
                 log.info(
                     "explicitOfferCancelDeferredOffchain",
-                    "Onchain cancel disabled; deferred explicit cancel for free offchain settlement after 5 minutes",
+                    "Deferred explicit cancellation for offchain recovery",
                     {
+                        onchainErrorCode,
                         jobId: job.id,
                         jobRef,
                         orderId: order.id,
@@ -3418,7 +3541,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                 : TRADING_BIDDING_CANCELLATION_METHOD.Offchain);
         const onchainTxHash =
             cancelResult?.onchainTxHash ?? submittedOnchainTxHash;
-        this.recordJobOfferCancellation(job, order, {
+        await this.recordJobOfferCancellation(job, order, {
             requestedAt,
             completedAt: new Date().toISOString(),
             cancellationError: null,
@@ -3729,7 +3852,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
         job.state.activeOrderVerifiedAt = new Date().toISOString();
     }
 
-    private recordJobOfferCancellation(
+    private async recordJobOfferCancellation(
         job: BidderJob,
         order: Order,
         state: {
@@ -3741,16 +3864,16 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
             onchainTxHash?: string | null;
             nextRetryAt?: string | null;
         },
-    ): void {
+    ): Promise<boolean> {
         // Monotonic retirement: once an order enters cancellation, strategy never re-adopts it.
         this.rememberRetiredOrderId(order.id);
         if (!this.runtimeStatePort) {
-            return;
+            return false;
         }
 
         try {
             // Persist own-order cancellation facts so read models can hide stale marketplace index rows.
-            this.runtimeStatePort.recordJobOfferCancellation({
+            await this.runtimeStatePort.recordJobOfferCancellation({
                 jobId: job.id,
                 jobRevision: job.revision,
                 orderId: order.id,
@@ -3781,6 +3904,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                     ? { nextRetryAt: state.nextRetryAt }
                     : {}),
             });
+            return true;
         } catch (error: unknown) {
             log.error(
                 BIDDER_LOG_ACTION.OfferCancellationPersistFailed,
@@ -3792,6 +3916,7 @@ export class Bidder implements BidderRefreshPort, BidderActivationPort {
                     ...toErrorLogFields(error),
                 },
             );
+            return false;
         }
     }
 
