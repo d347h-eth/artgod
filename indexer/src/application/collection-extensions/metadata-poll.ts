@@ -134,11 +134,7 @@ async function run(input: PollInput, signal: AbortSignal) {
             nextRequestAt = performance.now() + intervalMs;
             const probe = await input.fetcher.probeMetadata(
                 source.uri,
-                {
-                    imageSourceField: active.imageSourceField,
-                    animationSourceField: active.animationSourceField,
-                    mediaOverride: source.mediaOverride,
-                },
+                { mediaOverride: source.mediaOverride },
                 signal,
             );
             signal.throwIfAborted();

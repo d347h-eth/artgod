@@ -441,7 +441,7 @@ describe("111K direct egg polling", () => {
     });
 
     it.each([TOKEN_METADATA_IMAGE_SOURCE_FIELD.ImageUrl, "thumbnail"])(
-        "reuses the bootstrap %s selection and stops after the last egg hatches",
+        "selects live media despite bootstrap %s and a null animation field, then stops after the last hatch",
         async (field) => {
             const { start, read, observed } = await fixture(["127"]);
             const mirror = "https://mirror.example/cache";
@@ -481,12 +481,8 @@ describe("111K direct egg polling", () => {
                     .get(collectionId),
             ).toEqual({
                 uri: mirror + "/111k/127.json",
-                // The common normalizer only remaps matching HTTP origins on standard fields.
-                image:
-                    field === "thumbnail"
-                        ? base + "small.png"
-                        : mirror + "/111k/small.png",
-                animation_url: null,
+                image: mirror + "/111k/art.png",
+                animation_url: mirror + "/111k/art.gif",
             });
         },
     );

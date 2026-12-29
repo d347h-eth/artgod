@@ -6,7 +6,6 @@ import {
     CANONICAL_TRAIT_KEYS_RELATION_SQL,
     CANONICAL_TRAIT_RELATION_SQL,
 } from "@artgod/shared/database/canonical-traits";
-import { BOOTSTRAP_RUN_STATUS } from "@artgod/shared/bootstrap/pipeline";
 import { externalTokenResourceUri } from "@artgod/shared/media/token-resource-uri";
 import { COLLECTION_STATUS } from "@artgod/shared/types";
 import {
@@ -243,41 +242,21 @@ export class SqliteMetadataStore
         const row = db
             .prepare(
                 `
-            SELECT c.metadata_url_override AS metadataUrlOverride,
-                   r.run_id AS runId, r.request_image_source_field AS imageSourceField,
-                   r.request_animation_source_field AS animationSourceField
+            SELECT c.metadata_url_override AS metadataUrlOverride
             FROM collections c
             JOIN collection_extension_installs i USING(chain_id,collection_id)
-            LEFT JOIN bootstrap_runs r ON r.run_id=(
-                SELECT run_id FROM bootstrap_runs
-                WHERE chain_id=c.chain_id AND collection_id=c.collection_id AND status=?
-                ORDER BY run_id DESC LIMIT 1
-            )
             WHERE c.chain_id=? AND c.collection_id=? AND c.address=? AND c.status=?
               AND i.enabled=1 AND i.extension_key=?
         `,
             )
             .get(
-                BOOTSTRAP_RUN_STATUS.Completed,
                 scope.chainId,
                 scope.collectionId,
                 scope.contract,
                 COLLECTION_STATUS.Live,
                 scope.extensionKey,
-            ) as
-            | (MetadataFetchOptions & {
-                  metadataUrlOverride: string | null;
-                  runId: number | null;
-              })
-            | undefined;
-        if (!row) return null;
-        // A selected null animation field disables capture. No saved selection uses the usual defaults.
-        return {
-            metadataUrlOverride: row.metadataUrlOverride,
-            imageSourceField: row.imageSourceField,
-            animationSourceField:
-                row.runId === null ? undefined : row.animationSourceField,
-        };
+            ) as { metadataUrlOverride: string | null } | undefined;
+        return row ?? null;
     }
 
     pollTokenIds(scope: MetadataPollScope): string[] {
