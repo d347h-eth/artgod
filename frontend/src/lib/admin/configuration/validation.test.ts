@@ -18,7 +18,11 @@ import {
 	parseRpcEndpointResilienceConfig,
 	RPC_RESILIENCE_ENV_KEY
 } from '@artgod/shared/config/rpc-resilience';
-import { getSettingDefaultNumber } from '@artgod/shared/config/generated-settings-defaults';
+import {
+	getSettingDefaultNumber,
+	SETTINGS_KEY
+} from '@artgod/shared/config/generated-settings-defaults';
+import { createAdminConfigObservabilityFixture } from '$lib/e2e/admin-config-observability-fixtures';
 import {
 	ADMIN_CONFIG_VALIDATION_RULES,
 	formatLaunchConfigIssueSummary,
@@ -320,6 +324,37 @@ describe('admin config validation', () => {
 		expect(issues.map((issue) => issue.message)).toEqual([
 			'DESKTOP_LOG_RETENTION_HOURS must be a positive whole number.'
 		]);
+	});
+
+	it.each([
+		[SETTINGS_KEY.DESKTOP_RUNTIME_IDENTITY_LIFETIME_DAYS, 1, 3650],
+		[SETTINGS_KEY.DESKTOP_BROWSER_SESSION_LIFETIME_DAYS, 1, 3650],
+		[SETTINGS_KEY.DESKTOP_BROWSER_SESSION_IDLE_TIMEOUT_MINUTES, 0, 5256000]
+	] as const)('checks the saved and launch-time range for %s', (key, min, max) => {
+		const desktop = createAdminConfigObservabilityFixture();
+		const field = desktop.groups
+			.flatMap((group) => group.fields)
+			.find((candidate) => candidate.key === key);
+		if (!field) throw new Error(`Missing native setting: ${key}`);
+		const entry = config({}, [field]);
+		for (const value of [String(min), ' 30 ', String(max), desktop.defaults[key]]) {
+			expect(resolveAdminConfigValidationIssues(entry, { [key]: value })).toEqual([]);
+		}
+		for (const value of [
+			'',
+			' ',
+			String(min - 1),
+			String(max + 1),
+			'+1',
+			'01',
+			'1.5',
+			'0x10',
+			'1e2'
+		]) {
+			const values = { [key]: value };
+			expect(resolveAdminConfigValidationIssues(entry, values)).toHaveLength(1);
+			expect(resolveAdminLaunchConfigIssues(entry, values)).toHaveLength(1);
+		}
 	});
 
 	it.each([

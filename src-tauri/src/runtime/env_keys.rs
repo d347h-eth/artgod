@@ -7,6 +7,10 @@ pub(crate) const BACKEND_PORT_ENV_KEY: &str = "BACKEND_PORT";
 /// Userland assets are selected by native desktop composition.
 pub(crate) const USERLAND_UI_DIST_DIR_ENV_KEY: &str = "USERLAND_UI_DIST_DIR";
 pub(crate) const DESKTOP_AUTO_START_ENV_KEY: &str = "DESKTOP_AUTO_START";
+pub(super) const RUNTIME_IDENTITY_LIFETIME_DAYS: &str = "DESKTOP_RUNTIME_IDENTITY_LIFETIME_DAYS";
+pub(super) const BROWSER_SESSION_LIFETIME_DAYS: &str = "DESKTOP_BROWSER_SESSION_LIFETIME_DAYS";
+pub(super) const BROWSER_SESSION_IDLE_TIMEOUT_MINUTES: &str =
+    "DESKTOP_BROWSER_SESSION_IDLE_TIMEOUT_MINUTES";
 
 /// Development-only selection of a separate Userland trust identity.
 #[cfg(any(debug_assertions, feature = "desktop-local-observability"))]

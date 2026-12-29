@@ -412,6 +412,36 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 					validation: null
 				},
 				{
+					key: 'DESKTOP_RUNTIME_IDENTITY_LIFETIME_DAYS',
+					label: 'internal certificate lifetime (days)',
+					inputKind: 'text',
+					secret: false,
+					options: [],
+					help: 'ArtGod restarts infrastructure shortly before these certificates expire. Running bots stop and need a new wallet unlock.',
+					requiredForLaunch: true,
+					validation: 'desktop_lifetime_days'
+				},
+				{
+					key: 'DESKTOP_BROWSER_SESSION_LIFETIME_DAYS',
+					label: 'browser session lifetime (days)',
+					inputKind: 'text',
+					secret: false,
+					options: [],
+					help: 'Maximum time before a browser must reconnect. Stopping or restarting infrastructure ends all sessions.',
+					requiredForLaunch: true,
+					validation: 'desktop_lifetime_days'
+				},
+				{
+					key: 'DESKTOP_BROWSER_SESSION_IDLE_TIMEOUT_MINUTES',
+					label: 'browser idle timeout (minutes)',
+					inputKind: 'text',
+					secret: false,
+					options: [],
+					help: 'Disconnect after this many minutes without interaction. Set 0 to disable idle expiry. The session lifetime still applies.',
+					requiredForLaunch: true,
+					validation: 'desktop_idle_minutes'
+				},
+				{
 					key: 'DESKTOP_LOG_RETENTION_HOURS',
 					label: 'desktop log retention hours',
 					inputKind: 'text',
@@ -1507,6 +1537,9 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 		BACKEND_PUBLIC_COLLECTION_PREVIEW_WARM_REFRESH_MS: '600000',
 		BACKEND_PUBLIC_BLOCKSPACE_CACHE_REFRESH_MS: '60000',
 		DESKTOP_RESTART_BACKOFF_MS: '1500',
+		DESKTOP_RUNTIME_IDENTITY_LIFETIME_DAYS: '365',
+		DESKTOP_BROWSER_SESSION_LIFETIME_DAYS: '365',
+		DESKTOP_BROWSER_SESSION_IDLE_TIMEOUT_MINUTES: '0',
 		DESKTOP_LOG_RETENTION_HOURS: '48',
 		DESKTOP_WALLET_STORE_DIR: 'wallets',
 		DESKTOP_BOT_UNLOCK_STABILIZATION_DELAY_MS: '5000',

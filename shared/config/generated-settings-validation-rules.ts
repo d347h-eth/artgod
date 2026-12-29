@@ -5,6 +5,8 @@
 export const SETTINGS_VALIDATION_RULE = {
     Url: "url",
     PositiveInteger: "positive_integer",
+    DesktopLifetimeDays: "desktop_lifetime_days",
+    DesktopIdleMinutes: "desktop_idle_minutes",
     PositiveNumber: "positive_number",
     TcpPort: "tcp_port",
     RpcEndpointList: "rpc_endpoint_list",

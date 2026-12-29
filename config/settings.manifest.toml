@@ -376,6 +376,36 @@ targets = ["local", "desktop"]
 help = "Delay before the desktop supervisor restarts the core runtime after a crash."
 
 [[settings]]
+key = "DESKTOP_RUNTIME_IDENTITY_LIFETIME_DAYS"
+group = "desktop-runtime"
+label = "internal certificate lifetime (days)"
+default = "365"
+targets = ["local", "desktop"]
+required_for_launch = true
+validation = "desktop_lifetime_days"
+help = "ArtGod restarts infrastructure shortly before these certificates expire. Running bots stop and need a new wallet unlock."
+
+[[settings]]
+key = "DESKTOP_BROWSER_SESSION_LIFETIME_DAYS"
+group = "desktop-runtime"
+label = "browser session lifetime (days)"
+default = "365"
+targets = ["local", "desktop"]
+required_for_launch = true
+validation = "desktop_lifetime_days"
+help = "Maximum time before a browser must reconnect. Stopping or restarting infrastructure ends all sessions."
+
+[[settings]]
+key = "DESKTOP_BROWSER_SESSION_IDLE_TIMEOUT_MINUTES"
+group = "desktop-runtime"
+label = "browser idle timeout (minutes)"
+default = "0"
+targets = ["local", "desktop"]
+required_for_launch = true
+validation = "desktop_idle_minutes"
+help = "Disconnect after this many minutes without interaction. Set 0 to disable idle expiry. The session lifetime still applies."
+
+[[settings]]
 key = "DESKTOP_LOG_RETENTION_HOURS"
 group = "desktop-runtime"
 label = "desktop log retention hours"

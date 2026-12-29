@@ -7,16 +7,18 @@ use std::{
 };
 
 use artgod_runtime_authority::{
-    AdmissionInput, NativeRuntime, RuntimeBootstrap, Scope, SessionView, contract,
+    AdmissionInput, AuthorityPolicy, NativeRuntime, RuntimeBootstrap, Scope, SessionView,
 };
 use artgod_runtime_identity::{
-    BrowserHost, BrowserIdentity,
+    BrowserHost, BrowserIdentity, IdentityError,
     trust::{TrustManager, TrustPaths, TrustStatus},
 };
 use serde::Serialize;
 use tauri::AppHandle;
 
+use super::config::{RuntimeLifetimes, runtime_lifetimes, userland_port};
 use super::{DesktopRuntimeConfig, ensure_desktop_config_paths, load_effective_app_config_values};
+use crate::desktop_log::append_desktop_supervisor_log;
 
 pub(super) const STOP_BEFORE_REPLACEMENT: &str =
     "Stop infra before replacing the certificate identity.";
@@ -62,7 +64,7 @@ struct CertificateMaintenance {
     worker: Option<JoinHandle<()>>,
 }
 impl CertificateMaintenance {
-    fn start(inner: Weak<Mutex<Inner>>) -> Self {
+    fn start(inner: Weak<Mutex<Inner>>, logs_dir: PathBuf) -> Self {
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
         let signal = stop.clone();
         let worker = thread::spawn(move || {
@@ -86,16 +88,7 @@ impl CertificateMaintenance {
                 let Ok(mut state) = owner.lock() else {
                     break;
                 };
-                if state.runtime.is_some()
-                    && let Err(error) = maintain_certificates(&mut state)
-                {
-                    if let Some(runtime) = state.runtime.take() {
-                        runtime.stop();
-                    }
-                    // Private epoch rotation requires supervised children to restart;
-                    // never issue them a new CA independently from the supervisor.
-                    state.maintenance_error = Some(error);
-                }
+                maintenance_tick(&mut state, SystemTime::now(), &logs_dir);
             }
         });
         Self {
@@ -119,36 +112,71 @@ impl Drop for CertificateMaintenance {
     }
 }
 
-fn maintain_certificates(inner: &mut Inner) -> Result<(), String> {
-    maintain_certificates_at(inner, SystemTime::now())
-}
+/// Only a private epoch failure requires a supervised core restart. A browser
+/// renewal warning is local to HTTPS and must not interrupt the wallet process.
+fn maintenance_tick(state: &mut Inner, now: SystemTime, logs_dir: &Path) {
+    let Some(runtime) = &state.runtime else {
+        return;
+    };
+    if let Err(error) = validate_epoch_at(runtime, now) {
+        runtime.stop();
+        state.runtime = None;
+        append_desktop_supervisor_log(logs_dir, "error", &error);
+        state.maintenance_error = Some(error);
+        return;
+    }
 
-fn maintain_certificates_at(inner: &mut Inner, now: SystemTime) -> Result<(), String> {
-    if let Some(runtime) = &inner.runtime {
-        let seconds = now
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| "System clock is invalid")?
-            .as_secs() as i64;
-        if seconds < runtime.not_before() {
-            return Err("System clock predates the local runtime certificate.".to_owned());
-        }
-        if runtime.expires_at() <= seconds + 300 {
-            return Err(
-                "Local runtime identity is due for renewal. Stop and start the local runtime."
-                    .to_owned(),
+    // A previous attempt may have persisted the leaf but failed to install it
+    // in the live resolver. Retry that swap even if no new issuance is due.
+    let retry = state.maintenance_error.is_some();
+    const RETRY: &str = "Browser certificate renewal failed. ArtGod will retry.";
+    let result = match state.browser.as_mut() {
+        Some(browser) => match browser.renew_if_due(now) {
+            Ok(renewed) if renewed || retry => runtime
+                .refresh_browser_certificate(browser)
+                .map_err(|detail| (RETRY, detail)),
+            Ok(_) => Ok(()),
+            Err(error) => {
+                let message = match &error {
+                    IdentityError::RepairRequired(reason) => *reason,
+                    _ => RETRY,
+                };
+                Err((message, error.to_string()))
+            }
+        },
+        None => Err((RETRY, "Installation identity is unavailable".to_owned())),
+    };
+    if let Err((message, detail)) = result {
+        if state.maintenance_error.as_deref() != Some(message) {
+            append_desktop_supervisor_log(
+                logs_dir,
+                "warn",
+                &format!("Browser certificate renewal failed: {detail}"),
             );
         }
+        state.maintenance_error = Some(message.to_owned());
+    } else if state.maintenance_error.take().is_some() {
+        append_desktop_supervisor_log(
+            logs_dir,
+            "info",
+            "Browser certificate maintenance recovered.",
+        );
     }
-    let browser = inner
-        .browser
-        .as_mut()
-        .ok_or("Installation identity is unavailable")?;
-    if browser
-        .renew_if_due(now)
-        .map_err(|error| error.to_string())?
-        && let Some(runtime) = &inner.runtime
-    {
-        runtime.refresh_browser_certificate(browser)?;
+}
+
+fn validate_epoch_at(runtime: &NativeRuntime, now: SystemTime) -> Result<(), String> {
+    let seconds = now
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "System clock is invalid")?
+        .as_secs() as i64;
+    if seconds < runtime.not_before() {
+        return Err("System clock predates the local runtime certificate.".to_owned());
+    }
+    if runtime.expires_at() <= seconds + 300 {
+        return Err(
+            "Local runtime identity is due for renewal. Stop and start the local runtime."
+                .to_owned(),
+        );
     }
     Ok(())
 }
@@ -202,6 +230,8 @@ impl UserlandManager {
             &self.identity_directory(app)?,
             config.backend_port,
             config.nats_port,
+            config.runtime_lifetimes,
+            &config.logs_dir,
         )
     }
 
@@ -210,6 +240,8 @@ impl UserlandManager {
         directory: &Path,
         public_port: u16,
         nats_port: u16,
+        lifetimes: RuntimeLifetimes,
+        logs_dir: &Path,
     ) -> Result<Arc<NativeRuntime>, String> {
         let mut inner = self
             .inner
@@ -220,18 +252,29 @@ impl UserlandManager {
         }
         inner.maintenance_error = None;
         self.initialize_identity(&mut inner, directory)?;
-        if let Err(error) = maintain_certificates(&mut inner) {
-            inner.maintenance_error = Some(error.clone());
-            return Err(error);
+        let browser = inner.browser.as_mut().expect("initialized identity");
+        // Startup still requires usable browser TLS material before binding.
+        if let Err(error) = browser.renew_if_due(SystemTime::now()) {
+            inner.maintenance_error = Some(error.to_string());
+            return Err(error.to_string());
         }
-        let runtime = Arc::new(NativeRuntime::start(
-            inner.browser.as_ref().expect("initialized identity"),
+        let runtime = Arc::new(NativeRuntime::start_with_policy(
+            browser,
             public_port,
             nats_port,
+            lifetimes.identity_days,
+            AuthorityPolicy {
+                absolute_lifetime: lifetimes.absolute_lifetime,
+                idle_timeout: lifetimes.idle_timeout,
+                ..AuthorityPolicy::default()
+            },
         )?);
         inner.runtime = Some(runtime.clone());
         if inner.maintenance.is_none() {
-            inner.maintenance = Some(CertificateMaintenance::start(Arc::downgrade(&self.inner)));
+            inner.maintenance = Some(CertificateMaintenance::start(
+                Arc::downgrade(&self.inner),
+                logs_dir.to_owned(),
+            ));
         }
         Ok(runtime)
     }
@@ -253,10 +296,11 @@ impl UserlandManager {
         }
     }
     pub fn status(&self, app: &AppHandle) -> Result<UserlandStatus, String> {
-        let port = super::config::userland_port(&load_effective_app_config_values(app)?)?;
+        let values = load_effective_app_config_values(app)?;
         self.status_at(
             &self.identity_directory(app)?,
-            port,
+            userland_port(&values)?,
+            runtime_lifetimes(&values)?,
             TrustPaths::current_user().map_err(|error| error.to_string())?,
         )
     }
@@ -267,6 +311,7 @@ impl UserlandManager {
         &self,
         directory: &Path,
         port: u16,
+        lifetimes: RuntimeLifetimes,
         paths: TrustPaths,
     ) -> Result<UserlandStatus, String> {
         let (summary, manager, mut runtime_error) = {
@@ -293,7 +338,7 @@ impl UserlandManager {
             match manager.and_then(|manager| manager.status().map_err(|error| error.to_string())) {
                 Ok(trust) => trust,
                 Err(error) => {
-                    runtime_error = Some(error);
+                    runtime_error.get_or_insert(error);
                     TrustStatus {
                         fingerprint: summary.root_fingerprint,
                         expires_at: summary.root_expires_at,
@@ -324,8 +369,8 @@ impl UserlandManager {
             epoch: String::new(),
             trust,
             available_scopes: configured_scopes()?,
-            absolute_lifetime_seconds: lifetime("absoluteSeconds")?,
-            idle_timeout_seconds: lifetime("idleSeconds")?,
+            absolute_lifetime_seconds: lifetimes.absolute_lifetime.as_secs(),
+            idle_timeout_seconds: lifetimes.idle_timeout.map_or(0, |idle| idle.as_secs()),
             sessions: Vec::new(),
             runtime_error,
         })
@@ -447,13 +492,6 @@ impl UserlandManager {
     }
 }
 
-fn lifetime(key: &str) -> Result<u64, String> {
-    contract()
-        .get("lifetimes")
-        .and_then(|values| values.get(key))
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| "Missing native session lifetime".to_owned())
-}
 fn configured_scopes() -> Result<Vec<Scope>, String> {
     artgod_runtime_authority::installed_scopes()
 }
@@ -463,6 +501,145 @@ mod tests {
     use super::*;
     use crate::runtime::runtime_roles::TRADING_BIDDING;
     use std::net::{Ipv4Addr, TcpListener};
+
+    #[test]
+    fn renewal_retries_without_restarting_the_epoch_but_private_expiry_stops_it() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join("identity");
+        let moved = home.path().join("unavailable");
+        let now = SystemTime::now();
+        let browser = BrowserIdentity::load_or_create_at(&directory, now).unwrap();
+        let original = browser.summary();
+        let runtime = Arc::new(NativeRuntime::start(&browser, 0, 0).unwrap());
+        let mut state = Inner {
+            browser: Some(browser),
+            runtime: Some(runtime.clone()),
+            ..Inner::default()
+        };
+        let due = now + Duration::from_secs(23 * 86_400);
+        std::fs::rename(&directory, &moved).unwrap();
+        let logs = home.path().join("logs");
+        maintenance_tick(&mut state, due, &logs);
+        std::fs::rename(&moved, &directory).unwrap();
+        assert!(state.maintenance_error.is_some());
+        assert!(runtime.is_accepting());
+        assert!(Arc::ptr_eq(&runtime, state.runtime.as_ref().unwrap()));
+        assert_eq!(
+            state.browser.as_ref().unwrap().summary().leaf_expires_at,
+            original.leaf_expires_at
+        );
+        maintenance_tick(&mut state, due + Duration::from_secs(60), &logs);
+        assert!(state.maintenance_error.is_none());
+        assert!(runtime.is_accepting());
+        let renewed = state.browser.as_ref().unwrap().summary();
+        assert!(renewed.leaf_expires_at > original.leaf_expires_at);
+        assert_eq!(renewed.root_fingerprint, original.root_fingerprint);
+        let expiry = UNIX_EPOCH + Duration::from_secs(runtime.expires_at() as u64);
+        maintenance_tick(&mut state, expiry - Duration::from_secs(300), &logs);
+        assert!(state.maintenance_error.is_some());
+        assert!(!runtime.is_accepting());
+        assert!(state.runtime.is_none());
+    }
+
+    #[test]
+    fn browser_status_uses_saved_settings_when_stopped_and_frozen_settings_when_running() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join("identity");
+        let manager = UserlandManager::default();
+        let status = |lifetimes| {
+            manager
+                .status_at(
+                    &directory,
+                    0,
+                    lifetimes,
+                    TrustPaths {
+                        home: home.path().to_owned(),
+                        data_home: None,
+                        certutil: None,
+                    },
+                )
+                .unwrap()
+        };
+        let defaults = RuntimeLifetimes::default();
+        let mut values = super::super::app_config_manifest::load_app_config_manifest()
+            .unwrap()
+            .defaults;
+        use super::super::env_keys::{
+            BROWSER_SESSION_IDLE_TIMEOUT_MINUTES, BROWSER_SESSION_LIFETIME_DAYS,
+            RUNTIME_IDENTITY_LIFETIME_DAYS,
+        };
+        values.insert(RUNTIME_IDENTITY_LIFETIME_DAYS.into(), "60".into());
+        values.insert(BROWSER_SESSION_LIFETIME_DAYS.into(), "2".into());
+        values.insert(BROWSER_SESSION_IDLE_TIMEOUT_MINUTES.into(), "90".into());
+        let configured = runtime_lifetimes(&values).unwrap();
+        let before = status(configured);
+        assert_eq!(before.absolute_lifetime_seconds, 2 * 86_400);
+        assert_eq!(before.idle_timeout_seconds, 90 * 60);
+        let runtime = manager
+            .start_generation(&directory, 0, 0, configured, &home.path().join("logs"))
+            .unwrap();
+        let active = status(defaults);
+        assert_eq!(
+            active.absolute_lifetime_seconds,
+            before.absolute_lifetime_seconds
+        );
+        assert_eq!(active.idle_timeout_seconds, before.idle_timeout_seconds);
+        let after_month = SystemTime::now() + Duration::from_secs(31 * 86_400);
+        assert!(validate_epoch_at(&runtime, after_month).is_ok());
+        assert!(
+            validate_epoch_at(&runtime, after_month + Duration::from_secs(30 * 86_400)).is_err()
+        );
+        manager.stop();
+        let stopped = status(defaults);
+        assert_eq!(stopped.absolute_lifetime_seconds, 31_536_000);
+        assert_eq!(stopped.idle_timeout_seconds, 0);
+    }
+
+    #[test]
+    fn browser_issuer_replacement_is_not_a_private_epoch_failure() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join("identity");
+        let browser = BrowserIdentity::load_or_create(&directory).unwrap();
+        let root_expiry =
+            UNIX_EPOCH + Duration::from_secs(browser.summary().root_expires_at as u64);
+        let runtime = Arc::new(
+            NativeRuntime::start_with_policy(&browser, 0, 0, 1200, AuthorityPolicy::default())
+                .unwrap(),
+        );
+        let manager = UserlandManager::default();
+        {
+            let mut state = manager.inner.lock().unwrap();
+            state.browser = Some(browser);
+            state.runtime = Some(runtime.clone());
+            maintenance_tick(
+                &mut state,
+                root_expiry - Duration::from_secs(86_400),
+                &home.path().join("logs"),
+            );
+        }
+        let status = manager
+            .status_at(
+                &directory,
+                0,
+                RuntimeLifetimes::default(),
+                TrustPaths {
+                    home: home.path().to_owned(),
+                    data_home: None,
+                    certutil: None,
+                },
+            )
+            .unwrap();
+        assert!(
+            status
+                .runtime_error
+                .unwrap()
+                .contains("issuer requires replacement")
+        );
+        assert_eq!(status.epoch, runtime.epoch());
+        assert!(runtime.is_accepting());
+        assert!(manager.bootstrap(TRADING_BIDDING).is_ok());
+        manager.stop();
+    }
 
     #[test]
     fn maintenance_rejects_a_clock_before_the_runtime_but_after_browser_creation() {
@@ -479,8 +656,12 @@ mod tests {
             runtime: Some(runtime),
             ..Inner::default()
         };
-        maintain_certificates_at(&mut state, now - Duration::from_secs(30)).unwrap();
-        assert!(maintain_certificates_at(&mut state, now - Duration::from_secs(600)).is_err());
+        let logs = home.path().join("logs");
+        maintenance_tick(&mut state, now - Duration::from_secs(30), &logs);
+        assert!(state.runtime.is_some());
+        maintenance_tick(&mut state, now - Duration::from_secs(600), &logs);
+        assert!(state.runtime.is_none());
+        assert!(state.maintenance_error.unwrap().contains("predates"));
     }
 
     #[test]
@@ -497,9 +678,19 @@ mod tests {
             data_home: None,
             certutil: None,
         };
-        let initial = manager.status_at(&directory, 0, paths).unwrap();
+        let initial = manager
+            .status_at(&directory, 0, RuntimeLifetimes::default(), paths)
+            .unwrap();
         assert_eq!(initial.origin, "https://artgod-qa.localhost:0");
-        let runtime = manager.start_generation(&directory, 0, 0).unwrap();
+        let runtime = manager
+            .start_generation(
+                &directory,
+                0,
+                0,
+                RuntimeLifetimes::default(),
+                &home.path().join("logs"),
+            )
+            .unwrap();
         assert!(runtime.origin().starts_with("https://artgod-qa.localhost:"));
         assert_eq!(
             initial.installation_id,
@@ -520,13 +711,25 @@ mod tests {
             certutil: Some(std::env::current_exe().unwrap()),
         };
         let manager = UserlandManager::default();
-        let status = |port| manager.status_at(&directory, port, paths()).unwrap();
+        let status = |port| {
+            manager
+                .status_at(&directory, port, RuntimeLifetimes::default(), paths())
+                .unwrap()
+        };
         let initial = status(0);
         assert!(initial.epoch.is_empty() && initial.sessions.is_empty());
         assert!(manager.inner.lock().unwrap().maintenance.is_none());
         assert!(manager.bootstrap(TRADING_BIDDING).is_err());
 
-        let runtime = manager.start_generation(&directory, 0, 0).unwrap();
+        let runtime = manager
+            .start_generation(
+                &directory,
+                0,
+                0,
+                RuntimeLifetimes::default(),
+                &root.path().join("logs"),
+            )
+            .unwrap();
         let port = runtime
             .origin()
             .rsplit_once(':')
@@ -599,7 +802,15 @@ mod tests {
         assert!(replaced.epoch.is_empty() && replaced.sessions.is_empty());
         assert!(manager.current().is_err());
         drop(occupied);
-        let restarted = manager.start_generation(&directory, port, 0).unwrap();
+        let restarted = manager
+            .start_generation(
+                &directory,
+                port,
+                0,
+                RuntimeLifetimes::default(),
+                &root.path().join("logs"),
+            )
+            .unwrap();
         assert_ne!(restarted.epoch(), active.epoch);
         assert_eq!(restarted.origin(), replaced.origin);
         assert!(status(port).sessions.is_empty());

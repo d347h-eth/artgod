@@ -3704,6 +3704,7 @@ mod tests {
 
         DesktopRuntimeConfig {
             runtime_security: None,
+            runtime_lifetimes: Default::default(),
             env_file_path: PathBuf::from("config/.env"),
             node_bin: PathBuf::from("/runtime/node/node"),
             nats_bin: PathBuf::from("/runtime/nats/nats-server"),

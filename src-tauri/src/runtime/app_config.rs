@@ -223,6 +223,7 @@ fn save_app_config_at(paths: &DesktopConfigPaths, input: SaveAppConfigInput) -> 
         overrides,
     };
 
+    super::config::runtime_lifetimes(&effective_values(&model, Some(&document)))?;
     write_settings_document(paths, &document)?;
     render_env_file(paths, &document, &model).map(|_| ())
 }
@@ -628,6 +629,27 @@ mod tests {
         SaveAppConfigInput {
             values: HashMap::from([(key.to_owned(), value.to_owned())]),
             auto_launch_on_startup: true,
+        }
+    }
+
+    #[test]
+    fn desktop_lifetime_settings_reject_invalid_overrides_before_persistence() {
+        use super::super::env_keys::{
+            BROWSER_SESSION_IDLE_TIMEOUT_MINUTES, BROWSER_SESSION_LIFETIME_DAYS,
+            RUNTIME_IDENTITY_LIFETIME_DAYS,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let paths = isolated_paths(temp.path());
+        for (key, value) in [
+            (RUNTIME_IDENTITY_LIFETIME_DAYS, "0"),
+            (BROWSER_SESSION_LIFETIME_DAYS, "3651"),
+            (BROWSER_SESSION_IDLE_TIMEOUT_MINUTES, "-1"),
+            (BROWSER_SESSION_IDLE_TIMEOUT_MINUTES, "1.5"),
+        ] {
+            let error = save_app_config_at(&paths, input(key, value)).unwrap_err();
+            assert!(error.contains(key));
+            assert!(!paths.settings_file_path.exists());
+            assert!(!paths.env_file_path.exists());
         }
     }
 

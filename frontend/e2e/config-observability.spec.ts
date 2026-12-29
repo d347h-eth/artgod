@@ -16,6 +16,53 @@ import {
 import { CONFIG_OBSERVABILITY_HARNESS } from './config-observability-harness.mjs';
 import { validateAdminConfigField } from '../src/lib/admin/configuration/validation';
 
+test('Advanced desktop lifetimes validate days and save a disabled or custom idle timeout', async ({
+	page
+}, testInfo) => {
+	const fields = createAdminConfigObservabilityFixture().groups.flatMap((group) => group.fields);
+	const controls = [
+		[SETTINGS_KEY.DESKTOP_RUNTIME_IDENTITY_LIFETIME_DAYS, '0', '720'],
+		[SETTINGS_KEY.DESKTOP_BROWSER_SESSION_LIFETIME_DAYS, '3651', '20'],
+		[SETTINGS_KEY.DESKTOP_BROWSER_SESSION_IDLE_TIMEOUT_MINUTES, '-1', '45']
+	] as const;
+	await page.goto(CONFIG_OBSERVABILITY_HARNESS.routePath, { waitUntil: 'networkidle' });
+	await page.getByRole('button', { name: 'advanced' }).click();
+	const save = page.getByRole('button', { name: 'save' });
+	const saved = async () => {
+		await save.click();
+		return JSON.parse(
+			(await page.getByTestId(ADMIN_CONFIG_OBSERVABILITY_TEST_ID.SavedConfig).textContent()) ?? ''
+		).values;
+	};
+	const defaults = await saved();
+	await assertNoHorizontalOverflow(page);
+	await attachSurface(page, testInfo, 'lifetime-defaults');
+	for (const [key, bad, valid] of controls) {
+		const field = fields.find((candidate) => candidate.key === key);
+		if (!field) throw new Error(`Missing desktop setting ${key}`);
+		const control = page.getByLabel(field.label);
+		expect(defaults[key]).toBe(getSettingDefault(key));
+		await expect(control).toHaveValue(getSettingDefault(key));
+		await control.fill(bad);
+		await expect(control).toHaveAttribute('aria-invalid', 'true');
+		await expect(save).toBeDisabled();
+		if (key === SETTINGS_KEY.DESKTOP_BROWSER_SESSION_IDLE_TIMEOUT_MINUTES) {
+			await page
+				.locator('label')
+				.filter({ has: control })
+				.getByRole('button', { name: 'Warning details' })
+				.hover();
+			await assertNoHorizontalOverflow(page);
+			await attachSurface(page, testInfo, 'lifetime-invalid');
+		}
+		await control.fill(valid);
+		await expect(control).toHaveAttribute('aria-invalid', 'false');
+	}
+	const custom = await saved();
+	for (const [key, , value] of controls) expect(custom[key]).toBe(value);
+	await attachSurface(page, testInfo, 'lifetime-custom');
+});
+
 test('RPC modes keep positive numeric settings and save explicit unlimited or disabled policies', async ({
 	page
 }, testInfo) => {
