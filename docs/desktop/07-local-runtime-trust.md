@@ -75,10 +75,14 @@ and reconnect. Removing an AppImage alone leaves the browser trust entry intact.
    Choose the entry for the actual browser packaging and profile. On macOS
    choose the login Keychain entry and accept the system prompt if shown.
 2. Select **Install**, confirm installed status, then start infrastructure.
-   Reopen the browser and use **Enter the Userland**. Stop on any certificate
-   warning. Verify the displayed address and complete pairing in the same
-   browser profile. The operating system opens the approval in its default
-   browser, so a different default profile can prevent ticket redemption.
+   **Enter the Userland** opens the default browser. To use another browser
+   or profile, open the workspace address shown in Admin there. Stop on any
+   certificate warning. Create a connection code and leave that tab open.
+   In Admin, verify the code against the one in that tab, review permissions
+   and choose **Connect browser**. The tab should connect in place, with no
+   new window or navigation in the default browser. Check the permissions
+   before choosing **Open workspace**. Repeat with another profile and
+   verify each can be revoked independently.
 3. Restart ArtGod. Verify that the address and fingerprint persist and a new
    session is required. Test **Repair** and **Remove** with the browser closed.
    After removal and browser restart, a fresh HTTPS visit should no longer be
@@ -101,10 +105,11 @@ runtime. A failed startup also closes the gateway before a retry.
    environment values.
 2. Supervisor checks backend TLS identity, epoch, nonce and semantic health before
    starting normal workers. An open port alone is insufficient.
-3. Native approval binds a short-lived, single-use ticket to a browser pairing
-   proof and selected permissions. The native command opens the return URL without
-   exposing its ticket to Admin JavaScript. Userland removes the fragment before
-   redemption. The workspace starts with collection discovery, which requires
+3. The browser displays a connection code derived from a private HttpOnly
+   cookie. The operator approves that code and the selected permissions in
+   Admin. The waiting tab collects the one-use decision over the same HTTPS
+   connection path. Only the matching browser profile can claim it. No URL
+   carries a credential. The workspace starts with collection discovery, which requires
    View collections. Admin warns before granting API access without it.
    Userland shows the granted permissions and offers reconnection in that case.
    Granting another permission never adds View collections implicitly.

@@ -40,7 +40,8 @@ Control uses bounded, newline-delimited JSON on private stdin/stdout pipes. The
 first response is `{event:"ready",status:{...}}`. Commands are `status`, `admit`
 with `challenge` and `scopes`, `revoke` with `sessionId`, `revokeAll`, `restart`, and
 `stop`. Each reply is `{ok:true,result:...}` or `{ok:false,error:...}`. Admission
-returns `result.ticketUrl` **only over this private pipe**. The additional
+records the selected permissions in native memory and returns an empty result.
+The additional
 `biddingBootstrap` command issues a synthetic credential for the fixed bidding
 service role. The runner must never print or persist either reply, expose bidder
 credentials to the browser or include them in test diagnostics. Status contains only public origin,
@@ -56,7 +57,9 @@ wallet and sends no marketplace or Ethereum requests.
 The browser runner may enroll `browser-root.pem` only in isolated test NSS/profile
 stores, using the maintained identity browser-test namespace pattern. It must not
 disable certificate verification. Use the displayed pairing challenge, request
-native admission, then navigate that same browser tab to the privately received
-ticket URL. Restart preserves the origin and synthetic database but replaces the
+native admission and wait for the originating page to connect in place.
+The runner also checks a second profile and stale codes in overlapping tabs.
+Use `--firefox` after the broker path to include Firefox on Linux.
+Restart preserves the origin and synthetic database but replaces the
 epoch and rejects prior cookies. EOF stops the fixture; a hard-killed driver closes
 the actual backend liveness pipe and the native NATS guard pipe.
