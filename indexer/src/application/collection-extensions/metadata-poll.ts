@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { resolveMetadataSource } from "@artgod/shared/media/metadata-url-override";
-import { HTTP_RETRYABLE_STATUS } from "@artgod/shared/network/http-fetch-resilience";
+import {
+    getHttpFetchRetryDelayMs,
+    HTTP_RETRYABLE_STATUS,
+} from "@artgod/shared/network/http-fetch-resilience";
 import type { Metrics } from "@artgod/shared/observability/metrics";
 import { logger } from "@artgod/shared/utils";
 import type { MetadataUpdatedToken } from "../../domain/metadata.js";
@@ -23,6 +26,7 @@ export const METADATA_POLL = {
     completed: "Metadata sweep completed",
     idleMs: 30_000,
     cooldownMs: 60_000,
+    maxCooldownMs: 300_000,
     failureThreshold: 3,
     intervalMs: 1_000,
 } as const;
@@ -34,6 +38,14 @@ export const METADATA_POLL_RESULT = {
     Failed: "failed",
 } as const;
 type Result = (typeof METADATA_POLL_RESULT)[keyof typeof METADATA_POLL_RESULT];
+
+function failureDelayMs(failures: number, threshold: number) {
+    if (failures < threshold) return 0;
+    return getHttpFetchRetryDelayMs(failures - threshold + 1, {
+        baseDelayMs: METADATA_POLL.cooldownMs,
+        maxDelayMs: METADATA_POLL.maxCooldownMs,
+    });
+}
 
 type PollInput = {
     chainId: number;
@@ -61,19 +73,12 @@ export function startMetadataPoller(input: PollInput): () => Promise<void> {
 async function run(input: PollInput, signal: AbortSignal) {
     const { chainId, store, metrics } = input;
     const { component, idleMs, cooldownMs, intervalMs } = METADATA_POLL;
-    const pause = async (ms: number) => {
-        // Long Retry-After values must not overflow a Node timer into a 1 ms wait.
-        const chunk = 2_147_483_647;
-        for (let left = ms; left > 0; left -= chunk)
-            await sleep(Math.min(left, chunk), undefined, {
-                signal,
-                ref: false,
-            });
-    };
+    const pause = (ms: number) => sleep(ms, undefined, { signal, ref: false });
     let nextRequestAt = 0;
     // Keep the offset stable across sweeps but vary it across short desktop sessions.
     const offset = Math.random();
     let failures = 0;
+    let throttles = 0;
 
     async function sweep(
         scope: MetadataPollScope,
@@ -131,20 +136,21 @@ async function run(input: PollInput, signal: AbortSignal) {
                 );
             signal.throwIfAborted();
             if (!metadata) {
-                failures++;
                 const limited =
                     status === HTTP_RETRYABLE_STATUS.TooManyRequests;
+                throttles = limited ? throttles + 1 : 0;
+                failures = limited ? 0 : failures + 1;
+                const localBackoffMs = limited
+                    ? failureDelayMs(throttles, 1)
+                    : failureDelayMs(failures, METADATA_POLL.failureThreshold);
+                const serverDelayMs = retryAfterMs ?? 0;
+                const delayMs = Math.max(localBackoffMs, serverDelayMs);
                 count(
                     limited
                         ? METADATA_POLL_RESULT.RateLimited
                         : METADATA_POLL_RESULT.Failed,
                 );
-                if (
-                    limited ||
-                    retryAfterMs ||
-                    failures >= METADATA_POLL.failureThreshold
-                ) {
-                    const delayMs = Math.max(cooldownMs, retryAfterMs ?? 0);
+                if (delayMs > 0) {
                     logger.warn(
                         limited
                             ? METADATA_POLL.rateLimited
@@ -152,7 +158,7 @@ async function run(input: PollInput, signal: AbortSignal) {
                         {
                             ...context,
                             status,
-                            failures,
+                            failures: limited ? throttles : failures,
                             delayMs,
                         },
                     );
@@ -161,6 +167,7 @@ async function run(input: PollInput, signal: AbortSignal) {
                 continue;
             }
             failures = 0;
+            throttles = 0;
             if (!policy.isTransition(tokenId, metadata)) {
                 count(METADATA_POLL_RESULT.Unchanged);
                 continue;

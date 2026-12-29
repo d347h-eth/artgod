@@ -1,3 +1,4 @@
+import { logger } from "../utils/logger.js";
 import {
     HTTP_FETCH_PHASE,
     type HttpFetchObserver,
@@ -42,6 +43,8 @@ export const HTTP_REDIRECT_MODE = {
 } as const satisfies Record<string, RequestRedirect>;
 
 export const HTTP_RETRY_AFTER_HEADER = "retry-after";
+export const MAX_HTTP_RETRY_AFTER_MS = 3_600_000;
+export const HTTP_RETRY_AFTER_CLAMPED = "HTTP Retry-After delay capped";
 const TOKEN_METADATA_ACCEPT = "application/json,text/plain;q=0.9,*/*;q=0.1";
 
 // HTTP statuses that are generally transient for idempotent metadata/media fetches.
@@ -85,13 +88,23 @@ export class HttpFetchRetryableStatusError extends HttpFetchStatusError {
     }
 }
 
-/** Retry-After accepts either a delay in seconds or an HTTP date. */
+/** Bound untrusted delay seconds and dates before either timers or durable schedules use them. */
 export function readRetryAfterMs(headers: Headers): number | undefined {
     const value = headers.get(HTTP_RETRY_AFTER_HEADER);
     if (!value) return undefined;
     const seconds = /^\d+$/.test(value.trim()) ? Number(value.trim()) : null;
     const delay =
         seconds === null ? Date.parse(value) - Date.now() : seconds * 1000;
+    if (delay > MAX_HTTP_RETRY_AFTER_MS) {
+        logger.warn(HTTP_RETRY_AFTER_CLAMPED, {
+            requestedMs: Math.min(delay, Number.MAX_SAFE_INTEGER),
+            ...(delay > Number.MAX_SAFE_INTEGER
+                ? { requestedMsOverflow: true }
+                : {}),
+            cappedMs: MAX_HTTP_RETRY_AFTER_MS,
+        });
+        return MAX_HTTP_RETRY_AFTER_MS;
+    }
     return Number.isSafeInteger(delay) ? Math.max(0, delay) : undefined;
 }
 
@@ -276,7 +289,7 @@ export async function fetchWithHttpRequestTimeout(
 // Computes bounded exponential backoff for normal HTTP fetch retries.
 export function getHttpFetchRetryDelayMs(
     attempt: number,
-    policy: HttpFetchRetryPolicy,
+    policy: Pick<HttpFetchRetryPolicy, "baseDelayMs" | "maxDelayMs">,
 ): number {
     const exp = Math.max(0, attempt - 1);
     const delay = policy.baseDelayMs * Math.pow(2, exp);

@@ -249,6 +249,53 @@ describe("111K direct egg polling", () => {
         expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(1000);
     });
 
+    it.each([
+        [HTTP_RETRYABLE_STATUS.TooManyRequests, [60, 120, 240, 300, 300]],
+        [
+            HTTP_RETRYABLE_STATUS.ServiceUnavailable,
+            [1, 1, 60, 120, 240, 300, 300],
+        ],
+    ] as const)(
+        "bounds consecutive HTTP %i cooldowns and resets after a valid egg",
+        async (status, intervals) => {
+            const { start, observed } = await fixture(
+                Array.from({ length: intervals.length + 3 }, (_, i) =>
+                    String(i + 1),
+                ),
+            );
+            const fail = () => new Response(null, { status });
+            for (const _ of intervals)
+                observed.mockImplementationOnce(async () => fail());
+            observed
+                .mockResolvedValueOnce(Response.json(egg))
+                .mockImplementationOnce(async () => fail());
+            start();
+            await vi.advanceTimersByTimeAsync(0);
+            let visits = 1;
+            for (const seconds of [...intervals, 1, intervals[0]]) {
+                await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
+                expect(observed).toHaveBeenCalledTimes(visits);
+                await vi.advanceTimersByTimeAsync(1);
+                expect(observed).toHaveBeenCalledTimes(++visits);
+            }
+        },
+    );
+
+    it("honors a short Retry-After before ordinary failures trigger local backoff", async () => {
+        const { start, observed } = await fixture(["1", "2"]);
+        observed.mockResolvedValueOnce(
+            new Response(null, {
+                status: HTTP_RETRYABLE_STATUS.ServiceUnavailable,
+                headers: { [HTTP_RETRY_AFTER_HEADER]: "2" },
+            }),
+        );
+        start();
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(observed).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(observed).toHaveBeenCalledTimes(2);
+    });
+
     it("honors Retry-After across tokens and exposes 429s in logs and the runtime scrape", async () => {
         const { start, observed, metrics } = await fixture(["1", "2", "3"]);
         const warn = vi.spyOn(logger, "warn");
