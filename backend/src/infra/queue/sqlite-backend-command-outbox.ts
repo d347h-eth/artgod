@@ -7,7 +7,10 @@ import {
 } from "@artgod/shared/queue/outbox-retry";
 import { db } from "@artgod/shared/database";
 import { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";
-import { persistAcceptedOperation } from "../security/sqlite-accepted-operation.js";
+import {
+    persistAcceptedOperation,
+    recordRetiredReceipts,
+} from "../security/sqlite-accepted-operation.js";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { CATALOG_MUTATION_RESOURCE as RESOURCE } from "../../application/security/catalog-mutation-resources.js";
 import { BOOTSTRAP_QUEUE_NAME } from "@artgod/shared/bootstrap/jobs";
@@ -170,12 +173,23 @@ const NEXT_COMMAND = `SELECT o.enqueue_sequence FROM backend_command_outbox o
         AND prior.enqueue_sequence<o.enqueue_sequence
     ) ORDER BY o.enqueue_sequence LIMIT 1`;
 
+// A claimed, outstanding or rejected command still needs its provenance.
+// Results from earlier builds without a replay deadline must survive too.
+const UNREFERENCED =
+    "NOT EXISTS (SELECT 1 FROM backend_command_outbox o WHERE o.accepted_operation_id=a.operation_id)";
+const EXPIRED_RECEIPTS = `SELECT a.rowid FROM runtime_accepted_operations a
+    WHERE a.replay_until<=? AND ${UNREFERENCED} ORDER BY a.replay_until LIMIT ?`;
+
 export const BACKEND_DELIVERY_POLICY = {
     ...OUTBOX_RETRY,
     PollMs: 250,
     AttemptTimeoutMs: 15_000,
     BrokerTimeoutMs: 5_000,
     MaxAttempts: 10,
+    CompletedRetentionMs: 7 * 86_400_000,
+    CleanupBatchRows: 250,
+    CleanupIntervalMs: 20 * 60_000,
+    CleanupContinuationMs: 1_000,
 } as const;
 
 function reportRejection(commandId: string, attempts: number, reason: string) {
@@ -190,8 +204,8 @@ function reportRejection(commandId: string, attempts: number, reason: string) {
     );
 }
 
-/** Sample only outstanding work and rejected commands. No payloads or
- * resource IDs are used as metric labels. */
+/** octet_length uses SQLite's stored length without loading JSON into Node.
+ * The storage sampler also monitors WAL growth and free disk space. */
 export function observeBackendDelivery(
     metrics: Metrics,
     now = Date.now(),
@@ -209,6 +223,45 @@ export function observeBackendDelivery(
     };
     metrics.gauge("backend_command_outstanding", backlog.pending);
     metrics.gauge("backend_command_rejected", backlog.rejected);
+    const retained = db
+        .prepare<[]>(
+            `SELECT count(*) AS rows, coalesce(sum(octet_length(payload_json)),0) AS bytes,
+         (SELECT min(completed_at) FROM backend_command_outbox WHERE state='completed') AS oldest
+         FROM backend_command_outbox`,
+        )
+        .get() as { rows: number; bytes: number; oldest: number | null };
+    const receipts = db
+        .prepare<[]>(
+            `SELECT count(*) AS rows, coalesce(sum(octet_length(result_json)),0) AS bytes,
+        (SELECT min(a.replay_until) FROM runtime_accepted_operations a WHERE a.replay_until IS NOT NULL AND ${UNREFERENCED}) AS oldest
+        FROM runtime_accepted_operations`,
+        )
+        .get() as { rows: number; bytes: number; oldest: number | null };
+    metrics.gauge("backend_command_retained_rows", retained.rows);
+    metrics.gauge("backend_command_payload_bytes", retained.bytes);
+    metrics.gauge("backend_receipt_retained_rows", receipts.rows);
+    metrics.gauge("backend_receipt_result_bytes", receipts.bytes);
+    const receiptLag = Math.max(0, now - (receipts.oldest ?? now));
+    const deliveryLag = Math.max(
+        0,
+        now -
+            (retained.oldest ?? now) -
+            BACKEND_DELIVERY_POLICY.CompletedRetentionMs,
+    );
+    metrics.gauge("backend_receipt_cleanup_lag_seconds", receiptLag / 1000);
+    metrics.gauge("backend_command_cleanup_lag_seconds", deliveryLag / 1000);
+    if (
+        Math.max(receiptLag, deliveryLag) >
+        2 * BACKEND_DELIVERY_POLICY.CleanupIntervalMs
+    )
+        logger.warn(
+            "Backend cleanup overdue. Check available disk space and publisher errors.",
+            {
+                component: "BackendCommandPublisher",
+                receiptLagMs: receiptLag,
+                deliveryLagMs: deliveryLag,
+            },
+        );
     metrics.gauge(
         "backend_command_oldest_seconds",
         backlog.oldest === null ? 0 : Math.max(0, now - backlog.oldest) / 1000,
@@ -218,6 +271,35 @@ export function observeBackendDelivery(
 /** A generation fence prevents an old publisher from completing a reclaimed row. */
 export class SqliteBackendCommandOutbox {
     constructor(private readonly owner: string) {}
+
+    /** One indexed batch per pass. Idle polls never acquire the writer. */
+    prune(now: number): boolean {
+        const { CompletedRetentionMs, CleanupBatchRows } =
+            BACKEND_DELIVERY_POLICY;
+        const expired =
+            "SELECT enqueue_sequence FROM backend_command_outbox WHERE state='completed' AND completed_at<=? ORDER BY completed_at LIMIT ?";
+        const cutoff = now - CompletedRetentionMs;
+        let completed = 0;
+        if (db.prepare<[number, number]>(expired).get(cutoff, 1))
+            completed = db
+                .prepare<
+                    [number, number]
+                >(`DELETE FROM backend_command_outbox WHERE enqueue_sequence IN (${expired})`)
+                .run(cutoff, CleanupBatchRows).changes;
+        let receipts = 0;
+        if (db.prepare<[number, number]>(EXPIRED_RECEIPTS).get(now, 1))
+            receipts = db.writeTransaction(() => {
+                const retired = db
+                    .prepare<
+                        [number, number]
+                    >(`DELETE FROM runtime_accepted_operations WHERE rowid IN (${EXPIRED_RECEIPTS}) RETURNING replay_until`)
+                    .pluck()
+                    .all(now, CleanupBatchRows) as number[];
+                if (retired.length) recordRetiredReceipts(Math.max(...retired));
+                return retired.length;
+            })();
+        return completed === CleanupBatchRows || receipts === CleanupBatchRows;
+    }
 
     recoverPreviousOwner(): void {
         if (
@@ -324,6 +406,19 @@ export class SqliteBackendCommandOutbox {
             .run(command.commandId, command.owner, command.generation).changes;
         if (changed !== 1)
             throw new Error("Cache cleanup no longer owns the command");
+    }
+
+    /** Refund only the current interrupted claim. Keep the generation fence,
+     * original broker message ID and any completed cache detachment. */
+    release(command: ClaimedBackendCommand): boolean {
+        return (
+            db
+                .prepare<
+                    [string, string, number]
+                >("UPDATE backend_command_outbox SET state='pending', attempts=attempts-1, next_attempt_at=0, claim_owner=NULL, claimed_at=NULL " + "WHERE command_id=? AND claim_owner=? AND claim_generation=? AND state='claimed'")
+                .run(command.commandId, command.owner, command.generation)
+                .changes === 1
+        );
     }
 
     settle(command: ClaimedBackendCommand, error?: unknown): boolean {

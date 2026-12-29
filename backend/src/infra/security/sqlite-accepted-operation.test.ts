@@ -43,15 +43,21 @@ describe("accepted command transaction", () => {
         db.exec(
             "CREATE TABLE trading_job_commands (command_id INTEGER PRIMARY KEY, value TEXT)",
         );
-        db.exec(
-            readFileSync(
-                new URL(
-                    "../../../../database/migrations/074_runtime_accepted_operations.sql",
-                    import.meta.url,
+        for (const name of [
+            "074_runtime_accepted_operations.sql",
+            "076_backend_command_outbox.sql",
+            "089_backend_delivery_retention.sql",
+        ]) {
+            db.exec(
+                readFileSync(
+                    new URL(
+                        "../../../../database/migrations/" + name,
+                        import.meta.url,
+                    ),
+                    "utf8",
                 ),
-                "utf8",
-            ),
-        );
+            );
+        }
     });
     afterEach(() => {
         db.raw.close();

@@ -1,3 +1,7 @@
+import {
+    newOperationId,
+    OPERATION_REPLAY_MS,
+} from "@artgod/shared/security/application-authority";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -87,7 +91,8 @@ function authorized<T extends object>(
             commands.execute(operation, resource, input, false),
     );
 }
-function invoke<T>(operation: () => T, id = "catalog-operation-one"): T {
+const originalId = newOperationId();
+function invoke<T>(operation: () => T, id = originalId): T {
     return withApplicationCaller(epoch, operation, id);
 }
 function count(table: string): number {
@@ -147,6 +152,74 @@ function bootstrap() {
 }
 
 describe("accepted catalog transactions and durable queue ownership", () => {
+    it("never executes an expired operation again after pruning its receipt", async () => {
+        const writes = vi.fn(() => ({ queuedJobs: 1 }));
+        const port = authorized(
+            {
+                scheduleBackfill: (_input: { chainRef: string }) =>
+                    ACCEPTED_MUTATION_UNIT.run(writes),
+            },
+            CATALOG_MUTATION_RESOURCE.backfill,
+        );
+        const id = newOperationId();
+        const submit = () =>
+            invoke(() => port.scheduleBackfill({ chainRef: chain.slug }), id);
+        const first = await submit();
+        const outbox = new SqliteBackendCommandOutbox("test");
+        const now = Date.now();
+        const advance = vi
+            .spyOn(Date, "now")
+            .mockReturnValue(now + OPERATION_REPLAY_MS - 60_000);
+        try {
+            outbox.prune(Date.now());
+            epoch = "replacement";
+            expect(await submit()).toEqual(first);
+            expect(writes).toHaveBeenCalledOnce();
+            advance.mockReturnValue(now + OPERATION_REPLAY_MS + 60_000);
+            outbox.prune(Date.now());
+            expect(count("runtime_accepted_operations")).toBe(0);
+            await expect(submit()).rejects.toBeInstanceOf(
+                CommandResultUnavailableError,
+            );
+            // The clock is corrected after an accidental jump and the app restarts.
+            advance.mockRestore();
+            setDbPath(db.raw.name);
+            await expect(submit()).rejects.toBeInstanceOf(
+                CommandResultUnavailableError,
+            );
+            expect(first).toEqual({ queuedJobs: 1 });
+            expect(writes).toHaveBeenCalledOnce();
+        } finally {
+            advance.mockRestore();
+        }
+    });
+
+    it("recovers an undated legacy receipt but cannot execute a missing legacy ID", async () => {
+        const stored = { chainRef: chain.slug, z: 1, Z: 2 };
+        const legacy = crypto.randomUUID();
+        const task = vi.fn(() => ACCEPTED_MUTATION_UNIT.run(() => stored));
+        const raw = { scheduleBackfill: (_input: typeof stored) => task() };
+        const resource = CATALOG_MUTATION_RESOURCE.backfill;
+        const oldWriter = authorizeApplicationPort(
+            raw,
+            RUNTIME_SECURITY.scopes.catalogConfigure,
+            authority,
+            resource,
+        );
+        await invoke(() => oldWriter.scheduleBackfill(stored), legacy);
+        const port = authorized(raw, resource);
+        const submit = (id: string) =>
+            invoke(() => port.scheduleBackfill(stored), id);
+        expect(await submit(legacy)).toEqual(stored);
+        await expect(submit(crypto.randomUUID())).rejects.toBeInstanceOf(
+            CommandResultUnavailableError,
+        );
+        await expect(
+            submit(newOperationId(Date.now() + 60_000)),
+        ).rejects.toBeInstanceOf(CommandResultUnavailableError);
+        expect(task).toHaveBeenCalledOnce();
+    });
+
     it("never submits a lookup and distinguishes an overlapping probe from a different operation", async () => {
         let release!: () => void;
         let enter!: () => void;
@@ -184,6 +257,7 @@ describe("accepted catalog transactions and durable queue ownership", () => {
                 commands.execute(operation, resource, dto, false),
         );
         const outcomes = RUNTIME_SECURITY.operationOutcomes;
+        const ids = new Map<string, string>();
         const run = (
             id: string,
             lookup = false,
@@ -203,7 +277,7 @@ describe("accepted catalog transactions and durable queue ownership", () => {
                         return { error, outcome: currentOperationOutcome() };
                     }
                 },
-                id,
+                ids.get(id) ?? ids.set(id, newOperationId()).get(id)!,
                 lookup,
             );
         expect(await run("missing", true)).toEqual({
@@ -387,7 +461,7 @@ describe("accepted catalog transactions and durable queue ownership", () => {
                     fromBlock: 1,
                     toBlock: 1,
                 }),
-            "first-backfill",
+            newOperationId(),
         );
         await invoke(
             () =>
@@ -396,7 +470,7 @@ describe("accepted catalog transactions and durable queue ownership", () => {
                     fromBlock: 1,
                     toBlock: 1,
                 }),
-            "second-backfill",
+            newOperationId(),
         );
         const publisher = new SqliteBackendCommandOutbox("publisher");
         const first = publisher.claim()!;

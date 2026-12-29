@@ -29,6 +29,7 @@ export function startBackendCommandPublisher(config: {
     let stopped = false;
     let connection: NatsConnection | undefined;
     const brokerTimeout = policy.BrokerTimeoutMs;
+    const interrupted = new Error("Publisher stopped");
     let cancelAttempt: (() => void) | undefined;
     function delay(ms: number) {
         return new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -88,14 +89,13 @@ export function startBackendCommandPublisher(config: {
         const controller = new AbortController();
         let timer: ReturnType<typeof setTimeout>;
         const deadline = new Promise<never>((_, reject) => {
-            const interrupt = (reason: string) => {
-                const error = new Error(reason);
+            const interrupt = (error: Error) => {
                 controller.abort(error);
                 reject(error);
             };
-            cancelAttempt = () => interrupt("Publisher stopped");
+            cancelAttempt = () => interrupt(interrupted);
             timer = setTimeout(
-                () => interrupt("Backend delivery timed out"),
+                () => interrupt(new Error("Backend delivery timed out")),
                 policy.AttemptTimeoutMs,
             );
         });
@@ -117,6 +117,7 @@ export function startBackendCommandPublisher(config: {
     }
 
     const loop = (async () => {
+        let nextCleanup = 0;
         // If SQLite is busy after an external result, retry only its settlement.
         let pending:
             | { command: ClaimedBackendCommand; error?: Error }
@@ -124,6 +125,19 @@ export function startBackendCommandPublisher(config: {
         while (!stopped) {
             try {
                 if (!pending) {
+                    const now = Date.now();
+                    if (now >= nextCleanup) {
+                        nextCleanup = now + policy.CleanupIntervalMs;
+                        try {
+                            if (outbox.prune(now))
+                                nextCleanup =
+                                    now + policy.CleanupContinuationMs;
+                        } catch (error) {
+                            logger.warn("Backend delivery cleanup failed", {
+                                error: String(error),
+                            });
+                        }
+                    }
                     const command = outbox.claim();
                     if (!command) {
                         await delay(policy.PollMs);
@@ -132,7 +146,9 @@ export function startBackendCommandPublisher(config: {
                     pending = { command, error: await attempt(command) };
                 }
                 const { command, error } = pending;
-                if (
+                if (error === interrupted) {
+                    outbox.release(command);
+                } else if (
                     outbox.settle(command, error) &&
                     error &&
                     command.attempt < policy.MaxAttempts
@@ -149,6 +165,8 @@ export function startBackendCommandPublisher(config: {
                 }
                 pending = undefined;
             } catch (error) {
+                // A failed shutdown settlement must not be reported as clean.
+                if (stopped && pending) throw error;
                 logger.warn("Backend command queue unavailable", {
                     component: "BackendCommandPublisher",
                     operation: pending ? "settle" : "claim",
@@ -162,8 +180,11 @@ export function startBackendCommandPublisher(config: {
         async stop() {
             stopped = true;
             cancelAttempt?.();
-            await loop;
-            await connection?.close();
+            try {
+                await loop;
+            } finally {
+                await connection?.close();
+            }
         },
     };
 }

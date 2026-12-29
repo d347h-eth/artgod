@@ -9,10 +9,31 @@ import {
     authorizeApplicationPort,
     currentAcceptedOperation,
     currentOperationOutcome,
+    digestApplicationInput,
     withApplicationCaller,
 } from "./authorized-application.js";
 
 describe("application authority boundary", () => {
+    it("orders even collation-equivalent keys by code unit", () => {
+        const a = { nested: { "\u00e9": 1, "e\u0301": 2 } };
+        const b = { nested: { "e\u0301": 2, "\u00e9": 1 } };
+        expect(digestApplicationInput(a)).toBe(digestApplicationInput(b));
+    });
+
+    it("distinguishes domain bigint values from user-supplied objects and strings", () => {
+        const digests = [
+            42n,
+            { bigint: "42" },
+            "42",
+            "42n",
+            42,
+            { value: 42n },
+            "\0n42",
+            "\0\0n42",
+        ].map((value) => digestApplicationInput([{ value }]));
+        expect(new Set(digests).size).toBe(digests.length);
+    });
+
     it("denies receipt lookup on a read-only or unregistered application port before dispatch", async () => {
         let reads = 0;
         const lookup = authorizeApplicationPort(

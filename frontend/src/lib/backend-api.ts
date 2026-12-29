@@ -1603,6 +1603,12 @@ async function submitBodyRequest<T>(
 				continue;
 			}
 			if (!operation || output?.signal?.aborted) throw error;
+			// The server has retired this ID. Show the failure and require a
+			// separate user action before minting a replacement ID.
+			if (error instanceof BackendApiError && error.operationOutcome === RUNTIME_SECURITY.operationOutcomes.expired) {
+				operation.complete();
+				throw error;
+			}
 			// A rejection after an earlier uncertain attempt cannot exclude an
 			// already committed change. Only the original receipt can settle it.
 			if (rejected && !operation.retry) {

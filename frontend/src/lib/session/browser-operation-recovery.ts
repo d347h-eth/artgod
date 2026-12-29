@@ -1,4 +1,11 @@
 import { LOCAL_STORAGE_KEYS } from '$lib/local-storage-keys';
+import {
+	canonicalCommandInput,
+	legacyCommandInput,
+	isStoredOperationId,
+	newOperationId,
+	operationIssuedAt
+} from '@artgod/shared/security/application-authority';
 
 const MAX_PENDING_OPERATIONS = 128;
 const CURRENT_VERSION = 2;
@@ -12,7 +19,6 @@ type StoredOperation = {
 export type BrowserCommandTarget = { scope: string; keys?: readonly string[] };
 export type BrowserWriteIntent = { target: BrowserCommandTarget; base?: [string, number] };
 const DIGEST = /^[0-9a-f]{64}$/;
-const OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /** Retains only input hashes and non-secret IDs, never payloads, cookies or tickets. */
 export class BrowserOperationRecovery {
@@ -34,7 +40,7 @@ export class BrowserOperationRecovery {
 					typeof entry.digest === 'string' &&
 					DIGEST.test(entry.digest) &&
 					typeof entry.id === 'string' &&
-					OPERATION_ID.test(entry.id)
+					isStoredOperationId(entry.id)
 				) {
 					const legacy = entry.version === undefined;
 					const size = legacy ? this.legacy.size : this.pending.size - this.legacy.size;
@@ -82,19 +88,34 @@ export class BrowserOperationRecovery {
 		body: unknown,
 		intent?: BrowserWriteIntent
 	): Promise<{ id: string; retry: boolean; complete: (supersede?: boolean) => void }> {
-		const input = [method, path, canonical(body)];
+		const input = [method, path, canonicalCommandInput(body)];
 		const legacyDigest = await hash(input);
 		// The same pause after a later activation is a new intent. Earlier builds
 		// knew only the body hash, so an exact legacy retry still needs its old ID.
-		const digest =
+		let digest =
 			intent?.base && !this.legacy.has(legacyDigest)
 				? await hash([...input, intent.base])
 				: legacyDigest;
+		// Reuse any outstanding undated ID even if the ordering of mixed-case
+		// keys changed. A new ID would turn a retry into a second command.
+		if (
+			!this.pending.has(digest) &&
+			Array.from(this.pending.values()).some((entry) => operationIssuedAt(entry.id) === null)
+		) {
+			const oldInput = [method, path, legacyCommandInput(body)];
+			const oldDigest = await hash(oldInput);
+			const key =
+				intent?.base && !this.legacy.has(oldDigest)
+					? await hash([...oldInput, intent.base])
+					: oldDigest;
+			const old = this.pending.get(key);
+			if (old && operationIssuedAt(old.id) === null) digest = key;
+		}
 		const resourceDigest = intent
 			? await hash([intent.target.scope, intent.target.keys])
 			: undefined;
 		const previous = this.pending.get(digest);
-		const id = previous?.id ?? crypto.randomUUID();
+		const id = previous?.id ?? newOperationId();
 		if (!previous) {
 			// Never evict an uncertain operation and silently risk issuing it twice.
 			if (this.pending.size - this.legacy.size >= MAX_PENDING_OPERATIONS) {
@@ -146,17 +167,7 @@ async function hash(value: unknown): Promise<string> {
 
 /** Compare submitted settings independent of the key order in a stored receipt. */
 export function sameCommandInput(left: unknown, right: unknown): boolean {
-	return JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
-}
-
-function canonical(value: unknown): unknown {
-	if (Array.isArray(value)) return value.map(canonical);
-	if (value && typeof value === 'object') {
-		return Object.fromEntries(
-			Object.entries(value)
-				.sort(([left], [right]) => left.localeCompare(right))
-				.map(([key, item]) => [key, canonical(item)])
-		);
-	}
-	return value;
+	return (
+		JSON.stringify(canonicalCommandInput(left)) === JSON.stringify(canonicalCommandInput(right))
+	);
 }

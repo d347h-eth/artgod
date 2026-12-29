@@ -1,3 +1,4 @@
+import { newOperationId } from "@artgod/shared/security/application-authority";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -149,6 +150,7 @@ function fixture(reader = readAcceptedResult) {
     };
 }
 
+const ids = new Map<string, string>();
 function verify<T>(
     id: string,
     operation: () => Promise<T>,
@@ -164,7 +166,7 @@ function verify<T>(
                 expect(currentOperationOutcome()).toBe(expected);
             }
         },
-        id,
+        ids.get(id) ?? ids.set(id, newOperationId()).get(id)!,
         lookup,
     );
 }
