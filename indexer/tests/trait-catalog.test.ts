@@ -9,7 +9,12 @@ import {
     METADATA_REFRESH_REASON,
     METADATA_REFRESH_SOURCE,
 } from "../src/domain/domain-jobs.js";
-import { createMetadataPendingFollowups } from "../src/application/metadata/pending-followups.js";
+import {
+    createMetadataPendingFollowups,
+    createMetadataPollFollowups,
+} from "../src/application/metadata/pending-followups.js";
+import { advanceChainSyncRevision } from "../src/infra/storage/sqlite-chain-revisions.js";
+import { QUEUE_NAMES } from "../src/domain/queues.js";
 import { SqliteMetadataRefreshFollowups } from "../src/infra/metadata/sqlite-refresh-followups.js";
 import { SqliteQueueOutbox } from "../src/infra/queue/sqlite-queue-outbox.js";
 import { SqliteTokenSetRegistry } from "../src/infra/token-sets/sqlite.js";
@@ -103,6 +108,19 @@ function observe(
         { ready: true },
         2,
         afterWrite,
+    );
+}
+function own(tokenId: string) {
+    db.prepare(
+        "INSERT INTO nft_balances(chain_id,collection_id,contract_address,token_id,owner,amount,last_block_number,last_block_hash,last_block_timestamp,last_tx_hash,last_log_index) VALUES(?,?,?,?,?,'1',101,?,1,?,0)",
+    ).run(
+        chainId,
+        collectionId,
+        contract,
+        tokenId,
+        NFT111K_TEST_OWNER,
+        zeroHash,
+        zeroHash,
     );
 }
 function drain() {
@@ -572,16 +590,7 @@ describe("local trait catalog lifecycle", () => {
             { key: NFT111K_METADATA.Type, value: "egg" },
         ]);
 
-        db.prepare(
-            "INSERT INTO nft_balances(chain_id,collection_id,contract_address,token_id,owner,amount,last_block_number,last_block_hash,last_block_timestamp,last_tx_hash,last_log_index) VALUES(?,?,?,'81',?,'1',101,?,1,?,0)",
-        ).run(
-            chainId,
-            collectionId,
-            contract,
-            NFT111K_TEST_OWNER,
-            zeroHash,
-            zeroHash,
-        );
+        own("81");
         documents.delete("81");
         expect(
             await domain.handleMetadataRefresh({
@@ -727,5 +736,141 @@ describe("local trait catalog lifecycle", () => {
             chainId,
             collectionId,
         });
+    });
+
+    it("commits an observed transition, catalog revision and retained effects together, once", () => {
+        const trait = {
+            key: NFT111K_METADATA.Type,
+            value: NFT111K_METADATA.Egg,
+        };
+        const scope = { ...install, contract, trait };
+        const id = "127";
+        observe(id, [trait]);
+        observe("128", driMi);
+        own(id);
+        drain();
+        const snapshot = metadata.pollToken(scope, id)!;
+        const artwork = {
+            uri: "https://metadata.example/127.json",
+            rawJson: "{}",
+            image: "https://media.example/127.png",
+            animationUrl: "https://media.example/127.gif",
+            attributes: driMi.map(({ key, value }) => ({
+                traitType: key,
+                value,
+            })),
+        };
+        const outbox = new SqliteQueueOutbox();
+        const retain = createMetadataPollFollowups({
+            chainId,
+            followups: new SqliteMetadataRefreshFollowups(outbox),
+            extensions: new SqliteCollectionExtensions(debug),
+            imagePolicy: {
+                getImageCachePolicyConfig: () => ({
+                    imageCacheMode: IMAGE_CACHE_MODE.RefreshOnMetadata,
+                    maxDimension: null,
+                }),
+            },
+            outbox,
+        });
+        const apply = (fail = false) =>
+            metadata.applyPolledMetadata(
+                scope,
+                snapshot,
+                artwork,
+                (updated) => {
+                    retain(updated, "observation");
+                    if (fail) throw new Error("failed follow-up");
+                },
+            );
+        const jobs = () =>
+            db.raw
+                .prepare(
+                    "SELECT queue_name FROM queue_outbox WHERE collection_id=?",
+                )
+                .pluck()
+                .all(collectionId);
+        expect(() => apply(true)).toThrow("failed follow-up");
+        expect(metadata.pollTokenIds(scope)).toEqual([id]);
+        expect(jobs()).toEqual([]);
+        expect(apply()).toBe(true);
+        expect(apply()).toBe(false);
+        expect(metadata.pollTokenIds(scope)).toEqual([]);
+        expect(readCanonicalTokenTraits(chainId, collectionId, id)).toEqual(
+            driMi,
+        );
+        expect(
+            db
+                .prepare(
+                    "SELECT image, animation_url FROM token_metadata WHERE collection_id=? AND token_id=?",
+                )
+                .get(collectionId, id),
+        ).toEqual({
+            image: artwork.image,
+            animation_url: artwork.animationUrl,
+        });
+        expect(jobs().sort()).toEqual(
+            [
+                QUEUE_NAMES.CollectionExtensionArtifacts,
+                QUEUE_NAMES.TokenImageCache,
+            ].sort(),
+        );
+        drain();
+        expect(values(published(), id)).toEqual(driMi);
+    });
+
+    it("rejects a late poll on disable, pause, rollback, newer metadata, active retries or loss of ownership", () => {
+        const trait = {
+            key: NFT111K_METADATA.Type,
+            value: NFT111K_METADATA.Egg,
+        };
+        const scope = { ...install, contract, trait };
+        const id = "129";
+        observe(id, [trait]);
+        own(id);
+        const apply = (
+            snapshot: NonNullable<ReturnType<typeof metadata.pollToken>>,
+        ) =>
+            metadata.applyPolledMetadata(
+                scope,
+                snapshot,
+                {
+                    uri: "https://metadata.example/129",
+                    rawJson: "{}",
+                    attributes: [],
+                },
+                () => {
+                    throw new Error("stale write");
+                },
+            );
+        const snapshot = metadata.pollToken(scope, id)!;
+        const installs = new SqliteCollectionExtensions(debug);
+        installs.upsertInstall({ ...install, enabled: false });
+        expect(apply(snapshot)).toBe(false);
+        installs.upsertInstall(install);
+        const status = db.prepare(
+            "UPDATE collections SET status=? WHERE collection_id=?",
+        );
+        status.run(COLLECTION_STATUS.Paused, collectionId);
+        expect(apply(snapshot)).toBe(false);
+        status.run(COLLECTION_STATUS.Live, collectionId);
+        advanceChainSyncRevision(chainId);
+        expect(apply(snapshot)).toBe(false);
+        const current = metadata.pollToken(scope, id)!;
+        observe(id, [trait]);
+        expect(apply(current)).toBe(false);
+        const request = metadata.pollToken(scope, id)!;
+        metadata.begin(metadata.target(chainId, collectionId, id)!, {}, 1);
+        expect(apply(request)).toBe(false);
+        db.prepare("DELETE FROM metadata_pending WHERE collection_id=?").run(
+            collectionId,
+        );
+        db.prepare("DELETE FROM nft_balances WHERE collection_id=?").run(
+            collectionId,
+        );
+        expect(apply(request)).toBe(false);
+        expect(readCanonicalTokenTraits(chainId, collectionId, id)).toEqual([
+            trait,
+        ]);
     });
 });
