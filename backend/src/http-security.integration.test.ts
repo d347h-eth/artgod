@@ -1,3 +1,4 @@
+import { newOperationId } from "@artgod/shared/security/application-authority";
 import { TLSSocket } from "node:tls";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -56,7 +57,7 @@ const host = new URL(origin).host;
 const writeHeaders = {
     host,
     ...buildApiCsrfHeaders(origin, "a".repeat(32)),
-    [headers.operationId]: "operation-test-1001",
+    [headers.operationId]: newOperationId(),
 };
 const methods = [
     ["POST", "/%61pi/guard"],
@@ -277,7 +278,7 @@ describe("installed bidding wakes", () => {
                     ...writeHeaders,
                     "content-type": undefined,
                     [headers.session]: scopes.biddingConfigure,
-                    [headers.operationId]: "operation-archive-test",
+                    [headers.operationId]: newOperationId(),
                 },
             });
             expect(archive.statusCode, archive.payload).toBe(200);

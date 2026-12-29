@@ -2,7 +2,11 @@
 // Run after build:userland and build:desktop-runtime with yarn node --import tsx.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
+import {
+    newOperationId,
+    OPERATION_REPLAY_MS,
+} from "../../shared/security/application-authority.ts";
 import {
     mkdirSync,
     mkdtempSync,
@@ -433,7 +437,7 @@ try {
                 document.documentElement.dataset.artgodHydrated === "1",
         ),
     );
-    const anonymous = await mutate(page, randomUUID());
+    const anonymous = await mutate(page, newOperationId());
     assert.equal(
         anonymous.status,
         401,
@@ -487,7 +491,7 @@ try {
         "Scope-limited session reads a bidding job",
         (await browserFetch(page, tokenJobPath)).status === 200,
     );
-    const denied = await mutate(page, randomUUID());
+    const denied = await mutate(page, newOperationId());
     check(
         "Scope-limited session receives a definitive rejection without a write",
         denied.status === 403 &&
@@ -496,7 +500,7 @@ try {
     );
     check(
         "A session without collection management cannot purge a collection",
-        (await mutate(page, randomUUID(), confirmation, purge)).status ===
+        (await mutate(page, newOperationId(), confirmation, purge)).status ===
             403 && hasPrepared(),
     );
     const recoveryHeaders = {
@@ -516,6 +520,37 @@ try {
             403,
     );
     await command("revoke", { sessionId: readOnlyId });
+    const catalogId = await admit(page, status, [contract.scopes.catalogRead]);
+    const browsing = await context.newPage();
+    try {
+        const collection = `${status.origin}/ethereum/${fixture.collectionSlug}`;
+        const owner = "0x" + "2".repeat(40);
+        const visits = [
+            [
+                collection,
+                `.breadcrumbs-current:text-is("${fixture.collectionSlug}")`,
+            ],
+            [`${collection}/1`, `iframe[src="${TOKEN_MEDIA_FRAME.path}"]`],
+            [
+                `${collection}/holders/${owner}`,
+                `.breadcrumbs-current:text-is("${owner}")`,
+            ],
+        ];
+        for (const [index, [url, selector]] of visits.entries()) {
+            await browsing.goto(url, { waitUntil: "networkidle" });
+            await browsing.locator(selector).first().waitFor({ timeout: 5000 });
+            await browsing.screenshot({
+                path: join(run, `catalog-${index}.png`),
+            });
+            check(
+                `View collections alone can browse ${new URL(url).pathname}`,
+                (await browserFetch(browsing, tokenJobPath)).status === 403,
+            );
+        }
+    } finally {
+        await browsing.close();
+        await command("revoke", { sessionId: catalogId });
+    }
     const sessionId = await admit(page, status, [
         contract.scopes.biddingRead,
         contract.scopes.biddingConfigure,
@@ -541,7 +576,7 @@ try {
         method: encodedMutation.method,
         headers: {
             "content-type": "application/json",
-            [contract.headers.operationId]: randomUUID(),
+            [contract.headers.operationId]: newOperationId(),
         },
         body: JSON.stringify(fixture.mutation.body),
     });
@@ -645,7 +680,7 @@ try {
     }
     const absent = await mutate(
         page,
-        randomUUID(),
+        newOperationId(),
         undefined,
         encodedMutation,
         contract.operationRecovery.lookup,
@@ -656,9 +691,20 @@ try {
             absent.outcome === contract.operationOutcomes.unknown &&
             receipts().length === 0,
     );
+    const expired = await mutate(
+        page,
+        newOperationId(Date.now() - OPERATION_REPLAY_MS - 1000),
+    );
+    check(
+        "An expired submission cannot create a fresh command",
+        expired.status === 404 &&
+            expired.outcome === contract.operationOutcomes.expired &&
+            receipts().length === 0 &&
+            commands().length === 0,
+    );
     const invalidLookup = await mutate(
         page,
-        randomUUID(),
+        newOperationId(),
         undefined,
         encodedMutation,
         "invalid",
@@ -667,7 +713,7 @@ try {
         "An invalid recovery mode fails before execution",
         invalidLookup.status === 400 && receipts().length === 0,
     );
-    const oversized = await mutate(page, randomUUID(), {
+    const oversized = await mutate(page, newOperationId(), {
         ...fixture.mutation.body,
         padding: "x".repeat(contract.limits.requestBodyBytes),
     });
@@ -677,7 +723,7 @@ try {
             oversized.outcome === contract.operationOutcomes.rejected &&
             receipts().length === 0,
     );
-    const invalid = await mutate(page, randomUUID(), {
+    const invalid = await mutate(page, newOperationId(), {
         ...fixture.mutation.body,
         quantity: 0,
     });
@@ -687,7 +733,7 @@ try {
             invalid.outcome === contract.operationOutcomes.rejected &&
             receipts().length === 0,
     );
-    const operationId = randomUUID();
+    const operationId = newOperationId();
     const first = await mutate(page, operationId);
     check(
         "Authorized browser mutation commits desired state and durable command",
@@ -744,7 +790,7 @@ try {
         fromBlock: 1,
         toBlock: 1,
     };
-    const catalogOperationId = randomUUID();
+    const catalogOperationId = newOperationId();
     const catalogRows = () =>
         database
             .prepare(
@@ -930,7 +976,7 @@ try {
     );
     check(
         "Native revocation denies subsequent browser mutation without deleting accepted work",
-        (await mutate(page, randomUUID())).status === 401 &&
+        (await mutate(page, newOperationId())).status === 401 &&
             receipts().length === 1,
     );
     await admit(page, status, [
@@ -946,7 +992,7 @@ try {
     checkBackendTempEnvironment(status, "Restarted");
     check(
         "Previous epoch browser cookies cannot authorize new work",
-        (await mutate(page, randomUUID())).status === 401 &&
+        (await mutate(page, newOperationId())).status === 401 &&
             receipts().length === 1,
     );
     await admit(page, status, [
@@ -996,7 +1042,7 @@ try {
         ["PUT", tokenBody],
         ["DELETE", {}],
     ]) {
-        const tokenOperationId = randomUUID();
+        const tokenOperationId = newOperationId();
         const command = { ...tokenCommand, method };
         const saved = await mutate(page, tokenOperationId, input, command);
         const committed = receipts();
@@ -1032,7 +1078,7 @@ try {
         save: (jobStatus) =>
             mutate(
                 page,
-                randomUUID(),
+                newOperationId(),
                 { ...tokenBody, status: jobStatus },
                 tokenCommand,
             ),
@@ -1043,10 +1089,15 @@ try {
                     (row) => row.status === TRADING_JOB_COMMAND_STATUS.Pending,
                 ),
             );
-            const purgeLive = await mutate(page, randomUUID(), confirmation, {
-                ...purge,
-                path: `/api/ethereum/${fixture.collectionSlug}`,
-            });
+            const purgeLive = await mutate(
+                page,
+                newOperationId(),
+                confirmation,
+                {
+                    ...purge,
+                    path: `/api/ethereum/${fixture.collectionSlug}`,
+                },
+            );
             check(
                 "Confirmed purge also removes a live collection with a pending bidding command",
                 purgeLive.status === 200 &&
@@ -1148,6 +1199,7 @@ try {
         "backend/src/infra/collections/sqlite-collection-purge-repository.ts",
         "backend/src/infra/media/sqlite-token-image-cache-maintenance.ts",
         "backend/src/http/common/token-image-cache-static.ts",
+        "backend/src/http/common/static-file.ts",
         "backend/src/http/common/userland-content-security.ts",
         "shared/media/token-media-frame.ts",
         "frontend/src/lib/components/TokenMediaFrame.svelte",
@@ -1155,14 +1207,20 @@ try {
         "indexer/src/infra/media/sharp-token-image-cache.ts",
         "shared/media/token-image-cache-source.ts",
         "backend/src/application/security/authorized-application.ts",
+        "shared/security/application-authority.ts",
         "backend/src/infra/security/sqlite-accepted-operation.ts",
         "backend/src/infra/queue/sqlite-backend-command-outbox.ts",
         "backend/src/infra/queue/backend-command-publisher.ts",
         "database/migrations/076_backend_command_outbox.sql",
         "database/migrations/087_retire_bidding_authorization.sql",
         "database/migrations/088_trading_command_retry.sql",
+        "database/migrations/089_backend_delivery_retention.sql",
         "frontend/src/routes/connect/+page.svelte",
-        "frontend/src/lib/session/browser-session-controller.ts",
+        "frontend/src/lib/session/browser-session-context.ts",
+        "frontend/src/lib/catalog-bidding.ts",
+        "frontend/src/routes/[chain_ref]/[collection_ref]/+page.ts",
+        "frontend/src/routes/[chain_ref]/[collection_ref]/[token_ref]/+page.ts",
+        "frontend/src/routes/[chain_ref]/[collection_ref]/holders/[owner_ref]/+page.ts",
         "frontend/src/lib/session/browser-session-http.ts",
         "frontend/src/lib/backend-api.ts",
         "frontend/src/lib/session/browser-operation-recovery.ts",

@@ -71,6 +71,33 @@ const TEST_EXTENSION_MEDIA_SOURCE = {
 } as const;
 
 describe('backend api browser mode', () => {
+	it('retires an expired receipt only after alerting the user, without issuing a replacement write', async () => {
+		const pending = installedTab();
+		const { scheduleBlockspaceBackfill } = await import('./backend-api');
+		const ids: string[] = [];
+		const request: typeof fetch = async (url, init) => {
+			if (String(url) === API_CSRF_ROUTE_PATH) return csrfResponse();
+			const h = new Headers(init?.headers);
+			ids.push(h.get(headers.operationId)!);
+			if (ids.length === 1) throw new TypeError('Lost reply');
+			if (h.has(headers.operationRecovery)) return result({}, operationOutcomes.unknown, 404);
+			if (ids.length === 3)
+				return result(
+					{ message: 'Check the current state before submitting again.' },
+					operationOutcomes.expired,
+					404
+				);
+			return result({ queuedJobs: 1 }, operationOutcomes.committed);
+		};
+		const submit = () =>
+			scheduleBlockspaceBackfill(request, 'ethereum', { fromBlock: 1, toBlock: 2 });
+		await expect(submit()).rejects.toThrow('Couldn’t confirm');
+		await expect(submit()).rejects.toThrow('Check the current state');
+		expect(ids).toEqual([ids[0], ids[0], ids[0]]);
+		expect(pending()).toEqual([]);
+		await submit();
+		expect(ids[3]).not.toBe(ids[0]);
+	});
 	afterEach(() => {
 		vi.doUnmock('$app/env');
 		vi.unstubAllGlobals();

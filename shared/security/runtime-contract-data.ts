@@ -51,6 +51,7 @@ export const runtimeContract = {
     "operationOutcomes": {
         "committed": "committed",
         "rejected": "rejected",
+        "expired": "expired",
         "pending": "pending",
         "unknown": "unknown"
     },

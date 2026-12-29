@@ -1,12 +1,25 @@
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { db } from "@artgod/shared/database";
 import { createHash } from "node:crypto";
 import { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";
 import {
     ApplicationAuthorizationError,
     ApplicationOperationConflictError,
+    OPERATION_REPLAY_MS,
+    operationIssuedAt,
     type AcceptedOperation,
 } from "@artgod/shared/security/application-authority";
 import { currentAcceptedOperation } from "../../application/security/authorized-application.js";
+
+const RETIRED_THROUGH = "backend.receipts.retiredThroughMs";
+
+// A clock correction must never make a deleted operation executable again.
+// This one scalar advances with actual deletions, not the wall-clock cutoff.
+export function recordRetiredReceipts(latestDeadline: number): void {
+    db.prepare<[string, number]>(
+        "INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CAST(value AS INTEGER)<CAST(excluded.value AS INTEGER)",
+    ).run(RETIRED_THROUGH, latestDeadline - OPERATION_REPLAY_MS);
+}
 
 /** Must be called in the transaction that persists the desired revision and command. */
 export function persistAcceptedOperation(): string | null {
@@ -21,12 +34,21 @@ export function persistAcceptedOperation(): string | null {
             "Accepted operation must commit with its durable command",
         );
     const operationKey = acceptedOperationKey(receipt);
-    db.prepare<Record<string, string>>(
+    const issued = operationIssuedAt(receipt.operationId);
+    db.prepare<Record<string, string | number | null>>(
         "INSERT INTO runtime_accepted_operations " +
-            "(operation_id, client_operation_id, principal_id, session_handle, epoch, action, resource, payload_digest, accepted_at) " +
-            "VALUES (@operationKey, @operationId, @principalId, @sessionHandle, @epoch, @action, @resource, @payloadDigest, @acceptedAt) " +
+            "(operation_id, client_operation_id, principal_id, session_handle, epoch, action, resource, payload_digest, accepted_at, replay_until) " +
+            "VALUES (@operationKey, @operationId, @principalId, @sessionHandle, @epoch, @action, @resource, @payloadDigest, @acceptedAt, @replayUntil) " +
             "ON CONFLICT(operation_id) DO NOTHING",
-    ).run({ ...receipt, operationKey });
+    ).run({
+        ...receipt,
+        operationKey,
+        replayUntil:
+            issued === null
+                ? null
+                : Math.max(issued, Date.parse(receipt.acceptedAt)) +
+                  OPERATION_REPLAY_MS,
+    });
     const stored = db
         .prepare<
             [string]
@@ -55,7 +77,10 @@ function acceptedOperationKey(receipt: AcceptedOperation): string {
 /** Only an admitted principal with the original action, resource and input can recover a result. */
 export function readAcceptedResult(
     receipt: AcceptedOperation,
-): { result: unknown } | null {
+):
+    | { result: unknown }
+    | typeof RUNTIME_SECURITY.operationOutcomes.expired
+    | null {
     const stored = db
         .prepare<
             [string]
@@ -68,7 +93,19 @@ export function readAcceptedResult(
               result_json: string | null;
           }
         | undefined;
-    if (!stored) return null;
+    if (!stored) {
+        const issued = operationIssuedAt(receipt.operationId);
+        if (
+            issued !== null &&
+            db
+                .prepare<
+                    [string, number]
+                >("SELECT 1 FROM app_settings WHERE key=? AND CAST(value AS INTEGER)>=?")
+                .get(RETIRED_THROUGH, issued)
+        )
+            return RUNTIME_SECURITY.operationOutcomes.expired;
+        return null;
+    }
     if (
         stored.payload_digest !== receipt.payloadDigest ||
         stored.action !== receipt.action ||

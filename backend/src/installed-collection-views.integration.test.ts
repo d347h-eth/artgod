@@ -1,3 +1,4 @@
+import { newOperationId } from "@artgod/shared/security/application-authority";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { db } from "@artgod/shared/database";
@@ -134,12 +135,13 @@ it("requires catalog permission and commits the rebuild with its replayable resu
             catalogRead,
             async () => await app.inject({ url }),
         );
+    const rebuildId = newOperationId();
     const start = ({
         scope = catalogConfigure,
         lookup = false,
         url = target,
         retryRunId,
-        operationId = "catalog-rebuild-command",
+        operationId = rebuildId,
     }: {
         scope?: typeof catalogConfigure;
         lookup?: boolean;
@@ -199,7 +201,7 @@ it("requires catalog permission and commits the rebuild with its replayable resu
     ).toEqual([{ status: Status.Failed }]);
     const retried = await start({
         retryRunId,
-        operationId: "catalog-retry-command",
+        operationId: newOperationId(),
     });
     expect(retried.json().rebuild).toMatchObject({
         runId: retryRunId,

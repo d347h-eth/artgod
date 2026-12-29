@@ -3,6 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import {
     ApplicationAuthorizationError,
     ApplicationOperationConflictError,
+    canonicalCommandInput,
+    legacyCommandInput,
+    operationIssuedAt,
     type AcceptedOperation,
     type ApplicationAuthorityPort,
 } from "@artgod/shared/security/application-authority";
@@ -98,13 +101,18 @@ export function authorizeApplicationPort<T extends object>(
                 // An omitted optional reporter and a supplied reporter bind the same DTO.
                 while (commandArgs.length && commandArgs.at(-1) === undefined)
                     commandArgs.pop();
+                const operationId = caller.operationId ?? randomUUID();
                 const operation = await authority.accept({
                     sessionToken: caller.sessionToken,
                     action,
                     resource: `${resource}.${String(property)}`,
-                    operationId: caller.operationId ?? randomUUID(),
+                    operationId,
                     // Optional output callbacks never change command identity.
-                    payloadDigest: digestApplicationInput(commandArgs),
+                    payloadDigest:
+                        caller.operationId &&
+                        operationIssuedAt(operationId) === null
+                            ? hashInput(legacyCommandInput(commandArgs))
+                            : digestApplicationInput(commandArgs),
                 });
                 // A read-only POST must never become a fallback executor for a
                 // receipt lookup, even when the authenticated role can read it.
@@ -121,19 +129,9 @@ export function authorizeApplicationPort<T extends object>(
 
 /** Stable serialization binds the accepted invocation, including bigint domain values. */
 export function digestApplicationInput(input: unknown): string {
-    function canonical(value: unknown): unknown {
-        if (typeof value === "bigint") return { bigint: value.toString() };
-        if (Array.isArray(value)) return value.map(canonical);
-        if (value && typeof value === "object") {
-            return Object.fromEntries(
-                Object.entries(value)
-                    .sort(([a], [b]) => a.localeCompare(b))
-                    .map(([key, item]) => [key, canonical(item)]),
-            );
-        }
-        return value;
-    }
-    return createHash("sha256")
-        .update(JSON.stringify(canonical(input)))
-        .digest("hex");
+    return hashInput(canonicalCommandInput(input));
+}
+
+function hashInput(value: unknown): string {
+    return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }

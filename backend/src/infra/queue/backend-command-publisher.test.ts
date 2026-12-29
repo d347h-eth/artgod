@@ -86,11 +86,154 @@ function mockBroker(publish: ReturnType<typeof vi.fn>) {
 }
 
 describe("backend publisher lifecycle", () => {
+    it("prunes completed deliveries at startup but keeps pending, rejected and recently delivered work", async () => {
+        vi.useFakeTimers();
+        const recent = Date.now();
+        const old = recent - 100 * 86_400_000;
+        const add = db.prepare<[string, string, number, number | null, number]>(
+            "INSERT INTO backend_command_outbox(command_id,action,payload_json,state,created_at,completed_at,next_attempt_at) VALUES (?, 'test','{}',?,?,?,?)",
+        );
+        add.run("done", "completed", old, old, 0);
+        add.run("recent", "completed", old, recent, 0);
+        add.run("unsettled", "pending", old, null, recent + 60_000);
+        add.run("rejected", "rejected", old, old, 0);
+        const publisher = fixturePublisher();
+        try {
+            expect(
+                db
+                    .prepare(
+                        "SELECT command_id FROM backend_command_outbox ORDER BY enqueue_sequence",
+                    )
+                    .pluck()
+                    .all(),
+            ).toEqual(["recent", "unsettled", "rejected"]);
+            const gauge = vi.fn();
+            observeBackendDelivery({
+                gauge,
+                increment: vi.fn(),
+                histogram: vi.fn(),
+            });
+            expect(gauge).toHaveBeenCalledWith(
+                "backend_command_retained_rows",
+                3,
+            );
+            expect(gauge).toHaveBeenCalledWith(
+                "backend_command_payload_bytes",
+                6,
+            );
+        } finally {
+            const stopped = publisher.stop();
+            await vi.advanceTimersByTimeAsync(policy.PollMs);
+            await stopped;
+        }
+    });
+
+    it("yields between cleanup batches and schedules another pass after the idle interval", async () => {
+        vi.useFakeTimers();
+        const now = Date.now();
+        const size = policy.CleanupBatchRows;
+        const old = now - policy.CompletedRetentionMs;
+        const insert = db.prepare<[number, number]>(
+            "INSERT INTO backend_command_outbox(command_id,action,payload_json,state,created_at,completed_at) VALUES (?, 'test','{}','completed',0,?)",
+        );
+        db.writeTransaction(() => {
+            for (let id = 0; id < size * 2 + 1; id++) insert.run(id, old);
+            insert.run(size * 2 + 1, old + policy.CleanupIntervalMs);
+        })();
+        const remaining = () =>
+            db
+                .prepare("SELECT count(*) FROM backend_command_outbox")
+                .pluck()
+                .get();
+        const publisher = fixturePublisher();
+        try {
+            expect(remaining()).toBe(size + 2);
+            await vi.advanceTimersByTimeAsync(2 * policy.CleanupContinuationMs);
+            expect(remaining()).toBe(1);
+            await vi.advanceTimersByTimeAsync(policy.CleanupIntervalMs);
+            expect(remaining()).toBe(0);
+        } finally {
+            const stopped = publisher.stop();
+            await vi.advanceTimersByTimeAsync(policy.PollMs);
+            await stopped;
+        }
+    });
+
+    it("cannot refund a superseded claim or refund a stopped command twice", () => {
+        queueCleanupAndBackfills();
+        const first = new SqliteBackendCommandOutbox("first");
+        const claim = first.claim()!;
+        const next = new SqliteBackendCommandOutbox("next");
+        next.recoverPreviousOwner();
+        const replacement = next.claim()!;
+        expect(first.release(claim)).toBe(false);
+        expect(next.release(replacement)).toBe(true);
+        expect(next.release(replacement)).toBe(false);
+        expect(next.claim()?.attempt).toBe(2);
+    });
+
+    it("retains referenced and undated receipts, then reclaims eligible receipts after delivery", () => {
+        const outbox = new SqliteBackendCommandOutbox("cleanup");
+        const now = Date.now();
+        const insert = db.prepare<[string, number | null]>(
+            "INSERT INTO runtime_accepted_operations(operation_id,client_operation_id,principal_id,session_handle,epoch,action,resource,payload_digest,accepted_at,result_json,replay_until) VALUES (?, 'id','principal','handle','epoch','action','resource','digest',CURRENT_TIMESTAMP,'{}',?)",
+        );
+        const states = ["pending", "claimed", "rejected", "completed"];
+        for (const state of states) {
+            insert.run(state, now - 1);
+            db.prepare<[string, string, string, number | null]>(
+                "INSERT INTO backend_command_outbox(command_id,accepted_operation_id,action,payload_json,state,created_at,completed_at) VALUES (?, ?, 'test','{}',?,0,?)",
+            ).run(
+                state,
+                state,
+                state,
+                state === "completed"
+                    ? now - policy.CompletedRetentionMs
+                    : null,
+            );
+        }
+        insert.run("undated", null);
+        insert.run("recent", now + 1);
+        insert.run("expired", now);
+        const gauge = vi.fn();
+        observeBackendDelivery(
+            { gauge, increment: vi.fn(), histogram: vi.fn() },
+            now + 1000,
+        );
+        expect(gauge).toHaveBeenCalledWith("backend_receipt_retained_rows", 7);
+        expect(gauge).toHaveBeenCalledWith("backend_receipt_result_bytes", 14);
+        expect(gauge).toHaveBeenCalledWith(
+            "backend_receipt_cleanup_lag_seconds",
+            1,
+        );
+        outbox.prune(now);
+        const rows = () =>
+            db
+                .prepare(
+                    "SELECT operation_id FROM runtime_accepted_operations ORDER BY rowid",
+                )
+                .pluck()
+                .all();
+        expect(rows()).toEqual([
+            "pending",
+            "claimed",
+            "rejected",
+            "undated",
+            "recent",
+        ]);
+        setDbPath(db.raw.name);
+        outbox.prune(now + 1);
+        expect(rows()).toEqual(["pending", "claimed", "rejected", "undated"]);
+        expect(db.raw.pragma("foreign_key_check")).toEqual([]);
+    });
     it("leaves an idle writer alone", () => {
         const other = new Database(db.raw.name);
         db.raw.pragma("busy_timeout=1");
         try {
             other.exec("BEGIN IMMEDIATE");
+            expect(
+                new SqliteBackendCommandOutbox("idle").prune(Date.now()),
+            ).toBe(false);
             expect(new SqliteBackendCommandOutbox("idle").claim()).toBeNull();
         } finally {
             other.close();
@@ -216,10 +359,7 @@ describe("backend publisher lifecycle", () => {
             ]),
         );
         const lost = deferred<void>();
-        const publish = vi
-            .fn()
-            .mockReturnValueOnce(lost)
-            .mockResolvedValue({});
+        const publish = vi.fn().mockReturnValueOnce(lost).mockResolvedValue({});
         mockBroker(publish);
         const publisher = fixturePublisher();
         try {
@@ -327,27 +467,46 @@ describe("backend publisher lifecycle", () => {
         expect(readFileSync(path.join(live, "a"), "utf8")).toBe("new");
     });
 
-    it("stops without waiting for a hung connection and fences its late reply", async () => {
-        vi.useFakeTimers();
-        ACCEPTED_MUTATION_UNIT.run(() =>
-            new SqliteSyncBackfillCommandQueue().publishBackfillRanges([
-                { chainId: 1, collectionId: 1, fromBlock: 1, toBlock: 1 },
-            ]),
-        );
-        const pending = deferred<NatsConnection>();
-        const publish = vi.fn();
-        const { connection, close } = mockBroker(publish);
-        vi.mocked(connect).mockReturnValueOnce(pending);
-        const publisher = fixturePublisher();
-        await publisher.stop();
-        pending.resolve(connection);
-        await vi.advanceTimersByTimeAsync(0);
-        expect(close).toHaveBeenCalledOnce();
-        expect(publish).not.toHaveBeenCalled();
-        expect(
-            db.prepare("SELECT state FROM backend_command_outbox").get(),
-        ).toEqual({ state: "pending" });
-    });
+    it.each([0, policy.MaxAttempts - 1])(
+        "clean stop refunds the claim after %i previous failures and fences late replies",
+        async (attempts) => {
+            vi.useFakeTimers();
+            ACCEPTED_MUTATION_UNIT.run(() =>
+                new SqliteSyncBackfillCommandQueue().publishBackfillRanges([
+                    { chainId: 1, collectionId: 1, fromBlock: 1, toBlock: 1 },
+                ]),
+            );
+            const pending = deferred<NatsConnection>();
+            const publish = vi.fn();
+            const { connection, close } = mockBroker(publish);
+            vi.mocked(connect).mockReturnValueOnce(pending);
+            db.prepare<[number]>(
+                "UPDATE backend_command_outbox SET attempts=?",
+            ).run(attempts);
+            const publisher = fixturePublisher();
+            await publisher.stop();
+            pending.resolve(connection);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(close).toHaveBeenCalledOnce();
+            expect(publish).not.toHaveBeenCalled();
+            expect(
+                db
+                    .prepare(
+                        "SELECT state, attempts, next_attempt_at, claim_owner, claimed_at FROM backend_command_outbox",
+                    )
+                    .get(),
+            ).toEqual({
+                state: "pending",
+                attempts,
+                next_attempt_at: 0,
+                claim_owner: null,
+                claimed_at: null,
+            });
+            const retry = new SqliteBackendCommandOutbox("next").claim();
+            expect(retry?.attempt).toBe(attempts + 1);
+            expect(retry?.generation).toBe(2);
+        },
+    );
 
     it("closes a NATS connection that completes after shutdown began and retains its command", async () => {
         ACCEPTED_MUTATION_UNIT.run(() =>

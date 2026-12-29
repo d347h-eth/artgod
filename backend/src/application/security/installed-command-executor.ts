@@ -1,5 +1,7 @@
 import {
     ApplicationOperationConflictError,
+    OPERATION_REPLAY_MS,
+    operationIssuedAt,
     type AcceptedOperation,
 } from "@artgod/shared/security/application-authority";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
@@ -25,14 +27,20 @@ export class CommandInProgressError extends Error {
 }
 
 export class CommandResultUnavailableError extends Error {
-    constructor() {
-        super("The change could not be confirmed. Check its current status.");
+    constructor(expired = false) {
+        super(
+            expired
+                ? "The previous result is unavailable. Check the current state before submitting again."
+                : "The change could not be confirmed. Check its current status.",
+        );
         this.name = "CommandResultUnavailableError";
     }
 }
 
 type PendingCommand = { receipt: AcceptedOperation; targets: CommandTarget[] };
-type ReadResult = (receipt: AcceptedOperation) => { result: unknown } | null;
+type ReadResult = (
+    receipt: AcceptedOperation,
+) => { result: unknown } | typeof outcomes.expired | null;
 
 /**
  * Per installed Backend instance. Admission precedes all receipt and resource
@@ -52,6 +60,10 @@ export class InstalledCommandExecutor {
         resource: string,
     ): { result: unknown } | null {
         const stored = this.readResult(receipt);
+        if (stored === outcomes.expired) {
+            recordOperationOutcome(outcomes.expired);
+            throw new CommandResultUnavailableError(true);
+        }
         if (!stored) return null;
         // Older token handlers could persist a repository result (including
         // command rows) after the outer async HTTP operation failed. Never
@@ -108,7 +120,15 @@ export class InstalledCommandExecutor {
             recordOperationOutcome(outcomes.pending);
             throw new CommandInProgressError();
         }
-        if (lookup) throw new CommandResultUnavailableError();
+        // Undated IDs from older tabs may recover existing receipts only.
+        // Never start a fresh command with an expired or future-dated ID.
+        const issued = operationIssuedAt(receipt.operationId);
+        const now = Date.now();
+        if (issued === null || now - issued >= OPERATION_REPLAY_MS) {
+            recordOperationOutcome(outcomes.expired);
+            throw new CommandResultUnavailableError(true);
+        }
+        if (lookup || issued > now) throw new CommandResultUnavailableError();
 
         // This attempt has yet to enter the mutation. A conflict on another
         // operation ID can be rejected immediately without retaining this ID.
