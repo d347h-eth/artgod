@@ -248,6 +248,6 @@ The indexer extension contract currently exposes two behaviors:
     - returns extra log watch definitions for sync-worker
 - `refreshArtifacts(...)`
     - executes extension-owned artifact and trait refresh logic on the dedicated collection-extension queue
-    - reports whether normalized traits changed so the worker can publish a metadata-stats recompute
+    - reports whether normalized traits changed so the worker can request a recount for collections without a catalog mapper
 
 Backend keeps a separate presentation-oriented extension registry under `backend/src/application/collection-extensions/*` so backend read-model code depends only on backend-local contracts, not on indexer adapters.

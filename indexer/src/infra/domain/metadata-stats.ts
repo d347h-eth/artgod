@@ -1,5 +1,9 @@
 import { db } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
+import {
+    needsMaterializedTraitStats,
+    type CatalogMapperResolver,
+} from "../../application/collection-extensions/trait-catalog.js";
 import type { MetadataStatsRecomputePayload } from "../../domain/domain-jobs.js";
 import type { MetadataStatsDomainPort } from "../../ports/domain-handlers.js";
 
@@ -24,9 +28,18 @@ export class SqliteMetadataStatsDomain implements MetadataStatsDomainPort {
         "SELECT COUNT(1) as count FROM collection_trait_stats WHERE chain_id = ? AND collection_id = ?",
     );
 
+    constructor(private readonly resolveCatalog: CatalogMapperResolver) {}
+
     async handleRecompute(
         payload: MetadataStatsRecomputePayload,
     ): Promise<void> {
+        // A job queued before catalog activation can finish without taking the SQLite writer.
+        const mapper = this.resolveCatalog(
+            payload.chainId,
+            payload.collectionId,
+        );
+        if (!needsMaterializedTraitStats(mapper)) return;
+
         const run = db.writeTransaction(() => {
             this.deleteCollectionStats.run(
                 payload.chainId,

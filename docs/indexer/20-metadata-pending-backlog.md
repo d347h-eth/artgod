@@ -176,11 +176,14 @@ field names and URL semantics; core only passes canonical token identity.
 Known placeholders and unavailable URI/fetch outcomes remain pending for eggs
 and containers as well.
 
-Accepted eggs leave the pending backlog. A later metadata event or explicit
-refresh fetches their replacement and reassesses it using the same rule. There
-is no periodic reveal polling for an already accepted egg. Existing pending
-container/egg rows settle through ordinary due attempts after this readiness
-rule is loaded.
+Accepted eggs leave the pending backlog. Later metadata events or explicit
+refreshes still use the same readiness rule. The collection-extension worker
+separately [checks for egg hatches](../extensions/01-collection-extensions.md#egg-hatches).
+It skips active obligations and creates no pending work. A confirmed hatch
+clears an exhausted row in the same transaction as the canonical replacement,
+catalog membership change, projection work and any required image job. If the
+transaction rolls back, the egg and exhausted row remain available for the
+next sweep.
 
 Some previously captured artwork responses declared revealed while lacking the
 required root and without an explicit egg category. Retries cannot invent the

@@ -838,7 +838,7 @@ Normalized token trait links in `token_attributes` are source-scoped:
 - collection-extension traits use `source_kind = "collection_extension"` and `source_key = <extension_key>`
 - metadata refresh replaces only canonical metadata links for the token
 - extension refresh replaces only that extension's links for the token
-- `collection_trait_stats` counts distinct token ids across all normalized trait sources
+- collections without an enabled catalog mapper use `collection_trait_stats` to count distinct token IDs across all normalized trait sources
 
 Current Terraforms artifact usage:
 
@@ -960,10 +960,10 @@ Defined in `041_metadata_refresh_followups_and_queue_outbox.sql`, extended by
 
 Defined in `041_metadata_refresh_followups_and_queue_outbox.sql`.
 
-- one collection-scoped guard row for a metadata refresh, metadata sync, refresh range chunk, bootstrap metadata snapshot, or bootstrap finalization
-- stores the exact final stats recompute job envelope in `stats_job_json`
-- transitions from `pending` to `finalized` exactly once, in the same transaction that inserts the stats job into `queue_outbox`
-- points to the stats outbox row through `stats_queue_outbox_id`
+- one collection-scoped guard row when a refresh needs artifact tasks or a stats job, or a bootstrap checkpoint needs a stats job
+- stores the candidate stats job envelope in `stats_job_json`
+- transitions from `pending` to `finalized` once, inserting any required stats job into `queue_outbox` in the same transaction
+- an enabled catalog mapper skips stats-only runs and allows artifact runs to finalize with a null `stats_queue_outbox_id`
 
 ### `metadata_refresh_extension_artifact_tasks`
 
@@ -972,7 +972,7 @@ Defined in `041_metadata_refresh_followups_and_queue_outbox.sql`.
 - child rows for extension artifact jobs required by a metadata-refresh run
 - primary key is `(run_id, token_id, extension_key)`
 - terminal statuses are `succeeded`, `skipped`, and `failed_terminal`
-- the last terminal child finalizes the parent run and releases the guarded stats recompute
+- the last terminal child finalizes the parent run and releases a recount only for collections using stored counts
 
 ## Local Token Image Cache
 

@@ -1,8 +1,11 @@
 import { logger } from "@artgod/shared/utils";
 import type { Metrics } from "@artgod/shared/observability/metrics";
-import type {
-    MetadataFetcherPort,
-    MetadataRequestOptions,
+import {
+    METADATA_PROBE_FAILURE as FAILURE,
+    type MetadataFetcherPort,
+    type MetadataProbePort,
+    type MetadataProbeResult,
+    type MetadataRequestOptions,
 } from "../../ports/metadata.js";
 import {
     overrideIpfsUri,
@@ -25,8 +28,26 @@ import { selectTokenMetadataImageSource } from "@artgod/shared/media/token-metad
 import { getDefaultHttpFetchResilienceConfig } from "@artgod/shared/config/http-fetch-resilience";
 import {
     fetchTokenMetadataResponse,
+    HTTP_REDIRECT_MODE,
+    isHttpRedirect,
+    readRetryAfterMs,
+    requestTokenMetadata,
     type HttpFetchResilienceConfig,
 } from "@artgod/shared/network/http-fetch-resilience";
+
+// Node fetch wraps DNS, TLS and socket errors in TypeError.cause. Its message
+// and JSON parser messages can contain arbitrary upstream content.
+function transportDetail(error: unknown): string {
+    const cause = error instanceof Error ? (error.cause ?? error) : error;
+    const code =
+        cause && typeof cause === "object" && "code" in cause
+            ? cause.code
+            : undefined;
+    return typeof code === "string" &&
+        /^(?:E[A-Z]|UND_ERR_|CERT_|UNABLE_|DEPTH_)[A-Z0-9_]{1,60}$/.test(code)
+        ? code
+        : "Metadata transfer failed";
+}
 
 export type HttpMetadataFetcherConfig = {
     timeoutMs?: number;
@@ -35,7 +56,9 @@ export type HttpMetadataFetcherConfig = {
     metrics?: Metrics;
 };
 
-export class HttpMetadataFetcher implements MetadataFetcherPort {
+export class HttpMetadataFetcher
+    implements MetadataFetcherPort, MetadataProbePort
+{
     private fetchResilience: HttpFetchResilienceConfig;
     private ipfsGatewayOrigin: string;
     private metrics?: Metrics;
@@ -50,6 +73,93 @@ export class HttpMetadataFetcher implements MetadataFetcherPort {
         this.ipfsGatewayOrigin =
             config.ipfsGateway ?? DEFAULT_IPFS_GATEWAY_ORIGIN;
         this.metrics = config.metrics;
+    }
+
+    /** One HTTP request. Keep the deadline and shutdown signal attached to the body too. */
+    async probeMetadata(
+        uri: string,
+        options: MetadataRequestOptions,
+        signal: AbortSignal,
+    ): Promise<MetadataProbeResult> {
+        const deadline = AbortSignal.any([
+            signal,
+            AbortSignal.timeout(this.fetchResilience.requestTimeoutMs),
+        ]);
+        let status: number | undefined;
+        let raw: unknown;
+        try {
+            const response = await requestTokenMetadata(uri, {
+                redirect: HTTP_REDIRECT_MODE.Manual,
+                signal: deadline,
+            });
+            status = response.status;
+            if (!response.ok) {
+                await response.body?.cancel().catch(() => undefined);
+                const redirect = isHttpRedirect(status);
+                return {
+                    metadata: null,
+                    failure: redirect ? FAILURE.Redirect : FAILURE.HttpError,
+                    detail: redirect
+                        ? "Redirect not followed"
+                        : `HTTP ${status}`,
+                    status,
+                    retryAfterMs: readRetryAfterMs(response.headers),
+                };
+            }
+            raw = await response.json();
+            deadline.throwIfAborted();
+        } catch (error) {
+            signal.throwIfAborted();
+            if (deadline.aborted)
+                return {
+                    metadata: null,
+                    status,
+                    failure: FAILURE.Timeout,
+                    detail:
+                        status === undefined
+                            ? "Timed out awaiting headers"
+                            : "Timed out reading response body",
+                };
+            if (status !== undefined && error instanceof SyntaxError)
+                return {
+                    metadata: null,
+                    status,
+                    failure: FAILURE.InvalidJson,
+                    detail: "Response body is not valid JSON",
+                };
+            return {
+                metadata: null,
+                status,
+                failure: FAILURE.Transport,
+                detail: transportDetail(error),
+            };
+        }
+        try {
+            const metadata = Array.isArray(raw)
+                ? null
+                : this.normalize(uri, raw, options);
+            if (metadata) return { metadata, status };
+        } catch {
+            // Preserve the status without exposing the rejected document.
+        }
+        return {
+            metadata: null,
+            status,
+            failure: FAILURE.InvalidMetadata,
+            detail: "Invalid metadata document",
+        };
+    }
+
+    private normalize(
+        uri: string,
+        raw: unknown,
+        options?: MetadataRequestOptions,
+    ) {
+        return normalizeMetadata(uri, raw, {
+            ...options,
+            imageSourceField: options?.imageSourceField ?? null,
+            ipfsGatewayOrigin: this.ipfsGatewayOrigin,
+        });
     }
 
     async fetchMetadata(
@@ -76,12 +186,7 @@ export class HttpMetadataFetcher implements MetadataFetcherPort {
             const raw = resolved.startsWith("data:")
                 ? parseDataUri(resolved)
                 : await fetchJson(resolved, this.fetchResilience);
-            const metadata = normalizeMetadata(uri, raw, {
-                mediaOverride: options?.mediaOverride,
-                imageSourceField: options?.imageSourceField ?? null,
-                animationSourceField: options?.animationSourceField,
-                ipfsGatewayOrigin: this.ipfsGatewayOrigin,
-            });
+            const metadata = this.normalize(uri, raw, options);
             if (!metadata) {
                 this.metrics?.increment("metadata.fetch.failure", 1, {
                     reason: "invalid_json",

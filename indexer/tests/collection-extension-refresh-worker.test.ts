@@ -8,6 +8,7 @@ import {
 import {
     NFT111K_EXTENSION_KEY,
     NFT111K_MAINNET_CONTRACT_ADDRESS,
+    nft111kTraitCatalog,
 } from "@artgod/shared/extensions/111k";
 import { nft111kTestInstall } from "./fixtures/111k-bootstrap.js";
 import type {
@@ -149,6 +150,26 @@ describe("collection extension refresh worker handler", () => {
             reason: METADATA_STATS_RECOMPUTE_REASON.CollectionExtensionTraits,
             sourceJobId: TEST_JOB_ID,
         });
+    });
+
+    it("keeps standalone attribute changes local when a catalog supplies counts", async () => {
+        const queue = new RecordingQueue();
+        const result = await handleCollectionExtensionRefreshArtifactsJob(
+            buildRefreshJob(),
+            queue,
+            buildUnusedRpc(),
+            buildMetadataFetcher(),
+            buildInstallPort(buildInstall()),
+            buildArtifactPort(),
+            buildAttributePort(),
+            buildSyntheticTokenPort(),
+            () => ({
+                ...buildExtension({ attributesChanged: true }),
+                traitCatalog: nft111kTraitCatalog,
+            }),
+        );
+        expect(result.attributesChanged).toBe(true);
+        expect(queue.published).toEqual([]);
     });
 
     it("does not publish metadata stats recompute when extension attributes are unchanged", async () => {

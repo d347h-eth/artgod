@@ -1,4 +1,9 @@
 import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
+import { SYNC_WORK_CLASS } from "@artgod/shared/types/sync-work-class";
+import { startMetadataPoller } from "../application/collection-extensions/metadata-poll.js";
+import { createMetadataPollFollowups } from "../application/metadata/pending-followups.js";
+import { SqliteImageCachePolicyResolver } from "../infra/media/sqlite-image-cache-policy.js";
+import { SqliteMetadataStore } from "../infra/metadata/sqlite-metadata-store.js";
 import {
     advanceTraitCatalog,
     installedCatalogMapper,
@@ -97,8 +102,10 @@ async function main() {
             config.debugPayloads,
         );
         const queueOutbox = new SqliteQueueOutbox();
+        const resolveCatalog = installedCatalogMapper(collectionExtensions);
         const metadataRefreshFollowups = new SqliteMetadataRefreshFollowups(
             queueOutbox,
+            resolveCatalog,
         );
         const bootstrapStorage = new SqliteBootstrapStorage();
         const bootstrapRuns = new SqliteBootstrapRuns();
@@ -155,8 +162,31 @@ async function main() {
             },
         );
 
-        const resolveCatalog = installedCatalogMapper(collectionExtensions);
         const catalogStore = new SqliteTraitCatalog(resolveCatalog);
+        const stopMetadataPoller = rpcAllocation.workScope.run(
+            SYNC_WORK_CLASS.GapRepair,
+            () =>
+                startMetadataPoller({
+                    chainId: config.chainId,
+                    installs: collectionExtensions,
+                    store: new SqliteMetadataStore(
+                        config.debugPayloads,
+                        catalogStore,
+                    ),
+                    rpc,
+                    fetcher: metadataFetcher,
+                    metrics: runtimeMetrics.metrics,
+                    afterWrite: createMetadataPollFollowups({
+                        chainId: config.chainId,
+                        extensions: collectionExtensions,
+                        followups: metadataRefreshFollowups,
+                        imagePolicy: new SqliteImageCachePolicyResolver(
+                            collectionExtensions,
+                        ),
+                        outbox: queueOutbox,
+                    }),
+                }),
+        );
         // Yield to broker jobs between bounded pages. Idle polling also recovers missed wakeups.
         let projectionTimer: ReturnType<typeof setTimeout>;
         function pollCatalog() {
@@ -193,7 +223,7 @@ async function main() {
                 component: "CollectionExtensionWorker",
                 action: "shutdown",
             });
-            await stopWorker();
+            await Promise.all([stopMetadataPoller(), stopWorker()]);
             flushPendingLogReports();
             await runtimeApm.stop();
             await runtimeMetrics.stop();

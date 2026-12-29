@@ -1,5 +1,6 @@
 import type { BootstrapInventoryPages } from "../bootstrap-inventory.js";
 import type { TraitCatalogMapper } from "@artgod/shared/types/trait-catalog";
+import type { TraitFilter } from "@artgod/shared/types/browse";
 import type {
     CollectionExtensionInstall,
     CollectionExtensionKey,
@@ -99,6 +100,44 @@ export type CollectionExtensionArtifactRefreshResult = {
     attributesChanged: boolean;
 };
 
+export const METADATA_POLL_ASSESSMENT = {
+    Unchanged: "unchanged",
+    Transition: "transition",
+    Rejected: "rejected",
+} as const;
+export const METADATA_POLL_REJECTION = {
+    MissingImage: "missing_image",
+    Placeholder: "placeholder",
+    Incomplete: "incomplete",
+    Unrevealed: "unrevealed",
+    Ambiguous: "ambiguous",
+} as const;
+export type MetadataPollRejection =
+    (typeof METADATA_POLL_REJECTION)[keyof typeof METADATA_POLL_REJECTION];
+export type MetadataPollAssessment =
+    | { kind: typeof METADATA_POLL_ASSESSMENT.Unchanged }
+    | { kind: typeof METADATA_POLL_ASSESSMENT.Transition }
+    | {
+          kind: typeof METADATA_POLL_ASSESSMENT.Rejected;
+          reason: MetadataPollRejection;
+      };
+
+/** Only explicit transitions out of a canonical trait can replace an accepted observation. */
+export interface CollectionMetadataPoll {
+    chainId: number;
+    contract: string;
+    trait: TraitFilter;
+    minimumSweepMs: number;
+    /** Whether a confirmed transition needs extension-owned artifact work. */
+    refreshArtifacts: boolean;
+    includes(tokenId: string): boolean;
+    /** Created once per sweep. A metadata URL template bypasses this reader. */
+    createUriReader(
+        rpc: Pick<RpcProviderPort, "readContract">,
+    ): (tokenId: string) => Promise<string>;
+    assess(tokenId: string, metadata: TokenMetadata): MetadataPollAssessment;
+}
+
 export interface IndexerCollectionExtension {
     traitCatalog?: TraitCatalogMapper;
     key: CollectionExtensionKey;
@@ -106,6 +145,7 @@ export interface IndexerCollectionExtension {
     isMetadataReady?(target: MetadataTarget, metadata: TokenMetadata): boolean;
     /** Absolute ages for incomplete-content checks; transport recovery is independent. */
     metadataContentRetryPolicy?: MetadataContentRetryPolicy;
+    metadataPoll?: CollectionMetadataPoll;
     /** Checkpoint confirmed present IDs and any verified owners at the exact anchor. */
     enumerateBootstrapTokenIds?(
         context: CollectionExtensionBootstrapEnumerationContext,

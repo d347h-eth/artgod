@@ -5,7 +5,12 @@ import {
     tryParseHash,
 } from "@artgod/shared/offchain/normalizer-utils";
 import { HttpTokenBucket } from "@artgod/shared/network/http-token-bucket";
-import { fetchWithHttpRequestTimeout } from "@artgod/shared/network/http-fetch-resilience";
+import {
+    fetchWithHttpRequestTimeout,
+    HTTP_REDIRECT_MODE,
+    HTTP_RETRYABLE_STATUS,
+    readRetryAfterMs,
+} from "@artgod/shared/network/http-fetch-resilience";
 import {
     BOOK_OPERATION,
     NOOP_ORDERBOOK_OBSERVER,
@@ -67,7 +72,7 @@ export class VvvListingsApiAdapter implements VvvListingsApiPort {
                     {
                         method: "GET",
                         headers: { Accept: "application/json" },
-                        redirect: "error",
+                        redirect: HTTP_REDIRECT_MODE.Error,
                         signal,
                     },
                     ORDERBOOK_POLICY.attemptMs,
@@ -79,10 +84,9 @@ export class VvvListingsApiAdapter implements VvvListingsApiPort {
                 }
                 if (!response.ok) {
                     const retryAfterMs =
-                        response.status === 429
-                            ? parseRetryAfter(
-                                  response.headers.get("retry-after"),
-                              )
+                        response.status ===
+                        HTTP_RETRYABLE_STATUS.TooManyRequests
+                            ? readRetryAfterMs(response.headers)
                             : undefined;
                     const requestId = response.headers.get("x-vercel-id");
                     const mitigated =
@@ -237,14 +241,6 @@ function isUnixSeconds(value: unknown): value is number {
 
 function isSafeInteger(value: unknown): value is number {
     return typeof value === "number" && Number.isSafeInteger(value);
-}
-
-function parseRetryAfter(value: string | null): number | undefined {
-    if (!value) return undefined;
-    const seconds = /^\d+$/.test(value.trim()) ? Number(value.trim()) : null;
-    const delay =
-        seconds === null ? Date.parse(value) - Date.now() : seconds * 1000;
-    return Number.isSafeInteger(delay) ? Math.max(0, delay) : undefined;
 }
 
 function isSafeRequestId(value: string): boolean {

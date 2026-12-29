@@ -1,3 +1,4 @@
+import { logger } from "../utils/logger.js";
 import {
     HTTP_FETCH_PHASE,
     type HttpFetchObserver,
@@ -36,10 +37,42 @@ export type FetchWithHttpResilienceOptions = {
 
 const HTTP_FETCH_REQUEST_TIMEOUT_ERROR_MESSAGE = "HTTP request timed out";
 
+export const HTTP_REDIRECT_MODE = {
+    Manual: "manual",
+    Error: "error",
+} as const satisfies Record<string, RequestRedirect>;
+
+export const HTTP_REDIRECT_STATUS = {
+    MovedPermanently: 301,
+    Found: 302,
+    SeeOther: 303,
+    TemporaryRedirect: 307,
+    PermanentRedirect: 308,
+} as const;
+const redirects = new Set<number>(Object.values(HTTP_REDIRECT_STATUS));
+
+export function isHttpRedirect(status: number): boolean {
+    return redirects.has(status);
+}
+
+export const HTTP_RETRY_AFTER_HEADER = "retry-after";
+export const MAX_HTTP_RETRY_AFTER_MS = 3_600_000;
+export const HTTP_RETRY_AFTER_CLAMPED = "HTTP Retry-After delay capped";
+const TOKEN_METADATA_ACCEPT = "application/json,text/plain;q=0.9,*/*;q=0.1";
+
 // HTTP statuses that are generally transient for idempotent metadata/media fetches.
-const HTTP_FETCH_RETRYABLE_STATUS_CODES = new Set([
-    408, 425, 429, 500, 502, 503, 504,
-]);
+export const HTTP_RETRYABLE_STATUS = {
+    RequestTimeout: 408,
+    TooEarly: 425,
+    TooManyRequests: 429,
+    InternalServerError: 500,
+    BadGateway: 502,
+    ServiceUnavailable: 503,
+    GatewayTimeout: 504,
+} as const;
+const HTTP_FETCH_RETRYABLE_STATUS_CODES = new Set<number>(
+    Object.values(HTTP_RETRYABLE_STATUS),
+);
 
 // Error raised when a normal HTTP attempt exceeds its request timeout.
 export class HttpFetchRequestTimeoutError extends Error {
@@ -68,6 +101,37 @@ export class HttpFetchRetryableStatusError extends HttpFetchStatusError {
     }
 }
 
+/** Bound untrusted delay seconds and dates before either timers or durable schedules use them. */
+export function readRetryAfterMs(headers: Headers): number | undefined {
+    const value = headers.get(HTTP_RETRY_AFTER_HEADER);
+    if (!value) return undefined;
+    const seconds = /^\d+$/.test(value.trim()) ? Number(value.trim()) : null;
+    const delay =
+        seconds === null ? Date.parse(value) - Date.now() : seconds * 1000;
+    if (delay > MAX_HTTP_RETRY_AFTER_MS) {
+        logger.warn(HTTP_RETRY_AFTER_CLAMPED, {
+            requestedMs: Math.min(delay, Number.MAX_SAFE_INTEGER),
+            ...(delay > Number.MAX_SAFE_INTEGER
+                ? { requestedMsOverflow: true }
+                : {}),
+            cappedMs: MAX_HTTP_RETRY_AFTER_MS,
+        });
+        return MAX_HTTP_RETRY_AFTER_MS;
+    }
+    return Number.isSafeInteger(delay) ? Math.max(0, delay) : undefined;
+}
+
+/** Callers that control every request can disable redirects and keep their signal alive through body consumption. */
+export function requestTokenMetadata(
+    input: RequestInfo | URL,
+    init?: RequestInit,
+): Promise<Response> {
+    return fetch(input, {
+        ...init,
+        headers: { accept: TOKEN_METADATA_ACCEPT },
+    });
+}
+
 /** Some gateways serialize a redirect into JSON instead of emitting Location
  * when the client requests JSON. Repeat that GET once with normal browser
  * content negotiation under the same deadline. Only Fetch follows redirects.
@@ -80,12 +144,12 @@ export function fetchTokenMetadataResponse(
 ): Promise<Response> {
     return fetchWithHttpResilience({
         ...options,
-        init: {
-            headers: { accept: "application/json,text/plain;q=0.9,*/*;q=0.1" },
-        },
         fetchImpl: async (input, init) => {
-            const response = await fetch(input, init);
-            if (response.status !== 302 || response.headers.has("location"))
+            const response = await requestTokenMetadata(input, init);
+            if (
+                response.status !== HTTP_REDIRECT_STATUS.Found ||
+                response.headers.has("location")
+            )
                 return response;
             await response.body?.cancel();
             return fetch(input, { ...init, headers: { accept: "*/*" } });
@@ -241,7 +305,7 @@ export async function fetchWithHttpRequestTimeout(
 // Computes bounded exponential backoff for normal HTTP fetch retries.
 export function getHttpFetchRetryDelayMs(
     attempt: number,
-    policy: HttpFetchRetryPolicy,
+    policy: Pick<HttpFetchRetryPolicy, "baseDelayMs" | "maxDelayMs">,
 ): number {
     const exp = Math.max(0, attempt - 1);
     const delay = policy.baseDelayMs * Math.pow(2, exp);

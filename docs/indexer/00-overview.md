@@ -36,6 +36,7 @@ OpenSea runtimes are optional in desktop composition. `OPENSEA_INTEGRATION_MODE=
     - Consumes collection-extension artifact refresh jobs.
     - Loads enabled collection-extension installs and executes extension-specific artifact refresh logic.
     - Persists extension-owned token artifacts without blocking canonical metadata progress.
+    - Projects local trait catalogs and checks [111K eggs](../extensions/01-collection-extensions.md#egg-hatches) for offchain artwork changes.
 
 - Sync worker runtime (`indexer/src/runtime/sync-worker.ts`)
     - Consumes realtime/backfill sync jobs.
@@ -175,15 +176,20 @@ These assumptions are relied on by the implementation and should be preserved in
 ### Collection extension flow
 
 1. Bootstrap request resolution checks whether the collection contract plus token scope matches an embedded extension definition, persists the requested extension key on the run, and bootstrap start upserts a `collection_extension_installs` row before metadata snapshot work begins.
-2. Any successful canonical metadata write persists a metadata-refresh follow-up run. If an enabled extension exists, that run owns extension artifact jobs; otherwise it enqueues final stats recompute immediately.
+2. Ordinary refreshes with an enabled extension retain a run that schedules artifact work. A confirmed 111K hatch updates catalog membership and retains local projection work directly.
 3. Collection extension worker resolves the enabled install and executes extension-specific artifact refresh logic against normalized token state and onchain/metadata ports.
-4. Extension artifact results are upserted into `token_extension_artifacts`, extension-owned normalized rows are written into `token_attributes`, and the follow-up run enqueues final stats recompute once every required extension artifact job is terminal.
+4. Extension artifact results go into `token_extension_artifacts` and extension-owned normalized rows into `token_attributes`. The last terminal task finalizes the run and releases a recount if the collection uses stored counts.
 5. Token image cache jobs remain independent side effects and upsert settled `token_image_cache` rows when collection policy asks for it.
 6. Backend read paths can resolve effective collection-specific presentation from extension artifacts while frontend components remain generic.
 
-Bootstrap adds one exception for user-facing availability: metadata snapshot completion enqueues a canonical metadata stats checkpoint before extension artifacts finish. The extension-artifact side lane still enqueues the final stats recompute after extension-owned normalized rows are terminal.
+An enabled catalog mapper supplies [scope-specific counts](08-domain-metadata.md#trait-stats-recompute)
+from canonical metadata and local projections. These collections skip stats
+recounts throughout bootstrap and live sync.
 
-Current embedded extension:
+Current embedded extensions:
+
+- `111k`
+    - enumerates the mainnet inventory, classifies accepted metadata and checks live eggs for hatches
 
 - `terraforms`
     - watches collection-specific onchain events and normalizes them into metadata refresh triggers
@@ -206,8 +212,8 @@ Collection-extension artifact completion is similarly eventual:
 
 - canonical metadata is committed first
 - extension jobs run afterward on their own queue when an enabled install exists
-- bootstrap collection stats recompute once for canonical metadata snapshot readiness, then again after extension-owned rows are covered
-- non-bootstrap collection stats recompute is guarded by the metadata-refresh follow-up run so normalized canonical and extension-owned rows are covered together
+- collections using stored counts receive an early bootstrap recount after the metadata snapshot and a final one after extension-owned rows are covered
+- during live sync the follow-up run guards any recount so it covers canonical and extension-owned rows together
 - backend overrides converge once the artifact refresh worker completes
 
 ## Current Limits and Future Direction
@@ -218,7 +224,7 @@ Collection extensions intentionally ship as a narrow first pass:
 - build-bundled code only; no remote or onchain-loaded extension source yet
 - bootstrap auto-install exists, but operator-driven install/uninstall flows are not implemented yet
 - sync hooks currently emit only metadata refresh triggers
-- metadata-refresh follow-up runs track extension job terminality only to guard stats recompute; they are not a general operator-facing artifact readiness model yet
+- metadata-refresh follow-up runs track extension job completion and guard any required recount
 
 ## Code Map
 

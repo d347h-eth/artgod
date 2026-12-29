@@ -294,6 +294,10 @@ sequenceDiagram
 
 ## Canonical Metadata Refresh + Collection Extension Artifacts
 
+For an [offchain hatch](../extensions/01-collection-extensions.md#egg-hatches)
+the extension worker updates view membership and retains projection work.
+Unchanged eggs, rejected artwork and failed probes produce no follow-up work.
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -305,24 +309,37 @@ sequenceDiagram
     participant RPC as RPC Node
     participant MetaHTTP as Metadata Fetcher
 
-    Sync->>NATS: Publish metadata refresh job
-    NATS-->>Domain: metadata refresh job
-    Domain->>RPC: Resolve tokenURI
-    Domain->>MetaHTTP: Fetch / parse metadata
-    Domain->>DB: Commit canonical metadata
-    Domain->>DB: Persist follow-up run, tasks, and outbox jobs
-    Domain->>NATS: Drain collection-extension.refresh-artifacts outbox
-
-    NATS-->>Ext: collection-extension.refresh-artifacts
-    Ext->>DB: Read enabled install + normalized attributes
-    Ext->>RPC: Read collection-specific artifact inputs
-    Ext->>MetaHTTP: Parse/fetch extension metadata if needed
-    Ext->>DB: Upsert artifact/traits, then mark task terminal
-    alt Last required extension task is terminal
-        Ext->>DB: Finalize follow-up + insert stats outbox row
-        Domain->>NATS: Drain metadata stats recompute outbox
-        NATS-->>Domain: domain.metadata.stats-recompute
-        Domain->>DB: Replace collection trait stats transactionally
+    alt Sync refresh with an enabled extension
+        Sync->>NATS: Publish metadata refresh job
+        NATS-->>Domain: metadata refresh job
+        Domain->>RPC: Resolve tokenURI
+        Domain->>MetaHTTP: Fetch / parse metadata
+        Domain->>DB: Commit canonical metadata
+        Domain->>DB: Persist follow-up run, tasks, and outbox jobs
+        Domain->>NATS: Drain collection-extension.refresh-artifacts outbox
+        NATS-->>Ext: collection-extension.refresh-artifacts
+        Ext->>DB: Read enabled install + normalized attributes
+        opt Extension generates artifacts
+            Ext->>RPC: Read collection-specific artifact inputs
+            Ext->>MetaHTTP: Parse/fetch extension metadata if needed
+            Ext->>DB: Upsert artifact/traits
+        end
+        Ext->>DB: Finalize follow-up on the last task, retaining a recount only without a catalog mapper
+        opt Collection uses stored counts
+            Domain->>NATS: Drain metadata stats recompute outbox
+            NATS-->>Domain: domain.metadata.stats-recompute
+            Domain->>DB: Check current install before taking the writer
+            opt Still requires stored counts
+                Domain->>DB: Replace collection trait stats transactionally
+            end
+        end
+    else Confirmed 111K hatch
+        Ext->>DB: Select owned eggs without active metadata work
+        Ext->>RPC: First eligible egg only, read baseURI unless a template applies
+        Ext->>DB: Recheck install and token
+        Ext->>MetaHTTP: One GET, no redirects
+        Ext->>DB: Recheck and commit artwork, membership, projection work and any image job together
+        Ext->>DB: Project saved traits into the artwork view
     end
 ```
 

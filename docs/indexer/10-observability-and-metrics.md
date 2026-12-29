@@ -43,6 +43,35 @@ Observability containers run behind the `observability` compose profile in `dock
 
 ## Components and Wiring
 
+### Collection metadata polling
+
+Open **ArtGod Runtime Metrics Overview → Indexer Cache and Metadata → Collection
+Metadata Polling**. The left axis shows requests per second averaged over
+five minutes. The right axis shows three counts since worker startup.
+
+- **HTTP 429** means the metadata host is throttling the
+  [egg sweep](../extensions/01-collection-extensions.md#egg-hatches). Check
+  `delayMs` in the worker warning. Consecutive throttles increase the local
+  delay from one to five minutes. A longer server hint can extend it to one hour.
+- **failed** counts failed probes and writes. The first probe failure in a
+  streak and each cooldown produce a `CollectionMetadataPoll` warning with
+  `tokenId`, `failure`, sanitized error detail and the HTTP status if received.
+  Look for `redirect`, `http_error`, `timeout`, `transport`, `invalid_json` or
+  `invalid_metadata`. A 200 with invalid JSON still counts as a failure.
+  Storage failures identify the read or write. Reads skipped before a GET
+  appear in logs only.
+- **rejected** counts parsed responses that cannot replace the egg, such as a
+  placeholder, missing block or conflicting traits. Each reason logs one
+  example token per sweep. Check the source metadata if this count keeps
+  rising. The worker continues without a transport cooldown.
+
+The worker exports `artgod_indexer_metadata_poll_requests_total` by `extension`
+and `result` alongside the runtime's worker and chain labels. Results are
+`unchanged`, `updated`, `superseded`, `rate_limited`, `failed` and `rejected`.
+Token IDs and URLs are excluded from labels. RPC allocation deferrals use a
+debug log. Each completed sweep logs candidates, updates, rejections and
+duration. Warnings and summaries remain available when metrics are disabled.
+
 ### Passive orderbooks
 
 Open **ArtGod Runtime Metrics Overview → Passive orderbooks** in Grafana for
@@ -68,8 +97,10 @@ measurements use the existing optional indexer metrics and APM exporters.
   records response-header, body-read and JSON-parse times
   (`headersMs`, `bodyMs`, `parseMs`). Its byte counter measures the
   decompressed listings response. A failed VVV request records its HTTP status,
-  `Retry-After` delay when supplied, Vercel challenge marker and request ID
-  in the `Orderbook fetch failed` warning. Source row counters include repeat
+  bounded `Retry-After` delay on HTTP 429, Vercel challenge marker and request ID
+  in the `Orderbook fetch failed` warning. The shared HTTP reader logs
+  `HTTP Retry-After delay capped` with requested and capped milliseconds
+  when a VVV or metadata hint exceeds one hour. Source row counters include repeat
   sightings. The capacity-wait counter measures sleep within page intake.
 - `indexer-opensea-stream-worker` traces the price and associated event-job
   transaction as `orderbook.stream.price`. A committed deferral under capacity

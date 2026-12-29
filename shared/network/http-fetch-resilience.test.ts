@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
+import { logger } from "../utils/logger.js";
 import {
+    HTTP_RETRY_AFTER_CLAMPED,
+    HTTP_REDIRECT_STATUS,
+    HTTP_RETRY_AFTER_HEADER,
+    MAX_HTTP_RETRY_AFTER_MS,
+    readRetryAfterMs,
+    HTTP_RETRYABLE_STATUS,
     fetchWithHttpResilience,
     fetchTokenMetadataResponse,
     getHttpFetchRetryDelayMs,
@@ -17,14 +24,56 @@ const TEST_HTTP_FETCH_RESILIENCE: HttpFetchResilienceConfig = {
     },
 };
 
+describe("bounded Retry-After", () => {
+    const read = (value: string) =>
+        readRetryAfterMs(new Headers({ [HTTP_RETRY_AFTER_HEADER]: value }));
+
+    it("preserves short delays and caps both epoch-like seconds and HTTP dates without logging header text", () => {
+        const now = Date.UTC(2026, 11, 29);
+        const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+        const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+        try {
+            expect(read("2")).toBe(2000);
+            expect(read("nonsense")).toBeUndefined();
+            expect(read(new Date(now - 1000).toUTCString())).toBe(0);
+            expect(
+                read(new Date(now + MAX_HTTP_RETRY_AFTER_MS).toUTCString()),
+            ).toBe(MAX_HTTP_RETRY_AFTER_MS);
+            expect(warn).not.toHaveBeenCalled();
+            for (const [header, requestedMs] of [
+                ["1798550400", 1_798_550_400_000],
+                [
+                    new Date(now + 2 * MAX_HTTP_RETRY_AFTER_MS).toUTCString(),
+                    2 * MAX_HTTP_RETRY_AFTER_MS,
+                ],
+            ] as const) {
+                expect(read(header)).toBe(MAX_HTTP_RETRY_AFTER_MS);
+                expect(warn).toHaveBeenLastCalledWith(
+                    HTTP_RETRY_AFTER_CLAMPED,
+                    { requestedMs, cappedMs: MAX_HTTP_RETRY_AFTER_MS },
+                );
+            }
+            expect(read("9".repeat(400))).toBe(MAX_HTTP_RETRY_AFTER_MS);
+            expect(warn).toHaveBeenLastCalledWith(HTTP_RETRY_AFTER_CLAMPED, {
+                requestedMs: Number.MAX_SAFE_INTEGER,
+                requestedMsOverflow: true,
+                cappedMs: MAX_HTTP_RETRY_AFTER_MS,
+            });
+        } finally {
+            clock.mockRestore();
+            warn.mockRestore();
+        }
+    });
+});
+
 describe("metadata gateway redirects", () => {
-    it.each([200, 302])(
+    it.each([200, HTTP_REDIRECT_STATUS.Found])(
         "negotiates a headerless 302 once with the same URL and deadline (HTTP %i)",
         async (status) => {
             const input = "https://gateway.example/123";
             const redirect = Response.json(
                 { location: "//untrusted.example/123" },
-                { status: 302 },
+                { status: HTTP_REDIRECT_STATUS.Found },
             );
             const fetcher = vi
                 .fn<typeof fetch>()
@@ -56,7 +105,11 @@ describe("fetchWithHttpResilience", () => {
         const fetchImpl = vi
             .fn<typeof fetch>()
             .mockRejectedValueOnce(new Error("network unavailable"))
-            .mockResolvedValueOnce(new Response("retry", { status: 503 }))
+            .mockResolvedValueOnce(
+                new Response("retry", {
+                    status: HTTP_RETRYABLE_STATUS.ServiceUnavailable,
+                }),
+            )
             .mockResolvedValueOnce(new Response("ok", { status: 200 }));
 
         const response = await fetchWithHttpResilience({
@@ -74,9 +127,11 @@ describe("fetchWithHttpResilience", () => {
     });
 
     it("throws the final retryable status after attempts are exhausted", async () => {
-        const fetchImpl = vi
-            .fn<typeof fetch>()
-            .mockResolvedValue(new Response("unavailable", { status: 503 }));
+        const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
+            new Response("unavailable", {
+                status: HTTP_RETRYABLE_STATUS.ServiceUnavailable,
+            }),
+        );
 
         await expect(
             fetchWithHttpResilience({
@@ -149,7 +204,6 @@ describe("getHttpFetchRetryDelayMs", () => {
     it("caps exponential retry delay", () => {
         expect(
             getHttpFetchRetryDelayMs(4, {
-                maxAttempts: 5,
                 baseDelayMs: 100,
                 maxDelayMs: 250,
             }),

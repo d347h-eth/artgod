@@ -120,7 +120,7 @@ describe("metadata with multiple values per trait", () => {
         expect(resolved?.merkleRoot).toBe(generateMerkleRoot([TOKEN_ID]));
         expect(resolved?.tokenCount).toBe(1);
 
-        const stats = new SqliteMetadataStatsDomain();
+        const stats = new SqliteMetadataStatsDomain(() => null);
         await stats.handleRecompute({
             chainId: CHAIN_ID,
             collectionId: collectionId,

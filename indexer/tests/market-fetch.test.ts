@@ -5,6 +5,14 @@ import { it, expect, vi } from "vitest";
 import { db, setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import {
+    HTTP_RETRY_AFTER_HEADER,
+    HTTP_RETRYABLE_STATUS,
+    MAX_HTTP_RETRY_AFTER_MS,
+} from "@artgod/shared/network/http-fetch-resilience";
+import { VvvListingsApiAdapter } from "../src/infra/offchain/vvv-listings-api.js";
+import { VvvListingsOrderbookSync } from "../src/application/offchain/vvv-listings-orderbook-sync.js";
+import { SqliteOrderbook } from "../src/infra/offchain/sqlite-orderbook.js";
+import {
     NFT111K_MAINNET_CONTRACT_ADDRESS as contract,
     NFT111K_EXTENSION_KEY as key,
 } from "@artgod/shared/extensions/111k";
@@ -28,6 +36,47 @@ import {
     BOOK_OPERATION,
     BOOK_RESULT,
 } from "../src/application/offchain/orderbook-observability.js";
+it("makes a VVV read claimable after one hour even with epoch seconds in Retry-After", async () => {
+    setDbPath(
+        join(mkdtempSync(join(tmpdir(), "market-fetch-")), "fixture.sqlite"),
+    );
+    await createMigrationRunner().runMigrations();
+    const chainId = 1,
+        collectionId = 99,
+        venue = ORDERBOOK_VENUE.Vvv;
+    db.prepare(
+        "INSERT INTO collections(collection_id,chain_id,slug,address,standard,status,token_scope_kind) VALUES(?,?,?,?,'erc721',?,'contract_all_tokens')",
+    ).run(collectionId, chainId, key, contract, COLLECTION_STATUS.Live);
+    const runs = new SqliteOpenSeaOrderbookRuns();
+    runs.bind({ chainId, collectionId, venue, slug: key, contract });
+    const now = Date.UTC(2026, 11, 29);
+    const [job] = runs.schedule(chainId, venue, now);
+    const api = new VvvListingsApiAdapter(
+        undefined,
+        async () =>
+            new Response(null, {
+                status: HTTP_RETRYABLE_STATUS.TooManyRequests,
+                headers: { [HTTP_RETRY_AFTER_HEADER]: "1798550400" },
+            }),
+    );
+    const sync = new VvvListingsOrderbookSync(api, new SqliteOrderbook());
+    await new VenueReader(
+        chainId,
+        venue,
+        runs,
+        sync.read,
+        policy.refreshMs,
+        () => now,
+    ).check(job!.fetchId);
+    const next = new SqliteOpenSeaOrderbookRuns();
+    const due = now + MAX_HTTP_RETRY_AFTER_MS;
+    expect(next.claim(chainId, venue, undefined, due - 1)).toBeUndefined();
+    expect(next.claim(chainId, venue, undefined, due)).toMatchObject({
+        fetchId: job!.fetchId,
+        attempt: 2,
+    });
+});
+
 it("recovers a lost wake, retries the original fetch and fences an expired reader", async () => {
     setDbPath(
         join(mkdtempSync(join(tmpdir(), "market-fetch-")), "fixture.sqlite"),

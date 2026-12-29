@@ -17,6 +17,7 @@ import type { MetadataFetcherPort } from "../../ports/metadata.js";
 import type { QueuePort } from "../../ports/queue.js";
 import type { RpcProviderPort } from "../../ports/rpc.js";
 import { resolveIndexerCollectionExtension } from "./index.js";
+import { needsMaterializedTraitStats } from "./trait-catalog.js";
 import type { IndexerCollectionExtension } from "./types.js";
 
 type CollectionExtensionResolver = (
@@ -130,7 +131,8 @@ export async function handleCollectionExtensionRefreshArtifactsJob(
     });
     if (
         refreshResult.attributesChanged &&
-        shouldPublishStandaloneStats(job.payload)
+        shouldPublishStandaloneStats(job.payload) &&
+        needsMaterializedTraitStats(extension.traitCatalog)
     ) {
         // Standalone extension jobs publish directly because no owner run exists.
         await publishMetadataStatsRecompute(
