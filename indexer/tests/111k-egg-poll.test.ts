@@ -1,0 +1,411 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { zeroHash } from "viem";
+import {
+    BOOTSTRAP_ENUMERATION_MODE,
+    BOOTSTRAP_METADATA_MODE,
+    BOOTSTRAP_RUN_STATUS,
+} from "@artgod/shared/bootstrap/pipeline";
+import { db, setDbPath } from "@artgod/shared/database";
+import { createMigrationRunner } from "@artgod/shared/migrations";
+import { readCanonicalTokenTraits } from "@artgod/shared/database/canonical-traits";
+import { TOKEN_METADATA_IMAGE_SOURCE_FIELD } from "@artgod/shared/media/token-metadata-image-source";
+import { NFT111K_METADATA as META } from "@artgod/shared/extensions/111k";
+import { createPrometheusMetrics } from "@artgod/shared/observability/metrics";
+import { COLLECTION_STATUS } from "@artgod/shared/types";
+import { logger } from "@artgod/shared/utils";
+import {
+    NFT111K_READ_FUNCTION,
+    nft111kEggPoll as policy,
+} from "../src/application/collection-extensions/111k.js";
+import {
+    METADATA_POLL as POLL,
+    METADATA_POLL_RESULT as RESULT,
+    startMetadataPoller,
+} from "../src/application/collection-extensions/metadata-poll.js";
+import { installedCatalogMapper } from "../src/application/collection-extensions/trait-catalog.js";
+import { createMetadataPollFollowups } from "../src/application/metadata/pending-followups.js";
+import { METADATA_REFRESH_REASON } from "../src/domain/domain-jobs.js";
+import { SqliteCollectionExtensions } from "../src/infra/collection-extensions/sqlite.js";
+import { SqliteImageCachePolicyResolver } from "../src/infra/media/sqlite-image-cache-policy.js";
+import { HttpMetadataFetcher } from "../src/infra/metadata/http-fetcher.js";
+import { SqliteMetadataStore } from "../src/infra/metadata/sqlite-metadata-store.js";
+import { SqliteMetadataRefreshFollowups } from "../src/infra/metadata/sqlite-refresh-followups.js";
+import { SqliteTraitCatalog } from "../src/infra/metadata/sqlite-trait-catalog.js";
+import { SqliteQueueOutbox } from "../src/infra/queue/sqlite-queue-outbox.js";
+import { createMetadataDomain } from "../src/runtime/create-metadata-domain.js";
+import {
+    nft111kTestInstall,
+    NFT111K_TEST_OWNER,
+} from "./fixtures/111k-bootstrap.js";
+import { createTempDbPath } from "./helpers/test-helpers.js";
+
+// Vitest's clock advances global timers but leaves Node's promise timers on wall time.
+vi.mock("node:timers/promises", async (original) => ({
+    ...(await original<typeof import("node:timers/promises")>()),
+    setTimeout: (
+        ms: number,
+        _: undefined,
+        { signal }: { signal: AbortSignal },
+    ) =>
+        new Promise<void>((resolve, reject) => {
+            const cancel = () => {
+                clearTimeout(timer);
+                reject(signal.reason);
+            };
+            const timer = setTimeout(() => {
+                signal.removeEventListener("abort", cancel);
+                resolve();
+            }, ms);
+            signal.addEventListener("abort", cancel, { once: true });
+        }),
+}));
+
+const install = nft111kTestInstall();
+const { chainId, collectionId } = install;
+const base = "https://metadata.example/111k/";
+const egg = {
+    category: META.Egg,
+    revealStatus: META.Revealed,
+    image: base + "egg.png",
+    attributes: [{ trait_type: META.Type, value: META.Egg }],
+};
+const artwork = {
+    category: "animated",
+    revealStatus: META.Revealed,
+    image: base + "art.png",
+    animation_url: base + "art.gif",
+    attributes: [
+        { trait_type: META.Type, value: "animated" },
+        { trait_type: META.CollectionBlockAlias, value: "DROWEE" },
+    ],
+};
+const changes = () => db.raw.prepare("SELECT total_changes()").pluck().get();
+let stop: (() => Promise<void>) | undefined;
+afterEach(async () => {
+    await stop?.();
+    stop = undefined;
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+});
+
+async function fixture(ids: string[]) {
+    setDbPath(await createTempDbPath());
+    await createMigrationRunner().runMigrations();
+    db.prepare(
+        "INSERT INTO collections(chain_id,collection_id,slug,address,standard,status,token_scope_kind) VALUES(?,?,?,?,'erc721',?,'contract_all_tokens')",
+    ).run(
+        chainId,
+        collectionId,
+        install.extensionKey,
+        policy.contract,
+        COLLECTION_STATUS.Live,
+    );
+    const installs = new SqliteCollectionExtensions();
+    installs.upsertInstall(install);
+    const fetcher = new HttpMetadataFetcher();
+    const domain = createMetadataDomain(
+        {
+            resolveTokenUri: async () =>
+                "data:application/json," +
+                encodeURIComponent(JSON.stringify(egg)),
+        },
+        fetcher,
+    );
+    for (const tokenId of ids) {
+        db.prepare(
+            "INSERT INTO nft_balances(chain_id,collection_id,contract_address,token_id,owner,amount,last_block_number,last_block_hash,last_block_timestamp,last_tx_hash,last_log_index) VALUES(?,?,?,?,?,'1',101,?,1,?,0)",
+        ).run(
+            chainId,
+            collectionId,
+            policy.contract,
+            tokenId,
+            NFT111K_TEST_OWNER,
+            zeroHash,
+            zeroHash,
+        );
+        await domain.handleMetadataRefresh({
+            chainId,
+            collectionId,
+            tokenId,
+            reason: METADATA_REFRESH_REASON.BootstrapSnapshot,
+        });
+    }
+    const store = new SqliteMetadataStore(
+        undefined,
+        new SqliteTraitCatalog(installedCatalogMapper(installs)),
+    );
+    const outbox = new SqliteQueueOutbox();
+    const metrics = await createPrometheusMetrics({
+        collectProcessMetrics: false,
+    });
+    if (!metrics) throw new Error("Missing test metrics adapter");
+    const read = vi.fn((_method: string) => base);
+    const observed = vi
+        .fn<typeof fetch>()
+        .mockImplementation(async () => Response.json(egg));
+    vi.stubGlobal("fetch", observed);
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const start = () => {
+        stop = startMetadataPoller({
+            chainId,
+            installs,
+            store,
+            fetcher,
+            metrics,
+            rpc: {
+                readContract: async <T>(input: { functionName: string }) =>
+                    read(input.functionName) as T,
+            },
+            afterWrite: createMetadataPollFollowups({
+                chainId,
+                extensions: installs,
+                followups: new SqliteMetadataRefreshFollowups(outbox),
+                imagePolicy: new SqliteImageCachePolicyResolver(installs),
+                outbox,
+            }),
+        });
+    };
+    return { read, observed, start, metrics, store, installs };
+}
+
+describe("111K direct egg polling", () => {
+    it("reads each known egg once per sweep, accepting only settled, unambiguous artwork", async () => {
+        const { start, read, observed } = await fixture([
+            "127",
+            "128",
+            "129",
+            "130",
+            "131",
+        ]);
+        const responses = [
+            egg,
+            { ...artwork, image: META.PlaceholderImage },
+            { ...artwork, attributes: [] },
+            {
+                ...artwork,
+                attributes: [
+                    ...artwork.attributes,
+                    { trait_type: META.CollectionBlock, value: "different" },
+                ],
+            },
+            { ...artwork, category: META.Egg },
+        ];
+        for (const doc of responses)
+            observed.mockResolvedValueOnce(Response.json(doc));
+        const before = changes();
+        start();
+        await vi.advanceTimersByTimeAsync(policy.minimumSweepMs - 1);
+        expect(observed).toHaveBeenCalledTimes(5);
+        expect(read).toHaveBeenCalledExactlyOnceWith(
+            NFT111K_READ_FUNCTION.BaseUri,
+        );
+        expect(changes()).toBe(before);
+        observed.mockResolvedValueOnce(Response.json(artwork));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(observed).toHaveBeenCalledTimes(6);
+        const [url] = observed.mock.calls[5]!;
+        const id = String(url).slice(base.length, -5);
+        expect(
+            readCanonicalTokenTraits(chainId, collectionId, id),
+        ).toContainEqual({ key: META.CollectionBlockAlias, value: "DROWEE" });
+        expect(
+            db.raw
+                .prepare("SELECT COUNT(*) FROM metadata_pending")
+                .pluck()
+                .get(),
+        ).toBe(0);
+        expect(
+            db.raw.prepare("SELECT COUNT(*) FROM queue_outbox").pluck().get(),
+        ).toBe(2);
+        await vi.advanceTimersByTimeAsync(policy.minimumSweepMs + 5_000);
+        expect(observed.mock.calls.slice(10).map(([uri]) => uri)).not.toContain(
+            url,
+        );
+        expect(observed).toHaveBeenCalledTimes(14);
+    });
+
+    it("keeps request starts a second apart even when SQLite delays the first check", async () => {
+        const { start, observed, store } = await fixture(["1", "2"]);
+        const lookup = store.pollToken.bind(store);
+        vi.spyOn(store, "pollToken").mockImplementationOnce((scope, id) => {
+            vi.advanceTimersByTime(1300);
+            return lookup(scope, id);
+        });
+        const starts: number[] = [];
+        observed.mockImplementation(async () => {
+            starts.push(performance.now());
+            return Response.json(egg);
+        });
+        start();
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(starts).toHaveLength(2);
+        expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(1000);
+    });
+
+    it("honors Retry-After across tokens and exposes 429s in logs and the runtime scrape", async () => {
+        const { start, observed, metrics } = await fixture(["1", "2", "3"]);
+        const warn = vi.spyOn(logger, "warn");
+        observed.mockResolvedValueOnce(
+            new Response("", { status: 429, headers: { "retry-after": "85" } }),
+        );
+        const before = changes();
+        start();
+        await vi.advanceTimersByTimeAsync(84_999);
+        expect(observed).toHaveBeenCalledOnce();
+        expect(warn).toHaveBeenCalledWith(
+            POLL.rateLimited,
+            expect.objectContaining({
+                status: 429,
+                delayMs: 85_000,
+                collectionId,
+            }),
+        );
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(observed).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(observed).toHaveBeenCalledTimes(3);
+        expect(new Set(observed.mock.calls.map(([url]) => url)).size).toBe(3);
+        expect(changes()).toBe(before);
+        const scrape = await metrics.metricsText();
+        expect(scrape).toContain(
+            `artgod_indexer_metadata_poll_requests_total{extension="${install.extensionKey}",result="${RESULT.RateLimited}"} 1`,
+        );
+    });
+
+    it("discovers activation, honors template overrides, and stops issuing reads when paused", async () => {
+        const { start, read, observed } = await fixture(["4", "5"]);
+        const setStatus = db.prepare(
+            "UPDATE collections SET status=?,metadata_url_override='https://mirror.example/{tokenId}' WHERE collection_id=?",
+        );
+        setStatus.run(COLLECTION_STATUS.Bootstrapping, collectionId);
+        start();
+        await vi.advanceTimersByTimeAsync(POLL.idleMs - 1);
+        expect(observed).not.toHaveBeenCalled();
+        setStatus.run(COLLECTION_STATUS.Live, collectionId);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(observed.mock.calls[0]?.[0]).toBe("https://mirror.example/4");
+        expect(read).not.toHaveBeenCalled();
+        setStatus.run(COLLECTION_STATUS.Paused, collectionId);
+        await vi.advanceTimersByTimeAsync(POLL.idleMs * 2);
+        expect(observed).toHaveBeenCalledOnce();
+    });
+
+    it.each([TOKEN_METADATA_IMAGE_SOURCE_FIELD.ImageUrl, "thumbnail"])(
+        "reuses the bootstrap %s selection and stops after the last egg hatches",
+        async (field) => {
+            const { start, read, observed } = await fixture(["127"]);
+            const mirror = "https://mirror.example/cache";
+            db.prepare(
+                "UPDATE collections SET metadata_url_override=? WHERE collection_id=?",
+            ).run(mirror, collectionId);
+            db.prepare(
+                `INSERT INTO bootstrap_runs(chain_id,collection_id,request_slug,request_address,
+            request_standard,request_extension_key,metadata_mode,enumeration_mode,status,
+            request_image_source_field,request_animation_source_field)
+            VALUES(?,?,?,?,'erc721',?,?,?,?,?,NULL)`,
+            ).run(
+                chainId,
+                collectionId,
+                install.extensionKey,
+                policy.contract,
+                install.extensionKey,
+                BOOTSTRAP_METADATA_MODE.BestEffort,
+                BOOTSTRAP_ENUMERATION_MODE.Enumerable,
+                BOOTSTRAP_RUN_STATUS.Completed,
+                field,
+            );
+            observed.mockResolvedValueOnce(
+                Response.json({ ...artwork, [field]: base + "small.png" }),
+            );
+            start();
+            await vi.advanceTimersByTimeAsync(
+                policy.minimumSweepMs + POLL.idleMs,
+            );
+            expect(observed).toHaveBeenCalledOnce();
+            expect(read).toHaveBeenCalledOnce();
+            expect(
+                db
+                    .prepare(
+                        "SELECT uri,image,animation_url FROM token_metadata WHERE collection_id=?",
+                    )
+                    .get(collectionId),
+            ).toEqual({
+                uri: mirror + "/111k/127.json",
+                // The common normalizer only remaps matching HTTP origins on standard fields.
+                image:
+                    field === "thumbnail"
+                        ? base + "small.png"
+                        : mirror + "/111k/small.png",
+                animation_url: null,
+            });
+        },
+    );
+
+    it("avoids RPC and HTTP with no enabled install or no matching artwork IDs", async () => {
+        const { start, read, observed, installs } = await fixture(["111112"]);
+        installs.upsertInstall({ ...install, enabled: false });
+        start();
+        await vi.advanceTimersByTimeAsync(POLL.idleMs);
+        installs.upsertInstall(install);
+        await vi.advanceTimersByTimeAsync(POLL.idleMs);
+        expect(read).not.toHaveBeenCalled();
+        expect(observed).not.toHaveBeenCalled();
+    });
+
+    it("backs off a sustained outage and continues with the next token without creating retries", async () => {
+        const { start, observed } = await fixture(["1", "2", "3", "4"]);
+        observed
+            .mockRejectedValueOnce(new Error("network unavailable"))
+            .mockResolvedValueOnce(new Response("", { status: 503 }))
+            .mockResolvedValueOnce(new Response("invalid JSON"));
+        const before = changes();
+        start();
+        await vi.advanceTimersByTimeAsync(2000 + POLL.cooldownMs - 1);
+        expect(observed).toHaveBeenCalledTimes(3);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(new Set(observed.mock.calls.map(([url]) => url)).size).toBe(4);
+        expect(changes()).toBe(before);
+    });
+
+    it("does not let a failed write repeatedly restart the sweep at the same egg", async () => {
+        const { start, observed, store } = await fixture(["1", "2"]);
+        vi.spyOn(store, "applyPolledMetadata").mockImplementationOnce(() => {
+            throw new Error("storage failure");
+        });
+        observed.mockImplementation(async () => Response.json(artwork));
+        start();
+        await vi.advanceTimersByTimeAsync(POLL.cooldownMs + 1000);
+        expect(new Set(observed.mock.calls.map(([url]) => url)).size).toBe(2);
+        expect(
+            store.pollTokenIds({
+                ...install,
+                contract: policy.contract,
+                trait: policy.trait,
+            }),
+        ).toHaveLength(1);
+    });
+
+    it("does not overlap slow requests and cancels in-flight reads at shutdown", async () => {
+        const { start, observed } = await fixture(["7", "8"]);
+        const cancelled = vi.fn();
+        observed.mockImplementation(
+            (_url, init) =>
+                new Promise((_, reject) => {
+                    init!.signal!.addEventListener("abort", () => {
+                        cancelled();
+                        reject(init!.signal!.reason);
+                    });
+                }),
+        );
+        const before = changes();
+        start();
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(observed).toHaveBeenCalledOnce();
+        await stop!();
+        expect(cancelled).toHaveBeenCalledOnce();
+        expect(changes()).toBe(before);
+    });
+});

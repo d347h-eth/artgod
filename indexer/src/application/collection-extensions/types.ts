@@ -1,5 +1,6 @@
 import type { BootstrapInventoryPages } from "../bootstrap-inventory.js";
 import type { TraitCatalogMapper } from "@artgod/shared/types/trait-catalog";
+import type { TraitFilter } from "@artgod/shared/types/browse";
 import type {
     CollectionExtensionInstall,
     CollectionExtensionKey,
@@ -99,6 +100,20 @@ export type CollectionExtensionArtifactRefreshResult = {
     attributesChanged: boolean;
 };
 
+/** Only explicit transitions out of a canonical trait can replace an accepted observation. */
+export interface CollectionMetadataPoll {
+    chainId: number;
+    contract: string;
+    trait: TraitFilter;
+    minimumSweepMs: number;
+    includes(tokenId: string): boolean;
+    /** Created once per sweep. A metadata URL template bypasses this reader. */
+    createUriReader(
+        rpc: Pick<RpcProviderPort, "readContract">,
+    ): (tokenId: string) => Promise<string>;
+    isTransition(tokenId: string, metadata: TokenMetadata): boolean;
+}
+
 export interface IndexerCollectionExtension {
     traitCatalog?: TraitCatalogMapper;
     key: CollectionExtensionKey;
@@ -106,6 +121,7 @@ export interface IndexerCollectionExtension {
     isMetadataReady?(target: MetadataTarget, metadata: TokenMetadata): boolean;
     /** Absolute ages for incomplete-content checks; transport recovery is independent. */
     metadataContentRetryPolicy?: MetadataContentRetryPolicy;
+    metadataPoll?: CollectionMetadataPoll;
     /** Checkpoint confirmed present IDs and any verified owners at the exact anchor. */
     enumerateBootstrapTokenIds?(
         context: CollectionExtensionBootstrapEnumerationContext,
