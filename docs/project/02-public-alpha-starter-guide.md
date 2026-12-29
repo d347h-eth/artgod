@@ -139,11 +139,14 @@ the release you downloaded; the verification transcripts below are examples.
 4. Open **Browser** in Admin. Choose the browser profile or login Keychain
    you use and select **Install**. This lets the browser recognize your local
    ArtGod certificate. If the profile is missing, open the browser once, close
-   it and refresh. Start the infrastructure and select **Enter the Userland**.
+   it and refresh. Start the infrastructure. **Enter the Userland** opens
+   your default browser. For another browser or profile, open the workspace
+   address shown in Admin there.
 
-   In the browser, choose **Create connection code**. Paste the code into
-   **Browser** in Admin, review permissions and select **Connect browser**.
-   Complete the connection in the same browser profile. If you see a certificate
+   Choose **Create connection code** and keep the tab open. Paste its code
+   into **Browser** in Admin. Check that the codes match, review permissions
+   and select **Connect browser**. Return to the original tab and choose
+   **Open workspace**. If you see a certificate
    warning, stop and check the [browser trust setup](../desktop/07-local-runtime-trust.md#linux-and-macos-browser-qa).
 
     ![Admin showing healthy infrastructure and the Enter the Userland action](../assets/operator-guide/artgod-guide-04-admin-started-infra.png)

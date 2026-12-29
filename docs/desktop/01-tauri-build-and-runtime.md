@@ -204,7 +204,7 @@ contract rather than combining independently distributed package trees with
 2. System tray is initialized with native actions: `open ArtGod in browser`,
    `open admin UI`, and `shutdown`.
 3. Admin UI runs in the native Tauri window and exposes the privileged desktop
-   control plane: `config`, `system`, `wallets`, `bots`, and header
+   control plane: `config`, `system`, `wallets`, `browser`, `bots`, and header
    logs/open/stop/shutdown actions.
 4. Userland runs in a regular browser tab. Native serves the installation’s
    HTTPS origin and proxies requests to the private backend.
@@ -1062,7 +1062,7 @@ Frontend readiness behavior:
   while Start and Userland remain gated
 - both embedded Admin and the standalone lifecycle drawer expose cancellation;
   failure offers `retry start` after cleanup
-- the Admin or tray action opens the native HTTPS origin in the system browser. The gateway obtains static assets from the private backend
+- Admin’s **Enter the Userland** and the tray browser shortcuts open the native HTTPS origin in the system browser. **Connect browser** authorizes the profile already displaying the code in place. The gateway obtains static assets from the private backend
 
 ## Process Start Details
 

@@ -10,7 +10,7 @@ sequenceDiagram
     participant U as User
     participant A as Admin UI
     participant N as Native gateway / authority
-    participant BR as System Browser
+    participant BR as Chosen browser profile
     participant BE as Private backend HTTPS
     participant DB as SQLite
     participant Q as NATS JetStream
@@ -27,10 +27,10 @@ sequenceDiagram
     N-->>BR: HttpOnly proof cookie and displayed challenge
     U->>A: Approve challenge with permissions
     A->>N: Native IPC: admit browser session
-    N->>BR: Open proof-bound ticket in URL fragment
-    Note over A,N: Ticket never enters Admin JavaScript
-    BR->>N: Redeem ticket and pairing cookie
-    N-->>BR: Secure HttpOnly session cookie
+    Note over A,N: Approval stays in native memory
+    BR->>N: Check approval with code and HttpOnly pairing cookie
+    N-->>BR: Secure HttpOnly session cookie in the same profile
+    N-->>A: Updated session list
 
     BR->>N: HTTPS application read
     N->>BE: Mutual TLS with actual session identity

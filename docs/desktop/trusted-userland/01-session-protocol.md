@@ -35,6 +35,11 @@ SQL, or broker administration permissions.
 
 ## Bootstrap ceremony
 
+The following steps describe the original experiment. The
+[current installed flow](06-production-implementation.md#runtime-and-browser-boundary)
+uses the original tab and its proof cookie. The ticket and return URL below
+apply only to the experiment.
+
 1. The operator opens verified native ArtGod. Native verifies its gateway and
    opens the canonical HTTPS origin. A bookmark may also open the locked page.
    No HTTP discovery redirect, downloaded unauthenticated script, warning bypass,

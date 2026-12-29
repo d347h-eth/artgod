@@ -27,11 +27,37 @@ scope names and session deadlines. Enrollment, repair and removal identify the
 exact issuer. Replacement requires removal of every recorded trust enrollment;
 an unavailable store blocks replacement. Native credentials never enter Admin JS.
 
-The browser creates a pairing challenge. Native approval creates a short-lived,
-single-use ticket bound to that browser's pairing cookie. Userland removes the
-fragment synchronously before redemption. Session cookies are Secure, HttpOnly,
-host-only and SameSite Strict. Passive polling does not renew idle expiry. A locked
-session disables the mounted workspace while preserving drafts for reconnection.
+**Enter the Userland** is the only Admin action that launches a browser.
+The two system tray shortcuts remain separate. A profile can also open the
+workspace address directly. **Connect browser** approves the code displayed
+in that profile. No browser launch, return URL or fragment is involved.
+
+1. The native gateway sets a random HttpOnly proof cookie and returns its
+   SHA-256 digest as the connection code. The request belongs to this runtime
+   epoch and expires after five minutes. A new code replaces the request
+   identified by that profile's previous proof, including a pending approval.
+2. Admin sends the code and exact permissions over native IPC. The authority
+   records one approval against the existing request for up to 30 seconds,
+   capped by the code deadline. Duplicate approval cannot change the scopes
+   or renew the deadline. Admin waits for that request without holding the
+   authority lock or rechecking certificate stores.
+3. While displaying the code, the original tab posts it to the redeem route
+   every second or on focus. The gateway checks the exact origin and the
+   matching proof cookie. A waiting request returns 204. A mismatched or
+   stale request returns 401 without consuming a different approval.
+   A match consumes the approval, replaces any previous session and exchanges
+   the proof cookie for a Secure, HttpOnly, host-only, SameSite Strict session
+   cookie. Admin receives the public session list after issuance.
+4. The tab returns to passive session checks after connection or invalidation.
+   These reads never extend idle expiry. On a lost response it can recover a
+   delivered cookie from session status. If the cookie never arrived, create
+   a new code. Revoke all and runtime shutdown clear pending approvals.
+   A locked workspace keeps drafts mounted while blocking interaction.
+
+Only approve a code visible in your own tab at the exact workspace address.
+A local client can request its own code. Approving a substituted code grants
+that client the chosen permissions. Knowing another browser's displayed code
+alone cannot redeem its approval.
 
 Native acceptance is the linearization point for a new interactive operation.
 Revocation denies subsequent admissions; accepted work may still finish. Backend
@@ -186,8 +212,10 @@ yarn test:security:installed-runtime "$ARTGOD_TEST_NATS_BINARY"
 
 `ARTGOD_TEST_NATS_BINARY` names the verified manifest-pinned test artifact. The installed gate
 uses production native authority, compiled backend, SQLite migrations and real
-NATS. Admission replies stay in a private pipe; never copy tickets, profiles or
-keys into tracked evidence. See the [native driver contract](../../../src-tauri/crates/artgod-runtime-authority/examples/installed_fixture.md).
+NATS. Two isolated Chromium profiles exercise wrong-profile rejection and
+same-tab completion. Add `--firefox` after the broker path to exercise the
+installed Firefox application with an isolated profile while Chromium remains
+open. Never copy credentials or browser profiles into tracked evidence. See the [native driver contract](../../../src-tauri/crates/artgod-runtime-authority/examples/installed_fixture.md).
 
 The installed gate sends an authenticated job edit through the real browser,
 Backend and NATS listener to the Trading command reconciler. Its synthetic
