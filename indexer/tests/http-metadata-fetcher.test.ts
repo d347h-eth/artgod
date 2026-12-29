@@ -1,5 +1,10 @@
 import cambriaMetadata from "./fixtures/cambria-charter-1997-metadata.json" with { type: "json" };
 import { describe, expect, it, vi } from "vitest";
+import {
+    HTTP_REDIRECT_MODE,
+    HTTP_RETRY_AFTER_HEADER,
+    HTTP_RETRYABLE_STATUS,
+} from "@artgod/shared/network/http-fetch-resilience";
 import { TOKEN_METADATA_ANIMATION_SOURCE_FIELD } from "@artgod/shared/media/token-metadata-animation-source";
 import { TOKEN_METADATA_IMAGE_SOURCE_FIELD } from "@artgod/shared/media/token-metadata-image-source";
 import { HttpMetadataFetcher } from "../src/infra/metadata/http-fetcher.js";
@@ -17,8 +22,8 @@ describe("HttpMetadataFetcher", () => {
     it("reports throttling without spending a second request on retries or redirects", async () => {
         const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
             new Response("slow down", {
-                status: 429,
-                headers: { "retry-after": "80" },
+                status: HTTP_RETRYABLE_STATUS.TooManyRequests,
+                headers: { [HTTP_RETRY_AFTER_HEADER]: "80" },
             }),
         );
         vi.stubGlobal("fetch", fetcher);
@@ -30,11 +35,13 @@ describe("HttpMetadataFetcher", () => {
             );
             expect(result).toEqual({
                 metadata: null,
-                status: 429,
+                status: HTTP_RETRYABLE_STATUS.TooManyRequests,
                 retryAfterMs: 80_000,
             });
             expect(fetcher).toHaveBeenCalledTimes(1);
-            expect(fetcher.mock.calls[0]?.[1]?.redirect).toBe("manual");
+            expect(fetcher.mock.calls[0]?.[1]?.redirect).toBe(
+                HTTP_REDIRECT_MODE.Manual,
+            );
         } finally {
             vi.unstubAllGlobals();
         }

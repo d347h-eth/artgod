@@ -36,10 +36,27 @@ export type FetchWithHttpResilienceOptions = {
 
 const HTTP_FETCH_REQUEST_TIMEOUT_ERROR_MESSAGE = "HTTP request timed out";
 
+export const HTTP_REDIRECT_MODE = {
+    Manual: "manual",
+    Error: "error",
+} as const satisfies Record<string, RequestRedirect>;
+
+export const HTTP_RETRY_AFTER_HEADER = "retry-after";
+const TOKEN_METADATA_ACCEPT = "application/json,text/plain;q=0.9,*/*;q=0.1";
+
 // HTTP statuses that are generally transient for idempotent metadata/media fetches.
-const HTTP_FETCH_RETRYABLE_STATUS_CODES = new Set([
-    408, 425, 429, 500, 502, 503, 504,
-]);
+export const HTTP_RETRYABLE_STATUS = {
+    RequestTimeout: 408,
+    TooEarly: 425,
+    TooManyRequests: 429,
+    InternalServerError: 500,
+    BadGateway: 502,
+    ServiceUnavailable: 503,
+    GatewayTimeout: 504,
+} as const;
+const HTTP_FETCH_RETRYABLE_STATUS_CODES = new Set<number>(
+    Object.values(HTTP_RETRYABLE_STATUS),
+);
 
 // Error raised when a normal HTTP attempt exceeds its request timeout.
 export class HttpFetchRequestTimeoutError extends Error {
@@ -69,7 +86,8 @@ export class HttpFetchRetryableStatusError extends HttpFetchStatusError {
 }
 
 /** Retry-After accepts either a delay in seconds or an HTTP date. */
-export function parseRetryAfter(value: string | null): number | undefined {
+export function readRetryAfterMs(headers: Headers): number | undefined {
+    const value = headers.get(HTTP_RETRY_AFTER_HEADER);
     if (!value) return undefined;
     const seconds = /^\d+$/.test(value.trim()) ? Number(value.trim()) : null;
     const delay =
@@ -84,7 +102,7 @@ export function requestTokenMetadata(
 ): Promise<Response> {
     return fetch(input, {
         ...init,
-        headers: { accept: "application/json,text/plain;q=0.9,*/*;q=0.1" },
+        headers: { accept: TOKEN_METADATA_ACCEPT },
     });
 }
 

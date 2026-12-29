@@ -26,7 +26,8 @@ import { selectTokenMetadataImageSource } from "@artgod/shared/media/token-metad
 import { getDefaultHttpFetchResilienceConfig } from "@artgod/shared/config/http-fetch-resilience";
 import {
     fetchTokenMetadataResponse,
-    parseRetryAfter,
+    HTTP_REDIRECT_MODE,
+    readRetryAfterMs,
     requestTokenMetadata,
     type HttpFetchResilienceConfig,
 } from "@artgod/shared/network/http-fetch-resilience";
@@ -69,7 +70,7 @@ export class HttpMetadataFetcher
         ]);
         try {
             const response = await requestTokenMetadata(uri, {
-                redirect: "manual",
+                redirect: HTTP_REDIRECT_MODE.Manual,
                 signal: deadline,
             });
             if (!response.ok) {
@@ -77,9 +78,7 @@ export class HttpMetadataFetcher
                 return {
                     metadata: null,
                     status: response.status,
-                    retryAfterMs: parseRetryAfter(
-                        response.headers.get("retry-after"),
-                    ),
+                    retryAfterMs: readRetryAfterMs(response.headers),
                 };
             }
             const raw = await response.json();
