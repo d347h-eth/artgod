@@ -79,6 +79,34 @@ fn stable_root_renewal_and_exclusive_storage() {
 }
 
 #[test]
+fn failed_leaf_save_keeps_current_material_and_retries_at_day_23() {
+    let base = test_directory();
+    let directory = base.join("identity");
+    let moved = base.join("unavailable");
+    let now = SystemTime::now();
+    let mut identity = BrowserIdentity::load_or_create_at(&directory, now).unwrap();
+    let original = identity.summary();
+    let original_pem = identity.server_material().certificate_pem.clone();
+    let start = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert_eq!(original.root_expires_at, start + 3 * 365 * 86400);
+    assert_eq!(original.leaf_expires_at, start + 30 * 86400);
+    let due = now + Duration::from_secs(23 * 86400);
+    assert!(!identity.renew_if_due(due - Duration::from_secs(1)).unwrap());
+
+    fs::rename(&directory, &moved).unwrap();
+    assert!(identity.renew_if_due(due).is_err());
+    fs::rename(&moved, &directory).unwrap();
+    assert_eq!(identity.server_material().certificate_pem, original_pem);
+    assert_eq!(identity.summary().leaf_expires_at, original.leaf_expires_at);
+    assert!(identity.renew_if_due(due).unwrap());
+    assert_ne!(identity.server_material().certificate_pem, original_pem);
+    assert_eq!(identity.root_fingerprint(), original.root_fingerprint);
+}
+
+#[test]
 fn corrupt_or_missing_secrets_never_silently_replace_enrolled_identity() {
     let dir = test_directory();
     let identity = BrowserIdentity::load_or_create(&dir).unwrap();
@@ -120,6 +148,54 @@ fn key_substitution_is_rejected_and_expiry_remains_repairable() {
     )
     .unwrap();
     assert!(BrowserIdentity::load_or_create(&dir).is_err());
+}
+
+#[test]
+fn runtime_identity_defaults_to_365_days() {
+    let before = SystemTime::now();
+    let identity = RuntimeIdentity::new("default").unwrap();
+    assert_runtime_validity(&identity, before, 365);
+}
+
+#[test]
+fn runtime_lifetime_bounds_apply_to_the_issuer_and_both_service_roles() {
+    for days in [1, 92, 3650] {
+        let before = SystemTime::now();
+        let identity = RuntimeIdentity::with_lifetime_days("configured", days).unwrap();
+        assert_runtime_validity(&identity, before, days);
+    }
+    for days in [0, 3651, u64::MAX] {
+        let error = RuntimeIdentity::with_lifetime_days("configured", days)
+            .err()
+            .expect("invalid runtime lifetime");
+        assert!(error.to_string().contains("between 1 and 3650 days"));
+    }
+}
+
+fn assert_runtime_validity(identity: &RuntimeIdentity, before: SystemTime, days: u64) {
+    let after = SystemTime::now();
+    let expiry = SystemTime::UNIX_EPOCH + Duration::from_secs(identity.expires_at() as u64);
+    let lifetime = Duration::from_secs(days * 86400);
+    // Certificate timestamps are encoded to whole seconds.
+    assert!(expiry <= after + lifetime && expiry + Duration::from_secs(1) > before + lifetime);
+    let server = identity.issue_server("nats").unwrap();
+    let client = identity.issue_client("trading-bidding-bot").unwrap();
+    for pem in [
+        identity.ca_certificate_pem(),
+        &server.certificate_pem,
+        &client.certificate_pem,
+    ] {
+        let (_, parsed) = parse_x509_pem(pem.as_bytes()).unwrap();
+        let (_, certificate) = parse_x509_certificate(&parsed.contents).unwrap();
+        assert_eq!(
+            certificate.validity().not_before.timestamp(),
+            identity.not_before()
+        );
+        assert_eq!(
+            certificate.validity().not_after.timestamp(),
+            identity.expires_at()
+        );
+    }
 }
 
 #[test]
