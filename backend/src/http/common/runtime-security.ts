@@ -3,11 +3,12 @@ import { TLSSocket } from "node:tls";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { API_CSRF_ROUTE_PATH } from "@artgod/shared/http/api-security";
 import { isMutatingApiRequest } from "./security.js";
+import { getRequestPathname } from "./request-query.js";
 import {
     runtimePrincipal,
     type RuntimeBootstrap,
 } from "@artgod/shared/security/runtime-bootstrap";
-import { TOKEN_IMAGE_CACHE_PUBLIC_PATH_PREFIX } from "@artgod/shared/media/token-image-cache-paths";
+import { isTokenImageCachePublicPath } from "@artgod/shared/media/token-image-cache-paths";
 import {
     ApplicationAuthorizationError,
     type ApplicationAuthorityPort,
@@ -33,14 +34,17 @@ export function registerRuntimeSecurity(
             return;
         }
         const identity = socket.getPeerCertificate().subjectaltname;
-        const pathname = request.url.split("?")[0];
-        if (pathname?.startsWith("/v1/internal/")) {
+        // The matched route identifies a protected handler even when the
+        // request encodes static segments. Reserve the internal namespace
+        // on the SPA fallback and not-found paths as well.
+        const route = request.routeOptions.url;
+        if (getRequestPathname(request).startsWith("/v1/internal/")) {
             done(new ApplicationAuthorizationError(403));
             return;
         }
         if (
             identity === supervisor &&
-            pathname === RUNTIME_SECURITY.routes.healthRuntime &&
+            route === RUNTIME_SECURITY.routes.healthRuntime &&
             request.method === "GET"
         ) {
             done();
@@ -66,7 +70,7 @@ export function registerRuntimeSecurity(
         const recovery =
             request.headers[RUNTIME_SECURITY.headers.operationRecovery];
         const capabilityProbe =
-            request.method === "GET" && pathname === API_CSRF_ROUTE_PATH;
+            request.method === "GET" && route === API_CSRF_ROUTE_PATH;
         if (
             recovery !== undefined &&
             (recovery !== RUNTIME_SECURITY.operationRecovery.lookup ||
@@ -104,11 +108,11 @@ export function registerRuntimeSecurity(
         "runtimeHealth",
     );
     app.addHook("preHandler", async (request) => {
-        if (request.url.startsWith(`${TOKEN_IMAGE_CACHE_PUBLIC_PATH_PREFIX}/`))
+        const route = request.routeOptions.url;
+        if (route && isTokenImageCachePublicPath(route))
             await media.read(request.url);
         if (
-            request.url.split("?")[0] ===
-                RUNTIME_SECURITY.routes.healthRuntime &&
+            route === RUNTIME_SECURITY.routes.healthRuntime &&
             (request.raw.socket as TLSSocket).getPeerCertificate()
                 .subjectaltname === gateway
         )
@@ -131,7 +135,7 @@ export function registerRuntimeSecurity(
         }
         const socket = request.raw.socket;
         if (
-            request.url.split("?")[0] ===
+            request.routeOptions.url ===
                 RUNTIME_SECURITY.routes.healthRuntime &&
             socket instanceof TLSSocket &&
             socket.getPeerCertificate().subjectaltname === supervisor &&

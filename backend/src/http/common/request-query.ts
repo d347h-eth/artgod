@@ -84,6 +84,15 @@ export function getSearchParams(request: FastifyRequest): URLSearchParams {
     return new URL(request.raw.url ?? "/", "http://localhost").searchParams;
 }
 
+/** Decode the request path once for unmatched and wildcard routes. */
+export function getRequestPathname(request: FastifyRequest): string {
+    try {
+        return decodeURIComponent(request.url.split("?", 1)[0] ?? "/");
+    } catch {
+        throw new ReadModelBadRequestError("Invalid path encoding");
+    }
+}
+
 export function parseStatus(raw: string | null): CollectionStatus | undefined {
     if (!raw || !raw.trim()) return undefined;
     if (!ALLOWED_COLLECTION_STATUSES.has(raw as CollectionStatus)) {

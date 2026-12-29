@@ -33,6 +33,17 @@ backend port comes from bootstrap; the configured public desktop port belongs
 to native HTTPS. The [request diagram](../diagrams/04-desktop-userland-request-path.md)
 and [runtime trust contract](../desktop/07-local-runtime-trust.md) describe that path.
 
+Browser reads of `/health/runtime` require **View runtime status** and cached
+token images require **View collections**. Fastify's matched route determines
+these checks even when a client percent-encodes a static path segment. Only the
+Supervisor's private readiness request receives the runtime epoch and nonce.
+
+Bootstrap contract discovery, sample inspection, image-cache estimation and
+OpenSea slug resolution require **Manage collections**. These setup actions
+can initiate external calls, including RPC requests. **View collections**
+still permits browsing bootstrap runs and their progress. Permission checks
+do not restrict fetch destinations for an authorized operator.
+
 Installed Userland sends each write with a stable operation ID. After an
 ambiguous response it can ask the same endpoint for the stored result, using the
 same method, input, ID and normal admission checks. That lookup cannot start
@@ -52,8 +63,8 @@ the job, bot heartbeat, tracked order and cancellation evidence.
 
 Standard mode registers the full local read surface, the CSRF issuer, and Admin
 mutation routes.
-Every `POST`, `PUT`, `PATCH`, or `DELETE` request under `/api/` must pass all of
-these checks before its handler runs:
+Every `POST`, `PUT`, `PATCH`, or `DELETE` request must pass all of these checks
+before its handler runs, regardless of the URL spelling:
 
 1. the normalized `Host` header is in `BACKEND_ALLOWED_HOSTS`;
 2. the normalized `Origin` header is in `BACKEND_ALLOWED_ORIGINS`;
@@ -163,7 +174,7 @@ not browser HTTP responses.
 
 Acceptance, database commit, publication and external settlement are distinct.
 Revocation blocks later admissions and does not retract earlier accepted work.
-Untrusted resource fetches and consumer delivery authority retain the review limitations in
+For untrusted resource fetching and broker permissions, see
 [Local Runtime Trust](../desktop/07-local-runtime-trust.md#current-limits-and-future-direction).
 `BKL-052` remains partial in the [backlog](../planning/01-unified-backlog.md).
 
