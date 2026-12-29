@@ -68,7 +68,6 @@ const ROOT_DAYS: i64 = 365 * 3;
 const LEAF_DAYS: i64 = 30;
 const RENEW_BEFORE_DAYS: i64 = 7;
 const CLOCK_SKEW_MINUTES: i64 = 5;
-const RUNTIME_DAYS: i64 = 30;
 const RUNTIME_CONTRACT: &str = include_str!("../../../../shared/security/runtime-contract.json");
 
 /// Deliberately not Debug or Serialize: contains private key material.
@@ -305,7 +304,7 @@ impl BrowserIdentity {
             &self.stored.root_certificate_pem,
             KeyPair::from_pem(&self.stored.root_key_pem)?,
         )?;
-        let leaf = issue(
+        let mut leaf = issue(
             &issuer,
             self.hostname(),
             now,
@@ -313,10 +312,23 @@ impl BrowserIdentity {
                 .map_err(|_| IdentityError::InvalidInput("invalid certificate expiry"))?,
             ExtendedKeyUsagePurpose::ServerAuth,
         )?;
-        self.stored.leaf_certificate_pem = leaf.certificate_pem.clone();
-        self.stored.leaf_key_pem = Zeroizing::new(leaf.private_key_pem.clone());
-        save(&self.directory, &self.stored)?;
-        self.summary = validate_browser(&self.stored)?;
+        // Keep serving the previous material if renewal cannot be persisted.
+        // Swap only the leaf so neither key needs an extra copy.
+        let mut swap_leaf = |stored: &mut StoredIdentity| {
+            std::mem::swap(&mut stored.leaf_certificate_pem, &mut leaf.certificate_pem);
+            std::mem::swap(&mut *stored.leaf_key_pem, &mut leaf.private_key_pem);
+        };
+        swap_leaf(&mut self.stored);
+        match validate_browser(&self.stored).and_then(|summary| {
+            save(&self.directory, &self.stored)?;
+            Ok(summary)
+        }) {
+            Ok(summary) => self.summary = summary,
+            Err(error) => {
+                swap_leaf(&mut self.stored);
+                return Err(error);
+            }
+        }
         Ok(true)
     }
 
@@ -353,10 +365,23 @@ pub struct RuntimeIdentity {
 }
 
 impl RuntimeIdentity {
+    pub const DEFAULT_LIFETIME_DAYS: u64 = 365;
+    pub const MAX_LIFETIME_DAYS: u64 = 3650;
+
     pub fn new(epoch: &str) -> Result<Self> {
+        Self::with_lifetime_days(epoch, Self::DEFAULT_LIFETIME_DAYS)
+    }
+
+    /// All certificates issued for the epoch share its original expiry.
+    pub fn with_lifetime_days(epoch: &str, days: u64) -> Result<Self> {
         validate_label(epoch)?;
+        if !(1..=Self::MAX_LIFETIME_DAYS).contains(&days) {
+            return Err(IdentityError::InvalidInput(
+                "runtime identity lifetime must be between 1 and 3650 days",
+            ));
+        }
         let now = OffsetDateTime::now_utc();
-        let expires = now + Duration::days(RUNTIME_DAYS);
+        let expires = now + Duration::days(days as i64);
         let contract: serde_json::Value = serde_json::from_str(RUNTIME_CONTRACT)
             .map_err(|_| IdentityError::InvalidInput("invalid compiled runtime contract"))?;
         let principal_suffix =

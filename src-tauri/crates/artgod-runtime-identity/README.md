@@ -10,15 +10,24 @@ the standard `artgod.localhost` or one explicitly selected
 `artgod-<suffix>.localhost` for development. The random installation ID remains
 independent of the configured address. All subdomains and IPv4/IPv6
 addresses are excluded. The leaf is server-auth only, valid for 30 days, renewed
-seven days before expiry under the same issuer. Renewal works offline and changes
-neither hostname nor trust. The native adapter refreshes active TLS material.
+seven days before expiry under the same issuer. On day 23 the native adapter
+can refresh active TLS material without changing the hostname or trust.
+If saving the renewed leaf fails, the active material stays in place. Native
+maintenance reports the failure in Admin and retries while the private runtime
+continues. Browser access can lapse if renewal cannot finish before expiry.
+Replacing an expiring issuer still requires an explicit trust operation.
 
 Private runtime identities use a fresh in-memory CA for each epoch. Server and
 client certificates have separate keys and EKUs, with a single role DNS SAN under
 the suffix owned by `shared/security/runtime-contract.json`. This CA is never
 offered to browser enrollment. Private listeners must additionally allowlist the
-expected peer role or exact issued certificate. Runtime certificates expire after
-30 days; native composition must restart all services together before that limit.
+expected peer role or exact issued certificate. At infrastructure startup,
+`DESKTOP_RUNTIME_IDENTITY_LIFETIME_DAYS` selects the private CA lifetime,
+from 1 to 3650 days, with a default of 365. Every service identity expires
+with that CA, even when issued later. The five-minute clock-skew allowance
+on certificate start times does not extend the expiry. The supervisor
+restarts core services as the private epoch expires. A trading bot then
+requires a fresh manual unlock.
 
 Identity files are atomically replaced, private to the owner, size bounded,
 validated on load, and protected by an exclusive process lock. A malformed or
