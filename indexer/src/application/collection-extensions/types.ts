@@ -128,7 +128,7 @@ export interface CollectionMetadataPoll {
     contract: string;
     trait: TraitFilter;
     minimumSweepMs: number;
-    /** Whether stats must wait for extension-owned artifacts after a transition. */
+    /** Whether a confirmed transition needs extension-owned artifact work. */
     refreshArtifacts: boolean;
     includes(tokenId: string): boolean;
     /** Created once per sweep. A metadata URL template bypasses this reader. */

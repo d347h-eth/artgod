@@ -6,6 +6,8 @@ import { db, setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { TERRAFORMS_EXTENSION_KEY } from "@artgod/shared/extensions/terraforms";
 import { buildCollectionExtensionRefreshArtifactsJob } from "../src/application/collection-extensions/jobs.js";
+import { installedCatalogMapper } from "../src/application/collection-extensions/trait-catalog.js";
+import { nft111kTestInstall } from "./fixtures/111k-bootstrap.js";
 import {
     buildBootstrapFinalStatsFollowupRun,
     buildBootstrapMetadataSnapshotStatsFollowupRun,
@@ -40,7 +42,20 @@ describe("SqliteMetadataRefreshFollowups", () => {
 
     it("finalizes once after every extension artifact task is terminal", () => {
         const queueOutbox = new SqliteQueueOutbox();
-        const followups = new SqliteMetadataRefreshFollowups(queueOutbox);
+        const followups = new SqliteMetadataRefreshFollowups(
+            queueOutbox,
+            installedCatalogMapper({
+                getInstall: (chainId, collectionId) => ({
+                    chainId,
+                    collectionId,
+                    extensionKey: TERRAFORMS_EXTENSION_KEY,
+                    enabled: true,
+                    configJson: "{}",
+                    createdAt: "",
+                    updatedAt: "",
+                }),
+            }),
+        );
         const run = buildFollowupRun({
             chainId: CHAIN_ID,
             collectionId: COLLECTION_ID,
@@ -116,7 +131,10 @@ describe("SqliteMetadataRefreshFollowups", () => {
 
     it("enqueues final stats once when no extension artifact task is required", () => {
         const queueOutbox = new SqliteQueueOutbox();
-        const followups = new SqliteMetadataRefreshFollowups(queueOutbox);
+        const followups = new SqliteMetadataRefreshFollowups(
+            queueOutbox,
+            () => null,
+        );
         const run = buildFollowupRun({
             chainId: CHAIN_ID,
             collectionId: COLLECTION_ID,
@@ -131,9 +149,37 @@ describe("SqliteMetadataRefreshFollowups", () => {
         expect(countOutboxRows(QUEUE_NAMES.MetadataStats)).toBe(1);
     });
 
+    it("skips both bootstrap stats checkpoints without retaining guards for a catalog", () => {
+        const followups = new SqliteMetadataRefreshFollowups(
+            new SqliteQueueOutbox(),
+            installedCatalogMapper({ getInstall: nft111kTestInstall }),
+        );
+        const input = {
+            bootstrapRunId: BOOTSTRAP_RUN_ID,
+            chainId: CHAIN_ID,
+            collectionId: COLLECTION_ID,
+            sourceJobId: SOURCE_JOB_ID,
+            traceId: TRACE_ID,
+        };
+        for (const run of [
+            buildBootstrapMetadataSnapshotStatsFollowupRun(input),
+            buildBootstrapFinalStatsFollowupRun({
+                ...input,
+                statsReason: METADATA_STATS_RECOMPUTE_REASON.BootstrapFinalized,
+            }),
+        ]) {
+            expect(followups.enqueueFinalStatsOnce({ run })).toBe(false);
+            expect(selectRunStatus(run.runId)).toBeNull();
+        }
+        expect(countOutboxRows(QUEUE_NAMES.MetadataStats)).toBe(0);
+    });
+
     it("keeps bootstrap metadata-snapshot and final stats checkpoints separate", () => {
         const queueOutbox = new SqliteQueueOutbox();
-        const followups = new SqliteMetadataRefreshFollowups(queueOutbox);
+        const followups = new SqliteMetadataRefreshFollowups(
+            queueOutbox,
+            () => null,
+        );
         const metadataSnapshotRun =
             buildBootstrapMetadataSnapshotStatsFollowupRun({
                 bootstrapRunId: BOOTSTRAP_RUN_ID,
@@ -152,12 +198,12 @@ describe("SqliteMetadataRefreshFollowups", () => {
         });
 
         expect(metadataSnapshotRun.runId).not.toBe(finalRun.runId);
-        expect(followups.enqueueFinalStatsOnce({ run: metadataSnapshotRun })).toBe(
-            true,
-        );
-        expect(followups.enqueueFinalStatsOnce({ run: metadataSnapshotRun })).toBe(
-            false,
-        );
+        expect(
+            followups.enqueueFinalStatsOnce({ run: metadataSnapshotRun }),
+        ).toBe(true);
+        expect(
+            followups.enqueueFinalStatsOnce({ run: metadataSnapshotRun }),
+        ).toBe(false);
         expect(followups.enqueueFinalStatsOnce({ run: finalRun })).toBe(true);
         expect(followups.enqueueFinalStatsOnce({ run: finalRun })).toBe(false);
 

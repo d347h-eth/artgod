@@ -33,6 +33,7 @@ import { ERC721_ENUMERABLE_ABI } from "../abi/index.js";
 import { COLLECTION_STATUS } from "@artgod/shared/types";
 import { publishCollectionExtensionRefreshArtifacts } from "../application/collection-extensions/jobs.js";
 import { resolveIndexerCollectionExtension } from "../application/collection-extensions/index.js";
+import { installedCatalogMapper } from "../application/collection-extensions/trait-catalog.js";
 import {
     BOOTSTRAP_STARTUP_RECONCILE_OUTCOME,
     BootstrapStartupReconciler,
@@ -273,6 +274,7 @@ async function main() {
         const queueOutbox = new SqliteQueueOutbox();
         const metadataRefreshFollowups = new SqliteMetadataRefreshFollowups(
             queueOutbox,
+            installedCatalogMapper(collectionExtensions),
         );
         const bootstrapStorage = new SqliteBootstrapStorage();
         const bootstrapRuns = new SqliteBootstrapRuns();

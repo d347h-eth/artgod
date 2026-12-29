@@ -329,6 +329,7 @@ async function main() {
         );
         const metadataRefreshFollowups = new SqliteMetadataRefreshFollowups(
             queueOutbox,
+            resolveCatalog,
         );
         const stopQueueOutboxDrainer = startQueueOutboxDrainer(
             queueOutbox,

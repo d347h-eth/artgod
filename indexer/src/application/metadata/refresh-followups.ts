@@ -29,7 +29,7 @@ export type MetadataRefreshExtensionArtifactTaskSeed = {
     extensionKey: CollectionExtensionKey;
 };
 
-// MetadataRefreshFollowupRunInput is the durable guard for final stats release.
+// A run tracks required artifacts and guards any final stats release.
 export type MetadataRefreshFollowupRunInput = {
     runId: string;
     chainId: number;
@@ -47,6 +47,7 @@ export interface MetadataRefreshFollowupStoragePort {
         tasks: readonly MetadataRefreshExtensionArtifactTaskSeed[];
         extensionArtifactJobs: readonly JobEnvelope<CollectionExtensionRefreshArtifactsPayload>[];
     }): void;
+    /** A collection whose catalog supplies counts needs no stats-only run. */
     enqueueFinalStatsOnce(input: {
         run: MetadataRefreshFollowupRunInput;
     }): boolean;
@@ -67,7 +68,7 @@ export type MetadataRefreshFollowupInput = {
     source?: string | null;
 };
 
-// Persists post-metadata work needed before one collection stats recompute.
+// Retain required artifacts and release any collection recount once they finish.
 export function enqueueMetadataRefreshFollowups(
     input: MetadataRefreshFollowupInput,
 ): void {
