@@ -328,6 +328,25 @@ impl RuntimeManager {
         self.status()
     }
 
+    /// Keep Start and Restart out of the trust check and certificate write.
+    /// Replacement never requests shutdown, even if Admin has stale status.
+    pub fn replace_userland_identity(
+        &self,
+        app: &AppHandle,
+        expected_fingerprint: &str,
+    ) -> Result<super::UserlandStatus, String> {
+        let _guard = self.lock_stopped_lifecycle()?;
+        self.userland.replace_identity(app, expected_fingerprint)
+    }
+
+    fn lock_stopped_lifecycle(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+        let guard = self.lock_lifecycle()?;
+        if self.status()?.state != "stopped" {
+            return Err(super::userland::STOP_BEFORE_REPLACEMENT.to_owned());
+        }
+        Ok(guard)
+    }
+
     /// Restarts the supervised core runtime through the standard stop/start sequence.
     pub fn restart(&self, app: AppHandle) -> Result<RuntimeStatus, String> {
         let _lifecycle_guard = self.lock_lifecycle()?;
@@ -3510,6 +3529,21 @@ mod tests {
         });
         reap_completed_controller(&mut controller, true);
         assert!(controller.is_none());
+    }
+
+    #[test]
+    fn certificate_replacement_requires_stopped_infra_and_excludes_start() {
+        let manager = RuntimeManager::new();
+        for state in ["starting", "running", "restarting", "stopping"] {
+            manager.status.lock().unwrap().state = state.to_owned();
+            assert!(manager.lock_stopped_lifecycle().is_err());
+            assert_eq!(manager.status().unwrap().state, state);
+        }
+        manager.status.lock().unwrap().state = "stopped".to_owned();
+        let guard = manager.lock_stopped_lifecycle().unwrap();
+        assert!(manager.lifecycle_gate.try_lock().is_err());
+        drop(guard);
+        assert!(manager.lifecycle_gate.try_lock().is_ok());
     }
 
     #[test]

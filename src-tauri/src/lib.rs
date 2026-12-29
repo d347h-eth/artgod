@@ -297,10 +297,7 @@ async fn userland_replace_identity(
 ) -> Result<runtime::UserlandStatus, String> {
     let runtime = state.runtime.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        runtime.stop(app.clone())?;
-        runtime
-            .userland
-            .replace_identity(&app, &expected_fingerprint)
+        runtime.replace_userland_identity(&app, &expected_fingerprint)
     })
     .await
     .map_err(|_| "Native identity task stopped")?

@@ -383,19 +383,37 @@ test('reviews exact trust identity, permissions and admission duration', async (
 	);
 });
 
-test('keeps trust controls available after identity replacement stops infra', async ({
+test('requires a completed explicit Stop before certificate replacement', async ({
 	page
 }, info) => {
 	await page.goto(
 		`${SESSION_HARNESS.path}?${SESSION_HARNESS.surfaceParameter}=${SESSION_HARNESS.adminSurface}`
 	);
-	await page.getByRole('button', { name: 'browser', exact: true }).click();
-	await page.getByLabel('connection code', { exact: true }).fill(SESSION_HARNESS.challenge);
-	await page.getByRole('button', { name: 'replace certificate identity' }).click();
-	await expect(page.getByText('Start infra, then refresh to connect a browser.')).toBeVisible();
+	const browser = page.getByRole('button', { name: 'browser', exact: true });
+	const replace = page.getByRole('button', { name: 'replace certificate identity' });
+	await browser.click();
+	await expect(replace).toBeDisabled();
+	await expect(page.getByText(/Stop infra before replacing/)).toBeVisible();
+	await expect(page.getByLabel('Harness invocation')).toBeEmpty();
+	await page.screenshot({ path: info.outputPath('replacement-running.png') });
+	await page.getByRole('button', { name: 'stop infra', exact: true }).click();
+	await expect(page.getByRole('heading', { name: 'Stopping Runtime' })).toBeVisible();
+	await browser.click();
+	await expect(replace).toBeDisabled();
+	await page.evaluate(() => window.runtimeRecoveryFixture.finishStop());
 	await expect(page.getByRole('button', { name: 'start infra', exact: true })).toBeEnabled();
+	await expect(replace).toBeEnabled();
+	await page.screenshot({ path: info.outputPath('replacement-ready.png') });
+	await replace.click();
+	await expect(page.getByLabel('Harness invocation')).toHaveText('ab'.repeat(32));
+	await expect(page.getByText('ef'.repeat(32), { exact: true })).toBeVisible();
+	await expect(page.getByText(/New certificate created/)).toBeVisible();
+	expect(
+		await page.evaluate(() => window.runtimeRecoveryFixture.calls.filter((call) => call === 'stop'))
+	).toHaveLength(1);
+	await page.screenshot({ path: info.outputPath('replacement-complete.png') });
 	await page.getByRole('button', { name: 'refresh', exact: true }).click();
-	await expect(page.getByLabel('Status calls')).toHaveText('2');
+	await expect(page.getByLabel('Status calls')).toHaveText('3');
 	await expect(page.getByText(SESSION_HARNESS.origin, { exact: true })).toBeVisible();
 	await expect(
 		page.getByRole('button', { name: 'install for Test browser profile' })

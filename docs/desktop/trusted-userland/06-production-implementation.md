@@ -24,8 +24,10 @@ metafiles for the immutable policy and rejects the environment-selectable policy
 
 Admin displays the canonical HTTPS origin, issuer fingerprint, trust targets,
 scope names and session deadlines. Enrollment, repair and removal identify the
-exact issuer. Replacement requires removal of every recorded trust enrollment;
-an unavailable store blocks replacement. Native credentials never enter Admin JS.
+exact issuer. Replacement requires stopped infrastructure and removal of every
+recorded trust enrollment. An unavailable store blocks replacement. The
+supervisor excludes Start and Restart during replacement. Native credentials
+never enter Admin JS.
 
 **Enter the Userland** is the only Admin action that launches a browser.
 The two system tray shortcuts remain separate. A profile can also open the
