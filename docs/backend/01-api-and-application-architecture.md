@@ -148,6 +148,13 @@ operation returns its saved result. Already accepted Backend commands and
 messages published to NATS can still run. Workers may recreate data after
 the transaction commits.
 
+Purge does not publish a bidding command wake. Its transaction deletes the
+commands for that collection. Trading checks the durable job revision before
+placement and at offer signing. The existing command poll also removes purged
+jobs and releases unused collection watches even when no command remains.
+There is no cross-process stop acknowledgement. An offer signed before the
+deletion can still reach OpenSea.
+
 ### Deferred Design Constraints
 
 The [unified backlog](../planning/01-unified-backlog.md) tracks independent

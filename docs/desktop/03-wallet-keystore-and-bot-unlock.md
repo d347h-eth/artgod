@@ -1000,8 +1000,9 @@ The native review and Admin settings use the same limits.
 - In Admin, `active wallet limits` belong to the running process. Next-start
   settings include current Config values and offer lifetimes. Existing orders
   keep their original expiration times.
-- Live startup can reconcile the onchain WETH allowance even when the only
-  pending work is cancellation. The prompt assumes live bidding.
+- Live startup can reduce or revoke the onchain WETH allowance even when the only
+  pending work is cancellation. An increase requires an eligible live placement
+  and may occur later in the same session, including after a job edit.
 - Wallet review opens a resizable 768 × 666 physical-pixel window with
   a 640 × 460 minimum, independent of the Admin launch dimensions and desktop
   scaling; those dimensions also apply to its subsequent passphrase entry
@@ -1130,14 +1131,16 @@ The bot entrypoint must:
   lifecycle, and logging adapters from the reviewed wallet limits
 - immediately before an approval `writeContract`, reassert the maximum fee,
   priority relationship, worst-case total fee, pinned WETH and conduit, and
-  exact allowance calldata
+  exact allowance calldata. Submit with the nonce checked by transaction policy
 - emit `bot_bootstrapping` after config, jobs, wallet, and adapter setup succeeds but before WETH allowance approval or long snapshot/current-price warmup can block startup
 - emit `bot_bootstrap_progress` while long warmup and startup command-replay phases are advancing
 - emit `bot_ready` only after authoritative snapshot bootstrap, current-price bootstrap, and startup command replay complete
 - keep lifecycle event payloads limited to non-secret runtime metadata
 - write only non-secret heartbeat/state rows to `trading_bot_runtime_state`
 - load bidding jobs from SQLite after secret handoff; the DB contains declared job config, not wallet material
-- load enabled jobs with a collection ID and OpenSea slug for placement.
+- load enabled jobs on live collections with a verified OpenSea slug and
+  completed initial snapshot for placement. Recheck the individual job
+  revision at the wallet before signing an offer for OpenSea.
   Run the regular startup command pass even with no enabled jobs.
 - retain tracked active orders and the revision that placed each one for
   display and cancellation, including after subsequent edits

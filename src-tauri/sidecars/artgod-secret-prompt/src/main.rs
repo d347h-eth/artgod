@@ -228,7 +228,7 @@ fn handle_unlock_request(
 }
 
 fn build_bidding_settings_review_pages(summary: &UnlockBiddingSettings) -> Vec<BiddingReviewPage> {
-    let trait_offer_policy = if summary.trait_offers_enabled {
+    let criteria_offer_policy = if summary.trait_offers_enabled {
         "trust OpenSea SignedZone"
     } else {
         "disabled"
@@ -282,7 +282,7 @@ fn build_bidding_settings_review_pages(summary: &UnlockBiddingSettings) -> Vec<B
                 "Pending transactions",
                 render_prompt_value(summary.pending_nonce_policy.as_str()),
             ),
-            BiddingReviewRow::plain("Trait offers", trait_offer_policy),
+            BiddingReviewRow::plain("Trait & sub-collection offers", criteria_offer_policy),
         ],
     }]
 }
@@ -656,7 +656,7 @@ mod tests {
             vec![BiddingReviewValue::plain("block new transactions")]
         );
         assert_eq!(
-            review_row(&pages[0], "Trait offers").values,
+            review_row(&pages[0], "Trait & sub-collection offers").values,
             vec![BiddingReviewValue::plain("trust OpenSea SignedZone")]
         );
         assert_eq!(pages.len(), 1);

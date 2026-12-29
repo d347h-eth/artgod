@@ -60,10 +60,14 @@ It combines the bid book, maker filter, bid-scope controls, trait filters where 
 ### Admin wallet limits and bot launch
 
 Assign a wallet, start infrastructure and start the bidding bot in Admin.
-The native prompt reviews the wallet, chain, WETH allowance, trait trust,
+The native prompt reviews the wallet, chain, WETH allowance, SignedZone trust,
 fee limits and pending-transaction behavior. It obtains the passphrase.
 Stop remains available during unlock and bootstrap. No job selection is
-required. A live start can change the onchain allowance even with no jobs.
+required. A live start can reduce or revoke onchain allowance with no jobs.
+An increase to the reviewed cap waits for an eligible offer and the first
+attempt at queued cancellations. It can happen later when you enable a job,
+even if the remaining allowance covers that bid. Later fills do not trigger
+another increase during the same run.
 
 Admin shows the active wallet limits separately from the next start's
 settings. Editing Config does not change a running process. Offer lifetimes
@@ -158,6 +162,9 @@ trait criteria are not represented as a cryptographic claim by ArtGod.
 
 Collection targets:
 
+- For shared contracts restricted to a range or list of token IDs, live
+  collection offers also require SignedZone trust. A specific token ID
+  remains independently verifiable without this setting.
 - `place collection bid` creates or updates the collection-wide job.
 - Collection-wide jobs are represented as collection jobs with empty trait criteria and an explicit quantity.
 
