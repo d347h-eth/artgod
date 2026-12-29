@@ -120,12 +120,18 @@ impl Drop for CertificateMaintenance {
 }
 
 fn maintain_certificates(inner: &mut Inner) -> Result<(), String> {
-    let now = SystemTime::now();
+    maintain_certificates_at(inner, SystemTime::now())
+}
+
+fn maintain_certificates_at(inner: &mut Inner, now: SystemTime) -> Result<(), String> {
     if let Some(runtime) = &inner.runtime {
         let seconds = now
             .duration_since(UNIX_EPOCH)
             .map_err(|_| "System clock is invalid")?
             .as_secs() as i64;
+        if seconds < runtime.not_before() {
+            return Err("System clock predates the local runtime certificate.".to_owned());
+        }
         if runtime.expires_at() <= seconds + 300 {
             return Err(
                 "Local runtime identity is due for renewal. Stop and start the local runtime."
@@ -167,9 +173,8 @@ impl UserlandManager {
     }
 
     fn identity_directory(&self, app: &AppHandle) -> Result<PathBuf, String> {
-        let security = ensure_desktop_config_paths(app)?
-            .app_data_dir
-            .join("security");
+        let security =
+            super::app_config::security_directory(&ensure_desktop_config_paths(app)?.app_data_dir)?;
         Ok(self.host()?.directory(&security))
     }
 
@@ -458,6 +463,25 @@ mod tests {
     use super::*;
     use crate::runtime::runtime_roles::TRADING_BIDDING;
     use std::net::{Ipv4Addr, TcpListener};
+
+    #[test]
+    fn maintenance_rejects_a_clock_before_the_runtime_but_after_browser_creation() {
+        let home = tempfile::tempdir().unwrap();
+        let now = SystemTime::now();
+        let browser = BrowserIdentity::load_or_create_at(
+            &home.path().join("identity"),
+            now - Duration::from_secs(86_400),
+        )
+        .unwrap();
+        let runtime = Arc::new(NativeRuntime::start(&browser, 0, 0).unwrap());
+        let mut state = Inner {
+            browser: Some(browser),
+            runtime: Some(runtime),
+            ..Inner::default()
+        };
+        maintain_certificates_at(&mut state, now - Duration::from_secs(30)).unwrap();
+        assert!(maintain_certificates_at(&mut state, now - Duration::from_secs(600)).is_err());
+    }
 
     #[test]
     fn developer_suffix_selects_the_same_address_before_and_after_start() {

@@ -1053,6 +1053,59 @@ fn push_port_check(
     }
 }
 
+// Host browsers and file managers need the user's desktop session but cannot
+// safely load libraries and GTK modules supplied by the AppImage WebView.
+fn xdg_open(
+    target: impl AsRef<std::ffi::OsStr>,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Command {
+    let mut command = Command::new("xdg-open");
+    command.arg(target);
+    for key in ["LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"] {
+        command.env_remove(key);
+    }
+    let app_dir = env("APPDIR").filter(|dir| Path::new(dir).is_absolute());
+    if app_dir.is_some() || env("APPIMAGE").is_some() {
+        for key in [
+            "APPDIR",
+            "APPIMAGE",
+            "GTK_DATA_PREFIX",
+            "GTK_EXE_PREFIX",
+            "GTK_PATH",
+            "GTK_IM_MODULE_FILE",
+            "GTK_THEME",
+            "GDK_BACKEND",
+            "GDK_PIXBUF_MODULE_FILE",
+            "GSETTINGS_SCHEMA_DIR",
+            "GIO_EXTRA_MODULES",
+            "QT_PLUGIN_PATH",
+        ] {
+            command.env_remove(key);
+        }
+    }
+    // AppRun prepends package directories. Preserve host entries, including
+    // XDG application registrations such as Flatpak and Snap launchers.
+    if let Some(dir) = app_dir {
+        for name in [
+            "PATH",
+            "XDG_DATA_DIRS",
+            "PYTHONPATH",
+            "GST_PLUGIN_SYSTEM_PATH",
+            "GST_PLUGIN_SYSTEM_PATH_1_0",
+        ] {
+            if let Some(value) = env(name) {
+                let paths = std::env::split_paths(&value)
+                    .filter(|p| !p.as_os_str().is_empty() && !p.starts_with(&dir));
+                match std::env::join_paths(paths) {
+                    Ok(value) if !value.is_empty() => command.env(name, value),
+                    _ => command.env_remove(name),
+                };
+            }
+        }
+    }
+    command
+}
+
 fn open_path(path: &Path) -> Result<(), String> {
     let mut command = if cfg!(target_os = "windows") {
         let mut command = Command::new("explorer");
@@ -1063,9 +1116,7 @@ fn open_path(path: &Path) -> Result<(), String> {
         command.arg(path);
         command
     } else {
-        let mut command = Command::new("xdg-open");
-        command.arg(path);
-        command
+        xdg_open(path, |key| std::env::var_os(key))
     };
 
     command
@@ -1084,9 +1135,7 @@ fn open_url(url: &str) -> Result<(), String> {
         command.arg(url);
         command
     } else {
-        let mut command = Command::new("xdg-open");
-        command.arg(url);
-        command
+        xdg_open(url, |key| std::env::var_os(key))
     };
 
     command
@@ -1099,6 +1148,66 @@ fn open_url(url: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xdg_open_keeps_the_host_desktop_and_drops_apprun_paths() {
+        use std::ffi::OsStr;
+        for target in [
+            OsStr::new("https://artgod.localhost:42710"),
+            Path::new("/data/my logs").as_os_str(),
+        ] {
+            let command = xdg_open(target, |key| match key {
+                "APPDIR" => Some("/tmp/bundle".into()),
+                "PATH" => Some("/tmp/bundle/usr/bin:/tmp/bundle-extra:/usr/bin".into()),
+                "XDG_DATA_DIRS" => Some("/tmp/bundle/usr/share/:/usr/share:/opt/store".into()),
+                _ => None,
+            });
+            assert_eq!(command.get_program(), "xdg-open");
+            assert_eq!(command.get_args().collect::<Vec<_>>(), [target]);
+            let edits = command.get_envs().collect::<BTreeMap<_, _>>();
+            for name in [
+                "LD_PRELOAD",
+                "LD_AUDIT",
+                "LD_LIBRARY_PATH",
+                "GTK_PATH",
+                "GDK_BACKEND",
+                "GIO_EXTRA_MODULES",
+                "GSETTINGS_SCHEMA_DIR",
+                "GDK_PIXBUF_MODULE_FILE",
+                "QT_PLUGIN_PATH",
+            ] {
+                assert_eq!(edits.get(OsStr::new(name)), Some(&None), "{name}");
+            }
+            assert_eq!(
+                edits[OsStr::new("PATH")],
+                Some(OsStr::new("/tmp/bundle-extra:/usr/bin"))
+            );
+            assert_eq!(
+                edits[OsStr::new("XDG_DATA_DIRS")],
+                Some(OsStr::new("/usr/share:/opt/store"))
+            );
+            for key in [
+                "DISPLAY",
+                "WAYLAND_DISPLAY",
+                "DBUS_SESSION_BUS_ADDRESS",
+                "HOME",
+            ] {
+                assert!(!edits.contains_key(OsStr::new(key)));
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xdg_open_outside_appimage_preserves_host_toolkit_settings() {
+        let command = xdg_open("https://artgod.localhost", |_| None);
+        let edits = command.get_envs().collect::<BTreeMap<_, _>>();
+        assert_eq!(edits.len(), 3);
+        for name in ["LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"] {
+            assert_eq!(edits[std::ffi::OsStr::new(name)], None);
+        }
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum ShutdownStep {

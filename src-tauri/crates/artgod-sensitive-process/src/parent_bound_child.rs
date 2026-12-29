@@ -200,6 +200,7 @@ pub fn run_with_observer(
     on_spawn: impl FnOnce(u32) -> io::Result<()>,
 ) -> io::Result<ExitStatus> {
     // Windows uses the parent's kill-on-close job, inherited by descendants.
+    super::harden_current_process()?;
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
@@ -219,6 +220,7 @@ pub fn run_with_input(
     input: impl AsRef<[u8]> + Send + 'static,
 ) -> io::Result<ExitStatus> {
     // The supervising Windows job contains this guard and every descendant.
+    super::harden_current_process()?;
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::inherit())

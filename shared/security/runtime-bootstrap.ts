@@ -110,9 +110,18 @@ export function readRuntimeBootstrapFrame(
             input.off("data", onData);
             reject(error);
         };
+        // Streams may close without EOF, or emit close after end/error.
+        let closed = false;
+        const close = (reason: string) => {
+            if (closed) return;
+            closed = true;
+            if (!completed) fail(new Error(reason));
+            input.off("data", onData);
+            onParentClosed();
+        };
         const onData = (chunk: Buffer | string) => {
             if (completed) {
-                onParentClosed();
+                close("Unexpected data after native runtime handoff");
                 return;
             }
             bytes = Buffer.concat([
@@ -144,17 +153,13 @@ export function readRuntimeBootstrapFrame(
             }
         };
         input.on("data", onData);
-        input.once("end", () => {
-            if (!completed)
-                fail(
-                    new Error("Native runtime bootstrap ended before handoff"),
-                );
-            onParentClosed();
-        });
-        input.once("error", () => {
-            fail(new Error("Native runtime bootstrap channel failed"));
-            onParentClosed();
-        });
+        const onEnd = () =>
+            close("Native runtime bootstrap ended before handoff");
+        input.once("end", onEnd);
+        input.once("close", onEnd);
+        input.once("error", () =>
+            close("Native runtime bootstrap channel failed"),
+        );
         input.resume();
     });
 }

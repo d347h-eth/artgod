@@ -227,8 +227,9 @@ contract rather than combining independently distributed package trees with
 7. Boot lifecycle console stays visible until lifecycle backend readiness probe
    succeeds, not merely until process state is `running`.
 8. Any core composition process exit triggers fail-fast full stack restart.
-   Wallet-bound trading bots are supervised separately and stop only when they
-   crash or when one of their declared critical dependencies becomes unhealthy.
+   A core restart stops wallet-bound trading bots and waits for their
+   controllers before starting the next epoch. Starting a bot again requires
+   a fresh unlock.
 9. Bot starts are generation-fenced from before unlock through controller
    publication. Stop remains available during wallet review and startup,
    cancels pending work, and waits for that generation to unwind.
@@ -638,6 +639,11 @@ linuxdeploy finishes collecting WebView libraries. Only the helper process
 gets that library path. Both regular and local AppImages use the same adapter.
 Development and system installs use the system utility.
 
+Admin and tray openers launch the host `xdg-open` without loader overrides.
+For AppImages, they also clear the GTK, GIO and Qt overrides and filter
+bundle entries from executable, desktop registration and plugin search paths.
+Host desktop session variables and host application registrations remain available.
+
 `config/linux-browser-trust.json` pins the Ubuntu 22.04 amd64 security
 snapshot, InRelease digest, main and universe indexes, and the matching
 `libnss3-tools`, `libnss3` and `libnspr4` package bytes. The shared build
@@ -842,8 +848,11 @@ Desktop executable resources are not operator configuration:
 - The native guard starts NATS with an epoch-specific configuration that binds
   numeric loopback, requires mutual TLS and maps client identities to broker
   permissions. The supervisor removes the new credential directory on failed
-  setup or after it reaps the NATS guard. It never scans older directories for
-  deletion. An abrupt supervisor exit can leave that launch's files behind.
+  setup or after it reaps the NATS guard. After a crash, the next startup
+  holds the exclusive runtime store lock and verifies that the broker is
+  offline before removing stale credentials. Only directories named
+  `security/runtime-` followed by 32 lowercase hexadecimal digits qualify.
+  The sweep excludes the new epoch, links and browser trust directories.
   JetStream files live separately under `<app-data>/nats/jetstream`.
 
 Userland link settings:
@@ -1163,9 +1172,17 @@ Supervisor stop behavior:
 
 1. request graceful process stop (SIGTERM on Unix)
 2. wait up to grace timeout (`30s`)
-3. force kill remaining processes if still running
-4. join output threads
-5. run cleanup hooks
+3. force kill remaining processes if still running, then reap them
+4. close retained containment handles before joining child output threads
+5. retire the stopped NATS guard's credentials and run cleanup hooks
+
+On Unix, the NATS, store preparation and SQLite guards each lead a private
+process group. The supervisor sends SIGTERM to the guard, which normally
+stops and reaps its child. If the guard itself hangs, the supervisor sends
+SIGKILL to the whole group before reaping the guard. On Windows, closing the
+Job Object ends any remaining descendants that inherited the guard's output
+pipes. Installed Node processes also treat a closed bootstrap channel as
+loss of the parent, even when the stream closes without an end event.
 
 Bot Stop is also valid before a process exists. It cancels a pending prompt or
 start generation, waits for in-flight decrypt/start work to unwind, then
@@ -1183,6 +1200,12 @@ for the unlock prompt owned by that bot generation.
 Core composition is fail-fast:
 
 - if any core process exits unexpectedly, supervisor stops all and restarts the full stack
+- certificate maintenance checks the installation issuer, browser leaf and
+  runtime epoch validity, including clock rollback before certificate start.
+  Loss of the native authority triggers the same supervised restart path
+- before the next gateway, broker or SQLite maintenance starts, the supervisor
+  waits for cancelled bot controllers to finish. If they still own a process
+  after 60 seconds, startup stops and reports the failure
 - status and last error are emitted to frontend via runtime events
 
 Wallet-bound bot runtimes use separate restart semantics:
@@ -1202,7 +1225,9 @@ Supervisor captures stdout/stderr from each child process and writes:
 
 The desktop app provisions expected current-day runtime log files when the
 app-data log directory is initialized and during periodic log maintenance.
-Provisioning is create-if-missing only; it does not truncate existing user logs.
+On Unix the `logs` and `security` directories use mode `0700`. Provisioning
+and appending use `0600` for log files and tighten existing permissions
+without truncating the files.
 This lets Alloy attach to staged-but-not-yet-started wallet-bound bot log files
 before the operator unlocks and starts the bot, including after UTC date rollover
 during long-running app sessions.

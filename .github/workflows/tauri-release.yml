@@ -196,8 +196,7 @@ jobs:
               if: runner.os == 'Linux'
               run: cargo test --manifest-path src-tauri/Cargo.toml --locked --test webview_capability_security
 
-            - name: Test Linux browser trust and identity
-              if: runner.os == 'Linux'
+            - name: Test browser trust and identity
               run: cargo test --manifest-path src-tauri/crates/artgod-runtime-identity/Cargo.toml --locked
 
             - name: Test Linux runtime resource layout

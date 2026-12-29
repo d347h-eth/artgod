@@ -859,6 +859,17 @@ fn run_supervisor_loop(
     );
 
     loop {
+        // Bound the wait independently from backoff, allowing time for forced
+        // termination and output drain after the normal graceful stop.
+        if let Err(error) = bot_lifecycle.prepare_core_start(PROCESS_STOP_GRACE_PERIOD * 2) {
+            emit_supervisor_log(&app, &config.logs_dir, SUPERVISOR_LOG_LEVEL_ERROR, &error);
+            update_status(&status_ref, &app, |status| {
+                status.state = "stopped".to_owned();
+                status.last_error = Some(error);
+                status.running_processes.clear();
+            });
+            break;
+        }
         // Epoch rotation invalidates browser sessions and every private service
         // credential before any child of this composition is launched.
         config.runtime_security.take();
@@ -878,8 +889,6 @@ fn run_supervisor_loop(
                 break;
             }
         }
-        // Every core startup/restart is a new generation for wallet-bound bot starts.
-        bot_lifecycle.invalidate_core();
         update_status(&status_ref, &app, |status| {
             if restart_count > 0 {
                 status.operation_id = NEXT_STARTUP_OPERATION_ID.fetch_add(1, Ordering::Relaxed);
@@ -1707,7 +1716,6 @@ fn bot_runtime_state_is_active(state: BotRuntimeState) -> bool {
 struct SpawnedBotProcess {
     process: ManagedProcess,
     stdin: Option<ChildStdin>,
-    _containment: ChildProcessContainment,
     lifecycle_rx: Receiver<Result<BotLifecyclePayload, String>>,
 }
 
@@ -1827,14 +1835,13 @@ fn spawn_trading_bot_process(
     Ok(SpawnedBotProcess {
         process: ManagedProcess {
             _parent_liveness: None,
-            _containment: None,
+            containment: Some(containment),
             name: spec.process_name.to_owned(),
             child,
             output_threads,
             nats_config: None,
         },
         stdin: parent_liveness,
-        _containment: containment,
         lifecycle_rx,
     })
 }
@@ -2043,7 +2050,7 @@ fn terminate_bot_during_secret_handoff(child: &mut Child) -> Result<(), String> 
     match child.try_wait() {
         Ok(Some(_)) => {}
         Ok(None) | Err(_) => {
-            if let Err(kill_error) = child.kill() {
+            if let Err(kill_error) = force_stop_child(child) {
                 let exited_after_race = child.try_wait().is_ok_and(|status| status.is_some());
                 if !exited_after_race {
                     return Err(format!(
@@ -2402,6 +2409,12 @@ fn spawn_runtime_processes(
     if stop_requested(stop_rx, stop_signal) {
         return Err(SpawnRuntimeError::Cancelled);
     }
+    let security = config
+        .runtime_security
+        .as_ref()
+        .ok_or_else(|| recovery_step_error(task, "Native NATS identity is missing".to_owned()))?;
+    super::nats_security::remove_stale_credentials(&config.nats_store_dir, security.epoch())
+        .map_err(|error| recovery_step_error(task, error))?;
     if Instant::now() >= deadline {
         recovery_outcome_result(task, RecoveryOutcome::TimedOut)?;
     }
@@ -2843,7 +2856,7 @@ fn run_startup_recovery_step(
         STARTUP_WAIT_POLL_INTERVAL,
         |process, outcome| {
             if *outcome == RecoveryOutcome::Completed {
-                join_process_output_threads(process);
+                release_containment_and_join_output(process);
             } else {
                 publish_recovery_cleanup(status_ref, app, task);
                 stop_all_processes(app, &config.logs_dir, std::slice::from_mut(process));
@@ -2907,9 +2920,56 @@ fn publish_recovery_cleanup(
     });
 }
 
-fn join_process_output_threads(process: &mut ManagedProcess) {
+fn release_containment_and_join_output(process: &mut ManagedProcess) {
+    // On Windows, closing the job terminates any remaining grandchildren.
+    // They inherit the guard's log pipes and could otherwise block joins
+    // indefinitely. NATS credentials stay in place through this drain.
+    drop(process.containment.take());
     for thread in process.output_threads.drain(..) {
         let _ = thread.join();
+    }
+}
+
+fn prepare_runtime_containment(
+    command: &mut Command,
+    process_name: &str,
+) -> std::io::Result<artgod_sensitive_process::PreparedProcessContainment> {
+    // Only the outer native guard creates a group. NATS or SQLite must
+    // inherit it so a stuck guard cannot strand its child on forced stop.
+    #[cfg(unix)]
+    if matches!(process_name, NATS_PROCESS_NAME | PREPARE_STORE_PROCESS_NAME)
+        || is_sqlite_recovery_process(process_name)
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = process_name;
+    prepare_process_containment(command)
+}
+
+fn force_stop_child(child: &mut Child) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        // The unreaped child owns its PID, so the negative destination can
+        // never refer to an unrelated group after PID reuse.
+        if child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        let pid = child.id() as libc::pid_t;
+        if pid > 1 && unsafe { libc::getpgid(pid) } == pid {
+            return send_unix_signal(-pid, libc::SIGKILL);
+        }
+    }
+    child.kill()
+}
+
+#[cfg(unix)]
+fn send_unix_signal(target: libc::pid_t, signal: libc::c_int) -> std::io::Result<()> {
+    if unsafe { libc::kill(target, signal) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
 }
 
@@ -2921,7 +2981,7 @@ struct ProcessSpec {
 
 struct ManagedProcess {
     _parent_liveness: Option<ChildStdin>,
-    _containment: Option<ChildProcessContainment>,
+    containment: Option<ChildProcessContainment>,
     name: String,
     child: Child,
     output_threads: Vec<JoinHandle<()>>,
@@ -2953,7 +3013,7 @@ fn spawn_process(
         .stderr(Stdio::piped());
     super::child_environment::configure(&mut command, &spec.name, &config.process_env);
     let security_contract = artgod_runtime_authority::contract();
-    let prepared = prepare_process_containment(&mut command)
+    let prepared = prepare_runtime_containment(&mut command, &spec.name)
         .map_err(|error| format!("Failed to prepare runtime containment: {error}"))?;
     let mut child = command.spawn().map_err(|error| {
         let message = format!(
@@ -3041,7 +3101,7 @@ fn spawn_process(
 
     Ok(ManagedProcess {
         _parent_liveness: parent_liveness,
-        _containment: Some(containment),
+        containment: Some(containment),
         name: spec.name,
         child,
         output_threads,
@@ -3218,9 +3278,7 @@ fn stop_all_processes(
         );
     }
     for process in processes.iter_mut() {
-        for thread in process.output_threads.drain(..) {
-            let _ = thread.join();
-        }
+        release_containment_and_join_output(process);
         if let Some(files) = process.nats_config.take()
             && let Err(error) = files.retire(&mut process.child)
         {
@@ -3269,28 +3327,14 @@ fn request_process_stop(
             SUPERVISOR_LOG_LEVEL_INFO,
             &format!("Sending SIGTERM to process {process_name} (pid={pid})"),
         );
-        match Command::new("kill")
-            .arg("-TERM")
-            .arg(pid.to_string())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-        {
-            Ok(status) if status.success() => {}
-            Ok(status) => emit_supervisor_log(
-                app,
-                logs_dir,
-                SUPERVISOR_LOG_LEVEL_WARN,
-                &format!(
-                    "SIGTERM command for process {process_name} exited with {status} (pid={pid})"
-                ),
-            ),
-            Err(error) => emit_supervisor_log(
+        // Signal just the guard first. It normally stops and reaps its own child.
+        if let Err(error) = send_unix_signal(pid as libc::pid_t, libc::SIGTERM) {
+            emit_supervisor_log(
                 app,
                 logs_dir,
                 SUPERVISOR_LOG_LEVEL_WARN,
                 &format!("Failed to send SIGTERM to process {process_name}: {error} (pid={pid})"),
-            ),
+            );
         }
     }
 
@@ -3364,7 +3408,7 @@ fn wait_for_process_exit_or_kill(
                     grace_period.as_secs()
                 ),
             );
-            match child.kill() {
+            match force_stop_child(child) {
                 Ok(()) => match child.wait() {
                     Ok(status) => emit_supervisor_log(
                         app,
@@ -3630,12 +3674,6 @@ mod tests {
     #[cfg(unix)]
     const UNIX_EXECUTABLE_PERMISSION_MASK: u32 = 0o111;
     #[cfg(unix)]
-    const UNIX_KILL_COMMAND: &str = "kill";
-    #[cfg(unix)]
-    const UNIX_SIGTERM_ARG: &str = "-TERM";
-    #[cfg(unix)]
-    const UNIX_PROCESS_PROBE_ARG: &str = "-0";
-    #[cfg(unix)]
     const PRODUCTION_CONTAINMENT_START_TIMEOUT: Duration = Duration::from_secs(15);
     #[cfg(unix)]
     const PRODUCTION_CONTAINMENT_EXIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -3782,6 +3820,55 @@ mod tests {
                 path.to_string_lossy().into_owned()
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn guard_force_stop_terminates_the_private_group_before_draining_output() {
+        use std::os::unix::process::CommandExt;
+        // Both group members are direct fixture children so a failing assertion
+        // can still close their input pipes and reap them, even without init.
+        for role in [
+            NATS_PROCESS_NAME,
+            PREPARE_STORE_PROCESS_NAME,
+            SQLITE_MARKET_DATA_MAINTENANCE_PROCESS_NAME,
+            SQLITE_COMPACTION_PROCESS_NAME,
+        ] {
+            let mut command = Command::new("cat");
+            command.stdin(Stdio::piped()).stdout(Stdio::null());
+            let prepared = prepare_runtime_containment(&mut command, role).unwrap();
+            let mut leader = command.spawn().unwrap();
+            let containment = prepared.attach(&mut leader).unwrap();
+            let pid = leader.id() as libc::pid_t;
+            let private_group = unsafe { libc::getpgid(pid) } == pid;
+            if !private_group {
+                leader.wait().unwrap();
+                panic!("{role} must start in its own group");
+            }
+            let mut worker = command.process_group(pid).spawn().unwrap();
+            force_stop_child(&mut leader).unwrap();
+            let status = leader.wait().unwrap();
+            assert!(!status.success());
+            // Keep worker stdin open so EOF cannot mask a missed group signal.
+            let lease = worker.stdin.take().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while worker.try_wait().unwrap().is_none() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            drop(lease);
+            let worker_status = worker.wait().unwrap();
+            assert!(!worker_status.success(), "{role} left its worker running");
+            let mut process = ManagedProcess {
+                _parent_liveness: None,
+                containment: Some(containment),
+                name: role.to_owned(),
+                child: leader,
+                output_threads: Vec::new(),
+                nats_config: None,
+            };
+            release_containment_and_join_output(&mut process);
+            assert!(process.containment.is_none());
+        }
     }
 
     #[cfg(unix)]
@@ -3983,7 +4070,7 @@ mod tests {
         let mut graceful_bot = spawn_production_test_bot(&workspace_root);
         let graceful_ready = wait_for_production_bot_ready(&graceful_bot);
         assert_eq!(graceful_ready.bot_kind, BotKind::Sniping);
-        send_unix_signal(graceful_bot.child.id(), UNIX_SIGTERM_ARG);
+        send_unix_signal(graceful_bot.child.id() as libc::pid_t, libc::SIGTERM).unwrap();
         let graceful_status =
             wait_for_child_exit(&mut graceful_bot.child, PRODUCTION_CONTAINMENT_EXIT_TIMEOUT);
         assert!(
@@ -4418,18 +4505,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn send_unix_signal(pid: u32, signal: &str) {
-        let status = Command::new(UNIX_KILL_COMMAND)
-            .args([signal, pid.to_string().as_str()])
-            .status()
-            .expect("Unix signal command starts");
-        assert!(
-            status.success(),
-            "failed to send signal {signal} to production bot {pid}: {status}"
-        );
-    }
-
-    #[cfg(unix)]
     fn wait_for_child_exit(child: &mut Child, timeout: Duration) -> ExitStatus {
         let deadline = Instant::now() + timeout;
         loop {
@@ -4457,12 +4532,7 @@ mod tests {
 
     #[cfg(unix)]
     fn unix_process_is_alive(pid: u32) -> bool {
-        Command::new(UNIX_KILL_COMMAND)
-            .args([UNIX_PROCESS_PROBE_ARG, pid.to_string().as_str()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        send_unix_signal(pid as libc::pid_t, 0).is_ok()
     }
 
     #[test]

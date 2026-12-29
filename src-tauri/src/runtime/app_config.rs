@@ -12,7 +12,7 @@ use super::app_config_manifest::{
 use super::env_keys::{DESKTOP_AUTO_START_ENV_KEY, USERLAND_UI_DIST_DIR_ENV_KEY};
 use super::log_files::ensure_runtime_log_files;
 use super::resource_contract::USERLAND_RUNTIME_RELATIVE_PATH;
-use crate::private_file::write_private_file_atomic;
+use crate::private_file::{ensure_private_directory, write_private_file_atomic};
 
 const SETTINGS_VERSION: u8 = 1;
 const LEGACY_BIDDING_OFFER_EXPIRATION_KEY: &str = "BIDDING_OFFER_EXPIRATION_SECONDS";
@@ -127,7 +127,7 @@ fn ensure_desktop_config_paths_inner(
             config_dir.display()
         )
     })?;
-    fs::create_dir_all(&logs_dir)
+    ensure_private_directory(&logs_dir)
         .map_err(|error| format!("Failed to create logs dir {}: {error}", logs_dir.display()))?;
     if provision_runtime_logs {
         ensure_runtime_log_files(&logs_dir)?;
@@ -139,6 +139,14 @@ fn ensure_desktop_config_paths_inner(
         env_file_path: config_dir.join(".env"),
         settings_file_path: config_dir.join("settings.json"),
     })
+}
+
+/// Browser identity and supervised credentials share this owner-only parent.
+pub(super) fn security_directory(app_data_dir: &Path) -> Result<PathBuf, String> {
+    let directory = app_data_dir.join("security");
+    ensure_private_directory(&directory)
+        .map_err(|error| format!("Cannot secure desktop security directory: {error}"))?;
+    Ok(directory)
 }
 
 /// Loads the Admin config state without implicitly materializing a runnable `.env`.

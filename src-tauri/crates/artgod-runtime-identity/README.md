@@ -72,13 +72,29 @@ The [QA steps](../../../docs/desktop/07-local-runtime-trust.md#linux-and-macos-b
 apply to each packaging type. The automated layout tests use synthetic profiles.
 They do not establish Snap or Flatpak compatibility on a real installation.
 
-On macOS the adapter calls the built-in `security` tool, enrolls in the login
-Keychain with **user-domain SSL-only** trust, and deletes only the exact SHA-256
-certificate. OS authentication may prompt. It does not request system/admin trust,
+On macOS the adapter calls the built-in `security` tool and enrolls in the login
+Keychain with **user-domain SSL-only** trust. It filters the listing by the signed
+ArtGod issuer common name and then compares certificate fingerprints. When the
+issuer is present, it checks the current public server leaf under the SSL policy
+for this installation's hostname. The temporary leaf file lives in the private
+identity directory only during verification and contains no key. The adapter
+uses the login Keychain without supplying an explicit trust anchor.
+
+A certificate can remain in the Keychain after its trust settings are removed.
+Admin still allows removal and blocks identity replacement until the certificate
+is absent. For a present issuer, `delete-certificate -Z <sha256> -t` removes the
+reviewed certificate and any associated user trust. The adapter then checks
+the listing again. OS authentication may prompt. It does not request system/admin trust,
 an unrestricted trust policy, or hostname/application trust-settings restrictions
 that Chromium and Firefox do not accept. macOS enrollment and browser constraint
 behavior still require a real macOS test; Linux success does not certify them.
 Windows is explicitly unsupported by private identity storage in this version.
+
+The macOS build and release jobs run the identity tests with a simulated
+Keychain command. Linux additionally runs the isolated NSS lifecycle checks.
+On a macOS test account, verify install, browser access, removal and repair.
+Repeat removal after resetting trust in Keychain Access while leaving the
+certificate in place. Confirm unrelated certificates remain untouched.
 
 Successful or interrupted enrollment targets remain in a private per-issuer
 ledger, even if Firefox later removes them from its registry. Before replacement,

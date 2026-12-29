@@ -1,12 +1,47 @@
 //! NATS credentials and subject permissions for one owned native epoch.
 use super::config::DesktopRuntimeConfig;
 use crate::private_file::write_private_file_atomic;
-use std::{fs, path::PathBuf, process::Child};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Child,
+};
 
-/// Only an exclusively created directory can be retired. Neither the guard's
-/// command line nor a previous launch can supply a cleanup path.
+const CREDENTIAL_PREFIX: &str = "runtime-";
+
+/// Only an exclusively created directory can be retired by a running guard.
 pub(super) struct NatsConfig {
     directory: PathBuf,
+}
+
+fn security_directory(store: &Path) -> Result<PathBuf, String> {
+    super::app_config::security_directory(store.parent().ok_or("Invalid NATS store directory")?)
+}
+
+/// The supervisor holds the store lease and preparation has confirmed that
+/// no broker is listening. Only the generated epoch namespace belongs to us.
+pub(super) fn remove_stale_credentials(store: &Path, active: &str) -> Result<(), String> {
+    let parent = security_directory(store)?;
+    let sweep = || -> std::io::Result<()> {
+        for entry in fs::read_dir(parent)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(epoch) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix(CREDENTIAL_PREFIX))
+            else {
+                continue;
+            };
+            if epoch != active
+                && artgod_runtime_authority::NativeRuntime::is_epoch(epoch)
+                && entry.file_type()?.is_dir()
+            {
+                fs::remove_dir_all(entry.path())?;
+            }
+        }
+        Ok(())
+    };
+    sweep().map_err(|error| format!("Cannot retire stale NATS credentials: {error}"))
 }
 
 impl NatsConfig {
@@ -40,13 +75,8 @@ pub(super) fn write_config(config: &DesktopRuntimeConfig) -> Result<NatsConfig, 
         .runtime_security
         .as_ref()
         .ok_or("Native NATS identity is missing")?;
-    let parent = config
-        .nats_store_dir
-        .parent()
-        .ok_or("Invalid NATS store directory")?
-        .join("security");
-    fs::create_dir_all(&parent).map_err(|_| "Failed to create runtime security directory")?;
-    let directory = parent.join(format!("runtime-{}", security.epoch()));
+    let parent = security_directory(&config.nats_store_dir)?;
+    let directory = parent.join(format!("{CREDENTIAL_PREFIX}{}", security.epoch()));
     let mut builder = fs::DirBuilder::new();
     builder.recursive(false);
     #[cfg(unix)]
@@ -95,4 +125,78 @@ fn write_files(
         &files.path(),
         &serde_json::to_vec_pretty(&contents).map_err(|_| "NATS config serialization failed")?,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::nats_store::acquire_runtime_store_lock;
+
+    #[test]
+    fn leased_sweep_preserves_active_epoch_browser_and_unrelated_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let store = root.path().join("nats");
+        fs::create_dir(&store).unwrap();
+        let _lease = acquire_runtime_store_lock(&store).unwrap();
+        let security = root.path().join("security");
+        let active = "a".repeat(32);
+        let stale = security.join(format!("runtime-{}", "b".repeat(32)));
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("nats.key"), "orphan").unwrap();
+        fs::write(stale.join(".nats.conf.tmp-failed"), "interrupted").unwrap();
+        let keep = [
+            format!("runtime-{active}"),
+            "userland".into(),
+            "runtime-old".into(),
+            format!("runtime-{}", "x".repeat(32)),
+        ];
+        for name in &keep {
+            fs::create_dir(security.join(name)).unwrap();
+            fs::write(security.join(name).join("nats.key"), "keep").unwrap();
+        }
+        let file = security.join(format!("runtime-{}", "c".repeat(32)));
+        fs::write(&file, "keep").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&store, security.join(format!("runtime-{}", "d".repeat(32)))).unwrap();
+            symlink(&store, stale.join("redirect")).unwrap();
+        }
+        remove_stale_credentials(&store, &active).unwrap();
+        assert!(!stale.exists());
+        for name in &keep {
+            assert_eq!(
+                fs::read(security.join(name).join("nats.key")).unwrap(),
+                b"keep"
+            );
+        }
+        assert!(store.exists() && file.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&security).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert!(
+                security
+                    .join(format!("runtime-{}", "d".repeat(32)))
+                    .is_symlink()
+            );
+        }
+        remove_stale_credentials(&store, &active).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leased_sweep_does_not_follow_a_redirected_security_directory() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let unrelated = outside.path().join(format!("runtime-{}", "e".repeat(32)));
+        fs::create_dir(&unrelated).unwrap();
+        symlink(outside.path(), root.path().join("security")).unwrap();
+        assert!(remove_stale_credentials(&root.path().join("nats"), &"a".repeat(32)).is_err());
+        assert!(unrelated.exists());
+    }
 }
