@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
+import { formatEther, maxUint256 } from "viem";
 import {
     TRADING_BIDDING_PRICE_TIER_CEILING_CONFIG_KIND,
     TRADING_BIDDING_PRICE_TIER_DELTA_KIND,
@@ -40,6 +41,33 @@ const COLLECTION: CollectionListItem = {
 };
 
 describe("UpsertCollectionBiddingPriceTierUseCase", () => {
+    it("rejects a tier whose floor-relative ceiling exceeds uint256", () => {
+        const useCase = buildUseCase({
+            tiers: [],
+            upsertPriceTier: () => {
+                throw new Error("Unexpected price tier persistence");
+            },
+        });
+        assert.throws(
+            () =>
+                useCase.upsertCollectionBiddingPriceTier(
+                    input({
+                        floorConfig: {
+                            kind: TRADING_BIDDING_PRICE_TIER_FLOOR_CONFIG_KIND.Fixed,
+                            valueEth: formatEther(maxUint256),
+                        },
+                        ceilingConfig: {
+                            kind: TRADING_BIDDING_PRICE_TIER_CEILING_CONFIG_KIND.FloorDelta,
+                            deltaKind:
+                                TRADING_BIDDING_PRICE_TIER_DELTA_KIND.Absolute,
+                            deltaEth: formatEther(1n),
+                        },
+                    }),
+                ),
+            /uint256/,
+        );
+    });
+
     it("persists a trimmed tier and refreshes resolved scalar cache", () => {
         const upsertedInputs: UpsertBiddingPriceTierRecordInput[] = [];
         const resolutionUpdates: BiddingPriceTierResolutionUpdate[] = [];

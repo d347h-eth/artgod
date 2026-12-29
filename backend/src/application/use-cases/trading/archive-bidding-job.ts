@@ -1,9 +1,16 @@
+import {
+    DIRECT_MUTATION_UNIT,
+    type MutationUnitOfWorkPort,
+} from "../../security/mutation-unit-of-work.js";
 import type { ChainRecord, CollectionListItem } from "@artgod/shared/types";
 import { ReadModelNotFoundError } from "@artgod/shared/read-models/errors";
 import type { BiddingJobsRepositoryPort } from "./ports.js";
 import type { BiddingJobView } from "./types.js";
 import { mapPersistedBiddingJobToView } from "./types.js";
-import type { TradingJobCommandSignalPort } from "./trading-job-command-signal-port.js";
+import {
+    commitBiddingMutation,
+    type TradingJobCommandSignalPort,
+} from "./trading-job-command-signal-port.js";
 
 export type ArchiveBiddingJobInput = {
     chainRef: string;
@@ -38,9 +45,18 @@ export class ArchiveBiddingJobUseCase {
             "archiveJobById"
         >,
         readonly tradingJobCommandSignalPort: TradingJobCommandSignalPort,
+        private readonly mutationUnit: MutationUnitOfWorkPort = DIRECT_MUTATION_UNIT,
     ) {}
 
     archiveBiddingJob(input: ArchiveBiddingJobInput): ArchiveBiddingJobOutput {
+        return commitBiddingMutation(
+            this.mutationUnit,
+            this.tradingJobCommandSignalPort,
+            () => this.write(input),
+        );
+    }
+
+    private write(input: ArchiveBiddingJobInput) {
         // Resolve the requested chain against the configured backend default.
         const chain = this.chainRefResolverPort.resolveChainRef(
             input.chainRef,
@@ -61,15 +77,13 @@ export class ArchiveBiddingJobUseCase {
         if (!result) {
             throw new ReadModelNotFoundError("Unknown bidding job");
         }
-        // Publish a post-commit wake-up so the running bot scans the durable cleanup commands immediately.
-        this.tradingJobCommandSignalPort.publishBiddingJobCommandsChanged(
-            result.commands,
-        );
-
         return {
-            chain,
-            collection,
-            job: mapPersistedBiddingJobToView(result.job),
+            commands: result.commands,
+            output: {
+                chain,
+                collection,
+                job: mapPersistedBiddingJobToView(result.job),
+            },
         };
     }
 }

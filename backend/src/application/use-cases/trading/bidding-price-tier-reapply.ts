@@ -1,10 +1,10 @@
 import { formatEther } from "viem";
-import {
-    TRADING_BIDDING_JOB_PRICING_SOURCE_KIND,
-    type PersistedBiddingJobRecord,
-    type PersistedBiddingPriceTierRecord,
-    type TradingBiddingJobPricingSource,
+import type {
+    PersistedBiddingJobRecord,
+    PersistedBiddingPriceTierRecord,
+    TradingBiddingJobPricingSource,
 } from "@artgod/shared/types";
+import { resolveTierJobPricing } from "./bidding-job-pricing.js";
 import {
     mapResolvedBiddingPriceTierToView,
     resolveBiddingPriceTierGraph,
@@ -26,16 +26,11 @@ export type BiddingPriceTierReapplyJobPreview = {
     changed: boolean;
 };
 
-export type BiddingPriceTierReapplyJobPlan = BiddingPriceTierReapplyJobPreview & {
-    persistedJob: PersistedBiddingJobRecord;
-    afterWei: {
-        floorWei: string;
-        ceilingWei: string;
-        deltaWei: string;
-        priceTierId: string;
-        pricingSource: TradingBiddingJobPricingSource;
+export type BiddingPriceTierReapplyJobPlan =
+    BiddingPriceTierReapplyJobPreview & {
+        persistedJob: PersistedBiddingJobRecord;
+        afterWei: ReturnType<typeof resolveTierJobPricing>;
     };
-};
 
 export type BiddingPriceTierReapplyPlan = {
     tier: BiddingPriceTierView;
@@ -55,19 +50,11 @@ export function buildBiddingPriceTierReapplyPlan(params: {
         throw new Error(`price tier ${params.tierId} was not found`);
     }
 
+    const pricing = resolveTierJobPricing(resolvedTier);
     const tierView = mapResolvedBiddingPriceTierToView(resolvedTier);
     const jobs = params.jobs
         .filter((job) => job.priceTierId === resolvedTier.tierId)
         .map((job) => {
-            const pricingSource: TradingBiddingJobPricingSource = {
-                kind: TRADING_BIDDING_JOB_PRICING_SOURCE_KIND.PriceTier,
-                tierId: resolvedTier.tierId,
-                tierName: resolvedTier.name,
-                resolvedAt: resolvedTier.resolvedAt,
-                resolvedFloorWei: resolvedTier.resolvedFloorWei,
-                resolvedCeilingWei: resolvedTier.resolvedCeilingWei,
-                deltaWei: resolvedTier.deltaWei,
-            };
             const before = {
                 floorEth: formatWeiAsEth(job.floorWei),
                 ceilingEth: formatWeiAsEth(job.ceilingWei),
@@ -78,20 +65,14 @@ export function buildBiddingPriceTierReapplyPlan(params: {
                 floorEth: formatWeiAsEth(resolvedTier.resolvedFloorWei),
                 ceilingEth: formatWeiAsEth(resolvedTier.resolvedCeilingWei),
                 deltaEth: formatWeiAsEth(resolvedTier.deltaWei),
-                pricingSource,
+                pricingSource: pricing.pricingSource,
             };
             return {
                 job: mapPersistedBiddingJobToView(job),
                 persistedJob: job,
                 before,
                 after,
-                afterWei: {
-                    floorWei: resolvedTier.resolvedFloorWei,
-                    ceilingWei: resolvedTier.resolvedCeilingWei,
-                    deltaWei: resolvedTier.deltaWei,
-                    priceTierId: resolvedTier.tierId,
-                    pricingSource,
-                },
+                afterWei: pricing,
                 changed: isPricePreviewChanged(before, after),
             };
         });

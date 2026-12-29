@@ -3,7 +3,11 @@ import {
     type TradingBiddingJobPricingSource,
 } from "@artgod/shared/types";
 import type { BiddingPriceTiersRepositoryPort } from "./bidding-price-tier-ports.js";
-import { resolveBiddingPriceTierGraph } from "./bidding-price-tiers.js";
+import {
+    assertBiddingTierAmounts,
+    resolveBiddingPriceTierGraph,
+    type ResolvedBiddingPriceTier,
+} from "./bidding-price-tiers.js";
 import {
     assertFloorNotAboveCeiling,
     parsePositiveEthToWei,
@@ -60,8 +64,14 @@ export function resolveBiddingJobPricing(params: {
     if (!tier) {
         throw new TradingValidationError("priceTierId was not found");
     }
-    const deltaWei = tier.deltaWei;
+    return resolveTierJobPricing(tier);
+}
 
+export function resolveTierJobPricing(
+    tier: ResolvedBiddingPriceTier,
+): ResolvedBiddingJobPricing & { priceTierId: string } {
+    assertBiddingTierAmounts(tier);
+    const deltaWei = tier.deltaWei;
     return {
         floorWei: tier.resolvedFloorWei,
         ceilingWei: tier.resolvedCeilingWei,

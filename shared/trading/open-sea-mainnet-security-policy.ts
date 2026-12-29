@@ -1,3 +1,5 @@
+import { COLLECTION_STATUS } from "../types/browse.js";
+
 // ArtGod-owned mainnet pins used to validate OpenSea wallet authority independently of the SDK.
 export const OPENSEA_MAINNET_SECURITY_POLICY = {
     chainId: 1,
@@ -13,3 +15,30 @@ export const OPENSEA_MAINNET_SECURITY_POLICY = {
     zeroBytes32:
         "0x0000000000000000000000000000000000000000000000000000000000000000",
 } as const;
+
+const RESERVED_COLLECTION_ADDRESSES = new Set(
+    [
+        OPENSEA_MAINNET_SECURITY_POLICY.zeroAddress,
+        OPENSEA_MAINNET_SECURITY_POLICY.wethAddress,
+        OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+        OPENSEA_MAINNET_SECURITY_POLICY.signedZoneAddress,
+        OPENSEA_MAINNET_SECURITY_POLICY.conduitAddress,
+    ].map((address) => address.toLowerCase()),
+);
+
+export function isReservedOpenSeaCollectionAddress(value: string): boolean {
+    return RESERVED_COLLECTION_ADDRESSES.has(value.trim().toLowerCase());
+}
+
+// Snapshot completion survives transient OpenSea reconciliation failures.
+export function isOpenSeaBiddingCollectionReady(collection: {
+    status: string | null;
+    openseaSlug?: string | null;
+    openseaReadyAt?: string | null;
+}): boolean {
+    return (
+        collection.status === COLLECTION_STATUS.Live &&
+        Boolean(collection.openseaSlug?.trim()) &&
+        Boolean(collection.openseaReadyAt?.trim())
+    );
+}

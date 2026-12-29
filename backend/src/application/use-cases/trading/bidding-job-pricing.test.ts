@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
+import { formatEther, maxUint256 } from "viem";
 import {
     TRADING_BIDDING_JOB_PRICING_SOURCE_KIND,
     TRADING_BIDDING_PRICE_TIER_CEILING_CONFIG_KIND,
@@ -9,8 +10,53 @@ import {
     type PersistedBiddingPriceTierRecord,
 } from "@artgod/shared/types";
 import { resolveBiddingJobPricing } from "./bidding-job-pricing.js";
+import { resolveBiddingPriceTierGraph } from "./bidding-price-tiers.js";
 
 describe("resolveBiddingJobPricing", () => {
+    it("keeps oversized legacy tier prices readable but rejects assignment", () => {
+        const tier = priceTier({
+            ceilingConfig: {
+                kind: TRADING_BIDDING_PRICE_TIER_CEILING_CONFIG_KIND.Fixed,
+                valueEth: formatEther(maxUint256 + 1n),
+            },
+        });
+        assert.equal(
+            resolveBiddingPriceTierGraph([tier])[0]?.resolvedCeilingWei,
+            (maxUint256 + 1n).toString(),
+        );
+        assert.throws(
+            () =>
+                resolveBiddingJobPricing({
+                    chainId: 1,
+                    collectionId: 7,
+                    input: { deltaEth: "0.001", priceTierId: tier.tierId },
+                    priceTierReadPort: {
+                        listCollectionPriceTiers: () => [tier],
+                    },
+                }),
+            /uint256/,
+        );
+    });
+
+    it("rejects an oversized saved tier delta before copying it to a job", () => {
+        assert.throws(
+            () =>
+                resolveBiddingJobPricing({
+                    chainId: 1,
+                    collectionId: 7,
+                    input: { deltaEth: "0.001", priceTierId: "tier" },
+                    priceTierReadPort: {
+                        listCollectionPriceTiers: () => [
+                            priceTier({
+                                deltaWei: (maxUint256 + 1n).toString(),
+                            }),
+                        ],
+                    },
+                }),
+            /delta.*uint256/,
+        );
+    });
+
     it("requires manual floor and ceiling prices", () => {
         assert.throws(
             () =>

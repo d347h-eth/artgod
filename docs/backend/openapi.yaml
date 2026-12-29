@@ -4230,8 +4230,15 @@ components:
             enum: [enabled, paused, archived]
 
         BiddingJobMutationStatus:
+            description: Enabling requires a live collection with a completed OpenSea snapshot, a nonempty slug and an eligible NFT contract. A job can still be paused if the collection loses readiness.
             type: string
             enum: [enabled, paused]
+
+        BiddingJobQuantity:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 1
 
         BiddingJobPricingSource:
             oneOf:
@@ -4468,8 +4475,7 @@ components:
                     type: string
                     nullable: true
                 quantity:
-                    type: integer
-                    minimum: 1
+                    $ref: "#/components/schemas/BiddingJobQuantity"
                 targetTraits:
                     type: array
                     minItems: 1
@@ -4497,8 +4503,7 @@ components:
                     type: string
                     nullable: true
                 quantity:
-                    type: integer
-                    minimum: 1
+                    $ref: "#/components/schemas/BiddingJobQuantity"
 
         BiddingTokenBatchSelection:
             oneOf:
@@ -4634,8 +4639,7 @@ components:
                           type: string
                           enum: [collection]
                       quantity:
-                          type: integer
-                          minimum: 1
+                          $ref: "#/components/schemas/BiddingJobQuantity"
                 - type: object
                   required: [type, targetTraits]
                   additionalProperties: false
@@ -4644,8 +4648,7 @@ components:
                           type: string
                           enum: [trait]
                       quantity:
-                          type: integer
-                          minimum: 1
+                          $ref: "#/components/schemas/BiddingJobQuantity"
                       targetTraits:
                           type: array
                           minItems: 1

@@ -664,7 +664,7 @@ export function createApiApp(
             upsertTraitBiddingJobUseCase,
             RUNTIME_SECURITY.scopes.biddingConfigure,
             BIDDING_MUTATION_RESOURCE.trait,
-            "atomic",
+            "useCase",
         ),
     );
     const lookupBatchTokenBiddingJobsAdapter =
@@ -682,7 +682,7 @@ export function createApiApp(
                 upsertBatchTokenBiddingJobsUseCase,
                 RUNTIME_SECURITY.scopes.biddingConfigure,
                 BIDDING_MUTATION_RESOURCE.batch,
-                "atomic",
+                "useCase",
             ),
             includePrivateBiddingContext,
         );
@@ -692,7 +692,7 @@ export function createApiApp(
                 upsertCollectionBiddingJobUseCase,
                 RUNTIME_SECURITY.scopes.biddingConfigure,
                 BIDDING_MUTATION_RESOURCE.collection,
-                "atomic",
+                "useCase",
             ),
         );
     const upsertCollectionBiddingPriceTierAdapter =
@@ -727,7 +727,7 @@ export function createApiApp(
                 applyBiddingPriceTierReapplyUseCase,
                 RUNTIME_SECURITY.scopes.biddingConfigure,
                 BIDDING_MUTATION_RESOURCE.reapplyTier,
-                "atomic",
+                "useCase",
             ),
         );
     const archiveTokenBiddingJobAdapter = new ArchiveTokenBiddingJobHttpAdapter(
@@ -743,7 +743,7 @@ export function createApiApp(
             archiveBiddingJobUseCase,
             RUNTIME_SECURITY.scopes.biddingConfigure,
             BIDDING_MUTATION_RESOURCE.archiveJob,
-            "atomic",
+            "useCase",
         ),
     );
     const archiveCollectionBiddingPriceTierAdapter =
@@ -869,7 +869,7 @@ export function createApiApp(
                           competitionPresetReapplyPort,
                           RUNTIME_SECURITY.scopes.biddingConfigure,
                           BIDDING_MUTATION_RESOURCE.reapplyPreset,
-                          "atomic",
+                          "useCase",
                       ).applyCompetitionPresetReapply(input),
               })
             : null,

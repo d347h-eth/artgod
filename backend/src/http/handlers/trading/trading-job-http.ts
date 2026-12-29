@@ -1,5 +1,9 @@
 import { ReadModelBadRequestError } from "@artgod/shared/read-models/errors";
 import { TRADING_JOB_STATUS } from "@artgod/shared/types";
+import {
+    isBiddingQuantity,
+    MAX_BIDDING_QUANTITY,
+} from "@artgod/shared/config/bidding";
 
 // Parses the shared editable bidding job status from admin HTTP payloads.
 export function parseEditableBiddingJobStatus(
@@ -44,8 +48,10 @@ export function parseOptionalQuantity(
     if (value === undefined) {
         return undefined;
     }
-    if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
-        throw new ReadModelBadRequestError(`${field} must be an integer > 0`);
+    if (!isBiddingQuantity(value)) {
+        throw new ReadModelBadRequestError(
+            `${field} must be an integer > 0 and <= ${MAX_BIDDING_QUANTITY}`,
+        );
     }
     return value;
 }

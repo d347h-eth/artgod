@@ -176,6 +176,8 @@ describe("SqliteBiddingJobsRepository", () => {
                     address: "0x1111111111111111111111111111111111111111",
                     standard: COLLECTION_STANDARD.Erc721,
                     status: COLLECTION_STATUS.Live,
+                    openseaSlug: BIDDING_JOBS_FIXTURE_OPENSEA_SLUG,
+                    openseaReadyAt: "2026-01-01T00:00:00Z",
                     deploymentBlock: null,
                     bootstrapAnchorBlock: null,
                     createdAt: "",

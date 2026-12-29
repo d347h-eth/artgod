@@ -1,3 +1,4 @@
+import { MAX_BIDDING_QUANTITY } from "@artgod/shared/config/bidding";
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
 import {
@@ -34,6 +35,8 @@ const COLLECTION: CollectionListItem = {
     address: "0x1111111111111111111111111111111111111111",
     standard: "erc721",
     status: "live",
+    openseaSlug: "terraforms",
+    openseaReadyAt: "2026-01-01T00:00:00Z",
     deploymentBlock: 1,
     bootstrapAnchorBlock: null,
     createdAt: "2026-01-01T00:00:00Z",
@@ -173,14 +176,17 @@ describe("UpsertTraitBiddingJobUseCase", () => {
             targetTraits: [{ type: "Mode", value: "Terrain" }],
         };
 
-        assert.throws(
-            () =>
-                useCase.upsertTraitBiddingJob({
-                    ...validInput,
-                    quantity: 0,
-                }),
-            /quantity must be an integer > 0/,
-        );
+        for (const quantity of [
+            0,
+            MAX_BIDDING_QUANTITY + 1,
+            Number.MAX_SAFE_INTEGER + 1,
+        ]) {
+            assert.throws(
+                () =>
+                    useCase.upsertTraitBiddingJob({ ...validInput, quantity }),
+                /quantity must be an integer > 0/,
+            );
+        }
         assert.throws(
             () =>
                 useCase.upsertTraitBiddingJob({

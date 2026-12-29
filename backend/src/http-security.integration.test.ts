@@ -8,6 +8,11 @@ import {
     BOOTSTRAP_STREAM_RECORD,
 } from "@artgod/shared/bootstrap/operation-output";
 import { APP_DEPLOYMENT_MODE } from "@artgod/shared/config/deployment";
+import { db } from "@artgod/shared/database";
+import {
+    OPENSEA_COLLECTION_STATUS,
+    TRADING_JOB_STATUS,
+} from "@artgod/shared/types";
 import {
     API_CSRF_HEADER_NAME,
     API_CSRF_ROUTE_PATH,
@@ -40,6 +45,7 @@ import * as ingress from "./http/common/runtime-security.js";
 import { registerApiSecurityHooks } from "./http/common/security.js";
 import { createBackendApp } from "./index.js";
 import { NativeApplicationAuthority } from "./infra/security/native-application-authority.js";
+import { NatsTradingJobCommandSignalPublisher } from "./infra/trading/nats-trading-job-command-signals.js";
 import { QUERY_CACHE_PROVIDERS } from "./ports/query-cache.js";
 import { createPublicWebFixture } from "./testing/public-web-fixture.js";
 
@@ -211,6 +217,79 @@ function read(url: string, scope?: string) {
         headers: scope ? { [headers.session]: scope } : {},
     });
 }
+
+describe("installed bidding wakes", () => {
+    it("never signals a rolled-back receipt, and signals save and archive only after commit", async () => {
+        const { slug, id } = fixture.collections[0];
+        db.prepare(
+            "UPDATE collections SET opensea_slug=slug, opensea_status=?, opensea_ready_at=CURRENT_TIMESTAMP WHERE collection_id=?",
+        ).run(OPENSEA_COLLECTION_STATUS.Ready, id);
+        const wakes: { inTransaction: boolean; commands: number }[] = [];
+        const publisher = vi
+            .spyOn(
+                NatsTradingJobCommandSignalPublisher.prototype,
+                "publishBiddingJobCommandsChanged",
+            )
+            .mockImplementation((commands) => {
+                wakes.push({
+                    inTransaction: db.raw.inTransaction,
+                    commands: commands.length,
+                });
+            });
+        const url = `/api/${chainRef}/${slug}/bidding/jobs`;
+        const save = () =>
+            installed.inject({
+                method: "PUT",
+                url: url + "/collection",
+                headers: {
+                    ...writeHeaders,
+                    [headers.session]: scopes.biddingConfigure,
+                },
+                payload: {
+                    status: TRADING_JOB_STATUS.Enabled,
+                    floorEth: "0.1",
+                    ceilingEth: "0.2",
+                    deltaEth: "0.01",
+                },
+            });
+        try {
+            db.exec(
+                "CREATE TRIGGER reject_result BEFORE UPDATE OF result_json ON runtime_accepted_operations " +
+                    "BEGIN SELECT RAISE(ABORT,'receipt storage interrupted'); END",
+            );
+            const rejected = await save();
+            db.exec("DROP TRIGGER reject_result");
+            expect(rejected.statusCode, rejected.payload).toBe(500);
+            expect(rejected.headers[headers.operationOutcome]).toBe(
+                operationOutcomes.rejected,
+            );
+            expect(
+                db.prepare("SELECT * FROM trading_job_commands").get(),
+            ).toBeUndefined();
+            expect(wakes).toEqual([]);
+            const saved = await save();
+            expect(saved.statusCode, saved.payload).toBe(200);
+            expect((await save()).json()).toEqual(saved.json());
+            const archive = await installed.inject({
+                method: "DELETE",
+                url: url + "/" + saved.json().job.jobId,
+                headers: {
+                    ...writeHeaders,
+                    "content-type": undefined,
+                    [headers.session]: scopes.biddingConfigure,
+                    [headers.operationId]: "operation-archive-test",
+                },
+            });
+            expect(archive.statusCode, archive.payload).toBe(200);
+            expect(wakes).toEqual([
+                { inTransaction: false, commands: 1 },
+                { inTransaction: false, commands: 2 },
+            ]);
+        } finally {
+            publisher.mockRestore();
+        }
+    });
+});
 
 describe("matched route security", () => {
     it.each([

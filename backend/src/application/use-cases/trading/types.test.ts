@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
+import { formatEther, maxUint256 } from "viem";
 import {
     TRADING_BOT_KIND,
     TRADING_JOB_STATUS,
@@ -41,6 +42,21 @@ describe("trading use-case shared types", () => {
         );
         assert.throws(
             () => parsePositiveEthToWei("not-eth", "floorEth"),
+            TradingValidationError,
+        );
+    });
+
+    it("bounds prices at the largest uint256 wei amount", () => {
+        assert.equal(
+            parsePositiveEthToWei(formatEther(maxUint256), "ceilingEth"),
+            maxUint256.toString(),
+        );
+        assert.throws(
+            () =>
+                parsePositiveEthToWei(
+                    formatEther(maxUint256 + 1n),
+                    "ceilingEth",
+                ),
             TradingValidationError,
         );
     });
