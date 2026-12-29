@@ -210,6 +210,7 @@ async fn public_request(State(state): State<GatewayState>, request: Request) -> 
             Err(status) => error(status, "AUTHORITY_UNAVAILABLE"),
         }
     } else if path == text("/routes/pairing") && method == Method::POST {
+        let previous = cookie(request.headers(), text("/cookies/pairing"));
         if let Err(response) = json_body(request).await {
             return response;
         }
@@ -217,7 +218,7 @@ async fn public_request(State(state): State<GatewayState>, request: Request) -> 
             Ok(value) => value,
             Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "AUTHORITY_UNAVAILABLE"),
         };
-        match authority.pair() {
+        match authority.pair(previous.as_deref()) {
             Ok((proof, challenge, expires_at)) => {
                 let mut response = json_response(
                     json!({"challenge":challenge,"expiresAt":expires_at,
@@ -239,20 +240,17 @@ async fn public_request(State(state): State<GatewayState>, request: Request) -> 
             Ok(body) => body,
             Err(response) => return response,
         };
-        let Some(ticket) = body.get("ticket").and_then(Value::as_str) else {
-            return error(StatusCode::BAD_REQUEST, "TICKET_REQUIRED");
+        let Some(challenge) = body.get("challenge").and_then(Value::as_str) else {
+            return error(StatusCode::BAD_REQUEST, "CHALLENGE_REQUIRED");
         };
         let result = state
             .authority
             .lock()
             .map_err(|_| ())
-            .and_then(|mut authority| {
-                authority
-                    .redeem_replacing(ticket, &proof, &token)
-                    .map_err(|_| ())
-            });
+            .and_then(|mut authority| authority.redeem(challenge, &proof, &token).map_err(|_| ()));
         match result {
-            Ok((session_token, _)) => {
+            Ok(None) => StatusCode::NO_CONTENT.into_response(),
+            Ok(Some((session_token, _))) => {
                 let mut response = match session_status(&state, &session_token) {
                     Ok(status) => json_response(status),
                     Err(status) => return error(status, "AUTHORITY_UNAVAILABLE"),

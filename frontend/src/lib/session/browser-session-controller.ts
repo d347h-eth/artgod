@@ -36,7 +36,8 @@ export type BrowserSessionState = {
 export interface BrowserSessionPort {
 	status(): Promise<BrowserSessionStatus>;
 	pair(): Promise<BrowserPairingChallenge>;
-	redeem(ticket: string): Promise<BrowserSessionStatus>;
+	/** Pending approval returns null. A consumed or invalid code returns undefined. */
+	redeem(challenge: string, signal: AbortSignal): Promise<BrowserSessionStatus | null | undefined>;
 	activity(): Promise<BrowserSessionStatus>;
 	logout(): Promise<void>;
 }
@@ -45,7 +46,7 @@ export interface BrowserSessionController {
 	state: Readable<BrowserSessionState>;
 	refresh(): Promise<void>;
 	pair(): Promise<void>;
-	redeem(ticket: string): Promise<void>;
+	watch(): () => void;
 	activity(): Promise<void>;
 	logout(): Promise<void>;
 	lock(): void;
@@ -65,6 +66,11 @@ export function createBrowserSessionController(port: BrowserSessionPort): Browse
 	let revision = 0;
 	let disposed = false;
 	let pendingRefresh: Promise<void> | null = null;
+	let claim: AbortController | null = null;
+	function cancelClaim() {
+		claim?.abort();
+		claim = null;
+	}
 	function update(patch: Partial<BrowserSessionState>): void {
 		if (disposed) return;
 		current = { ...current, ...patch };
@@ -89,6 +95,7 @@ export function createBrowserSessionController(port: BrowserSessionPort): Browse
 		recovery: string
 	): Promise<void> {
 		if (disposed || current.busy) return;
+		cancelClaim();
 		const started = ++revision;
 		update({ busy: true, error: null });
 		try {
@@ -110,14 +117,64 @@ export function createBrowserSessionController(port: BrowserSessionPort): Browse
 	}
 	return {
 		state: { subscribe: store.subscribe },
+		watch() {
+			// Both the entry page and a locked workspace use the same check.
+			// Only the page displaying a code attempts to collect approval.
+			const refresh = () => void this.refresh();
+			let timer: number;
+			let interval = 0;
+			const unsubscribe = store.subscribe((state) => {
+				const next = state.pairing ? 1_000 : 5_000;
+				if (next === interval) return;
+				interval = next;
+				window.clearInterval(timer);
+				timer = window.setInterval(refresh, interval);
+			});
+			window.addEventListener('focus', refresh);
+			refresh();
+			return () => {
+				window.clearInterval(timer);
+				window.removeEventListener('focus', refresh);
+				unsubscribe();
+				this.dispose();
+			};
+		},
 		refresh() {
 			if (disposed || current.busy) return Promise.resolve();
 			if (pendingRefresh) return pendingRefresh;
 			const started = revision;
 			pendingRefresh = (async () => {
 				try {
+					const pairing = current.pairing;
+					if (!pairing) {
+						const status = await port.status();
+						if (started === revision) accept(status);
+						return;
+					}
+					const attempt = new AbortController();
+					claim = attempt;
+					// A stale tab must present its original code even when another
+					// tab has replaced their shared pairing cookie.
+					if (Date.parse(pairing.expiresAt) > Date.now()) {
+						const result = await port.redeem(pairing.challenge, attempt.signal);
+						if (started !== revision) return;
+						if (result === null) {
+							update({ error: null, phase: BROWSER_SESSION_PHASE.Locked });
+							return;
+						}
+						if (result?.authenticated) {
+							accept(result);
+							return;
+						}
+					}
+					// A cookie may already have arrived before a lost response, or
+					// another tab in this profile may have completed admission.
 					const status = await port.status();
-					if (started === revision) accept(status);
+					if (started !== revision) return;
+					accept(status);
+					if (!status.authenticated) {
+						update({ pairing: null, error: 'This code is no longer valid. Create a new code.' });
+					}
 				} catch {
 					if (started === revision) {
 						update({
@@ -126,6 +183,7 @@ export function createBrowserSessionController(port: BrowserSessionPort): Browse
 						});
 					}
 				} finally {
+					claim = null;
 					pendingRefresh = null;
 				}
 			})();
@@ -138,13 +196,6 @@ export function createBrowserSessionController(port: BrowserSessionPort): Browse
 					update({ pairing, phase: BROWSER_SESSION_PHASE.Locked });
 				},
 				'The connection code could not be created. Retry.'
-			);
-		},
-		redeem(ticket) {
-			return action(
-				() => port.redeem(ticket),
-				accept,
-				'This connection could not be accepted. Create a new code and connect again in ArtGod Admin.'
 			);
 		},
 		activity() {
@@ -176,28 +227,16 @@ export function createBrowserSessionController(port: BrowserSessionPort): Browse
 			);
 		},
 		lock() {
+			cancelClaim();
 			revision += 1;
 			update({ phase: BROWSER_SESSION_PHASE.Locked, pairing: null, busy: false });
 		},
 		dispose() {
+			cancelClaim();
 			disposed = true;
 			revision += 1;
 		}
 	};
-}
-
-/** Erase the bootstrap fragment before any asynchronous work or network request. */
-export function consumeBrowserAdmissionTicket(
-	location: Pick<Location, 'hash' | 'pathname' | 'search'>,
-	history: Pick<History, 'replaceState'>
-): string | null {
-	if (!location.hash) return null;
-	const fragment = location.hash.slice(1);
-	history.replaceState(null, '', `${location.pathname}${location.search}`);
-	const params = new URLSearchParams(fragment);
-	const tickets = params.getAll(RUNTIME_SECURITY.browser.ticketParameter);
-	if (tickets.length !== 1 || !/^[A-Za-z0-9_-]{43,128}$/.test(tickets[0])) return null;
-	return tickets[0];
 }
 
 /** Reject open redirects, protocol-relative URLs and parser-normalized backslashes. */

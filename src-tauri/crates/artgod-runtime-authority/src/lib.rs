@@ -10,8 +10,8 @@ mod server;
 mod session;
 
 pub use session::{
-    AcceptOperation, Acceptance, AdmissionInput, Authority, AuthorityPolicy, Scope,
-    ScopeValidation, SessionView, ValidateScope,
+    AcceptOperation, Acceptance, AdmissionInput, Authority, AuthorityPolicy, PendingAdmission,
+    Scope, ScopeValidation, SessionView, ValidateScope,
 };
 
 pub use bootstrap::{

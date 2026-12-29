@@ -36,13 +36,12 @@
 		};
 		window.addEventListener('pointerdown', activity, { passive: true });
 		window.addEventListener('keydown', activity, { passive: true });
-		const timer = window.setInterval(() => void controller.refresh(), 5_000);
-		void controller.refresh();
+		const stopWatching = controller.watch();
 		return () => {
-			window.clearInterval(timer);
+			stopWatching();
 			window.removeEventListener('pointerdown', activity);
 			window.removeEventListener('keydown', activity);
-			stopRejections(); stopState(); controller.dispose();
+			stopRejections(); stopState();
 		};
 	});
 </script>

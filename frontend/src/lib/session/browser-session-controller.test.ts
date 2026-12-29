@@ -4,7 +4,6 @@ import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
 import type { BrowserSessionStatus } from '@artgod/shared/security/browser-session';
 import {
 	BROWSER_SESSION_PHASE,
-	consumeBrowserAdmissionTicket,
 	createBrowserSessionController,
 	safeSessionReturnPath,
 	type BrowserSessionPort
@@ -32,7 +31,7 @@ function port(): BrowserSessionPort {
 		status: vi.fn(async () => status()),
 		pair: vi.fn(async () => ({
 			challenge: 'a'.repeat(64),
-			expiresAt: '2026-09-19T10:05:00Z',
+			expiresAt: new Date(Date.now() + 300_000).toISOString(),
 			origin,
 			installationId: 'fixture',
 			epoch: 'epoch'
@@ -76,7 +75,8 @@ describe('browser session lifecycle', () => {
 				resolve = done;
 			});
 		const controller = createBrowserSessionController(api);
-		const pending = controller.redeem('fixture');
+		await controller.pair();
+		const pending = controller.refresh();
 		controller.lock();
 		resolve(status());
 		await pending;
@@ -108,23 +108,42 @@ describe('browser session lifecycle', () => {
 });
 
 describe('browser handoff', () => {
-	it('erases the ticket fragment synchronously and keeps only a valid single ticket', () => {
-		const replaceState = vi.fn();
-		const ticket = 'a'.repeat(64);
-		expect(
-			consumeBrowserAdmissionTicket(
-				{ hash: `#ticket=${ticket}`, pathname: '/connect', search: '' },
-				{ replaceState }
-			)
-		).toBe(ticket);
-		expect(replaceState).toHaveBeenCalledWith(null, '', '/connect');
-		expect(
-			consumeBrowserAdmissionTicket(
-				{ hash: `#ticket=${ticket}&ticket=${ticket}`, pathname: '/connect', search: '' },
-				{ replaceState }
-			)
-		).toBeNull();
-		expect(replaceState).toHaveBeenCalledTimes(2);
+	it('keeps waiting only for its own code and stops redeeming on connection', async () => {
+		const api = port();
+		api.redeem = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(status());
+		const controller = createBrowserSessionController(api);
+		await controller.pair();
+		await controller.refresh();
+		expect(get(controller.state).pairing?.challenge).toBe('a'.repeat(64));
+		await controller.refresh();
+		await controller.refresh();
+		expect(get(controller.state).phase).toBe(BROWSER_SESSION_PHASE.Active);
+		expect(api.redeem).toHaveBeenCalledTimes(2);
+		expect(api.redeem).toHaveBeenCalledWith('a'.repeat(64), expect.any(AbortSignal));
+		expect(api.activity).not.toHaveBeenCalled();
+	});
+	it('checks the session after a lost reply instead of minting a second grant', async () => {
+		const api = port();
+		api.redeem = vi.fn().mockRejectedValueOnce(new Error('lost')).mockResolvedValueOnce(undefined);
+		const controller = createBrowserSessionController(api);
+		await controller.pair();
+		await controller.refresh();
+		expect(get(controller.state).phase).toBe(BROWSER_SESSION_PHASE.Unavailable);
+		await controller.refresh();
+		expect(api.status).toHaveBeenCalledOnce();
+		expect(get(controller.state).phase).toBe(BROWSER_SESSION_PHASE.Active);
+	});
+	it('stops trying to collect a superseded code and offers a new one', async () => {
+		const api = port();
+		api.status = vi.fn(async () => status(false));
+		api.redeem = vi.fn(async () => undefined);
+		const controller = createBrowserSessionController(api);
+		await controller.pair();
+		await controller.refresh();
+		await controller.refresh();
+		expect(api.redeem).toHaveBeenCalledOnce();
+		expect(get(controller.state).error).toContain('Create a new code');
+		expect(get(controller.state).pairing).toBeNull();
 	});
 	it.each([
 		'https://evil.example/',

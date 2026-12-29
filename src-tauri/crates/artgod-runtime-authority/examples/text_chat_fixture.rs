@@ -60,15 +60,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         AuthorityPolicy {
             absolute_lifetime: Duration::from_secs(60),
             idle_timeout: Duration::from_secs(30),
-            ticket_lifetime: Duration::from_secs(30),
+            approval_lifetime: Duration::from_secs(30),
             pairing_lifetime: Duration::from_secs(30),
             capacity: 8,
         },
     )?;
     let mut admit = |scopes| -> Result<_, String> {
-        let (proof, challenge, _) = authority.pair()?;
-        let ticket = authority.admit(AdmissionInput { challenge, scopes })?;
-        authority.redeem(&ticket, &proof)
+        let (proof, challenge, _) = authority.pair(None)?;
+        authority.admit(AdmissionInput {
+            challenge: challenge.clone(),
+            scopes,
+        })?;
+        authority
+            .redeem(&challenge, &proof, "")?
+            .ok_or_else(|| "Missing native approval".to_owned())
     };
     let (read_token, read_session) = admit(vec![read.clone()])?;
     let (send_token, _) = admit(vec![send.clone()])?;

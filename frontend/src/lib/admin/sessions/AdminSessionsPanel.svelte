@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { BrowserTrustStatus, NativeBrowserSessionStatus } from '@artgod/shared/security/browser-session';
+	import type { BrowserSession, BrowserTrustStatus, NativeBrowserSessionStatus } from '@artgod/shared/security/browser-session';
 	import LoadingBladeBar from '$lib/components/LoadingBladeBar.svelte';
 	import { canOpenWorkspace, WORKSPACE_SCOPE } from '$lib/session/browser-session-controller';
 	import AdminSectionFrame from '../components/AdminSectionFrame.svelte';
@@ -12,6 +12,7 @@
 	let challenge = $state('');
 	let scopes = $state<string[]>([]);
 	let pending = $state<keyof AdminSessionPort | null>(null);
+	let actionRevision = 0;
 	let targetId = $state<string>();
 	let feedback = $state<{ section: string; message: string; failed: boolean } | null>(null);
 	const validChallenge = $derived(/^[a-f0-9]{64}$/.test(challenge.trim()));
@@ -21,7 +22,10 @@
 
 	// Stop invalidates codes and grants even when the Browser tab stays open.
 	$effect(() => {
-		if (!infraRunning && status?.epoch) {
+		if (!infraRunning && status?.epoch && pending !== 'replaceIdentity') {
+			actionRevision++;
+			pending = null;
+			feedback = null;
 			status.epoch = '';
 			status.sessions = [];
 			challenge = '';
@@ -35,31 +39,40 @@
 		status = next;
 	}
 
-	// Each native command already returns its new state. Reading status again
-	// would run the platform's certificate tools a second time.
+	// Revoke all can interrupt pending approval. Ignore the earlier result
+	// if the operator revoked all sessions or stopped infra while waiting.
 	async function action(
 		name: keyof AdminSessionPort,
 		section: string,
-		work: () => Promise<NativeBrowserSessionStatus | BrowserTrustStatus>,
+		work: () => Promise<NativeBrowserSessionStatus | BrowserTrustStatus | BrowserSession[]>,
 		success: string,
 		recovery: string,
 		id?: string
 	) {
-		if (busy) return;
+		if (busy && !(pending === 'admit' && name === 'revokeAll')) return;
+		const revision = ++actionRevision;
 		pending = name;
 		targetId = id;
 		feedback = null;
 		try {
 			const next = await work();
-			if ('trust' in next) applyStatus(next);
+			if (revision !== actionRevision) return;
+			if (Array.isArray(next)) {
+				if (status) status.sessions = next;
+			} else if ('trust' in next) applyStatus(next);
 			else if (status) status.trust = next;
-			if (name === 'admit') challenge = '';
+			if (name === 'admit' || name === 'revokeAll') challenge = '';
 			if (success) feedback = { section, message: success, failed: false };
 		} catch {
-			feedback = { section, message: recovery, failed: true };
+			if (revision === actionRevision) {
+				if (name === 'admit') challenge = '';
+				feedback = { section, message: recovery, failed: true };
+			}
 		} finally {
-			pending = null;
-			targetId = undefined;
+			if (revision === actionRevision) {
+				pending = null;
+				targetId = undefined;
+			}
 		}
 	}
 
@@ -72,7 +85,7 @@
 		if (!validChallenge || scopes.length === 0) return;
 		const input = { challenge: challenge.trim(), scopes: [...scopes] };
 		return action('admit', 'connect', () => port.admit(input),
-			'Approval sent. Check the original browser profile, then refresh here.',
+			'Browser connected.',
 			'Connection could not be confirmed. Create a new code, then connect again.');
 	}
 
@@ -195,9 +208,11 @@
 							<textarea class="bootstrap-control-textarea admin-config-control admin-config-textarea admin-setting-value"
 								rows="4" bind:value={challenge} disabled={busy} autocomplete="off" spellcheck="false"
 								oninput={() => { if (feedback?.section === 'connect') feedback = null; }}
-								placeholder="Paste browser code"></textarea>
+								placeholder="Paste the code from your ArtGod tab"></textarea>
 						</label>
-						{#if challenge.trim() && !validChallenge}
+						{#if validChallenge && pending !== 'admit'}
+							<p class="runtime-warn">Check that the code matches the one in your ArtGod tab. Never use a code someone sent you.</p>
+						{:else if challenge.trim() && !validChallenge}
 							<p class="runtime-error" role="alert">Paste the complete connection code from your browser.</p>
 						{/if}
 						<div class="runtime-kv-grid" role="group" aria-label="Browser permissions">
@@ -214,6 +229,9 @@
 							<p class="runtime-warn" role="status">This browser can use the selected permissions through the API. Select “{scopeLabel(WORKSPACE_SCOPE)}” to open the workspace.</p>
 						{/if}
 						<p class="muted">Expires after {status.absoluteLifetimeSeconds / 3600} hours, or {status.idleTimeoutSeconds / 60} minutes without interaction.</p>
+						{#if pending === 'admit'}
+							<p class="muted" role="status">Waiting for the original tab. Keep it open.</p>
+						{/if}
 						{@render result('connect')}
 						<div class="runtime-controls">
 							<button type="button" class="action-button-positive" disabled={busy || !validChallenge || !scopes.length}
@@ -225,7 +243,7 @@
 
 					<section class="runtime-section admin-config-group" aria-label="Connected browsers">
 						<h3>connected browsers</h3>
-						{#if status.sessions.length === 0}<p class="muted">No browsers connected.</p>{/if}
+						{#if status.sessions.length === 0 && pending !== 'admit'}<p class="muted">No browsers connected.</p>{/if}
 						{#each status.sessions as session (session.id)}
 							<article class="runtime-kv-grid">
 								<div><span class="runtime-k">session ID</span><span class="runtime-v mono">{session.id}</span></div>
@@ -243,7 +261,7 @@
 						{/each}
 						<p class="muted">Revoking access stops new commands. Running bots and accepted work continue.</p>
 						<div class="runtime-controls">
-							<button type="button" class="action-button-negative" disabled={busy}
+							<button type="button" class="action-button-negative" disabled={busy && pending !== 'admit'}
 								onclick={() => void action('revokeAll', 'sessions', () => port.revokeAll(),
 									'All connections and pending approvals revoked.', 'Revocation could not be confirmed. Retry.')}>
 								{@render actionLabel('revokeAll', 'revoke all connections', 'revoking all')}
