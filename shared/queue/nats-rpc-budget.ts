@@ -1,4 +1,3 @@
-import { RPC_BUDGET_POLICY } from "../evm/rpc-budget.js";
 import { runtimeNatsInboxPrefix } from "../security/nats-runtime.js";
 import { RUNTIME_SECURITY } from "../security/runtime-contract.js";
 
@@ -20,39 +19,47 @@ export const NATS_RPC_BUDGET = {
         RUNTIME_SECURITY.roles.indexerBootstrap,
         RUNTIME_SECURITY.roles.indexerCollectionExtension,
     ],
-    // The coordinator may finish a bounded allocation wait just after client timeout.
-    responsePermission: {
-        max: 1,
-        expires: `${RPC_BUDGET_POLICY.WaitMs + RPC_BUDGET_POLICY.LeaseGraceMs}ms`,
-    },
 } as const;
 
 export type NatsRpcBudgetAction =
     (typeof NATS_RPC_BUDGET.actions)[keyof typeof NATS_RPC_BUDGET.actions];
 
+export function isNatsRpcBudgetParticipant(role: string): boolean {
+    return NATS_RPC_BUDGET.participantRoles.some(
+        (participant) => participant === role,
+    );
+}
+
+/** Installed request subjects bind the requester through its broker publish grant.
+ * Source and public workers have no role credentials and retain the original subject. */
 export function natsRpcBudgetSubject(
     prefix: string,
     chainId: string | number,
     action: NatsRpcBudgetAction,
+    role?: string,
 ): string {
-    return `${prefix}.${NATS_RPC_BUDGET.scope}.${chainId}.${action}`;
+    if (role !== undefined && !isNatsRpcBudgetParticipant(role))
+        throw new Error("Unknown RPC allocation role");
+    const base = `${prefix}.${NATS_RPC_BUDGET.scope}.${chainId}`;
+    return role === undefined
+        ? `${base}.${action}`
+        : `${base}.${role}.${action}`;
 }
 
 /** A publisher controls msg.reply. Never turn a grant into a queue or API write. */
 export function isNatsRpcBudgetReplySubject(
     subject: string | undefined,
     epoch: string,
+    role: string,
 ): boolean {
-    if (!subject) return false;
-    return NATS_RPC_BUDGET.participantRoles.some((role) => {
-        const prefix = runtimeNatsInboxPrefix(
-            { epoch, role },
-            NATS_RPC_BUDGET.scope,
-        )!;
-        if (!subject.startsWith(`${prefix}.`)) return false;
-        // NATS request muxes append concrete NUID/request tokens, never wildcards.
-        return /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(
-            subject.slice(prefix.length + 1),
-        );
-    });
+    if (!subject || !isNatsRpcBudgetParticipant(role)) return false;
+    const prefix = runtimeNatsInboxPrefix(
+        { epoch, role },
+        NATS_RPC_BUDGET.scope,
+    )!;
+    if (!subject.startsWith(`${prefix}.`)) return false;
+    // NATS request muxes append concrete NUID/request tokens, never wildcards.
+    return /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(
+        subject.slice(prefix.length + 1),
+    );
 }

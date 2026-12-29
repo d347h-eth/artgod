@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { RUNTIME_SECURITY } from "../security/runtime-contract.js";
 import { runtimeNatsInboxPrefix } from "../security/nats-runtime.js";
-import { RPC_BUDGET_POLICY } from "../evm/rpc-budget.js";
 import {
     NATS_RPC_BUDGET,
     isNatsRpcBudgetReplySubject,
@@ -23,11 +22,15 @@ describe("RPC allocation broker contract", () => {
                 NATS_RPC_BUDGET.scope,
             )!;
             expect(
-                isNatsRpcBudgetReplySubject(`${prefix}.nuid.request`, epoch),
+                isNatsRpcBudgetReplySubject(
+                    `${prefix}.nuid.request`,
+                    epoch,
+                    role,
+                ),
             ).toBe(true);
-            expect(isNatsRpcBudgetReplySubject(`${prefix}.nuid`, epoch)).toBe(
-                true,
-            );
+            expect(
+                isNatsRpcBudgetReplySubject(`${prefix}.nuid`, epoch, role),
+            ).toBe(true);
         }
     });
 
@@ -47,14 +50,28 @@ describe("RPC allocation broker contract", () => {
         `${runtimeNatsInboxPrefix({ epoch, role: participant })}.nuid`,
         `${runtimeNatsInboxPrefix({ epoch, role: participant }, "other-protocol")}.nuid`,
     ])("rejects injected reply destination %j", (subject) => {
-        expect(isNatsRpcBudgetReplySubject(subject, epoch)).toBe(false);
+        expect(isNatsRpcBudgetReplySubject(subject, epoch, participant)).toBe(
+            false,
+        );
     });
 
-    it("uses the same bounded allocation lifetime for native broker responses", () => {
-        expect(NATS_RPC_BUDGET.responsePermission).toEqual({
-            max: 1,
-            expires: `${RPC_BUDGET_POLICY.WaitMs + RPC_BUDGET_POLICY.LeaseGraceMs}ms`,
-        });
+    it("never accepts another participant's reply destination", () => {
+        for (const role of NATS_RPC_BUDGET.participantRoles)
+            expect(
+                isNatsRpcBudgetReplySubject(`${inbox}.nuid`, epoch, role),
+            ).toBe(role === participant);
+    });
+
+    it("separates installed request subjects by participant and preserves source subjects", () => {
+        for (const role of NATS_RPC_BUDGET.participantRoles)
+            expect(
+                natsRpcBudgetSubject(
+                    "artgod",
+                    1,
+                    NATS_RPC_BUDGET.actions.Acquire,
+                    role,
+                ),
+            ).toBe(`artgod.rpc-budget.1.${role}.acquire`);
         expect(
             natsRpcBudgetSubject("artgod", 1, NATS_RPC_BUDGET.actions.Acquire),
         ).toBe("artgod.rpc-budget.1.acquire");

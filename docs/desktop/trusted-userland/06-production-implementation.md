@@ -79,15 +79,17 @@ for deadlines, terminal failure evidence and cache cleanup.
 
 ## Private services and broker
 
-Children receive bounded bootstrap frames over inherited stdin, never credentials
-in argv or environment variables. Trading carries bootstrap in its existing secret
+Children receive private service credentials in bounded bootstrap frames over
+inherited stdin. Supervisor separately limits configured marketplace keys and
+RPC endpoints to the roles that use them. Trading carries bootstrap in its existing secret
 envelope. Parent EOF closes child lifetime. NATS has a native parent guard to cover
 platforms without Linux PDEATHSIG. Broker permissions are generated from owning
 queue and consumer definitions, including exact management, delivery, reply and
-acknowledgment subjects. Stream provisioning belongs to the maintenance role;
-workers currently retain filtered-consumer management rights. Those API grants
-do not enforce the delivery destination inside a management payload; SL-007 below
-remains open. The reviewed
+acknowledgment subjects. Startup maintenance owns streams and
+[durable consumer provisioning](../07-local-runtime-trust.md#nats-consumer-provisioning).
+RPC allocation requests use role-specific subjects. The scheduler serves its
+own requests locally and can publish replies only under the six participants'
+dedicated budget prefixes. The reviewed
 [runtime input manifest](../../../config/desktop-runtime-inputs.json) owns the
 bundled NATS version. Anonymous operator CLIs are excluded from installed composition.
 
@@ -257,8 +259,9 @@ The public single-collection SSR build passed separately.
 
 The installed gate uses synthetic jobs and chain finality. The separate
 recovery-only runtime test uses a simulated provider. Live trading, packaged
-platform journeys and remote CI still require qualification. The two remaining
-review findings are [BKL-083 and BKL-084](../../planning/01-unified-backlog.md#correctness-and-safety).
+platform journeys and remote CI still require qualification. See
+[BKL-083 and BKL-084](../../planning/01-unified-backlog.md#correctness-and-safety)
+for the current status of the two findings still open at that point.
 
 ### November 10 independent-review remediation
 
@@ -326,8 +329,9 @@ synthetic worker/bidding, existing-data upgrade and packaged platform campaigns.
 The outbox probe's orders/metadata/raw-maker handlers are delivery receipts, its
 maker fixture has no populated orders/RPC, and reopen is not abrupt process death.
 It does not establish full domain crash/redelivery, gap/reorg cursor behavior or
-retry beyond the deduplication window. Scheduler self-issued response permission
-remains an unconfirmed review suspicion, not a fifth established medium finding.
+retry beyond the deduplication window. The scheduler response grant was
+unconfirmed in this review. The subsequent real-broker regression confirmed
+the excess publish permission. Static budget reply grants now replace it.
 
 ### November 7 rebase verification
 

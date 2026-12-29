@@ -144,16 +144,23 @@ Subscribing:
 - Durable consumer with explicit ack.
 - Supports `maxInFlight` (maxAckPending).
 - Supports `ackWaitMs`.
-- Reconciles existing durable consumer `maxAckPending` / `ackWaitMs` on worker startup so runtime config changes take effect after relaunch.
+- Reconciles durable `maxAckPending` and `ackWaitMs` at startup so changes take effect after relaunch.
 - A simple limiter controls concurrency in-process.
 
-JetStream stores the push delivery inbox alongside the durable cursor. Installed
-workers and the bidding signal listener check that inbox before binding. On
-upgrade from an unscoped inbox or after runtime identity rotation, they update
-the inactive consumer in place to use the current role's inbox. Acknowledged
-progress survives, interrupted deliveries can retry and queued work remains
-available. An active or incompatible consumer blocks attachment. Source and
-public deployments keep their existing delivery addresses.
+JetStream stores a push delivery inbox alongside each durable cursor. In the
+installed desktop, only startup maintenance can create or update consumers.
+After stream recovery it provisions the [registered job consumers](../../indexer/src/domain/nats-consumers.ts)
+and bidding signal listener. Each delivery subject is
+`_INBOX.<epoch>.<role>.consumer.<durable>`. Maintenance moves legacy or
+previous-generation inboxes in place and verifies the stored configuration.
+It never deletes a consumer to repair it. Active or incompatible consumers
+block startup. Acknowledged progress, unacknowledged deliveries and queued
+work survive an address change.
+
+Installed workers and the bidding signal listener check their durable's
+filter, delivery policy, inbox and limits, then bind without management
+rights. Reconnecting within an epoch uses the same address. Source and public
+deployments still provision their own consumers and keep existing inboxes.
 
 The reconciliation scheduler can publish `orderbook.fetch` to the OpenSea and
 VVV queues. Collection activation also wakes VVV. The reconciliation worker

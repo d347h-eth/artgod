@@ -7,6 +7,7 @@ import { resolveNatsConnectionOptions } from "@artgod/shared/security/nats-runti
 import {
     NATS_RPC_BUDGET,
     natsRpcBudgetSubject,
+    isNatsRpcBudgetParticipant,
     isNatsRpcBudgetReplySubject,
     type NatsRpcBudgetAction,
 } from "@artgod/shared/queue/nats-rpc-budget";
@@ -117,6 +118,7 @@ export class NatsRpcBudget implements RpcRequestBudget {
     private readonly pending = new Map<string, () => void>();
     private readonly subscriptions: Subscription[] = [];
     private scheduler?: RpcBudgetScheduler;
+    private backgroundReadyAt = 0;
     private metricsTimer?: ReturnType<typeof setInterval>;
     private readonly transportMetrics?: RpcBudgetTransportMetrics;
     private readonly transportMonitor?: RpcBudgetTransportMonitor;
@@ -157,12 +159,7 @@ export class NatsRpcBudget implements RpcRequestBudget {
 
     static async connect(config: Config): Promise<NatsRpcBudget> {
         const bootstrap = getRuntimeBootstrap();
-        if (
-            bootstrap &&
-            !NATS_RPC_BUDGET.participantRoles.some(
-                (role) => role === bootstrap.role,
-            )
-        )
+        if (bootstrap && !isNatsRpcBudgetParticipant(bootstrap.role))
             throw new Error(
                 "Runtime role cannot participate in RPC allocation",
             );
@@ -193,6 +190,13 @@ export class NatsRpcBudget implements RpcRequestBudget {
             })),
             this.config.gap,
             leaseMs,
+            Date.now,
+            this.bootstrap
+                ? Math.floor(
+                      RPC_BUDGET_POLICY.MaxPending /
+                          NATS_RPC_BUDGET.participantRoles.length,
+                  )
+                : RPC_BUDGET_POLICY.MaxPending,
         );
         if (this.config.metrics) {
             const observer = new RpcBudgetMetrics(
@@ -210,22 +214,29 @@ export class NatsRpcBudget implements RpcRequestBudget {
         }
         // A previous owner may have crashed while a bounded HTTP attempt was running.
         // Main startup stays available; new background permits wait for those attempts.
-        const backgroundReadyAt = Date.now() + leaseMs;
-        this.subscriptions.push(
-            // Health replies bypass rate/concurrency allocation. Slow replies
-            // therefore indicate transport/owner delay, not configured throttling.
-            this.nc.subscribe(this.subject(ACTION.Probe), {
-                callback: (_error, msg) => {
-                    if (!this.admitsReply(msg.reply)) return;
-                    msg.respond(PROBE_PAYLOAD);
-                },
-            }),
-            this.nc.subscribe(this.subject(ACTION.Acquire), {
-                callback: (_error, msg) => {
-                    if (!this.admitsReply(msg.reply)) return;
-                    try {
-                        const input = decodeAcquire(msg.data);
-                        if (!this.fallback.has(input.endpointKey)) {
+        this.backgroundReadyAt = Date.now() + leaseMs;
+        // Each exact subscription fixes the caller before inspecting the payload.
+        // Only the scheduler's transport probe makes a broker round trip to itself.
+        for (const role of this.bootstrap
+            ? NATS_RPC_BUDGET.participantRoles
+            : [undefined]) {
+            this.subscriptions.push(
+                this.nc.subscribe(this.subject(ACTION.Probe, role), {
+                    callback: (error, msg) => {
+                        if (!error && this.admitsReply(msg.reply, role))
+                            msg.respond(PROBE_PAYLOAD);
+                    },
+                }),
+            );
+            if (role === NATS_RPC_BUDGET.ownerRole) continue;
+            this.subscriptions.push(
+                this.nc.subscribe(this.subject(ACTION.Acquire, role), {
+                    callback: (error, msg) => {
+                        if (error || !this.admitsReply(msg.reply, role)) return;
+                        let input: AcquireRequest;
+                        try {
+                            input = decodeAcquire(msg.data);
+                        } catch {
                             msg.respond(
                                 codec.encode({
                                     retryAfterMs: 1000,
@@ -234,74 +245,74 @@ export class NatsRpcBudget implements RpcRequestBudget {
                             );
                             return;
                         }
-                        if (input.workClass === SYNC_WORK_CLASS.GapRepair) {
-                            if (
-                                this.config.gap.mode === GAP_FILL_MODE.Disabled
-                            ) {
-                                msg.respond(
-                                    codec.encode({
-                                        retryAfterMs: 1000,
-                                        reason: WAIT_REASON.Paused,
-                                    }),
-                                );
-                                return;
-                            }
-                            if (Date.now() < backgroundReadyAt) {
-                                msg.respond(
-                                    codec.encode({
-                                        retryAfterMs:
-                                            backgroundReadyAt - Date.now(),
-                                        reason: WAIT_REASON.Restarting,
-                                    }),
-                                );
-                                return;
-                            }
-                        }
-                        this.scheduler!.acquire(input).then(
-                            (permitId) =>
-                                msg.respond(codec.encode({ permitId })),
-                            () =>
-                                msg.respond(
-                                    codec.encode({
-                                        retryAfterMs: 1_000,
-                                        reason: WAIT_REASON.Capacity,
-                                    }),
-                                ),
+                        void this.allocate(input, role).then((response) =>
+                            msg.respond(codec.encode(response)),
                         );
-                    } catch (error) {
-                        msg.respond(
-                            codec.encode({
-                                reason: WAIT_REASON.Unavailable,
-                                retryAfterMs:
-                                    error instanceof RpcBudgetDeferred
-                                        ? error.retryAfterMs
-                                        : 1_000,
-                            }),
-                        );
-                    }
-                },
-            }),
-        );
-        for (const action of [ACTION.Release, ACTION.Cancel])
-            this.subscriptions.push(
-                this.nc.subscribe(this.subject(action), {
-                    callback: (_error, msg) => {
-                        // Release/cancel are one-way. An injected reply cannot
-                        // turn an invalid request into a scheduler mutation.
-                        if (this.bootstrap && msg.reply) return;
-                        try {
-                            const { id } = decodeRecord(msg.data);
-                            if (typeof id === "string")
-                                action === ACTION.Cancel
-                                    ? this.scheduler!.cancel(id)
-                                    : this.scheduler!.release(id);
-                        } catch {
-                            /* Malformed transient messages cannot alter permits. */
-                        }
                     },
                 }),
             );
+            for (const action of [ACTION.Release, ACTION.Cancel])
+                this.subscriptions.push(
+                    this.nc.subscribe(this.subject(action, role), {
+                        callback: (error, msg) => {
+                            if (error || (this.bootstrap && msg.reply)) return;
+                            try {
+                                const { id } = decodeRecord(msg.data);
+                                if (typeof id === "string")
+                                    this.scheduler![action](id, role);
+                            } catch {
+                                /* Malformed transient messages cannot alter permits. */
+                            }
+                        },
+                    }),
+                );
+        }
         await this.nc.flush();
+    }
+
+    // Share quota, disabled-gap and restart rules between local and remote requests.
+    private async allocate(
+        input: AcquireRequest,
+        role?: string,
+    ): Promise<BudgetResponse> {
+        if (!this.scheduler || !this.fallback.has(input.endpointKey))
+            return { retryAfterMs: 1000, reason: WAIT_REASON.Unavailable };
+        if (input.workClass === SYNC_WORK_CLASS.GapRepair) {
+            if (this.config.gap.mode === GAP_FILL_MODE.Disabled)
+                return { retryAfterMs: 1000, reason: WAIT_REASON.Paused };
+            const wait = this.backgroundReadyAt - Date.now();
+            if (wait > 0)
+                return { retryAfterMs: wait, reason: WAIT_REASON.Restarting };
+        }
+        try {
+            return { permitId: await this.scheduler.acquire(input, role) };
+        } catch {
+            return { retryAfterMs: 1000, reason: WAIT_REASON.Capacity };
+        }
+    }
+
+    private async acquire(input: AcquireRequest): Promise<BudgetResponse> {
+        if (this.bootstrap?.role === NATS_RPC_BUDGET.ownerRole)
+            return this.allocate(input, this.bootstrap.role);
+        const msg = await this.nc.request(
+            this.subject(ACTION.Acquire),
+            codec.encode(input),
+            {
+                timeout: RPC_BUDGET_POLICY.WaitMs,
+            },
+        );
+        return decodeResponse(msg.data);
+    }
+
+    private finish(
+        action: typeof ACTION.Cancel | typeof ACTION.Release,
+        id: string,
+    ) {
+        if (this.bootstrap?.role === NATS_RPC_BUDGET.ownerRole) {
+            this.scheduler?.[action](id, this.bootstrap.role);
+        } else {
+            this.nc.publish(this.subject(action), codec.encode({ id }));
+        }
     }
 
     async run<T>(
@@ -321,15 +332,10 @@ export class NatsRpcBudget implements RpcRequestBudget {
             while (!granted && !fallback) {
                 let retryAfterMs = 1_000;
                 try {
-                    const msg = await Promise.race([
-                        this.nc.request(
-                            this.subject(ACTION.Acquire),
-                            codec.encode({ ...input, id }),
-                            { timeout: RPC_BUDGET_POLICY.WaitMs },
-                        ),
+                    const response = await Promise.race([
+                        this.acquire({ ...input, id }),
                         cancelled,
                     ]);
-                    const response = decodeResponse(msg.data);
                     if ("permitId" in response) {
                         if (response.permitId !== id)
                             throw new RpcBudgetDeferred();
@@ -392,10 +398,7 @@ export class NatsRpcBudget implements RpcRequestBudget {
                             ? error
                             : new RpcBudgetDeferred();
                 }
-                this.nc.publish(
-                    this.subject(ACTION.Cancel),
-                    codec.encode({ id }),
-                );
+                this.finish(ACTION.Cancel, id);
                 let timer: ReturnType<typeof setTimeout> | undefined;
                 try {
                     await Promise.race([
@@ -414,10 +417,7 @@ export class NatsRpcBudget implements RpcRequestBudget {
         } finally {
             this.pending.delete(id);
             if (!fallback)
-                this.nc.publish(
-                    this.subject(granted ? ACTION.Release : ACTION.Cancel),
-                    codec.encode({ id }),
-                );
+                this.finish(granted ? ACTION.Release : ACTION.Cancel, id);
         }
     }
 
@@ -426,7 +426,7 @@ export class NatsRpcBudget implements RpcRequestBudget {
         this.stopped = true;
         this.transportMonitor?.stop();
         for (const [id, cancel] of this.pending) {
-            this.nc.publish(this.subject(ACTION.Cancel), codec.encode({ id }));
+            this.finish(ACTION.Cancel, id);
             cancel();
         }
         this.pending.clear();
@@ -441,18 +441,30 @@ export class NatsRpcBudget implements RpcRequestBudget {
         await this.nc.drain();
     }
 
-    private subject(action: NatsRpcBudgetAction): string {
+    private subject(
+        action: NatsRpcBudgetAction,
+        role = this.bootstrap?.role,
+    ): string {
         return natsRpcBudgetSubject(
             this.config.streamPrefix,
             this.config.chainId,
             action,
+            role,
         );
     }
 
-    private admitsReply(subject: string | undefined): boolean {
+    private admitsReply(
+        subject: string | undefined,
+        role: string | undefined,
+    ): boolean {
         return (
             !this.bootstrap ||
-            isNatsRpcBudgetReplySubject(subject, this.bootstrap.epoch)
+            (role !== undefined &&
+                isNatsRpcBudgetReplySubject(
+                    subject,
+                    this.bootstrap.epoch,
+                    role,
+                ))
         );
     }
 }
