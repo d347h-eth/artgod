@@ -11,7 +11,11 @@ import {
     writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { homedir } from "node:os";
+import {
+    browserTmp,
+    browserWrapper,
+    withFirefoxTab,
+} from "./isolated-linux-browser.mjs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import https from "node:https";
@@ -96,48 +100,6 @@ function check(name, value = true) {
     console.log(`PASS ${name}`);
 }
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const quote = (text) => "'" + text.replaceAll("'", "'\\''") + "'";
-const browserTmp = join(homedir(), ".artgod-installed-fixture-tmp");
-function browserWrapper(nss) {
-    const binary = chromium.executablePath();
-    const file = join(run, "chromium.sh");
-    const args = [
-        "--ro-bind",
-        "/",
-        "/",
-        "--tmpfs",
-        homedir(),
-        "--bind",
-        run,
-        run,
-        "--ro-bind",
-        dirname(binary),
-        dirname(binary),
-        "--bind",
-        nss,
-        join(homedir(), ".pki/nssdb"),
-        "--bind",
-        join(run, "browser-tmp"),
-        browserTmp,
-        "--dev-bind",
-        "/dev",
-        "/dev",
-        "--proc",
-        "/proc",
-        "--unshare-pid",
-        "--die-with-parent",
-        "--chdir",
-        run,
-        "--",
-        binary,
-    ];
-    writeFileSync(
-        file,
-        "#!/bin/sh\nexec bwrap " + args.map(quote).join(" ") + ' "$@"\n',
-        { mode: 0o700 },
-    );
-    return file;
-}
 async function browserFetch(page, path, options = {}) {
     return page.evaluate(
         async ({ path, options, headers }) => {
@@ -183,31 +145,162 @@ async function mutate(
         body: JSON.stringify(body),
     });
 }
+async function createCode(page, status) {
+    await page.goto(status.origin, { waitUntil: "networkidle" });
+    assert.equal(page.url(), status.origin + contract.browser.connectPath);
+    await page.getByRole("button", { name: "create connection code" }).click();
+    return page.getByLabel("connection code", { exact: true }).inputValue();
+}
 async function admit(page, status, scopes) {
-    await page.goto(`${status.origin}${contract.browser.connectPath}`, {
-        waitUntil: "networkidle",
-    });
-    const create = page.getByRole("button", { name: "create connection code" });
-    if (await create.isVisible()) await create.click();
-    const field = page.getByLabel("connection code", { exact: true });
-    await field.waitFor({ state: "visible" });
-    const challenge = await field.inputValue();
-    const admission = await command("admit", { challenge, scopes });
-    // Never capture screenshots, traces, or errors while the URL contains a ticket.
-    try {
-        await page.goto(admission.ticketUrl, { waitUntil: "networkidle" });
-    } catch {
-        throw new Error("Ticket navigation failed (URL deliberately redacted)");
-    }
-    await page.waitForFunction(() => !location.hash);
+    const challenge = await createCode(page, status);
+    const original = page.url();
+    const pages = page.context().pages().length;
+    await command("admit", { challenge, scopes });
+    await page.getByText("Browser connected.", { exact: true }).waitFor();
+    assert.equal(page.url(), original);
+    assert.equal(page.context().pages().length, pages);
     const session = await browserFetch(page, contract.routes.session);
-    assert.equal(
-        session.body?.authenticated,
-        true,
-        "Native ticket establishes the browser session",
-    );
+    assert.equal(session.body?.authenticated, true);
+    assert.deepEqual(session.body.session.scopes, scopes);
     return session.body.session.id;
 }
+
+// Independent cookie jars, one real native gateway. Pause the intended profile's
+// first claim until a different profile has attempted to use the displayed code.
+async function checkPairingProfiles(page, status) {
+    const other = await page
+        .context()
+        .browser()
+        .newContext({ ignoreHTTPSErrors: false });
+    const stale = await page.context().newPage();
+    const release = Promise.withResolvers();
+    const redeem = `**${contract.routes.redeem}`;
+    try {
+        const foreign = await other.newPage();
+        const old = await createCode(stale, status);
+        await createCode(foreign, status);
+        await page.route(redeem, async (route) => {
+            await release.promise;
+            await route.continue();
+        });
+        const challenge = await createCode(page, status);
+        const scopes = [contract.scopes.catalogRead];
+        await assert.rejects(command("admit", { challenge: old, scopes }));
+        await stale.getByText(/This code is no longer valid/).waitFor();
+        check("Generating a new code in another tab retires the earlier code");
+        await command("admit", { challenge, scopes });
+        const rejected = await browserFetch(foreign, contract.routes.redeem, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ challenge }),
+        });
+        check(
+            "Another profile cannot claim the displayed code",
+            rejected.status === 401 &&
+                !(await browserFetch(foreign, contract.routes.session)).body
+                    .authenticated,
+        );
+        release.resolve();
+        await page.getByText("Browser connected.", { exact: true }).waitFor();
+        const active = await browserFetch(page, contract.routes.session);
+        assert.deepEqual(active.body.session.scopes, scopes);
+        const sessions = (await command("status")).sessions;
+        check(
+            "Only the initiating profile receives the approved session in place",
+            sessions.length === 1 &&
+                sessions[0].id === active.body.session.id &&
+                page.url() === status.origin + contract.browser.connectPath &&
+                !(await browserFetch(foreign, contract.routes.session)).body
+                    .authenticated,
+        );
+        await command("revokeAll");
+    } finally {
+        release.resolve();
+        await page.unroute(redeem);
+        await stale.close();
+        await other.close();
+    }
+}
+// Optional Linux cross-browser check. Use the same isolated Firefox driver
+// as the certificate gate, with a separate profile and no trust bypass.
+async function verifyFirefoxPairing(chromiumPage, status, nss) {
+    const profile = join(run, "firefox");
+    mkdirSync(profile);
+    execFileSync("certutil", [
+        "-N",
+        "--empty-password",
+        "-d",
+        `sql:${profile}`,
+    ]);
+    execFileSync("certutil", [
+        "-A",
+        "-d",
+        `sql:${profile}`,
+        "-n",
+        "ArtGod Firefox fixture",
+        "-t",
+        "C,,",
+        "-i",
+        status.rootCertificate,
+    ]);
+    await withFirefoxTab(
+        { run, nss, profile, label: "firefox" },
+        async (request, context, version) => {
+            evidence.firefox = version;
+            const url = status.origin + contract.browser.connectPath;
+            await request("browsingContext.navigate", {
+                context,
+                url: status.origin,
+                wait: "complete",
+            });
+            async function evaluate(expression) {
+                const reply = await request("script.evaluate", {
+                    expression,
+                    target: { context },
+                    awaitPromise: true,
+                });
+                if (reply.type !== "success")
+                    throw Error("Firefox session check failed");
+                return reply.result.value;
+            }
+            const challenge = await evaluate(`(async () => {
+            const deadline = Date.now()+10000;
+            let created = false;
+            while(Date.now()<deadline) {
+                const code = document.querySelector('#browser-connection-code');
+                if (code) return code.value;
+                const create = [...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'create connection code');
+                if (create && !created) { create.click(); created = true; }
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+        })()`);
+            assert.ok(challenge, "Firefox did not display a connection code");
+            await command("admit", {
+                challenge,
+                scopes: [contract.scopes.catalogRead],
+            });
+            const connected = await evaluate(`(async () => {
+            const deadline = Date.now()+10000;
+            while(Date.now()<deadline) {
+                if (document.querySelector('a[href="/"]') && document.body.textContent.includes('Browser connected.')) return location.href;
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+        })()`);
+            const sessions = (await command("status")).sessions;
+            check(
+                "Firefox can connect in place while Chromium remains disconnected",
+                connected === url &&
+                    sessions.length === 1 &&
+                    sessions[0].scopes.length === 1 &&
+                    sessions[0].scopes[0] === contract.scopes.catalogRead &&
+                    !(await browserFetch(chromiumPage, contract.routes.session))
+                        .body.authenticated,
+            );
+            await command("revokeAll");
+        },
+    );
+}
+
 let context;
 let database;
 let hostile;
@@ -222,7 +315,7 @@ const evidence = {
     checks,
     boundaries: [
         "Disposable SQLite, native gateway and authenticated NATS. The Trading command listener, reconciler and strategy run in this harness with an in-memory marketplace. No wallet, external orders, RPC or indexer work.",
-        "Linux Chromium; packaged native/macOS and real extensions require separate QA",
+        "Linux browser fixtures only. Packaged native/macOS and real extensions require separate QA",
         "Receipt replay models retry after response loss by reusing the original operation ID; this gate does not interrupt a response stream",
     ],
 };
@@ -311,7 +404,12 @@ try {
     ]);
     context = await chromium.launchPersistentContext(join(run, "profile"), {
         headless: true,
-        executablePath: browserWrapper(nss),
+        executablePath: browserWrapper(
+            run,
+            chromium.executablePath(),
+            nss,
+            "chromium",
+        ),
         chromiumSandbox: true,
         ignoreHTTPSErrors: false,
         viewport: { width: 1100, height: 850 },
@@ -324,9 +422,8 @@ try {
     evidence.browser = context.browser().version();
     context.setDefaultTimeout(15_000);
     const page = await context.newPage();
-    await page.goto(`${status.origin}${contract.browser.connectPath}`, {
-        waitUntil: "networkidle",
-    });
+    await page.goto(status.origin, { waitUntil: "networkidle" });
+    assert.equal(page.url(), status.origin + contract.browser.connectPath);
     check(
         "Built Userland hydrates over trusted HTTPS without certificate bypass",
         await page.evaluate(
@@ -342,6 +439,9 @@ try {
         `Anonymous mutation response: ${JSON.stringify(anonymous.body)}`,
     );
     check("Anonymous browser cannot mutate SQLite", receipts().length === 0);
+    await checkPairingProfiles(page, status);
+    if (process.argv.includes("--firefox"))
+        await verifyFirefoxPairing(page, status, nss);
     const readOnlyId = await admit(page, status, [contract.scopes.biddingRead]);
     const disconnect = page.getByRole("button", {
         name: "disconnect",
@@ -403,7 +503,15 @@ try {
         contract.scopes.catalogConfigure,
         contract.scopes.runtimeInspect,
     ]);
-    await workspace.waitFor();
+    await workspace.click();
+    await page
+        .getByRole("link", { name: fixture.collectionSlug, exact: true })
+        .waitFor();
+    check(
+        "The approved tab opens the collection list at the workspace address",
+        page.url() === status.origin + "/",
+    );
+
     const cachedDocument = await context.newPage();
     const cachedResponse = await cachedDocument.goto(
         `${status.origin}${fixture.cachedSvg.publicPath}`,
@@ -958,7 +1066,7 @@ try {
     evidence.passed = true;
 } catch (error) {
     evidence.passed = false;
-    // Do not persist Playwright errors that could include ticket-bearing navigation URLs.
+    // Keep browser and native diagnostics out of persisted evidence.
     evidence.failure = checks.length
         ? `Gate failed after ${checks.at(-1)}`
         : "Fixture startup failed";
@@ -977,6 +1085,7 @@ try {
     const sources = [
         "scripts/security/verify-installed-runtime.mjs",
         "scripts/security/installed-fixture.mjs",
+        "scripts/security/isolated-linux-browser.mjs",
         "scripts/build/runtime-authority-fixture.mjs",
         "scripts/build/cargo-projects.mjs",
         "scripts/build/native-runtime-dependencies.mjs",
@@ -1013,6 +1122,8 @@ try {
         "database/migrations/076_backend_command_outbox.sql",
         "database/migrations/087_retire_bidding_authorization.sql",
         "frontend/src/routes/connect/+page.svelte",
+        "frontend/src/lib/session/browser-session-controller.ts",
+        "frontend/src/lib/session/browser-session-http.ts",
         "frontend/src/lib/backend-api.ts",
         "frontend/src/lib/session/browser-operation-recovery.ts",
         "frontend/src/lib/session/browser-session-controller.ts",

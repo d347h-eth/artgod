@@ -71,12 +71,29 @@ pub struct Acceptance {
 
 struct Pairing {
     deadline: Instant,
+    approval: Option<Approval>,
 }
 
-struct Ticket {
-    challenge: String,
+struct Approval {
     scopes: Vec<String>,
+    claimed: tokio::sync::oneshot::Sender<String>,
+}
+
+/// Admin waits for this exact pairing without holding the authority lock.
+/// Only the public session handle crosses this channel, never a credential.
+pub struct PendingAdmission {
     deadline: Instant,
+    claimed: tokio::sync::oneshot::Receiver<String>,
+}
+
+impl PendingAdmission {
+    pub async fn wait(self) -> Result<String, String> {
+        tokio::time::timeout_at(self.deadline.into(), self.claimed)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| "Browser approval expired or was withdrawn".to_owned())
+    }
 }
 
 struct Session {
@@ -91,19 +108,18 @@ pub struct Authority {
     scopes: Vec<Scope>,
     absolute_lifetime: Duration,
     idle_timeout: Duration,
-    ticket_lifetime: Duration,
+    approval_lifetime: Duration,
     pairing_lifetime: Duration,
     capacity: usize,
     closed: bool,
     pairings: HashMap<String, Pairing>,
-    tickets: HashMap<String, Ticket>,
     sessions: HashMap<String, Session>,
 }
 
 pub struct AuthorityPolicy {
     pub absolute_lifetime: Duration,
     pub idle_timeout: Duration,
-    pub ticket_lifetime: Duration,
+    pub approval_lifetime: Duration,
     pub pairing_lifetime: Duration,
     pub capacity: usize,
 }
@@ -118,7 +134,7 @@ impl Authority {
         let AuthorityPolicy {
             absolute_lifetime,
             idle_timeout,
-            ticket_lifetime,
+            approval_lifetime,
             pairing_lifetime,
             capacity,
         } = policy;
@@ -131,7 +147,7 @@ impl Authority {
             || [
                 absolute_lifetime,
                 idle_timeout,
-                ticket_lifetime,
+                approval_lifetime,
                 pairing_lifetime,
             ]
             .iter()
@@ -145,12 +161,11 @@ impl Authority {
             scopes,
             absolute_lifetime,
             idle_timeout,
-            ticket_lifetime,
+            approval_lifetime,
             pairing_lifetime,
             capacity,
             closed: false,
             pairings: HashMap::new(),
-            tickets: HashMap::new(),
             sessions: HashMap::new(),
         })
     }
@@ -175,9 +190,17 @@ impl Authority {
     }
 
     /// The proof stays in an HttpOnly cookie. Only its digest enters the UI.
-    pub fn pair(&mut self) -> Result<(String, String, String), String> {
+    pub fn pair(
+        &mut self,
+        previous_proof: Option<&str>,
+    ) -> Result<(String, String, String), String> {
         self.ensure_open()?;
         self.prune();
+        // The proof cookie is shared by tabs in one profile. A new code
+        // replaces only that profile's previous request, including approval.
+        if let Some(proof) = previous_proof {
+            self.pairings.remove(&digest(proof));
+        }
         if self.pairings.len() >= self.capacity {
             return Err("Too many pending browser connections".to_owned());
         }
@@ -187,21 +210,22 @@ impl Authority {
             challenge.clone(),
             Pairing {
                 deadline: Instant::now() + self.pairing_lifetime,
+                approval: None,
             },
         );
         Ok((proof, challenge, wall_deadline(self.pairing_lifetime)))
     }
 
-    /// Only native UI code receives the returned ticket; it opens the canonical
-    /// browser URL itself instead of exposing the ticket to the Admin WebView.
-    pub fn admit(&mut self, input: AdmissionInput) -> Result<String, String> {
+    /// Only the trusted native command may approve a code. Approval never
+    /// leaves this epoch or extends the original pairing deadline.
+    pub fn admit(&mut self, input: AdmissionInput) -> Result<PendingAdmission, String> {
         self.ensure_open()?;
         self.prune();
-        if !self.pairings.contains_key(&input.challenge) {
-            return Err(
-                "Open Connect in your browser and copy its current connection code".to_owned(),
-            );
-        }
+        let pairing = self
+            .pairings
+            .get_mut(&input.challenge)
+            .filter(|pairing| pairing.approval.is_none())
+            .ok_or("Copy the current connection code from your browser")?;
         let known: HashSet<_> = self.scopes.iter().map(|scope| &scope.id).collect();
         let mut unique = HashSet::new();
         if input.scopes.is_empty()
@@ -212,41 +236,49 @@ impl Authority {
         {
             return Err("Select valid session permissions".to_owned());
         }
-        if self.tickets.len() >= self.capacity || self.sessions.len() >= self.capacity {
+        if self.sessions.len() >= self.capacity {
             return Err("Revoke an existing browser session before admitting another".to_owned());
         }
-        let ticket = random_token();
-        self.tickets.insert(
-            digest(&ticket),
-            Ticket {
-                challenge: input.challenge,
-                scopes: input.scopes,
-                deadline: Instant::now() + self.ticket_lifetime,
-            },
-        );
-        Ok(ticket)
+        let (sender, claimed) = tokio::sync::oneshot::channel();
+        pairing.deadline = pairing
+            .deadline
+            .min(Instant::now() + self.approval_lifetime);
+        pairing.approval = Some(Approval {
+            scopes: input.scopes,
+            claimed: sender,
+        });
+        Ok(PendingAdmission {
+            deadline: pairing.deadline,
+            claimed,
+        })
     }
 
-    pub fn redeem(&mut self, ticket: &str, proof: &str) -> Result<(String, SessionView), String> {
-        self.redeem_replacing(ticket, proof, "")
-    }
-
-    pub fn redeem_replacing(
+    /// The code identifies the waiting page. Its profile must independently
+    /// prove possession of the matching HttpOnly cookie. A different profile
+    /// or superseded tab cannot consume or cancel the approval.
+    pub fn redeem(
         &mut self,
-        ticket: &str,
+        challenge: &str,
         proof: &str,
         previous_token: &str,
-    ) -> Result<(String, SessionView), String> {
+    ) -> Result<Option<(String, SessionView)>, String> {
         self.ensure_open()?;
-        // The first attempt consumes the ticket, including a failed proof.
-        let pending = self
-            .tickets
-            .remove(&digest(ticket))
-            .ok_or("Connection approval expired or was already used")?;
-        if Instant::now() >= pending.deadline || digest(proof) != pending.challenge {
-            return Err("Request a new connection approval in Admin".to_owned());
+        if digest(proof) != challenge {
+            return Err("Connection code does not match this browser".to_owned());
         }
-        self.pairings.remove(&pending.challenge);
+        let pairing = self
+            .pairings
+            .get(challenge)
+            .filter(|pairing| Instant::now() < pairing.deadline)
+            .ok_or("Connection code expired or was already used")?;
+        if pairing.approval.is_none() {
+            return Ok(None);
+        }
+        let approval = self
+            .pairings
+            .remove(challenge)
+            .and_then(|pairing| pairing.approval)
+            .expect("approved pairing while holding the authority lock");
         self.prune();
         if self.sessions.len() >= self.capacity {
             return Err("Session capacity reached".to_owned());
@@ -255,7 +287,7 @@ impl Authority {
         let idle = self.idle_timeout.min(self.absolute_lifetime);
         let view = SessionView {
             id: random_token(),
-            scopes: pending.scopes,
+            scopes: approval.scopes,
             expires_at: wall_deadline(self.absolute_lifetime),
             idle_expires_at: wall_deadline(idle),
         };
@@ -268,7 +300,8 @@ impl Authority {
             },
         );
         self.logout(previous_token);
-        Ok((token, view))
+        let _ = approval.claimed.send(view.id.clone());
+        Ok(Some((token, view)))
     }
 
     /// Passive status checks never extend interactive idle lifetime.
@@ -316,7 +349,6 @@ impl Authority {
     }
     pub fn revoke_all(&mut self) {
         self.sessions.clear();
-        self.tickets.clear();
         self.pairings.clear();
     }
     pub fn close(&mut self) {
@@ -381,7 +413,6 @@ impl Authority {
     fn prune(&mut self) {
         let now = Instant::now();
         self.pairings.retain(|_, item| now < item.deadline);
-        self.tickets.retain(|_, item| now < item.deadline);
         self.sessions
             .retain(|_, item| now < item.absolute_deadline && now < item.idle_deadline);
     }
@@ -426,7 +457,7 @@ mod tests {
             AuthorityPolicy {
                 absolute_lifetime: Duration::from_secs(1),
                 idle_timeout: Duration::from_millis(80),
-                ticket_lifetime: Duration::from_millis(80),
+                approval_lifetime: Duration::from_millis(80),
                 pairing_lifetime: Duration::from_millis(80),
                 capacity: 4,
             },
@@ -434,11 +465,14 @@ mod tests {
         .unwrap()
     }
     fn admitted(authority: &mut Authority, scopes: Vec<String>) -> (String, SessionView) {
-        let (proof, challenge, _) = authority.pair().unwrap();
-        let ticket = authority
-            .admit(AdmissionInput { challenge, scopes })
+        let (proof, challenge, _) = authority.pair(None).unwrap();
+        authority
+            .admit(AdmissionInput {
+                challenge: challenge.clone(),
+                scopes,
+            })
             .unwrap();
-        authority.redeem(&ticket, &proof).unwrap()
+        authority.redeem(&challenge, &proof, "").unwrap().unwrap()
     }
     fn operation(token: &str, action: String) -> AcceptOperation {
         AcceptOperation {
@@ -450,18 +484,28 @@ mod tests {
         }
     }
     #[test]
-    fn proof_mismatch_consumes_ticket_and_scope_is_bound_to_native_admission() {
+    fn only_the_approved_profile_can_consume_the_selected_grant_once() {
         let mut authority = authority();
-        let (proof, challenge, _) = authority.pair().unwrap();
-        let ticket = authority
-            .admit(AdmissionInput {
-                challenge,
-                scopes: vec![scope("biddingConfigure")],
-            })
+        let (proof, challenge, _) = authority.pair(None).unwrap();
+        let (other, other_code, _) = authority.pair(None).unwrap();
+        let input = || AdmissionInput {
+            challenge: challenge.clone(),
+            scopes: vec![scope("biddingConfigure")],
+        };
+        assert!(authority.redeem(&challenge, &proof, "").unwrap().is_none());
+        let approved = authority.admit(input()).unwrap();
+        assert!(authority.admit(input()).is_err());
+        assert!(authority.redeem(&challenge, &other, "").is_err());
+        assert!(authority.redeem(&other_code, &proof, "").is_err());
+        assert!(authority.redeem(&other_code, &other, "").unwrap().is_none());
+        let (token, view) = authority.redeem(&challenge, &proof, "").unwrap().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
             .unwrap();
-        assert!(authority.redeem(&ticket, "wrong proof").is_err());
-        assert!(authority.redeem(&ticket, &proof).is_err());
-        let (token, _) = admitted(&mut authority, vec![scope("biddingConfigure")]);
+        assert_eq!(rt.block_on(approved.wait()).unwrap(), view.id);
+        assert!(authority.redeem(&challenge, &proof, "").is_err());
+        assert_eq!(authority.sessions().len(), 1);
         assert!(
             authority
                 .accept(operation(&token, scope("biddingConfigure")))
@@ -500,14 +544,14 @@ mod tests {
         let receipt = authority
             .accept(operation(&old, scope("biddingConfigure")))
             .unwrap();
-        let (proof, challenge, _) = authority.pair().unwrap();
-        let ticket = authority
+        let (proof, challenge, _) = authority.pair(None).unwrap();
+        authority
             .admit(AdmissionInput {
-                challenge,
+                challenge: challenge.clone(),
                 scopes: vec![scope("biddingConfigure")],
             })
             .unwrap();
-        let (new, _) = authority.redeem_replacing(&ticket, &proof, &old).unwrap();
+        let (new, _) = authority.redeem(&challenge, &proof, &old).unwrap().unwrap();
         assert!(authority.session(&old).is_none());
         let renewed = authority
             .accept(operation(&new, scope("biddingConfigure")))
@@ -529,33 +573,82 @@ mod tests {
                 .is_err()
         );
         assert_eq!(receipt.operation_id, "operation-1");
-        let (proof, challenge, _) = authority.pair().unwrap();
-        let ticket = authority
+        let (proof, challenge, _) = authority.pair(None).unwrap();
+        authority
             .admit(AdmissionInput {
-                challenge,
+                challenge: challenge.clone(),
                 scopes: vec![scope("biddingConfigure")],
             })
             .unwrap();
         authority.revoke_all();
-        assert!(authority.redeem(&ticket, &proof).is_err());
+        assert!(authority.redeem(&challenge, &proof, "").is_err());
     }
     #[test]
     fn closed_and_restarted_authorities_reject_preceding_credentials() {
         let mut first = authority();
         let (token, _) = admitted(&mut first, vec![scope("biddingConfigure")]);
         first.close();
-        assert!(first.pair().is_err());
+        assert!(first.pair(None).is_err());
         assert!(first.session(&token).is_none());
         assert!(authority().session(&token).is_none());
+    }
+    #[test]
+    fn replacing_a_code_cancels_its_approval_without_affecting_other_profiles() {
+        let mut authority = authority();
+        let (proof, challenge, _) = authority.pair(None).unwrap();
+        let (other, other_challenge, _) = authority.pair(None).unwrap();
+        let input = |code: &str| AdmissionInput {
+            challenge: code.to_owned(),
+            scopes: vec![scope("chatSend")],
+        };
+        let approved = authority.admit(input(&challenge)).unwrap();
+        let (next_proof, next, _) = authority.pair(Some(&proof)).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        assert!(rt.block_on(approved.wait()).is_err());
+        assert!(authority.redeem(&challenge, &proof, "").is_err());
+        assert!(authority.admit(input(&challenge)).is_err());
+        assert!(authority.redeem(&challenge, &next_proof, "").is_err());
+        assert!(
+            authority
+                .redeem(&other_challenge, &other, "")
+                .unwrap()
+                .is_none()
+        );
+        assert!(authority.redeem(&next, &next_proof, "").unwrap().is_none());
+        assert!(authority.sessions().is_empty());
+    }
+    #[test]
+    fn approval_expires_without_extending_the_code_or_minting_a_session() {
+        let mut authority = authority();
+        let (proof, challenge, _) = authority.pair(None).unwrap();
+        let deadline = authority.pairings[&challenge].deadline;
+        authority.approval_lifetime = Duration::from_secs(30);
+        let approved = authority
+            .admit(AdmissionInput {
+                challenge: challenge.clone(),
+                scopes: vec![scope("chatSend")],
+            })
+            .unwrap();
+        assert_eq!(approved.deadline, deadline);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        assert!(rt.block_on(approved.wait()).is_err());
+        assert!(authority.redeem(&challenge, &proof, "").is_err());
+        assert!(authority.sessions().is_empty());
     }
     #[test]
     fn pending_admission_has_a_capacity_and_real_expiry() {
         let mut authority = authority();
         for _ in 0..4 {
-            authority.pair().unwrap();
+            authority.pair(None).unwrap();
         }
-        assert!(authority.pair().is_err());
+        assert!(authority.pair(None).is_err());
         std::thread::sleep(Duration::from_millis(100));
-        assert!(authority.pair().is_ok());
+        assert!(authority.pair(None).is_ok());
     }
 }

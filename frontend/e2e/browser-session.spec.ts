@@ -129,7 +129,7 @@ test('retries collection discovery when the session expired after the document l
 	await expect(connecting).toBeVisible();
 	await expect(kinds).toHaveCount(0);
 	active = true;
-	await page.getByRole('button', { name: 'retry', exact: true }).click();
+	await page.getByRole('button', { name: 'check connection', exact: true }).click();
 	await expect(kinds).toBeVisible();
 	await expect(connecting).toHaveCount(0);
 	await expect(page).toHaveURL((url) => url.pathname === path);
@@ -363,6 +363,8 @@ test('reviews exact trust identity, permissions and admission duration', async (
 		})
 	);
 	await expect(page.getByText('browser-1', { exact: true })).toBeVisible();
+	await expect(page.getByText('Browser connected.', { exact: true })).toBeVisible();
+	await expect(page.getByLabel('Userland launches')).toHaveText('0');
 	await expect(page.getByLabel('Status calls')).toHaveText('1');
 	await expect(page.getByLabel('connection code', { exact: true })).toHaveValue('');
 	await page
@@ -371,6 +373,9 @@ test('reviews exact trust identity, permissions and admission duration', async (
 	await page.screenshot({ path: info.outputPath('native-connected.png'), fullPage: true });
 	await page.getByRole('button', { name: 'revoke connection', exact: true }).click();
 	await expect(page.getByText('No browsers connected.')).toBeVisible();
+	await expect(page.getByLabel('Userland launches')).toHaveText('0');
+	await page.getByRole('button', { name: 'enter the userland', exact: true }).click();
+	await expect(page.getByLabel('Userland launches')).toHaveText('1');
 	await page.setViewportSize({ width: 480, height: 1050 });
 	await page.screenshot({ path: info.outputPath('native-narrow.png'), fullPage: true });
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
@@ -448,18 +453,40 @@ test('keeps browser approval progress and recovery beside the action', async ({ 
 	await connect.click();
 	const pending = page.getByRole('button', { name: /connecting/ });
 	await expect(pending).toBeDisabled();
+	await expect(page.getByText(/Waiting for the original tab/)).toBeVisible();
+	await expect(page.getByRole('button', { name: 'revoke all connections' })).toBeEnabled();
 	await expect(pending).toHaveAttribute('aria-busy', 'true');
 	await expect(code).toBeDisabled();
 	await expect(page.getByRole('button', { name: 'refresh', exact: true })).toBeDisabled();
 	expect(await code.evaluate((field) => field.scrollHeight <= field.clientHeight)).toBe(true);
+	await pending.scrollIntoViewIfNeeded();
 	await page.screenshot({ path: info.outputPath('connecting.png') });
 	await page.getByRole('button', { name: 'reject test approval' }).click();
 	await expect(page.getByRole('alert')).toContainText('Create a new code');
-	await expect(connect).toBeEnabled();
-	await expect(code).toHaveValue(SESSION_HARNESS.challenge);
+	await expect(connect).toBeDisabled();
+	await expect(code).toHaveValue('');
+	await expect(code).toBeEnabled();
 	await expect(page.getByLabel('Status calls')).toHaveText('1');
 	await connect.scrollIntoViewIfNeeded();
 	await page.screenshot({ path: info.outputPath('admission-failed.png') });
+});
+
+test('revoking all while waiting clears the code and ignores late completion', async ({ page }) => {
+	const query = new URLSearchParams({
+		[SESSION_HARNESS.surfaceParameter]: SESSION_HARNESS.adminSurface,
+		[SESSION_HARNESS.admissionParameter]: SESSION_HARNESS.heldAdmission
+	});
+	await page.goto(`${SESSION_HARNESS.path}?${query}`);
+	await page.getByRole('button', { name: 'browser', exact: true }).click();
+	const code = page.getByLabel('connection code', { exact: true });
+	await code.fill(SESSION_HARNESS.challenge);
+	await page.getByRole('button', { name: 'connect browser', exact: true }).click();
+	await page.getByRole('button', { name: 'revoke all connections' }).click();
+	await expect(code).toHaveValue('');
+	await page.getByRole('button', { name: 'reject test approval' }).click();
+	await expect(page.getByText('All connections and pending approvals revoked.')).toBeVisible();
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	await expect(page.getByLabel('Userland launches')).toHaveText('0');
 });
 
 test('keeps unsaved forms while a revoked browser reconnects', async ({ page }, info) => {
@@ -476,6 +503,9 @@ test('keeps unsaved forms while a revoked browser reconnects', async ({ page }, 
 				expiresAt: new Date(Date.now() + 300_000).toISOString()
 			}
 		})
+	);
+	await page.route(`**${routes.redeem}`, (route) =>
+		route.fulfill(active ? { json: fixtureBrowserSession(true) } : { status: 204 })
 	);
 	await page.clock.install();
 	await page.goto(SESSION_HARNESS.path);
@@ -567,42 +597,47 @@ test('shows the workspace link only after the browser is connected', async ({ pa
 	await page.screenshot({ path: info.outputPath('connected.png') });
 });
 
-test('removes an admission ticket before redeeming and rejects reuse recovery honestly', async ({
+test('collects approval on the original page and recovers when a code is replaced', async ({
 	page
 }, info) => {
-	const ticket = 'c'.repeat(64);
-	let redeemed = 0;
-	await page.route(`**${RUNTIME_SECURITY.routes.redeem}`, async (route) => {
-		expect(page.url()).not.toContain(ticket);
-		expect(route.request().postDataJSON()).toEqual({ ticket });
-		redeemed += 1;
-		await route.fulfill({ status: 401, contentType: 'application/json', body: '{}' });
-	});
-	await page.route(`**${RUNTIME_SECURITY.routes.session}`, (route) =>
+	let valid = false;
+	let attempts = 0;
+	await page.route(`**${routes.session}`, (route) =>
+		route.fulfill({ json: fixtureBrowserSession(false) })
+	);
+	await page.route(`**${routes.pairing}`, (route) =>
 		route.fulfill({
-			status: 200,
-			contentType: 'application/json',
-			body: JSON.stringify({
-				authenticated: false,
+			json: {
+				challenge: SESSION_HARNESS.challenge,
+				epoch: SESSION_HARNESS.epoch,
 				origin: SESSION_HARNESS.origin,
 				installationId: SESSION_HARNESS.installationId,
-				epoch: SESSION_HARNESS.epoch,
-				session: null
-			})
+				expiresAt: new Date(Date.now() + 300_000).toISOString()
+			}
 		})
 	);
-	await page.goto(
-		`${RUNTIME_SECURITY.browser.connectPath}#${RUNTIME_SECURITY.browser.ticketParameter}=${ticket}`
-	);
+	await page.route(`**${routes.redeem}`, (route) => {
+		expect(route.request().postDataJSON()).toEqual({ challenge: SESSION_HARNESS.challenge });
+		attempts++;
+		return route.fulfill(valid ? { json: fixtureBrowserSession(true) } : { status: 401 });
+	});
+	const path =
+		RUNTIME_SECURITY.browser.connectPath +
+		'?' +
+		new URLSearchParams({ [RUNTIME_SECURITY.browser.returnParameter]: '/ethereum' });
+	await page.goto(path);
+	const initial = page.url();
+	const create = page.getByRole('button', { name: 'create connection code' });
+	await create.click();
 	await expect(page.getByRole('alert')).toContainText('Create a new code');
-	expect(redeemed).toBe(1);
-	// The native opener can target an already-open /connect tab. A hash-only
-	// navigation must consume the new fragment even though the page stays mounted.
-	await page.goto(
-		`${RUNTIME_SECURITY.browser.connectPath}#${RUNTIME_SECURITY.browser.ticketParameter}=${ticket}`
-	);
-	await expect.poll(() => redeemed).toBe(2);
-	expect(new URL(page.url()).hash).toBe('');
-	await expect(page.getByRole('alert')).toContainText('Create a new code');
+	await expect(page.getByLabel('connection code', { exact: true })).toHaveCount(0);
 	await page.screenshot({ path: info.outputPath('browser-recovery.png'), fullPage: true });
+	valid = true;
+	await create.click();
+	await expect(page.getByRole('link', { name: 'open workspace' })).toHaveAttribute(
+		'href',
+		'/ethereum'
+	);
+	expect(page.url()).toBe(initial);
+	expect(attempts).toBe(2);
 });

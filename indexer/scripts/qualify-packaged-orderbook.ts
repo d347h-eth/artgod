@@ -140,7 +140,7 @@ const { child, next, command } = startInstalledFixture(artifacts, {
     orderbookWorkers: true,
 });
 
-const { roles, routes, cookies, browser, scopes } = RUNTIME_SECURITY;
+const { roles, routes, cookies, scopes } = RUNTIME_SECURITY;
 
 // Exercise the public route through the real HTTPS gateway and a read-only
 // session. Neither admission replies nor cookies are written to test output.
@@ -197,18 +197,14 @@ async function readCard(
         undefined,
         {},
     );
-    const admission = await command("admit", {
+    await command("admit", {
         challenge: pair.data.challenge,
         scopes: [scopes.catalogRead],
     });
-    const ticket = new URLSearchParams(admission.ticketUrl.split("#")[1]).get(
-        browser.ticketParameter,
-    );
-    if (!ticket) throw Error("Missing native admission ticket");
     const session = await call(
         routes.redeem,
         requireCookie(pair.cookies, cookies.pairing),
-        { ticket },
+        { challenge: pair.data.challenge },
     );
     const card = await call<{ token: TokenCard }>(
         buildTokenCardPath({ chainRef, collectionRef, tokenRef }),

@@ -33,7 +33,7 @@ export function fixtureGatewayOptions(status) {
     };
 }
 
-// Stdout is a private, sequential protocol. Tickets and test credentials never
+// Stdout is a private, sequential protocol. Test credentials never
 // enter diagnostics, child environments or the synthetic fixture configuration.
 export function startInstalledFixture(run, config) {
     const executable = buildRuntimeAuthorityFixture(

@@ -322,25 +322,25 @@ impl UserlandManager {
             runtime_error,
         })
     }
-    pub fn admit_url(&self, input: AdmissionInput) -> Result<String, String> {
+    /// Approve exactly the code supplied via Admin IPC. The browser claims
+    /// the decision over HTTPS. Never wait while holding a runtime lock.
+    pub async fn admit(&self, input: AdmissionInput) -> Result<Vec<SessionView>, String> {
         let runtime = self.current()?;
-        let ticket = runtime
+        let approval = runtime
             .authority
             .lock()
             .map_err(|_| "Native authority is unavailable")?
             .admit(input)?;
-        let browser = contract()
-            .get("browser")
-            .ok_or("Missing browser contract")?;
-        let path = browser
-            .get("connectPath")
-            .and_then(serde_json::Value::as_str)
-            .ok_or("Missing connect route")?;
-        let parameter = browser
-            .get("ticketParameter")
-            .and_then(serde_json::Value::as_str)
-            .ok_or("Missing ticket parameter")?;
-        Ok(format!("{}{path}#{parameter}={ticket}", runtime.origin()))
+        let handle = approval.wait().await?;
+        let sessions = runtime
+            .authority
+            .lock()
+            .map_err(|_| "Native authority is unavailable")?
+            .sessions();
+        if !sessions.iter().any(|session| session.id == handle) {
+            return Err("Browser session is no longer active".to_owned());
+        }
+        Ok(sessions)
     }
     pub fn revoke(&self, session_id: &str) -> Result<(), String> {
         self.current()?
@@ -508,15 +508,29 @@ mod tests {
             .1
             .parse()
             .unwrap();
-        {
-            let mut authority = runtime.authority.lock().unwrap();
-            let (proof, challenge, _) = authority.pair().unwrap();
-            let scopes = vec![authority.scopes()[0].id.clone()];
-            let ticket = authority
-                .admit(AdmissionInput { challenge, scopes })
+        let (proof, challenge, _) = runtime.authority.lock().unwrap().pair(None).unwrap();
+        let scopes = vec![initial.available_scopes[0].id.clone()];
+        tauri::async_runtime::block_on(async {
+            let mut admission = std::pin::pin!(manager.admit(AdmissionInput {
+                challenge: challenge.clone(),
+                scopes: scopes.clone(),
+            }));
+            // The IPC command must wait for the browser without retaining the
+            // authority lock, rescanning trust, or returning a launch URL.
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(admission.as_mut().poll(&mut cx).is_pending());
+            let (_, granted) = runtime
+                .authority
+                .try_lock()
+                .unwrap()
+                .redeem(&challenge, &proof, "")
+                .unwrap()
                 .unwrap();
-            authority.redeem(&ticket, &proof).unwrap();
-        }
+            let sessions = admission.await.unwrap();
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions[0].id, granted.id);
+            assert_eq!(sessions[0].scopes, scopes);
+        });
         let active = status(port);
         assert_eq!(active.installation_id, initial.installation_id);
         assert_eq!(active.epoch, runtime.epoch());

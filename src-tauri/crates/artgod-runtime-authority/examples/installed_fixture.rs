@@ -1,5 +1,5 @@
 //! Maintained synthetic installed-runtime driver. See examples/installed_fixture.md.
-//! Stdout is a PRIVATE parent RPC pipe for one-time URLs and test bidder credentials.
+//! Stdout is a PRIVATE parent RPC pipe for native admission and test bidder credentials.
 use artgod_runtime_authority::{AdmissionInput, NativeRuntime, contract, nats_configuration};
 use artgod_runtime_identity::BrowserIdentity;
 use artgod_sensitive_process::{ChildProcessContainment, prepare_process_containment};
@@ -521,13 +521,47 @@ fn run() -> Result<(), String> {
                         .map_err(|_| "Bidding bootstrap serialization failed".to_owned())
                 })
             }
-            Request::Admit { challenge, scopes } => current.runtime.authority.lock().map_err(|_| "Authority unavailable".to_owned())
+            Request::Admit { challenge, scopes } => current
+                .runtime
+                .authority
+                .lock()
+                .map_err(|_| "Authority unavailable".to_owned())
                 .and_then(|mut authority| authority.admit(AdmissionInput { challenge, scopes }))
-                .map(|ticket| json!({"ticketUrl":format!("{}{connect}#{parameter}={ticket}",current.runtime.origin(),connect=contract()["browser"]["connectPath"].as_str().unwrap(),parameter=contract()["browser"]["ticketParameter"].as_str().unwrap())})),
-            Request::Revoke { session_id } => { current.runtime.authority.lock().map_err(|_| "Authority unavailable")?.revoke(&session_id); Ok(current.status(&browser)) }
-            Request::RevokeAll => { current.runtime.authority.lock().map_err(|_| "Authority unavailable")?.revoke_all(); Ok(current.status(&browser)) }
-            Request::Restart => { drop(fixture.take()); fixture = Some(Fixture::start(&config, &browser, public_port, nats_port, parent_alive.clone())?); Ok(fixture.as_ref().unwrap().status(&browser)) }
-            Request::Stop => { drop(fixture.take()); emit(json!({"ok":true}))?; break; }
+                .map(|_| json!({})),
+            Request::Revoke { session_id } => {
+                current
+                    .runtime
+                    .authority
+                    .lock()
+                    .map_err(|_| "Authority unavailable")?
+                    .revoke(&session_id);
+                Ok(current.status(&browser))
+            }
+            Request::RevokeAll => {
+                current
+                    .runtime
+                    .authority
+                    .lock()
+                    .map_err(|_| "Authority unavailable")?
+                    .revoke_all();
+                Ok(current.status(&browser))
+            }
+            Request::Restart => {
+                drop(fixture.take());
+                fixture = Some(Fixture::start(
+                    &config,
+                    &browser,
+                    public_port,
+                    nats_port,
+                    parent_alive.clone(),
+                )?);
+                Ok(fixture.as_ref().unwrap().status(&browser))
+            }
+            Request::Stop => {
+                drop(fixture.take());
+                emit(json!({"ok":true}))?;
+                break;
+            }
         };
         emit(match result {
             Ok(result) => json!({"ok":true,"result":result}),

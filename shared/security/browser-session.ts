@@ -1,4 +1,4 @@
-/** Public metadata only. Browser proofs, tickets and session cookies are never DTO fields. */
+/** Public metadata only. Browser proofs and session cookies are never DTO fields. */
 export type BrowserSession = {
     id: string;
     scopes: string[];

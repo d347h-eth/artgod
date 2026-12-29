@@ -1,4 +1,5 @@
 import type {
+	BrowserSession,
 	BrowserSessionAdmission,
 	BrowserTrustStatus,
 	NativeBrowserSessionStatus
@@ -6,7 +7,7 @@ import type {
 
 export interface AdminSessionPort {
 	status(): Promise<NativeBrowserSessionStatus>;
-	admit(input: BrowserSessionAdmission): Promise<NativeBrowserSessionStatus>;
+	admit(input: BrowserSessionAdmission): Promise<BrowserSession[]>;
 	revoke(sessionId: string): Promise<NativeBrowserSessionStatus>;
 	revokeAll(): Promise<NativeBrowserSessionStatus>;
 	enrollTrust(target: string, expectedFingerprint: string): Promise<BrowserTrustStatus>;

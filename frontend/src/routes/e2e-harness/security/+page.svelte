@@ -9,6 +9,9 @@
 	const approval = Promise.withResolvers<boolean>();
 	let statusCalls = $state(0);
 	const fixture = createRuntimeRecoveryFixture();
+	let launches = $state(0);
+	const openUserland = fixture.store.openUserlandUi;
+	fixture.store.openUserlandUi = async () => { launches++; await openUserland(); };
 	fixture.running();
 	let lastAction = $state('');
 	let draft = $state('');
@@ -18,7 +21,7 @@
 			lastAction = JSON.stringify(input);
 			if (hold && !(await approval.promise)) throw new Error('Fixture admission rejected');
 			native.sessions = [{ ...fixtureBrowserSession(true).session!, scopes: input.scopes }];
-			return structuredClone(native);
+			return structuredClone(native.sessions);
 		},
 		revoke: async () => { native.sessions = []; return structuredClone(native); },
 		revokeAll: async () => { native.sessions = []; return structuredClone(native); },
@@ -41,6 +44,7 @@
 {#if page.url.searchParams.get(SESSION_HARNESS.surfaceParameter) === SESSION_HARNESS.adminSurface}
 	<AdminShell runtimeStore={fixture.store} configPort={fixture.configPort} sessionPort={adminPort} />
 	<output hidden aria-label="Harness invocation">{lastAction}</output>
+	<output hidden aria-label="Userland launches">{launches}</output>
 	<output hidden aria-label="Status calls">{statusCalls}</output>
 	{#if hold}
 		<button type="button" onclick={() => approval.resolve(false)}>reject test approval</button>

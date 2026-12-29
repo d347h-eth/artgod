@@ -117,7 +117,7 @@ impl NativeRuntime {
             crate::AuthorityPolicy {
                 absolute_lifetime: Duration::from_secs(number("/lifetimes/absoluteSeconds")),
                 idle_timeout: Duration::from_secs(number("/lifetimes/idleSeconds")),
-                ticket_lifetime: Duration::from_secs(number("/lifetimes/ticketSeconds")),
+                approval_lifetime: Duration::from_secs(number("/lifetimes/approvalSeconds")),
                 pairing_lifetime: Duration::from_secs(number("/lifetimes/pairingSeconds")),
                 capacity: number("/limits/sessions") as usize,
             },
@@ -470,14 +470,25 @@ mod tests {
             let paired = client.post(format!("{origin}{}",text("/routes/pairing"))).header("origin",&origin).json(&json!({})).send().await.unwrap();
             let proof_cookie = paired.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_owned();
             let challenge: Value = paired.json().await.unwrap();
-            let ticket = native.authority.lock().unwrap().admit(AdmissionInput { challenge: challenge["challenge"].as_str().unwrap().to_owned(), scopes: vec![scope.clone()] }).unwrap();
-            let redeemed = client.post(format!("{origin}{}",text("/routes/redeem"))).header("origin",&origin).header("cookie",&proof_cookie).json(&json!({"ticket":ticket})).send().await.unwrap();
+            let challenge = challenge["challenge"].as_str().unwrap();
+            let redeem = |proof: &str| client.post(format!("{origin}{}",text("/routes/redeem")))
+                .header("origin",&origin).header("cookie",proof).json(&json!({"challenge":challenge})).send();
+            let pending = redeem(&proof_cookie).await.unwrap();
+            assert_eq!(pending.status(), reqwest::StatusCode::NO_CONTENT);
+            assert!(!pending.headers().contains_key("set-cookie"));
+            let approval = native.authority.lock().unwrap().admit(AdmissionInput { challenge: challenge.to_owned(), scopes: vec![scope.clone()] }).unwrap();
+            let wrong_profile = format!("{}={}", text("/cookies/pairing"), random_token());
+            let rejected = redeem(&wrong_profile).await.unwrap();
+            assert_eq!(rejected.status(),reqwest::StatusCode::UNAUTHORIZED);
+            assert!(!rejected.headers().contains_key("set-cookie"));
+            let redeemed = redeem(&proof_cookie).await.unwrap();
             assert_eq!(redeemed.status(), reqwest::StatusCode::OK);
             let session_cookie = redeemed.headers().get_all("set-cookie").iter().map(|value|value.to_str().unwrap())
                 .find(|value|value.starts_with(text("/cookies/session"))).unwrap().split(';').next().unwrap().to_owned();
             let status: Value = redeemed.json().await.unwrap();
             assert_eq!(status["authenticated"],true);
-            let reused = client.post(format!("{origin}{}",text("/routes/redeem"))).header("origin",&origin).header("cookie",&proof_cookie).json(&json!({"ticket":ticket})).send().await.unwrap();
+            assert_eq!(approval.wait().await.unwrap(), status["session"]["id"]);
+            let reused = redeem(&proof_cookie).await.unwrap();
             assert_eq!(reused.status(),reqwest::StatusCode::UNAUTHORIZED);
             let bootstrap = native.bootstrap(text("/roles/backend")).unwrap();
             let role_identity = TlsIdentity { certificate_pem: bootstrap.tls.client.certificate_pem.clone(), private_key_pem: bootstrap.tls.client.private_key_pem.clone(), server_name: bootstrap.tls.client.principal.clone() };
@@ -500,9 +511,9 @@ mod tests {
             // of the explicit revocation exercised above.
             let fresh_token = {
                 let mut authority = native.authority.lock().unwrap();
-                let (proof, challenge, _) = authority.pair().unwrap();
-                let ticket = authority.admit(AdmissionInput { challenge, scopes: vec![scope.clone()] }).unwrap();
-                authority.redeem(&ticket, &proof).unwrap().0
+                let (proof, challenge, _) = authority.pair(None).unwrap();
+                authority.admit(AdmissionInput { challenge: challenge.clone(), scopes: vec![scope.clone()] }).unwrap();
+                authority.redeem(&challenge, &proof, "").unwrap().unwrap().0
             };
             let fresh_cookie = format!("{}={fresh_token}", text("/cookies/session"));
             let status: Value = client.get(format!("{origin}{}",text("/routes/session"))).header("cookie", &fresh_cookie).send().await.unwrap().json().await.unwrap();

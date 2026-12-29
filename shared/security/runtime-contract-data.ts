@@ -4,7 +4,6 @@ export const runtimeContract = {
     "version": 1,
     "browser": {
         "connectPath": "/connect",
-        "ticketParameter": "ticket",
         "returnParameter": "next"
     },
     "commands": {
@@ -87,13 +86,12 @@ export const runtimeContract = {
     "lifetimes": {
         "absoluteSeconds": 28800,
         "idleSeconds": 1800,
-        "ticketSeconds": 30,
+        "approvalSeconds": 30,
         "pairingSeconds": 300
     },
     "limits": {
         "sessions": 2048,
         "pairings": 2048,
-        "tickets": 2048,
         "requestBodyBytes": 1048576,
         "maxConnections": 128,
         "headerTimeoutSeconds": 10,

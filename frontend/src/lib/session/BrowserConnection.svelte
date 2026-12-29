@@ -79,11 +79,11 @@
 			{/if}
 		{:else}
 			{#if view.pairing}
-				<p class="muted">Paste this code in ArtGod Admin under Browser.</p>
+				<p class="muted">Paste this code in ArtGod Admin under Browser. Keep this tab open for approval.</p>
 				<label class="runtime-k" for="browser-connection-code">connection code</label>
 				<textarea id="browser-connection-code" class="bootstrap-control-textarea admin-config-control admin-setting-value"
 					rows="3" cols="32" readonly value={view.pairing.challenge} spellcheck="false"></textarea>
-				<p class="muted">Code expires {new Date(view.pairing.expiresAt).toLocaleTimeString()}.</p>
+				<p class="muted" role="status">Code expires {new Date(view.pairing.expiresAt).toLocaleTimeString()}.</p>
 				{#if copyingFailed}<p class="runtime-error" role="alert">Select and copy the code manually.</p>{/if}
 			{:else if !view.error}
 				<p class="muted">Connect this browser in ArtGod Admin to access your workspace.</p>
@@ -91,7 +91,7 @@
 			<div class="runtime-controls">
 				<button type="button" class="action-button-neutral" disabled={view.busy || checking}
 					aria-busy={checking} onclick={() => void checkConnection()}>
-					{checking ? 'checking…' : view.pairing ? 'check connection' : 'retry'}
+					{checking ? 'checking…' : view.phase === BROWSER_SESSION_PHASE.Unavailable ? 'retry' : 'check connection'}
 				</button>
 				<button type="button" class={view.pairing ? 'action-button-neutral' : 'action-button-positive'}
 					disabled={view.busy || checking} aria-busy={view.busy}

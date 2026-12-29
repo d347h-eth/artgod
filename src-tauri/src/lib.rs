@@ -218,20 +218,10 @@ async fn userland_get_status(
 
 #[tauri::command]
 async fn userland_admit_session(
-    app: AppHandle,
     state: State<'_, DesktopState>,
     input: artgod_runtime_authority::AdmissionInput,
-) -> Result<runtime::UserlandStatus, String> {
-    let manager = state.runtime.userland.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let url = manager.admit_url(input)?;
-        // Never return or log the ticket-bearing URL through the Admin WebView.
-        open_url(&url)
-            .map_err(|_| "Open the same browser profile and request another approval".to_owned())?;
-        manager.status(&app)
-    })
-    .await
-    .map_err(|_| "Native session task stopped")?
+) -> Result<Vec<artgod_runtime_authority::SessionView>, String> {
+    state.runtime.userland.admit(input).await
 }
 
 #[tauri::command]
