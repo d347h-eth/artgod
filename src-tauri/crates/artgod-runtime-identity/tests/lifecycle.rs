@@ -432,14 +432,229 @@ fn conflicting_issuer_is_reported_before_install_and_rechecked_after_discovery()
     active.enroll(&target.id, first.root_fingerprint()).unwrap();
     let conflict = other.status().unwrap().targets.remove(0);
     assert!(!conflict.enrolled && !conflict.available);
-    let message = conflict.message.unwrap();
-    assert!(message.contains(first.hostname()) && message.contains(first.root_fingerprint()));
+    assert!(conflict.message.is_none() && conflict.can_replace);
+    let [previous] = conflict.conflicts.as_slice() else {
+        panic!("Expected one previous CA")
+    };
+    assert_eq!(previous.hostname, first.hostname());
+    assert_eq!(previous.fingerprint, first.root_fingerprint());
+    assert_eq!(previous.expires_at, first.summary().root_expires_at);
     assert!(other.enroll(&target.id, second.root_fingerprint()).is_err());
     assert!(active.status().unwrap().targets[0].enrolled);
-    active.remove(&target.id, first.root_fingerprint()).unwrap();
-    other.enroll(&target.id, second.root_fingerprint()).unwrap();
+    assert!(other.repair(&target.id, second.root_fingerprint()).is_err());
+    let replace = |current: &str, old: &str| other.resolve_conflict(&target.id, current, old, true);
+    assert!(replace("wrong", &previous.fingerprint).is_err());
+    assert!(replace(second.root_fingerprint(), "wrong").is_err());
+    assert!(
+        other
+            .resolve_conflict(
+                "unknown",
+                second.root_fingerprint(),
+                &previous.fingerprint,
+                false
+            )
+            .is_err()
+    );
+    assert!(active.status().unwrap().targets[0].enrolled);
+    let replaced = replace(second.root_fingerprint(), &previous.fingerprint).unwrap();
+    assert!(replaced.targets[0].enrolled && replaced.targets[0].conflicts.is_empty());
+    assert!(!active.status().unwrap().targets[0].enrolled);
+    assert!(replace(second.root_fingerprint(), &previous.fingerprint).is_err());
     assert!(other.status().unwrap().targets[0].enrolled);
     other.remove(&target.id, second.root_fingerprint()).unwrap();
+}
+
+#[test]
+fn previous_trust_is_removed_only_from_the_reviewed_store() {
+    let root = test_directory();
+    let firefox = root.join(".mozilla/firefox");
+    let profile = firefox.join("personal");
+    fs::create_dir_all(&profile).unwrap();
+    fs::write(
+        firefox.join("profiles.ini"),
+        "[Profile0]\nName=Personal\nIsRelative=1\nPath=personal\n",
+    )
+    .unwrap();
+    assert!(
+        test_certutil_command()
+            .args(["-N", "-d"])
+            .arg(format!("sql:{}", profile.display()))
+            .arg("--empty-password")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let paths = || TrustPaths {
+        home: root.clone(),
+        data_home: None,
+        certutil: Some(test_certutil()),
+    };
+    let old = BrowserIdentity::load_or_create(&root.join("old")).unwrap();
+    let new = BrowserIdentity::load_or_create(&root.join("new")).unwrap();
+    let dev = BrowserIdentity::load_or_create_for(
+        &root.join("developer"),
+        &BrowserHost::development("qa").unwrap(),
+    )
+    .unwrap();
+    let previous = TrustManager::discover(&old, paths()).unwrap();
+    let developer = TrustManager::discover(&dev, paths()).unwrap();
+    let current = TrustManager::discover(&new, paths()).unwrap();
+    let stores = previous.status().unwrap().targets;
+    assert_eq!(stores.len(), 2);
+    for store in &stores {
+        previous.enroll(&store.id, old.root_fingerprint()).unwrap();
+        developer.enroll(&store.id, dev.root_fingerprint()).unwrap();
+    }
+    let old_id = old.root_fingerprint().to_owned();
+    drop(old);
+    // A clean reinstall has no access to the previous identity or its keys.
+    fs::rename(root.join("old"), root.join("discarded")).unwrap();
+    let fresh = current.status().unwrap();
+    assert!(
+        fresh
+            .targets
+            .iter()
+            .all(|t| t.can_replace && t.conflicts.len() == 1)
+    );
+    let removed = current
+        .resolve_conflict(&stores[1].id, new.root_fingerprint(), &old_id, false)
+        .unwrap();
+    assert!(removed.targets[1].available && !removed.targets[1].enrolled);
+    assert!(removed.targets[1].conflicts.is_empty());
+    assert_eq!(removed.targets[0].conflicts[0].fingerprint, old_id);
+    current
+        .enroll(&stores[1].id, new.root_fingerprint())
+        .unwrap();
+    let replaced = current
+        .resolve_conflict(&stores[0].id, new.root_fingerprint(), &old_id, true)
+        .unwrap();
+    assert!(
+        replaced
+            .targets
+            .iter()
+            .all(|t| t.enrolled && t.conflicts.is_empty())
+    );
+    assert!(
+        developer
+            .status()
+            .unwrap()
+            .targets
+            .iter()
+            .all(|t| t.enrolled)
+    );
+}
+
+#[test]
+fn replacement_rechecks_stale_selection_and_preflights_before_removal() {
+    let root = test_directory();
+    let paths = || TrustPaths {
+        home: root.clone(),
+        data_home: None,
+        certutil: Some(test_certutil()),
+    };
+    let old = BrowserIdentity::load_or_create(&root.join("old")).unwrap();
+    let new = BrowserIdentity::load_or_create(&root.join("new")).unwrap();
+    let third = BrowserIdentity::load_or_create(&root.join("third")).unwrap();
+    let previous = TrustManager::discover(&old, paths()).unwrap();
+    let current = TrustManager::discover(&new, paths()).unwrap();
+    let changed = TrustManager::discover(&third, paths()).unwrap();
+    let target = current.status().unwrap().targets.remove(0).id;
+    let replace = || {
+        current.resolve_conflict(
+            &target,
+            new.root_fingerprint(),
+            old.root_fingerprint(),
+            true,
+        )
+    };
+    previous.enroll(&target, old.root_fingerprint()).unwrap();
+    let removal = TrustManager::discover_for_removal(&root.join("new"), paths()).unwrap();
+    assert!(!removal.status().unwrap().targets[0].can_replace);
+    assert!(
+        removal
+            .resolve_conflict(
+                &target,
+                new.root_fingerprint(),
+                old.root_fingerprint(),
+                true
+            )
+            .is_err()
+    );
+    fs::write(new.root_certificate_path(), third.root_certificate_pem()).unwrap();
+    assert!(replace().is_err());
+    fs::write(new.root_certificate_path(), new.root_certificate_pem()).unwrap();
+    assert!(previous.status().unwrap().targets[0].enrolled);
+    previous.remove(&target, old.root_fingerprint()).unwrap();
+    changed.enroll(&target, third.root_fingerprint()).unwrap();
+    assert!(replace().is_err());
+    assert!(changed.status().unwrap().targets[0].enrolled);
+    assert!(!current.status().unwrap().targets[0].enrolled);
+
+    // Simulate two overlapping historical grants, which ordinary enrollment
+    // never creates. Assert the existing NSS nickname format at this boundary.
+    let db = format!("sql:{}", root.join(".local/share/pki/nssdb").display());
+    let nickname = format!(
+        "ArtGod Userland {} {}",
+        old.installation_id(),
+        old.root_fingerprint()
+    );
+    assert!(
+        test_certutil_command()
+            .args(["-A", "-d", &db, "-n", &nickname, "-t", "C,,", "-i"])
+            .arg(old.root_certificate_path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let multiple = current.status().unwrap().targets.remove(0);
+    assert_eq!(multiple.conflicts.len(), 2);
+    assert!(!multiple.can_replace);
+    assert!(replace().is_err());
+    assert_eq!(current.status().unwrap().targets[0].conflicts.len(), 2);
+    let remaining = current
+        .resolve_conflict(
+            &target,
+            new.root_fingerprint(),
+            old.root_fingerprint(),
+            false,
+        )
+        .unwrap()
+        .targets
+        .remove(0);
+    assert!(remaining.can_replace);
+    assert_eq!(remaining.conflicts[0].fingerprint, third.root_fingerprint());
+    assert!(changed.status().unwrap().targets[0].enrolled);
+    // A user-modified trust policy must not be silently deleted.
+    let modified = format!(
+        "ArtGod Userland {} {}",
+        third.installation_id(),
+        third.root_fingerprint()
+    );
+    assert!(
+        test_certutil_command()
+            .args(["-M", "-d", &db, "-n", &modified, "-t", "C,C,"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        current
+            .resolve_conflict(
+                &target,
+                new.root_fingerprint(),
+                third.root_fingerprint(),
+                false
+            )
+            .is_err()
+    );
+    assert!(
+        test_certutil_command()
+            .args(["-L", "-d", &db, "-n", &modified, "-a"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
 }
 
 #[test]

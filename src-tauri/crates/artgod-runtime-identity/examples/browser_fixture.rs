@@ -105,16 +105,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         firefox_base.join("profiles.ini"),
         "[Profile0]\nName=Fixture\nIsRelative=1\nPath=fixture\n",
     )?;
-    let manager = TrustManager::discover(
-        &identity,
-        TrustPaths {
-            home: home.clone(),
-            data_home: None,
-            certutil: Some(test_certutil()),
-        },
-    )?;
+    let paths = || TrustPaths {
+        home: home.clone(),
+        data_home: None,
+        certutil: Some(test_certutil()),
+    };
+    // Exercise a clean reinstall against both actual browser databases.
+    let previous = BrowserIdentity::load_or_create(&directory.join("previous"))?;
+    let old_manager = TrustManager::discover(&previous, paths())?;
+    for target in old_manager.status()?.targets {
+        old_manager.enroll(&target.id, previous.root_fingerprint())?;
+    }
+    let manager = TrustManager::discover(&identity, paths())?;
     for target in manager.status()?.targets {
-        manager.enroll(&target.id, identity.root_fingerprint())?;
+        let [old] = target.conflicts.as_slice() else {
+            return Err("Expected one previous ArtGod issuer".into());
+        };
+        manager.resolve_conflict(
+            &target.id,
+            identity.root_fingerprint(),
+            &old.fingerprint,
+            true,
+        )?;
     }
     let control = directory.join("control-nss");
     fs::create_dir(&control)?;

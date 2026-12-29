@@ -15,6 +15,7 @@ export const runtimeContract = {
         "enrollTrust": "userland_enroll_trust",
         "repairTrust": "userland_repair_trust",
         "removeTrust": "userland_remove_trust",
+        "resolveTrustConflict": "userland_resolve_trust_conflict",
         "replaceIdentity": "userland_replace_identity"
     },
     "env": {

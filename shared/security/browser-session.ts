@@ -29,12 +29,28 @@ export type BrowserSessionAdmission = {
     scopes: string[];
 };
 
+export type BrowserTrustConflict = {
+    hostname: string;
+    fingerprint: string;
+    /** Unix seconds, from the certificate in the selected store. */
+    expiresAt: number;
+};
+
+export type BrowserTrustResolution = {
+    target: string;
+    expectedFingerprint: string;
+    previousFingerprint: string;
+    installCurrent: boolean;
+};
+
 export type BrowserTrustTarget = {
     id: string;
     label: string;
     available: boolean;
     enrolled: boolean;
     message: string | null;
+    conflicts: BrowserTrustConflict[];
+    canReplace: boolean;
 };
 
 export type BrowserTrustStatus = {
