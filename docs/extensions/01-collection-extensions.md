@@ -276,33 +276,51 @@ checks for enabled installs every 30 seconds when idle. Only live Ethereum
 mainnet 111K collections opt into this [poll](../../indexer/src/application/collection-extensions/111k.ts).
 It runs independently of VVV listings, OpenSea, artifact jobs and catalog projection.
 
-Each sweep reads only the IDs with canonical `type = egg` through the
-source-attribute index. The artwork range bounds the list at 111,111 IDs.
+Each sweep selects canonical `type = egg` IDs with a positive ownership
+balance and no active metadata obligation. The trait, balance and pending
+lookups use existing indexes. Exhausted rows remain eligible.
+The artwork range bounds the candidate list at 111,111 IDs.
 Keeping the matching IDs in memory closes the SQLite reader before network
 work. The worker starts at a randomized offset on launch, visits each candidate
 once and starts sweeps at least 15 minutes apart. It saves no cursor, documents
 or retry records for checks. A restart can revisit eggs or delay checks of
 others. At one request per second, 10,608 eggs take at least 2 hours 56 minutes.
 
-The extension reads `baseURI()` once per nonempty sweep and uses the deployed
-contract's decimal `<tokenId>.json` format. A configured metadata template
-skips the RPC call. Base overrides and selected media fields follow the
-[ordinary metadata rules](../indexer/08-domain-metadata.md#uri-resolution).
-One HTTP GET per visit includes a deadline through the response body. Redirects
-and retries wait for the next sweep. The worker allows one request in flight
-and one start per second. HTTP 429 pauses the whole lane for at least 60 seconds,
-honoring a longer `Retry-After`. Three consecutive fetch failures also trigger
-a minute of backoff. See [polling metrics](../indexer/10-observability-and-metrics.md#collection-metadata-polling).
+The extension reads `baseURI()` on the first eligible visit and reuses it
+for the sweep. The contract appends the decimal token ID and `.json`. A
+configured metadata template skips the RPC call. The worker rechecks the live
+install and token after the initial lookup. RPC allocation deferrals use the
+budget's retry delay, bounded at five minutes. A token read failure skips
+that candidate and counts towards backoff. The next visit continues from
+the next ID.
 
-An unchanged egg, a placeholder, an incomplete response or conflicting block
-traits leave the saved egg untouched. The extension requires ready artwork
-that classifies into one block. The canonical metadata store rechecks the
-live install, current ownership, egg trait, token revision, chain revision
-and absence of active metadata work inside the write transaction. It applies
-the fetched document once, removes any exhausted obligation and retains
-the normal catalog, artifact, statistics and policy-controlled image work.
-Only confirmed transitions can trigger these effects. The normal stats queue
-combines updates for the same collection and reason in ten-second windows.
+Each visit makes at most one HTTP GET, with a deadline through the response
+body, one request in flight and at least one second between starts. The poller
+never follows redirects. A redirect counts as a failure. Later sweeps resolve
+the original URL again, so a permanent redirect needs a directly accessible
+metadata source. The collection's [URL override](../indexer/08-domain-metadata.md#uri-resolution)
+still applies. Live image and animation selection uses the usual metadata
+fields even when the bootstrap sample had no animation.
+
+Consecutive HTTP 429s pause polling for 60, 120, 240 and then 300 seconds.
+Other failures start the same sequence on the third consecutive failure.
+The worker waits for the greater of the local backoff and the server's
+`Retry-After`, capped at one hour for server hints. A first HTTP 503 with
+a two-second hint delays the next visit by two seconds. Any parsed metadata
+observation resets both streaks, including a rejected candidate.
+See [polling metrics](../indexer/10-observability-and-metrics.md#collection-metadata-polling).
+
+An unchanged egg is quiet. Missing media, placeholders, incomplete or
+unrevealed artwork and ambiguous traits count as `rejected`. Neither outcome
+writes data. Only ready artwork that classifies into one block can replace
+the egg. The canonical store rechecks the live install, ownership, egg trait,
+token and chain revisions, and active pending work inside the write transaction.
+It uses the latest balance for attribution and clears any exhausted obligation.
+
+111K declares `refreshArtifacts: false` for these transitions. The same
+transaction retains catalog projection and policy-controlled image work and
+finalizes the stats run directly. It creates no artifact task or artifact job.
+Stats jobs for the same collection and reason share ten-second windows.
 
 ## Bundled Extension: Terraforms
 

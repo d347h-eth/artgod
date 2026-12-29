@@ -316,8 +316,9 @@ writes; see [orders](../indexer/07-domain-orders.md#bounded-status-aggregates).
 - Main use cases: extension artifact refresh and [111K egg checks](../extensions/01-collection-extensions.md#egg-hatches).
 - HTTP lane: `collection-extension-http-rpc`.
 - RPC method paths: extension-owned transaction and contract reads.
-- A nonempty 111K egg sweep uses one latest-state `baseURI()` read under
-  background allocation. A configured token URL template skips this read.
+- The first eligible egg in a 111K sweep triggers one latest-state `baseURI()`
+  read under background allocation. A configured token URL template skips it.
+  RPC allocation deferrals postpone the sweep separately from HTTP backoff.
 - Resilience: full indexer HTTP adapter coverage.
 
 ## Trading Details

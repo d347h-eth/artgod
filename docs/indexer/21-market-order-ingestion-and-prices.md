@@ -25,6 +25,9 @@ infrastructure adapter makes one request to `/api/{slug}/listings` per read.
 Its serialized HTTP token bucket allows at most one request per second, below
 VVV's published 60-request-per-minute limit. The adapter validates the complete
 response before admitting any rows, with a 64 MiB decompressed-body limit.
+On HTTP 429, the shared HTTP reader caps a server's `Retry-After` at one hour
+before the market run persists the later of that delay and its local backoff.
+This limit applies to new responses. It leaves existing retry timestamps intact.
 
 The endpoint reports currently fillable single-artwork ETH listings. It
 provides the seller's listed amount as `priceWei` and the fee-inclusive buyer

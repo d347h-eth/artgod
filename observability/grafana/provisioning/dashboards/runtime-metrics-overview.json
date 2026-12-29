@@ -1813,16 +1813,18 @@
             "fieldConfig": {
                 "defaults": {
                     "color": { "mode": "palette-classic" },
-                    "unit": "reqps",
+                    "custom": { "axisPlacement": "right" },
+                    "unit": "short",
+                    "decimals": 0,
                     "min": 0
                 },
                 "overrides": [
                     {
-                        "matcher": { "id": "byFrameRefID", "options": "B" },
+                        "matcher": { "id": "byFrameRefID", "options": "A" },
                         "properties": [
-                            { "id": "custom.axisPlacement", "value": "right" },
-                            { "id": "unit", "value": "short" },
-                            { "id": "decimals", "value": 0 }
+                            { "id": "custom.axisPlacement", "value": "left" },
+                            { "id": "unit", "value": "reqps" },
+                            { "id": "decimals", "value": 3 }
                         ]
                     }
                 ]
@@ -1848,6 +1850,12 @@
                     "legendFormat": "{{extension}} HTTP 429 since start",
                     "range": true,
                     "refId": "B"
+                },
+                {
+                    "expr": "sum by (extension, result) (artgod_indexer_metadata_poll_requests_total{worker=~\"$worker\", chain_id=~\"$chain_id\", result=~\"failed|rejected\"})",
+                    "legendFormat": "{{extension}} {{result}} since start",
+                    "range": true,
+                    "refId": "C"
                 }
             ]
         },
