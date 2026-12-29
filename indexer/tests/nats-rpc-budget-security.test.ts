@@ -10,6 +10,7 @@ import {
 } from "@artgod/shared/queue/nats-rpc-budget";
 import {
     GAP_FILL_MODE,
+    RPC_BUDGET_POLICY,
     RpcBudgetScheduler,
     rpcEndpointBudgetKey,
 } from "@artgod/shared/evm/rpc-budget";
@@ -45,7 +46,8 @@ const config = {
     requestTimeoutMs: 100,
 } as const;
 const codec = JSONCodec();
-const destination = (role = NATS_RPC_BUDGET.ownerRole) =>
+const worker = RUNTIME_SECURITY.roles.indexerSync;
+const destination = (role: string = worker) =>
     `${runtimeNatsInboxPrefix({ epoch, role }, NATS_RPC_BUDGET.scope)}.nuid.request`;
 let budget: NatsRpcBudget | undefined;
 
@@ -53,12 +55,14 @@ function deliver(
     action: (typeof NATS_RPC_BUDGET.actions)[keyof typeof NATS_RPC_BUDGET.actions],
     reply: string | undefined,
     data: unknown,
+    role: string = worker,
 ) {
     const respond = vi.fn();
     const subject = natsRpcBudgetSubject(
         config.streamPrefix,
         config.chainId,
         action,
+        state.bootstrap && role,
     );
     state.callbacks.get(subject)!(null, {
         reply,
@@ -129,10 +133,8 @@ describe("installed RPC allocation boundary", () => {
         `${destination()}.*`,
         `${destination()}..tail`,
         destination().replace(epoch, "old-epoch"),
-        destination().replace(
-            NATS_RPC_BUDGET.ownerRole,
-            RUNTIME_SECURITY.roles.backend,
-        ),
+        destination().replace(worker, RUNTIME_SECURITY.roles.backend),
+        destination(RUNTIME_SECURITY.roles.indexerReorg),
         `${runtimeNatsInboxPrefix({ epoch, role: NATS_RPC_BUDGET.ownerRole })}.nuid.request`,
     ])(
         "rejects reply injection %j before scheduling or probing",
@@ -180,8 +182,123 @@ describe("installed RPC allocation boundary", () => {
             expect(mutation).not.toHaveBeenCalled();
             const id = randomUUID();
             deliver(action, undefined, { id });
-            expect(mutation).toHaveBeenCalledWith(id);
+            expect(mutation).toHaveBeenCalledWith(id, worker);
         }
+    });
+
+    it("ignores a claimed payload role and isolates request IDs across participants", async () => {
+        budget = await NatsRpcBudget.connect(config);
+        await budget.serve();
+        const id = randomUUID();
+        const input = {
+            id,
+            endpointKey: rpcEndpointBudgetKey(endpoint),
+            workClass: SYNC_WORK_CLASS.Main,
+            role: worker,
+        };
+        const other = RUNTIME_SECURITY.roles.indexerReorg;
+        const otherGrant = deliver(
+            NATS_RPC_BUDGET.actions.Acquire,
+            destination(other),
+            input,
+            other,
+        );
+        const syncGrant = deliver(
+            NATS_RPC_BUDGET.actions.Acquire,
+            destination(),
+            input,
+        );
+        await vi.waitFor(() => expect(syncGrant).toHaveBeenCalled());
+        expect(codec.decode(syncGrant.mock.calls[0][0])).toEqual({
+            permitId: id,
+        });
+        expect(codec.decode(otherGrant.mock.calls[0][0])).toEqual({
+            permitId: id,
+        });
+        for (const action of [
+            NATS_RPC_BUDGET.actions.Release,
+            NATS_RPC_BUDGET.actions.Cancel,
+        ]) {
+            deliver(action, undefined, { id, role: worker }, other);
+            const duplicate = deliver(
+                NATS_RPC_BUDGET.actions.Acquire,
+                destination(),
+                input,
+            );
+            await vi.waitFor(() => expect(duplicate).toHaveBeenCalled());
+            expect(codec.decode(duplicate.mock.calls[0][0])).not.toHaveProperty(
+                "permitId",
+            );
+        }
+    });
+
+    it("limits an installed caller's pending requests even if its payload claims a different role", async () => {
+        vi.useFakeTimers();
+        try {
+            budget = await NatsRpcBudget.connect({
+                ...config,
+                endpointLimit: {
+                    mode: RPC_RATE_LIMIT_MODE.Limited,
+                    requestsPerSecond: 1,
+                    burst: 1,
+                },
+            });
+            await budget.serve();
+            const other = RUNTIME_SECURITY.roles.indexerReorg;
+            const request = (role: string) =>
+                deliver(
+                    NATS_RPC_BUDGET.actions.Acquire,
+                    destination(role),
+                    {
+                        id: randomUUID(),
+                        endpointKey: rpcEndpointBudgetKey(endpoint),
+                        workClass: SYNC_WORK_CLASS.Main,
+                        role: other,
+                    },
+                    role,
+                );
+            const immediate = request(worker);
+            const waiting = Array.from(
+                {
+                    length: Math.floor(
+                        RPC_BUDGET_POLICY.MaxPending /
+                            NATS_RPC_BUDGET.participantRoles.length,
+                    ),
+                },
+                () => request(worker),
+            );
+            const overCapacity = request(worker);
+            const unrelated = request(other);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(immediate).toHaveBeenCalledOnce();
+            expect(waiting.at(-1)).not.toHaveBeenCalled();
+            expect(overCapacity).toHaveBeenCalledOnce();
+            expect(
+                codec.decode(overCapacity.mock.calls[0][0]),
+            ).not.toHaveProperty("permitId");
+            expect(unrelated).not.toHaveBeenCalled();
+        } finally {
+            await budget?.close();
+            budget = undefined;
+            vi.useRealTimers();
+        }
+    });
+
+    it("allocates the installed owner's work locally and keeps its probe on NATS", async () => {
+        budget = await NatsRpcBudget.connect(config);
+        await budget.serve();
+        const probe = deliver(
+            NATS_RPC_BUDGET.actions.Probe,
+            destination(NATS_RPC_BUDGET.ownerRole),
+            {},
+            NATS_RPC_BUDGET.ownerRole,
+        );
+        expect(probe).toHaveBeenCalledOnce();
+        const input = {
+            endpointKey: rpcEndpointBudgetKey(endpoint),
+            workClass: SYNC_WORK_CLASS.Main,
+        };
+        await expect(budget.run(input, async () => 42)).resolves.toBe(42);
     });
 
     it("denies a nonparticipant and refuses coordinator ownership for ordinary workers", async () => {

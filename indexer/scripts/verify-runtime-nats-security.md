@@ -20,15 +20,16 @@ Certificates and private keys remain in the fixture directory and must not be co
 into documentation evidence.
 
 The assertions cover authenticated role positives, ordinary-role stream-management
-denial, queue and inbox isolation, consumer-filter substitution through an allowed
-API subject, wildcard broadening of an existing consumer, actual worker consumer
-updates, token/lifecycle queue delivery, pending/removed maker-publication recovery,
+denial, queue and inbox isolation, maintenance provisioning, denial of consumer
+creation and updates for all nine consuming roles, token/lifecycle queue delivery,
+pending/removed maker-publication recovery,
 explicit publish/subscribe denial for zero-rights roles, and missing-client,
 wrong-server, plaintext, and previous-generation TLS
 negatives. The production broker ACL is generated with `yarn security:generate` and
 checked with `yarn check:runtime-security`.
 
-The gate simulates saved delivery addresses on the pinned broker. It leaves one
+The gate checks delivery and ACK progress after a same-epoch worker reconnect.
+It also simulates saved delivery addresses on the pinned broker. It leaves one
 sync job unacknowledged and another queued on a legacy inbox, and a bidding
 wake-up pending on a previous generation's inbox. The production adapters must
 resume the original durables and advance their ACK floors while direct
@@ -51,10 +52,12 @@ denies gap subjects for main-only event and failure queues.
 The same gate exercises main and gap-work delivery through the production worker
 adapter and authenticated RPC allocation across all six participating roles. RPC
 allocation uses a separate protocol inbox on each native role connection. Only the
-scheduler serves it, with one expiring broker response grant per request. Before
-changing allocation state or replying, the scheduler rejects queue subjects, broker
-API subjects, old epochs, nonparticipating roles, unscoped inboxes and malformed
-reply destinations. Source/public behavior is tested separately by unit tests.
+scheduler serves it. The scheduler allocates locally for itself. Other roles can
+publish requests only on their own action subjects. The scheduler verifies the
+reply address against the requesting role and epoch. Static permissions limit
+budget replies to six dedicated prefixes. The gate checks that receiving a
+request grants no extra publication rights. Source/public behavior is tested
+separately by unit tests.
 The domain-role probe also uses a fresh migrated SQLite store, actual sync-range
 commits and the production outbox drainer. It consumes six range projection jobs,
 four raw collection/global maker hints across main/gap work, and four durable
@@ -68,6 +71,6 @@ broker deduplication. `domain-outbox-evidence.json` records those assertions.
 Orders/metadata and raw-maker delivery use receipt handlers; this is not complete
 domain projection, populated-order/RPC, abrupt-process-crash, gap/reorg cursor or
 deduplication-window-expiry qualification. No blockchain RPC or live application
-state is used. Exact API/filter permissions also do not constrain every field
-inside consumer-management payloads: foreign delivery targets remain the separate
-SL-007 provisioning-authority design issue. This gate does not claim it is closed.
+state is used. Startup maintenance is trusted to choose the consumer settings
+inside management payloads. Workers can only inspect and bind their assigned
+consumers and acknowledge deliveries.

@@ -86,6 +86,7 @@ type NatsJobStreamAdministrationPort = {
     reconcileMaxAge(maxAgeNanos: number): Promise<void>;
     removeAcknowledged(cleanup: AcknowledgedJobStreamCleanup): Promise<number>;
     probeWritable(): Promise<NatsJobStreamWriteProbe>;
+    provisionConsumers(): Promise<void>;
 };
 
 // Runs before producers/consumers. Storage pressure never authorizes dropping
@@ -157,6 +158,9 @@ export class MaintainNatsJobStream {
                 `Jobs stream remains unwritable; queued work was preserved: ${writeProbe.error ?? "unknown error"}`,
             );
         }
+        // Complete recovery against the original ACK evidence first. A failed
+        // consumer reconciliation must prevent startup from admitting workers.
+        await this.administration.provisionConsumers();
         const final = await this.administration.inspect();
         this.reporter.report({
             kind: NATS_JOB_STREAM_MAINTENANCE_EVENT.WriteVerified,

@@ -13,7 +13,7 @@ import {
     RetentionPolicy,
     StorageType,
     AckPolicy,
-    type Msg,
+    Events,
     type NatsConnection,
 } from "nats";
 import {
@@ -26,7 +26,12 @@ import { NATS_BIDDING_SIGNAL_CONSUMER } from "@artgod/shared/queue/nats-trading-
 import { NatsJetStreamQueue } from "../src/infra/queue/nats.js";
 import { NatsRpcBudget } from "../src/infra/rpc/nats-budget.js";
 import { runWorker } from "../src/application/worker-runner.js";
-import { natsJobConsumerName } from "../src/domain/nats-consumers.js";
+import { resolveNatsConsumerDelivery } from "@artgod/shared/queue/nats-push-consumer";
+import { provisionInstalledConsumers } from "../src/infra/queue/nats-job-stream-maintenance.js";
+import {
+    NATS_JOB_CONSUMERS,
+    natsJobConsumerName,
+} from "../src/domain/nats-consumers.js";
 import {
     resolveNatsConnectionOptions,
     runtimeNatsInboxPrefix,
@@ -59,6 +64,7 @@ import {
     rpcEndpointBudgetKey,
 } from "@artgod/shared/evm/rpc-budget";
 import { RPC_RATE_LIMIT_MODE } from "@artgod/shared/evm/rpc-resilience";
+import { SETTINGS_KEY } from "@artgod/shared/config/generated-settings-defaults";
 import { verifyDomainOutboxPublication } from "./helpers/runtime-outbox-probe.js";
 
 const PROBE_ARGUMENT = {
@@ -120,12 +126,14 @@ broker.stderr.on("data", (chunk) => {
 const connections: NatsConnection[] = [];
 const assertions: string[] = [];
 const check = (name: string) => assertions.push(name);
-async function role(name: string): Promise<NatsConnection> {
+async function role(name: string, reconnect = false): Promise<NatsConnection> {
     const b = boot(name);
     const nc = await connect({
         ...resolveNatsConnectionOptions(b.nats.url, b),
         timeout: 1000,
-        reconnect: false,
+        reconnect,
+        maxReconnectAttempts: 2,
+        reconnectTimeWait: 100,
     });
     connections.push(nc);
     return nc;
@@ -191,7 +199,7 @@ try {
     });
     check("maintenance provisions only owned streams");
     const backend = await role(RUNTIME_SECURITY.roles.backend),
-        sync = await role(RUNTIME_SECURITY.roles.indexerSync),
+        sync = await role(RUNTIME_SECURITY.roles.indexerSync, true),
         domain = await role(RUNTIME_SECURITY.roles.indexerDomain),
         ingest = await role(RUNTIME_SECURITY.roles.indexerOffchainIngest),
         bootstrap = await role(RUNTIME_SECURITY.roles.indexerBootstrap),
@@ -206,12 +214,137 @@ try {
         bidder = await role(RUNTIME_SECURITY.roles.tradingBidding);
     const syncBoot = boot(RUNTIME_SECURITY.roles.indexerSync);
     const syncConsumer = natsJobConsumerName(QUEUE_NAMES.BackfillSync, chain);
+    // Exercise the broker permissions directly with disposable role clients.
+    // No production RPC handler can mask a broker-side dynamic publish grant.
+    const scheduler = await role(NATS_RPC_BUDGET.ownerRole);
+    const selfProbe = natsRpcBudgetSubject(
+        prefix,
+        chain,
+        NATS_RPC_BUDGET.actions.Probe,
+        NATS_RPC_BUDGET.ownerRole,
+    );
+    const crossed = createInbox(runtimeNatsInboxPrefix(syncBoot));
+    for (const destination of [
+        `$JS.API.STREAM.INFO.${signals}`,
+        `$JS.API.STREAM.UPDATE.${jobs}`,
+        signal,
+        crossed,
+        resolveNatsJobSubject(prefix, QUEUE_NAMES.MetadataDomain),
+    ]) {
+        const reflected = scheduler.subscribe(selfProbe, { max: 1 });
+        await scheduler.flush();
+        scheduler.publish(selfProbe, Buffer.alloc(0), { reply: destination });
+        const seen = await Promise.race([
+            reflected[Symbol.asyncIterator]().next(),
+            delay(1500).then(() => {
+                throw Error("Scheduler probe was not delivered");
+            }),
+        ]);
+        assert(!seen.done && seen.value.reply === destination);
+        reflected.unsubscribe();
+        await denied(
+            scheduler.request(destination, Buffer.alloc(0), { timeout: 500 }),
+            `scheduler cannot reflect a probe into ${destination === crossed ? "another role's inbox" : destination}`,
+        );
+    }
+    await scheduler.close();
+    const roles = RUNTIME_SECURITY.roles;
+    // On a fresh broker even a correct name and filter cannot authorize
+    // worker-managed delivery. Repeat after maintenance creates the durables.
+    const specs = [
+        ...NATS_JOB_CONSUMERS.map(({ role, queue, workClass }) => ({
+            owner: role,
+            stream: jobs,
+            name: natsJobConsumerName(queue, chain, workClass),
+            filter: resolveNatsJobSubject(prefix, queue, workClass),
+        })),
+        {
+            owner: roles.tradingBidding,
+            stream: signals,
+            name: NATS_BIDDING_SIGNAL_CONSUMER,
+            filter: signal,
+        },
+    ];
+    const owners = new Map<string, NatsConnection>();
+    const provision = () =>
+        provisionInstalledConsumers(
+            manager,
+            prefix,
+            manifest.epoch,
+            Number(chain),
+            { [SETTINGS_KEY.BACKFILL_WORKER_COUNT]: "2" },
+        );
+    for (const { owner, stream, name, filter } of specs) {
+        if (!owners.has(owner)) owners.set(owner, await role(owner));
+        const client = owners.get(owner)!;
+        const delivery = createInbox(
+            runtimeNatsInboxPrefix(
+                boot(
+                    owner === roles.indexerSync
+                        ? roles.indexerDomain
+                        : roles.indexerSync,
+                ),
+            ),
+        );
+        await denied(
+            client.request(
+                `$JS.API.CONSUMER.CREATE.${stream}.${name}.${filter}`,
+                JSONCodec().encode({
+                    stream_name: stream,
+                    config: {
+                        name,
+                        durable_name: name,
+                        ack_policy: AckPolicy.Explicit,
+                        filter_subject: filter,
+                        deliver_subject: delivery,
+                    },
+                }),
+                { timeout: 1000 },
+            ),
+            `${owner} cannot create ${name} with another role's inbox`,
+        );
+    }
+    await provision();
+    for (const { owner, stream, name, filter } of specs) {
+        const client = owners.get(owner)!;
+        const api = (await client.jetstreamManager()).consumers;
+        const initial = await api.info(stream, name);
+        assert.equal(
+            initial.config.deliver_subject,
+            resolveNatsConsumerDelivery(boot(owner), name),
+        );
+        assert.equal(initial.config.filter_subject, filter);
+        await denied(
+            client.request(
+                `$JS.API.CONSUMER.CREATE.${stream}.${name}.${filter}`,
+                JSONCodec().encode({
+                    stream_name: stream,
+                    action: "update",
+                    config: {
+                        ...initial.config,
+                        deliver_subject:
+                            stream === jobs
+                                ? signal
+                                : resolveNatsJobSubject(
+                                      prefix,
+                                      QUEUE_NAMES.BackfillSync,
+                                  ),
+                        max_deliver: 1,
+                        rate_limit_bps: 1,
+                    },
+                }),
+                { timeout: 1000 },
+            ),
+            `${owner} cannot redirect or reconfigure ${name}`,
+        );
+        assert.deepEqual((await api.info(stream, name)).config, initial.config);
+    }
+    for (const client of owners.values()) await client.close();
+    check(
+        `maintenance provisions ${specs.length} exact durable filters for ${owners.size} bind-only roles`,
+    );
     const opts = consumerOpts();
-    opts.durable(syncConsumer);
-    opts.consumerName(syncConsumer);
-    opts.bindStream(jobs);
-    opts.filterSubject(resolveNatsJobSubject(prefix, QUEUE_NAMES.BackfillSync));
-    opts.deliverTo(createInbox(runtimeNatsInboxPrefix(syncBoot)));
+    opts.bind(jobs, syncConsumer);
     opts.manualAck();
     opts.ackExplicit();
     const sub = await sync
@@ -382,50 +515,34 @@ try {
         ),
         "worker cannot use unfiltered consumer API",
     );
-    const forged = {
-        stream_name: jobs,
-        config: {
-            durable_name: natsJobConsumerName(
-                QUEUE_NAMES.MetadataDomain,
-                chain,
-            ),
-            ack_policy: AckPolicy.Explicit,
-            filter_subject: resolveNatsJobSubject(
-                prefix,
-                QUEUE_NAMES.BackfillSync,
-            ),
-        },
-    };
-    const forgedReply = await domain.request(
-        `$JS.API.CONSUMER.CREATE.${jobs}.${natsJobConsumerName(QUEUE_NAMES.MetadataDomain, chain)}.${resolveNatsJobSubject(prefix, QUEUE_NAMES.MetadataDomain)}`,
-        Buffer.from(JSON.stringify(forged)),
-        { timeout: 1000 },
-    );
-    assert(
-        JSON.parse(Buffer.from(forgedReply.data).toString()).error,
-        "Filtered API rejects differing payload filter",
-    );
-    check("filtered consumer API rejects payload filter substitution");
-    const domainConsumer = natsJobConsumerName(
-        QUEUE_NAMES.MetadataDomain,
-        chain,
-    );
-    const domainSubject = resolveNatsJobSubject(
+    const domainManager = await domain.jetstreamManager();
+    const domainName = natsJobConsumerName(QUEUE_NAMES.MetadataDomain, chain);
+    const domainFilter = resolveNatsJobSubject(
         prefix,
         QUEUE_NAMES.MetadataDomain,
     );
-    const domainManager = await domain.jetstreamManager();
-    const domainConfig = {
-        name: domainConsumer,
-        durable_name: domainConsumer,
-        ack_policy: AckPolicy.Explicit,
-        filter_subject: domainSubject,
-        deliver_subject: createInbox(
-            runtimeNatsInboxPrefix(boot(RUNTIME_SECURITY.roles.indexerDomain)),
-        ),
-    };
-    await domainManager.consumers.add(jobs, domainConfig);
-    check("domain worker creates its exact filtered consumer");
+    for (const filter of [
+        resolveNatsJobSubject(prefix, QUEUE_NAMES.BackfillSync),
+        ">",
+    ]) {
+        await denied(
+            domain.request(
+                `$JS.API.CONSUMER.CREATE.${jobs}.${domainName}.${domainFilter}`,
+                JSONCodec().encode({
+                    stream_name: jobs,
+                    action: "update",
+                    config: {
+                        name: domainName,
+                        durable_name: domainName,
+                        ack_policy: AckPolicy.Explicit,
+                        filter_subject: filter,
+                    },
+                }),
+                { timeout: 1000 },
+            ),
+            `domain worker cannot change filter to ${filter}`,
+        );
+    }
     async function expectDelivery(
         queue: QueueName,
         receiver: NatsConnection,
@@ -434,11 +551,7 @@ try {
     ) {
         const subject = resolveNatsJobSubject(prefix, queue);
         const opts = consumerOpts();
-        opts.durable(natsJobConsumerName(queue, chain));
-        opts.consumerName(natsJobConsumerName(queue, chain));
-        opts.bindStream(jobs);
-        opts.filterSubject(subject);
-        opts.deliverTo(createInbox(runtimeNatsInboxPrefix(boot(receiverRole))));
+        opts.bind(jobs, natsJobConsumerName(queue, chain));
         opts.manualAck();
         opts.ackExplicit();
         const updates = await receiver.jetstream().subscribe(subject, opts);
@@ -470,7 +583,6 @@ try {
             `${receiverRole} consumes and acknowledges ${queue} from ${writers.length} authorized publishers`,
         );
     }
-    const roles = RUNTIME_SECURITY.roles;
     for (const queue of [
         QUEUE_NAMES.OrdersUpdateByToken,
         QUEUE_NAMES.OrderLifecycle,
@@ -588,7 +700,9 @@ try {
         "RPC coordinator rejects injected reply destinations before changing allocation state",
     );
     check("RPC request replies cannot publish jobs or broker API commands");
-    check("broker permits only one RPC response per received request");
+    check(
+        "RPC requests and reply destinations are bound to each participant role",
+    );
     check(
         "nonparticipants cannot request allocation and clients cannot impersonate its owner",
     );
@@ -599,29 +713,6 @@ try {
     await denied(
         domainManager.streams.getMessage(signals, { seq: 1 }),
         "domain recovery cannot read bidding signal stream",
-    );
-    const broaden = await domain.request(
-        `$JS.API.CONSUMER.CREATE.${jobs}.${domainConsumer}.${domainSubject}`,
-        Buffer.from(
-            JSON.stringify({
-                stream_name: jobs,
-                action: "update",
-                config: { ...domainConfig, filter_subject: ">" },
-            }),
-        ),
-        { timeout: 1000 },
-    );
-    assert(
-        JSON.parse(Buffer.from(broaden.data).toString()).error,
-        "Filtered update rejects a wildcard payload",
-    );
-    assert.equal(
-        (await domainManager.consumers.info(jobs, domainConsumer)).config
-            .filter_subject,
-        domainSubject,
-    );
-    check(
-        "allowed consumer update cannot broaden its payload filter to wildcard",
     );
     const ownInbox = runtimeNatsInboxPrefix(
         boot(RUNTIME_SECURITY.roles.backend),
@@ -672,16 +763,7 @@ try {
         false,
     );
     const bidOpts = consumerOpts();
-    bidOpts.consumerName(NATS_BIDDING_SIGNAL_CONSUMER);
-    bidOpts.durable(NATS_BIDDING_SIGNAL_CONSUMER);
-    bidOpts.bindStream(signals);
-    bidOpts.filterSubject(signal);
-    bidOpts.deliverNew();
-    bidOpts.deliverTo(
-        createInbox(
-            runtimeNatsInboxPrefix(boot(RUNTIME_SECURITY.roles.tradingBidding)),
-        ),
-    );
+    bidOpts.bind(signals, NATS_BIDDING_SIGNAL_CONSUMER);
     bidOpts.manualAck();
     bidOpts.ackExplicit();
     const bidSub = await bidder.jetstream().subscribe(signal, bidOpts);
@@ -709,7 +791,7 @@ try {
             ),
         ),
     );
-    await bidderConsumers.update(signals, NATS_BIDDING_SIGNAL_CONSUMER, {
+    await manager.consumers.update(signals, NATS_BIDDING_SIGNAL_CONSUMER, {
         deliver_subject: previousInbox,
     });
     const previousBidder = await bidderConsumers.info(
@@ -731,24 +813,6 @@ try {
             publishedAt: new Date().toISOString(),
         }),
     );
-    await runRoleProbe(PROBE_ARGUMENT.BiddingSignal, [
-        manifestPath,
-        prefix,
-        chain,
-        RUNTIME_SECURITY.roles.tradingBidding,
-    ]);
-    const resumedBidder = await bidderConsumers.info(
-        signals,
-        NATS_BIDDING_SIGNAL_CONSUMER,
-    );
-    assert.equal(resumedBidder.created, previousBidder.created);
-    assert.equal(resumedBidder.ack_floor.stream_seq, pendingSignal.seq);
-    assert(
-        resumedBidder.config.deliver_subject?.startsWith(
-            `${runtimeNatsInboxPrefix(boot(RUNTIME_SECURITY.roles.tradingBidding))}.`,
-        ),
-    );
-    check("bidder resumes a pending wake-up after runtime identity rotation");
     await deniedSubscription(
         backend,
         `${runtimeNatsInboxPrefix(syncBoot)}.stolen`,
@@ -792,6 +856,36 @@ try {
                 chainId: Number(chain),
             }),
         );
+    const reconnect = (async () => {
+        for await (const event of sync.status())
+            if (event.type === Events.Reconnect) return;
+        throw Error("Sync disconnected without reconnecting");
+    })();
+    await sync.reconnect();
+    await Promise.race([
+        reconnect,
+        delay(5000).then(() => {
+            throw Error("Sync did not reconnect in the current epoch");
+        }),
+    ]);
+    await sync.flush();
+    const afterReconnect = await publishJob("after-reconnect");
+    const resumed = await Promise.race([
+        deliveries.next(),
+        delay(3000).then(() => {
+            throw Error("Missing delivery after reconnect");
+        }),
+    ]);
+    assert(!resumed.done);
+    assert.equal(resumed.value.info.streamSequence, afterReconnect.seq);
+    assert(await resumed.value.ackAck());
+    assert.equal(
+        (await manager.consumers.info(jobs, syncConsumer)).ack_floor.stream_seq,
+        afterReconnect.seq,
+    );
+    check(
+        "worker reconnects and acknowledges on the same durable within the epoch",
+    );
     const inflight = await publishJob("interrupted");
     const interrupted = await Promise.race([
         deliveries.next(),
@@ -806,12 +900,16 @@ try {
     // Simulate the bare inbox persisted by installations before role scoping.
     const legacyInbox = createInbox();
     const syncConsumers = (await sync.jetstreamManager()).consumers;
-    await syncConsumers.update(jobs, syncConsumer, {
+    await manager.consumers.update(jobs, syncConsumer, {
         deliver_subject: legacyInbox,
+        max_deliver: 4,
+        inactive_threshold: 600_000_000_000,
     });
     const pending = await publishJob("queued");
     const previousSync = await syncConsumers.info(jobs, syncConsumer);
     assert.equal(previousSync.config.deliver_subject, legacyInbox);
+    assert.equal(previousSync.config.max_deliver, 4);
+    assert.equal(previousSync.config.inactive_threshold, 600_000_000_000);
     assert.equal(previousSync.num_ack_pending, 1);
     assert.equal(previousSync.num_pending, 1);
     await deniedSubscription(
@@ -820,6 +918,27 @@ try {
         "worker cannot use an unscoped legacy inbox",
     );
     await sync.close();
+    // All clients are now detached. Maintenance repairs both original
+    // cursors before either production subscriber connects again.
+    await provision();
+    await runRoleProbe(PROBE_ARGUMENT.BiddingSignal, [
+        manifestPath,
+        prefix,
+        chain,
+        RUNTIME_SECURITY.roles.tradingBidding,
+    ]);
+    const resumedBidder = await bidderConsumers.info(
+        signals,
+        NATS_BIDDING_SIGNAL_CONSUMER,
+    );
+    assert.equal(resumedBidder.created, previousBidder.created);
+    assert.equal(resumedBidder.ack_floor.stream_seq, pendingSignal.seq);
+    assert(
+        resumedBidder.config.deliver_subject?.startsWith(
+            `${runtimeNatsInboxPrefix(boot(RUNTIME_SECURITY.roles.tradingBidding))}.`,
+        ),
+    );
+    check("bidder resumes a pending wake-up after runtime identity rotation");
     process.env[RUNTIME_SECURITY.env.runtimeMode] =
         RUNTIME_SECURITY.modes.installed;
     installRuntimeBootstrap(syncBoot, RUNTIME_SECURITY.roles.indexerSync);
@@ -837,7 +956,7 @@ try {
                 await message.ack();
                 if (received.length === 2) delivered.resolve();
             },
-            { consumerName: syncConsumer, maxInFlight: 2, ackWaitMs: 60_000 },
+            { consumerName: syncConsumer, maxInFlight: 2, ackWaitMs: 30_000 },
         );
         await Promise.race([
             delivered.promise,
@@ -860,8 +979,13 @@ try {
                 `${runtimeNatsInboxPrefix(syncBoot)}.`,
             ),
         );
+        assert.equal(current.config.max_deliver, -1);
+        assert(!current.config.inactive_threshold);
+        check(
+            "maintenance removes stale delivery limits without replacing the durable",
+        );
         assert.equal(current.config.max_ack_pending, 2);
-        assert.equal(current.config.ack_wait, 60_000_000_000);
+        assert.equal(current.config.ack_wait, 30_000_000_000);
         check(
             "worker resumes interrupted and queued work on the original durable after upgrading a legacy inbox",
         );
@@ -884,6 +1008,7 @@ try {
         "indexer/tests/helpers/chain-fixture.ts",
         "indexer/tests/helpers/ownership-fixture.ts",
         "indexer/src/infra/queue/nats.ts",
+        "indexer/src/infra/queue/nats-job-stream-maintenance.ts",
         "indexer/src/infra/queue/sqlite-failure-reports.ts",
         "indexer/src/application/queue-outbox/wake.ts",
         "indexer/src/runtime/opensea-reconcile-worker.ts",
@@ -894,6 +1019,8 @@ try {
         "shared/queue/nats-rpc-budget.ts",
         "indexer/src/infra/rpc/nats-budget.ts",
         "indexer/src/domain/nats-consumers.ts",
+        "indexer/src/config/queue-consumers.ts",
+        "shared/evm/rpc-budget.ts",
         "shared/security/nats-role-permissions.json",
         "scripts/security/generate-nats-role-permissions.ts",
         "scripts/build/native-runtime-dependencies.mjs",
@@ -1298,14 +1425,49 @@ async function verifyRpcBudgetTransport(args: string[]): Promise<void> {
             prefix,
             chain,
             NATS_RPC_BUDGET.actions.Acquire,
+            syncBootstrap.role,
         );
         const probe = natsRpcBudgetSubject(
             prefix,
             chain,
             NATS_RPC_BUDGET.actions.Probe,
+            syncBootstrap.role,
         );
         const endpointKey = rpcEndpointBudgetKey(config.endpoints[0].url);
+        const foreign = readProbeBootstrap(
+            manifestPath,
+            RUNTIME_SECURITY.roles.indexerReorg,
+        );
+        const wrongClient = await connect(
+            resolveNatsConnectionOptions(
+                foreign.nats.url,
+                foreign,
+                NATS_RPC_BUDGET.scope,
+            ),
+        );
+        peers.push(wrongClient);
+        for (const action of Object.values(NATS_RPC_BUDGET.actions)) {
+            await assert.rejects(
+                wrongClient.request(
+                    natsRpcBudgetSubject(
+                        prefix,
+                        chain,
+                        action,
+                        syncBootstrap.role,
+                    ),
+                    Buffer.alloc(0),
+                    { timeout: 1000 },
+                ),
+                /permissions violation/i,
+            );
+        }
+        const otherReply = createInbox(
+            runtimeNatsInboxPrefix(foreign, NATS_RPC_BUDGET.scope),
+        );
+        const foreignReplies = wrongClient.subscribe(otherReply);
+        await wrongClient.flush();
         const invalidReplies = [
+            otherReply,
             resolveNatsJobSubject(prefix, QUEUE_NAMES.OrdersDomain),
             "$JS.API.INFO",
             createInbox(runtimeNatsInboxPrefix(syncBootstrap)),
@@ -1346,6 +1508,7 @@ async function verifyRpcBudgetTransport(args: string[]): Promise<void> {
                     prefix,
                     chain,
                     NATS_RPC_BUDGET.actions.Release,
+                    syncBootstrap.role,
                 ),
                 codec.encode({ id }),
             );
@@ -1355,77 +1518,11 @@ async function verifyRpcBudgetTransport(args: string[]): Promise<void> {
             (await manager.streams.info(stream)).state.messages,
             countBefore,
         );
-        const responder = await connect(
-            resolveNatsConnectionOptions(
-                bootstrap.nats.url,
-                bootstrap,
-                NATS_RPC_BUDGET.scope,
-            ),
-        );
-        peers.push(responder);
-        const cancelSubject = natsRpcBudgetSubject(
-            prefix,
-            chain,
-            NATS_RPC_BUDGET.actions.Cancel,
-        );
-        let responseMessage!: (message: Msg) => void;
-        const requestMessage = new Promise<Msg>((resolve) => {
-            responseMessage = resolve;
-        });
-        const responseSubscription = responder.subscribe(cancelSubject, {
-            max: 1,
-            callback: (error, message) => {
-                if (!error) responseMessage(message);
-            },
-        });
-        const replySubject = createInbox(
-            runtimeNatsInboxPrefix(syncBootstrap, NATS_RPC_BUDGET.scope),
-        );
-        let markFirstResponse!: () => void;
-        const firstResponse = new Promise<void>((resolve) => {
-            markFirstResponse = resolve;
-        });
-        const replySubscription = client.subscribe(replySubject, {
-            max: 1,
-            callback: (error) => {
-                if (!error) markFirstResponse();
-            },
-        });
-        try {
-            await responder.flush();
-            await client.flush();
-            client.publish(cancelSubject, codec.encode({ id: randomUUID() }), {
-                reply: replySubject,
-            });
-            // Production ignores reply-bearing one-way commands. This second
-            // owner connection isolates the broker's generated response limit.
-            const request = await Promise.race([
-                requestMessage,
-                delay(1500).then(() => {
-                    throw new Error(
-                        "Bounded response probe did not receive its request",
-                    );
-                }),
-            ]);
-            assert.equal(request.respond(Buffer.alloc(0)), true);
-            await Promise.race([
-                firstResponse,
-                delay(1500).then(() => {
-                    throw new Error("First bounded response was not delivered");
-                }),
-            ]);
-            await responder.flush();
-            await assert.rejects(
-                responder.request(replySubject, Buffer.alloc(0), {
-                    timeout: 1000,
-                }),
-                /permissions violation/i,
-            );
-        } finally {
-            responseSubscription.unsubscribe();
-            replySubscription.unsubscribe();
-            await responder.close();
-        }
+        // The subsequent valid requests have already completed. No earlier
+        // forged request may have caused a reply to this participant.
+        await wrongClient.flush();
+        assert.equal(foreignReplies.getReceived(), 0);
+        foreignReplies.unsubscribe();
         const forbiddenOwner = new Promise<Error>((resolve) => {
             client.subscribe(probe, {
                 callback: (error) => {

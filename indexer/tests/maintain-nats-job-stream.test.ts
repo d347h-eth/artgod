@@ -35,6 +35,7 @@ function fixture(state: NatsJobStreamSnapshot, probe = WRITABLE) {
         reconcileMaxAge: vi.fn().mockResolvedValue(undefined),
         removeAcknowledged: vi.fn().mockResolvedValue(20),
         probeWritable: vi.fn().mockResolvedValue(probe),
+        provisionConsumers: vi.fn().mockResolvedValue(undefined),
     };
     return {
         administration,
@@ -135,6 +136,17 @@ describe("acknowledged jobs cleanup", () => {
 });
 
 describe("MaintainNatsJobStream", () => {
+    it("fails startup when a durable cannot be safely provisioned", async () => {
+        const { administration, useCase } = fixture(snapshot());
+        administration.provisionConsumers.mockRejectedValue(
+            new Error("incompatible durable"),
+        );
+        await expect(useCase.execute()).rejects.toThrow("incompatible durable");
+        expect(administration.removeAcknowledged).toHaveBeenCalledBefore(
+            administration.provisionConsumers,
+        );
+    });
+
     it("does no cleanup for a healthy backlog even after days offline", async () => {
         const { administration, useCase } = fixture(
             snapshot([consumer({ firstRetainedSequence: 80 })]),

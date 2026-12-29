@@ -118,8 +118,16 @@ Order validation uses both existing permits for needed current-order work in
 main. Historical hints are filtered/coalesced before requiring RPC validation.
 
 Budget messages are transient request/reply, outside the durable jobs stream.
-Installed desktop uses the native NATS protocol over its existing loopback TCP
-connection. Each metrics-enabled client samples broker PING/PONG and a
+Installed workers use a role-specific NATS subject for each action. The broker
+restricts publication to that role. The scheduler uses the exact subscription
+to select the caller, accepts only that caller's current-epoch RPC reply inbox
+and scopes permit IDs, release and cancellation to the caller. Its own permits
+use the same allocator in process. Each role can queue at most an equal share
+of the 1,024 pending slots (170 for six roles, rounded down). Expired requests
+and leases are removed before testing capacity. Rate and concurrency limits
+remain shared. Source and public workers retain the unscoped wire format.
+
+Each metrics-enabled client samples broker PING/PONG and a
 quota-independent allocator reply every five seconds; see
 [coordination measurements](10-observability-and-metrics.md#rpc-coordination-health).
 Transport waiters and attempt leases are bounded; a caller can rejoin quota

@@ -210,10 +210,9 @@ address SL-003 and SL-004. There is no cross-process job catalog to exceed
 the message limit. Userland releases confirmed rejections and checks for a
 committed request receipt when a response is lost.
 
-Two high-priority findings remain open.
-
-- **SL-005** tracks [untrusted resource fetching](#untrusted-resource-fetching).
-- **SL-007** tracks [NATS consumer provisioning](#nats-consumer-provisioning).
+**SL-005** remains open for [untrusted resource fetching](#untrusted-resource-fetching).
+Startup maintenance now owns [NATS consumer provisioning](#nats-consumer-provisioning)
+for SL-007.
 
 Installed Userland supports [collection purge](../backend/01-api-and-application-architecture.md#collection-lifecycle-controls-and-purge).
 It cannot stop all producers or cancel marketplace orders. Work in progress
@@ -230,7 +229,8 @@ fixtures are an adapter proof, not a shipped namespace-chat product.
 ### Untrusted resource fetching
 
 [BKL-083](../planning/01-unified-backlog.md#correctness-and-safety) tracks SL-005.
-Backend collection inspection and indexer metadata and image fetching accept
+Installed bootstrap probes require Manage collections. That permission controls
+who may request a probe. Backend inspection and indexer metadata and image fetching accept
 collection-supplied URLs. Direct requests and redirects can reach local or
 private services. The current timeout ends at response headers, and metadata
 JSON decoding lacks a byte limit.
@@ -244,18 +244,16 @@ explicit operator configuration. Collection input must never grant that access.
 
 ### NATS consumer provisioning
 
-[BKL-084](../planning/01-unified-backlog.md#correctness-and-safety) tracks SL-007.
-An installed worker's current credential can use an allowed JetStream consumer
-API with a delivery destination outside its role. The review demonstrated
-delivery to a different role's inbox. The broker checks the API subject and
-filter, while the client chooses the delivery destination inside the payload.
-
-Enforce the destination even when a caller uses the credential directly.
-Consider having native-supervised maintenance provision consumers and letting
-workers attach to their assigned consumers. Verify denied cross-role, management
-and job destinations alongside successful delivery and acknowledgement. Preserve
-main and gap consumers, bidding signals, pending work and acknowledgement
-progress across reconnects, runtime epoch changes and existing-store upgrades.
+The broker checks the consumer API subject and filter. The caller controls
+delivery and retry settings inside the payload. To close
+[BKL-084](../planning/01-unified-backlog.md#correctness-and-safety), only the
+short-lived installed maintenance role may create or update durables. It
+reconciles main, gap and bidding consumers before workers start. Each delivery
+address belongs to the current epoch and the consumer's role. Subscribers
+verify the assigned durable, attach and acknowledge deliveries. Reconnection
+uses the same address. On the next startup, maintenance updates the address
+in place so queued work and acknowledgement progress survive. An incompatible
+or still-bound durable blocks startup without deleting it.
 
 ## Verification
 
