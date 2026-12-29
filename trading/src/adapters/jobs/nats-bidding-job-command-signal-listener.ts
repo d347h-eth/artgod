@@ -1,7 +1,10 @@
 import { resolveNatsConnectionOptions } from "@artgod/shared/security/nats-runtime";
 import { subscribeNatsPushConsumer } from "@artgod/shared/queue/nats-push-consumer";
 import { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";
-import { NATS_TRADING_SIGNAL_MAX_AGE_NANOS } from "@artgod/shared/queue/nats-trading-signals";
+import {
+    NATS_BIDDING_SIGNAL_MAX_ACK_PENDING,
+    NATS_TRADING_SIGNAL_MAX_AGE_NANOS,
+} from "@artgod/shared/queue/nats-trading-signals";
 import {
     JSONCodec,
     RetentionPolicy,
@@ -70,6 +73,7 @@ export class NatsBiddingJobCommandSignalListener {
                     consumerName: this.config.consumerName,
                     subject: this.subject,
                     deliverPolicy: DeliverPolicy.New,
+                    maxAckPending: NATS_BIDDING_SIGNAL_MAX_ACK_PENDING,
                 },
             );
         } catch (error) {
@@ -80,7 +84,6 @@ export class NatsBiddingJobCommandSignalListener {
 
         const codec = JSONCodec<TradingBiddingJobsChangedSignal>();
         let stopping = false;
-        const tasks = new Set<Promise<void>>();
         const loop = (async () => {
             for await (const message of subscription) {
                 if (stopping) {
@@ -88,67 +91,60 @@ export class NatsBiddingJobCommandSignalListener {
                     continue;
                 }
 
-                const task = (async () => {
-                    let signal: TradingBiddingJobsChangedSignal;
-                    try {
-                        signal = codec.decode(message.data);
-                    } catch (error) {
-                        log.warn(
-                            "invalidSignalPayload",
-                            "Dropping invalid bidding job signal payload",
-                            toErrorLogFields(error),
-                        );
-                        message.term();
-                        return;
-                    }
+                let signal: TradingBiddingJobsChangedSignal;
+                try {
+                    signal = codec.decode(message.data);
+                } catch (error) {
+                    log.warn(
+                        "invalidSignalPayload",
+                        "Dropping invalid bidding job signal payload",
+                        toErrorLogFields(error),
+                    );
+                    message.term();
+                    continue;
+                }
 
-                    if (
-                        signal.kind !==
-                        TRADING_JOB_SIGNAL_KIND.BiddingJobsChanged
-                    ) {
-                        log.warn(
-                            "unsupportedSignalKind",
-                            "Dropping unsupported bidding job signal kind",
-                            { signalKind: String(signal.kind) },
-                        );
-                        message.term();
-                        return;
-                    }
+                if (
+                    signal?.kind !==
+                        TRADING_JOB_SIGNAL_KIND.BiddingJobsChanged ||
+                    !Array.isArray(signal.commandIds) ||
+                    !Array.isArray(signal.jobIds)
+                ) {
+                    log.warn(
+                        "unsupportedSignalKind",
+                        "Dropping unsupported bidding job signal kind",
+                        { signalKind: String(signal?.kind) },
+                    );
+                    message.term();
+                    continue;
+                }
 
-                    try {
-                        log.info(
-                            "signalReceived",
-                            "Received bidding job wake-up signal",
-                            {
-                                commandCount: signal.commandIds.length,
-                                jobCount: signal.jobIds.length,
-                            },
-                        );
-                        await handler(signal);
-                        message.ack();
-                    } catch (error) {
-                        log.warn(
-                            "signalHandlingFailed",
-                            "Bidding job signal handling failed; message will be retried",
-                            toErrorLogFields(error),
-                        );
-                        message.nak();
-                    }
-                })();
-
-                tasks.add(task);
-                task.finally(() => tasks.delete(task));
+                try {
+                    log.info(
+                        "signalReceived",
+                        "Received bidding job wake-up signal",
+                        {
+                            commandCount: signal.commandIds.length,
+                            jobCount: signal.jobIds.length,
+                        },
+                    );
+                    await handler(signal);
+                    message.ack();
+                } catch (error) {
+                    log.warn(
+                        "signalHandlingFailed",
+                        "Bidding job signal handling failed; message will be retried",
+                        toErrorLogFields(error),
+                    );
+                    message.nak();
+                }
             }
         })();
 
         return {
             shutdown: async () => {
                 stopping = true;
-                subscription.drain();
-                await loop.catch(() => undefined);
-                if (tasks.size > 0) {
-                    await Promise.allSettled(Array.from(tasks));
-                }
+                await Promise.allSettled([subscription.drain(), loop]);
                 await connection.drain().catch(() => undefined);
             },
         };

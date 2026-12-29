@@ -6,6 +6,7 @@ import {
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import {
     NATS_BIDDING_SIGNAL_CONSUMER,
+    NATS_BIDDING_SIGNAL_MAX_ACK_PENDING,
     NATS_TRADING_SIGNAL_MAX_AGE_NANOS,
 } from "@artgod/shared/queue/nats-trading-signals";
 import { provisionNatsPushConsumer } from "@artgod/shared/queue/nats-push-consumer";
@@ -115,6 +116,7 @@ export async function provisionInstalledConsumers(
             consumerName: NATS_BIDDING_SIGNAL_CONSUMER,
             subject: tradingBiddingJobsChangedSubject(streamPrefix),
             deliverPolicy: DeliverPolicy.New,
+            maxAckPending: NATS_BIDDING_SIGNAL_MAX_ACK_PENDING,
         },
     );
 }

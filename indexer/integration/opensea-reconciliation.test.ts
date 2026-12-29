@@ -22,7 +22,7 @@ import {
     resolveNatsJobSubject,
 } from "@artgod/shared/queue/nats-job-stream";
 import { DEFAULT_DESKTOP_NATS_VERSION } from "../../scripts/build/native-runtime-dependencies.mjs";
-import { runWorker } from "../src/application/worker-runner.js";
+import { runWorker } from "../src/runtime/worker-runner.js";
 import { OpenSeaMarketScheduling } from "../src/application/offchain/opensea-reconcile.js";
 import { VenueReader } from "../src/application/offchain/market-fetch.js";
 import { ORDERBOOK_JOB, ORDERBOOK_VENUE } from "../src/domain/orderbook.js";

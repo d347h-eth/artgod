@@ -3,10 +3,15 @@ import {
     outboxRetryDelayMs,
 } from "@artgod/shared/queue/outbox-retry";
 import { logger } from "@artgod/shared/utils";
-import type { JobEnvelope, QueuePublication } from "../../domain/jobs.js";
-import type { QueueName } from "../../domain/queues.js";
-import type { QueuePort } from "../../ports/queue.js";
 import {
+    assertJobEnvelope,
+    type JobEnvelope,
+    type QueuePublication,
+} from "../../domain/jobs.js";
+import type { QueueName } from "../../domain/queues.js";
+import { QueuePublicationRejected, type QueuePort } from "../../ports/queue.js";
+import {
+    assertQueueOutboxPublicationQueue,
     QUEUE_OUTBOX_STATUS,
     QUEUE_OUTBOX_RETRY_POLICY,
     type QueueOutboxRetryPolicy,
@@ -61,6 +66,7 @@ export type QueueOutboxDrainerOptions = {
     retryBaseDelayMs?: number;
     retryMaxDelayMs?: number;
     onPage?: (count: number) => void;
+    stopping?: () => boolean;
     onRetryDue?: (at: number) => void;
     onPublishFailure?: (
         job: JobEnvelope,
@@ -72,8 +78,8 @@ export type QueueOutboxDrainerOptions = {
     };
 };
 
-// Ordinary jobs have bounded attempts; required publications keep retrying with
-// the same capped delays until the broker accepts it.
+// Ordinary jobs have bounded attempts. Required publications retain the
+// same identity across transient failures and lost acceptance replies.
 export const QUEUE_OUTBOX_DRAINER_DEFAULTS = {
     PollMs: 1_000,
     Limit: 100,
@@ -129,6 +135,7 @@ export function startQueueOutboxDrainer(
                 again = false;
                 const processed = await drainQueueOutbox(outbox, queue, {
                     ...options,
+                    stopping: () => stopped,
                     onRetryDue,
                     onPage: (count) => {
                         if (
@@ -140,7 +147,7 @@ export function startQueueOutboxDrainer(
                     },
                 });
                 if (processed > 0) again = true;
-                if (again)
+                if (again && !stopped)
                     await new Promise<void>((resolve) => setImmediate(resolve));
             } while (again && !stopped);
         } catch (error) {
@@ -197,6 +204,7 @@ export async function drainQueueOutbox(
             options.onPage?.(due.length);
             let published = 0;
             for (const row of due) {
+                if (options.stopping?.()) break;
                 const attempts = row.attempts + 1;
                 try {
                     await observeProcessing(
@@ -204,9 +212,7 @@ export async function drainQueueOutbox(
                         QUEUE_OUTBOX_OPERATION.Publish,
                         { queue: row.queueName, attempt: attempts },
                         async () => {
-                            const job = JSON.parse(
-                                row.jobJson,
-                            ) as JobEnvelope<unknown>;
+                            const job = decodePublication(row);
                             let publication: void | QueuePublication;
                             try {
                                 publication = await queue.publish(
@@ -247,11 +253,12 @@ export async function drainQueueOutbox(
                     );
                 } catch (error) {
                     const terminal =
-                        row.retryPolicy !==
+                        error instanceof QueuePublicationRejected ||
+                        (row.retryPolicy !==
                             QUEUE_OUTBOX_RETRY_POLICY.Required &&
-                        attempts >=
-                            (options.maxAttempts ??
-                                QUEUE_OUTBOX_DRAINER_DEFAULTS.MaxAttempts);
+                            attempts >=
+                                (options.maxAttempts ??
+                                    QUEUE_OUTBOX_DRAINER_DEFAULTS.MaxAttempts));
                     const nextAttemptAt = terminal
                         ? 0
                         : Date.now() + resolveRetryDelayMs(attempts, options);
@@ -276,6 +283,20 @@ export async function drainQueueOutbox(
             return published;
         },
     );
+}
+
+function decodePublication(row: QueueOutboxDrainRecord): JobEnvelope {
+    try {
+        const job = JSON.parse(row.jobJson) as JobEnvelope;
+        assertJobEnvelope(job, row.queueName);
+        assertQueueOutboxPublicationQueue(row.queueName, job.workClass);
+        return job;
+    } catch (error) {
+        // A parser exception can contain a slice of the original payload.
+        throw new QueuePublicationRejected("Invalid outbox envelope", {
+            cause: error,
+        });
+    }
 }
 
 function resolveRetryDelayMs(

@@ -1,5 +1,4 @@
 import {
-    DEAD_LETTER_ARCHIVE_KIND,
     DEAD_LETTER_KIND,
     retainsOrderbookFailure,
     type DeadLetterPayload,
@@ -13,6 +12,7 @@ import { subscribeNatsPushConsumer } from "@artgod/shared/queue/nats-push-consum
 import { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";
 import {
     connect,
+    ErrorCode,
     DeliverPolicy,
     JSONCodec,
     RetentionPolicy,
@@ -35,17 +35,22 @@ import {
     decodeSyncWorkClass,
     type SyncWorkClass,
 } from "@artgod/shared/types/sync-work-class";
-import type { JobEnvelope, QueuePublication } from "../../domain/jobs.js";
+import {
+    assertJobEnvelope,
+    type JobEnvelope,
+    type QueuePublication,
+} from "../../domain/jobs.js";
 import { logger } from "@artgod/shared/utils";
 import {
     UNSUPPORTED_JOB_POLICY,
     UNSUPPORTED_JOB_LOG,
 } from "../../domain/unsupported-job.js";
-import type {
-    QueueMessage,
-    QueueReplayBoundary,
-    QueuePort,
-    SubscribeOptions,
+import {
+    QueuePublicationRejected,
+    type QueueMessage,
+    type QueueReplayBoundary,
+    type QueuePort,
+    type SubscribeOptions,
 } from "../../ports/queue.js";
 
 export type NatsQueueConfig = {
@@ -99,14 +104,29 @@ export class NatsJetStreamQueue implements QueuePort {
             decodeSyncWorkClass(message.workClass),
         );
         const codec = JSONCodec<JobEnvelope<TPayload>>();
-        const published = await this.js.publish(
-            subject,
-            codec.encode(message),
-            {
-                msgID: message.jobId,
-            },
-        );
-        return { streamId: this.streamId, sequence: published.seq };
+        try {
+            const published = await this.js.publish(
+                subject,
+                codec.encode(message),
+                {
+                    msgID: message.jobId,
+                },
+            );
+            return { streamId: this.streamId, sequence: published.seq };
+        } catch (error) {
+            const code = (error as { code?: unknown } | null)?.code;
+            if (
+                code === ErrorCode.MaxPayloadExceeded ||
+                code === ErrorCode.PermissionsViolation ||
+                code === ErrorCode.BadSubject ||
+                code === ErrorCode.BadPayload
+            ) {
+                throw new QueuePublicationRejected(String(error), {
+                    cause: error,
+                });
+            }
+            throw error;
+        }
     }
 
     private retainFailure(
@@ -160,14 +180,18 @@ export class NatsJetStreamQueue implements QueuePort {
         await this.ensureStream();
         const subject = this.subjectForQueue(queue, options.workClass);
         const codec = JSONCodec<JobEnvelope<TPayload>>();
-        const sub = await subscribeNatsPushConsumer(this.js, this.jsm.consumers, {
-            stream: this.streamName,
-            consumerName: options.consumerName,
-            subject,
-            deliverPolicy: DeliverPolicy.All,
-            maxAckPending: options.maxInFlight,
-            ackWaitMs: options.ackWaitMs,
-        });
+        const sub = await subscribeNatsPushConsumer(
+            this.js,
+            this.jsm.consumers,
+            {
+                stream: this.streamName,
+                consumerName: options.consumerName,
+                subject,
+                deliverPolicy: DeliverPolicy.All,
+                maxAckPending: options.maxInFlight,
+                ackWaitMs: options.ackWaitMs,
+            },
+        );
         const archiveFailures =
             retainsOrderbookFailure(queue) ||
             queue === QUEUE_NAMES.OrdersUpdateById;
@@ -187,31 +211,7 @@ export class NatsJetStreamQueue implements QueuePort {
                             throw new Error(
                                 "Queue work class differs from its subject",
                             );
-                        if (
-                            !data ||
-                            typeof data !== "object" ||
-                            typeof data.jobId !== "string" ||
-                            !data.jobId ||
-                            typeof data.kind !== "string" ||
-                            !data.kind ||
-                            data.queue !== queue ||
-                            !Number.isSafeInteger(data.chainId) ||
-                            (data.chainId <= 0 &&
-                                !(
-                                    data.chainId === 0 &&
-                                    data.kind === DEAD_LETTER_ARCHIVE_KIND &&
-                                    queue === QUEUE_NAMES.DeadLetter
-                                )) ||
-                            !Number.isSafeInteger(data.scheduledAt) ||
-                            data.scheduledAt < 0
-                        )
-                            throw new Error("Invalid queue envelope");
-                        if (
-                            data.attempt != null &&
-                            (!Number.isSafeInteger(data.attempt) ||
-                                data.attempt < 0)
-                        )
-                            throw new Error("Invalid queue attempt");
+                        assertJobEnvelope(data, queue);
                         data.attempt = Math.max(
                             data.attempt ?? 0,
                             // The SDK's legacy redeliveryCount is also one-based.

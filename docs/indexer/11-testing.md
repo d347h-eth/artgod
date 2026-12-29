@@ -326,6 +326,9 @@ outbox, SQLite and range/fanout implementations across:
   outage after five failed writes and healthy eventual recovery;
 - worker death after rollback, during RPC, after acquisition before publication,
   and during partial publication;
+- a stalled manual backfill in an isolated worker with a shortened lease
+  ceiling, including termination without an ACK, no late commit and successful
+  redelivery to a fresh worker;
 - broker restart over the retained private JetStream store;
 - accepted publication with a lost reply and stable identity inside NATS's
   dedupe window;

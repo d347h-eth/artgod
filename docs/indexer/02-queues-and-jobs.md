@@ -138,6 +138,8 @@ events, retained inline orders and failure reports use main delivery only.
 Sync, domain, bootstrap, collection-extension, OpenSea stream and offchain
 ingest can send a transient `artgod.outbox-wake.${streamPrefix}` hint after a
 write. Only domain listens for that hint. Its poll recovers missed wakes.
+On shutdown the drainer settles the current publication and leaves the rest
+of its page in SQLite.
 
 Subscribing:
 
@@ -161,6 +163,9 @@ Installed workers and the bidding signal listener check their durable's
 filter, delivery policy, inbox and limits, then bind without management
 rights. Reconnecting within an epoch uses the same address. Source and public
 deployments still provision their own consumers and keep existing inboxes.
+The trading wake consumer has one pending ACK slot. Its listener also awaits
+each reconciliation before reading another hint. Trading still polls its
+durable SQLite commands independently.
 
 The reconciliation scheduler can publish `orderbook.fetch` to the OpenSea and
 VVV queues. Collection activation also wakes VVV. The reconciliation worker
@@ -184,6 +189,16 @@ Worker retry and DLQ behavior are handled in `indexer/src/application/worker-run
 
 - If a job's `scheduledAt` is in the future, the worker nacks with delay.
 - If a handler throws, the message is nacked.
+- A delivery with lease renewal has a one-hour ceiling per attempt. This is
+  a last resort for stalled asynchronous handlers, well beyond the five-minute
+  market fetch timeout and typical RPC or SQLite retries. On expiry the runtime
+  stops the worker process without acknowledging the message. The old handler
+  cannot keep a writer or an in-process gate alive after redelivery. The desktop
+  supervisor restarts core services and a running trading bot needs a fresh
+  manual unlock. A standalone worker needs a process restart. A legitimately
+  slow backfill or RPC quota wait can also hit this limit. Use smaller ranges
+  or review provider capacity if the same job repeatedly expires. This timer
+  cannot interrupt synchronous code that blocks the Node event loop.
 - The by-ID consumer retries application failures. For malformed envelopes and
   selected orderbook failures, the queue adapter can transfer the original
   into SQLite before acknowledging. Domain and offchain ingest have
@@ -262,8 +277,11 @@ and matching progress together. See [gap scheduling](03-scheduler-worker.md#perp
 and [resync](06-reorg-handling.md#resync-after-rollback).
 
 Required sync follow-ups use `retry_policy = required` and stable IDs qualified
-by the chain revision. The outbox publisher retries them indefinitely with
-capped backoff. A lost broker reply retries the same identity without remote
+by the chain revision. The outbox publisher retries transient failures with
+capped backoff. An invalid envelope, oversized publication, bad subject or
+explicit publish permission rejection is retained as `failed_terminal` with
+the original bytes and error in `queue_outbox`. Affected follow-ups require
+operator repair and replay. A lost broker reply retries the same identity without remote
 acquisition. Accepted sync follow-ups are removed; ordinary workflows keep their
 bounded retry policy and sent receipts. Event-specific rows retain originating
 block identity and are removed by rollback; DB range projections remain pending

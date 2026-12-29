@@ -68,7 +68,8 @@ export const QUEUE_OUTBOX_STATUS = {
 export type QueueOutboxStatus =
     (typeof QUEUE_OUTBOX_STATUS)[keyof typeof QUEUE_OUTBOX_STATUS];
 
-// Required publications retry until broker acceptance or their owner's purge/rollback.
+// Required publications retry transient failures until acceptance. Rejected
+// or malformed publications remain in the outbox for repair.
 export const QUEUE_OUTBOX_RETRY_POLICY = {
     Bounded: "bounded",
     Required: "required",
