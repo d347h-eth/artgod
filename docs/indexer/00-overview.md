@@ -176,7 +176,7 @@ These assumptions are relied on by the implementation and should be preserved in
 ### Collection extension flow
 
 1. Bootstrap request resolution checks whether the collection contract plus token scope matches an embedded extension definition, persists the requested extension key on the run, and bootstrap start upserts a `collection_extension_installs` row before metadata snapshot work begins.
-2. Any successful canonical metadata write persists a metadata-refresh follow-up run. If an enabled extension exists, that run owns extension artifact jobs; otherwise it enqueues final stats recompute immediately.
+2. Canonical metadata refreshes retain a follow-up run. Ordinary refreshes with an enabled extension schedule artifact work. A confirmed 111K hatch needs no artifacts and enqueues final stats directly.
 3. Collection extension worker resolves the enabled install and executes extension-specific artifact refresh logic against normalized token state and onchain/metadata ports.
 4. Extension artifact results are upserted into `token_extension_artifacts`, extension-owned normalized rows are written into `token_attributes`, and the follow-up run enqueues final stats recompute once every required extension artifact job is terminal.
 5. Token image cache jobs remain independent side effects and upsert settled `token_image_cache` rows when collection policy asks for it.

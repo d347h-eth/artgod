@@ -51,7 +51,10 @@ operator-selected token, range, or whole-collection refresh.
 An enabled extension can also check an accepted representation directly.
 The [111K egg sweep](../extensions/01-collection-extensions.md#egg-hatches)
 passes confirmed artwork to the canonical store without a second fetch.
-An unsuccessful check leaves the existing metadata and pending retry schedule intact.
+It keeps the collection URL override and uses ordinary live image and
+animation selection. Bootstrap field choices apply only to the snapshot and
+its retries. An unsuccessful check leaves the existing metadata and pending
+retry schedule intact.
 
 ## Metadata Refresh Jobs
 
@@ -149,10 +152,11 @@ and skips the URI call. Templates affect only the metadata URL.
 Raw debug JSON keeps its source URLs. Pending retries read the setting from
 the collection when claimed.
 
-Inspection and ingestion use the same metadata GET. Fetch follows HTTP
+Inspection and ordinary ingestion use the same metadata GET. Fetch follows HTTP
 redirects. If a gateway responds to JSON negotiation with HTTP 302 but omits
 `Location`, repeat the same GET once with `Accept: */*` under the original
 attempt deadline. Redirect destinations are never taken from JSON bodies.
+The single-request extension probe reports redirects as failures and never follows them.
 
 ## Metadata Fetching
 
@@ -215,7 +219,7 @@ Bootstrap token-image caching is intentionally downstream from this metadata wri
 
 Collection extensions do **not** replace the canonical metadata domain.
 
-Current behavior:
+Ordinary bootstrap and domain refreshes follow these steps.
 
 1. canonical metadata resolution/fetch/normalization completes first
 2. `token_metadata` and metadata-sourced normalized attribute rows are committed
@@ -224,6 +228,10 @@ Current behavior:
 5. bootstrap-worker can also seed extension-owned artifact tasks that do not come from canonical metadata rows, in the same transaction as metadata-derived extension tasks
 6. collection-extension-worker performs extension-specific artifact refresh
 7. collection-extension-worker replaces any extension-owned normalized traits and writes `token_extension_artifacts`
+
+An extension poll that declares `refreshArtifacts: false` finalizes the stats
+run in the canonical transaction and bypasses the artifact queue. Image
+refresh remains subject to collection policy.
 
 This split is intentional:
 

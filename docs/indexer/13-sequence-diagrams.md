@@ -295,8 +295,8 @@ sequenceDiagram
 ## Canonical Metadata Refresh + Collection Extension Artifacts
 
 For an [offchain hatch](../extensions/01-collection-extensions.md#egg-hatches)
-the extension worker uses the canonical store directly. Checks that find no
-transition end before the write and follow-up steps.
+the extension worker uses the canonical store and releases stats directly.
+Unchanged eggs, rejected artwork and failed probes produce no follow-up work.
 
 ```mermaid
 sequenceDiagram
@@ -309,35 +309,32 @@ sequenceDiagram
     participant RPC as RPC Node
     participant MetaHTTP as Metadata Fetcher
 
-    alt Sync refresh
+    alt Sync refresh with an enabled extension
         Sync->>NATS: Publish metadata refresh job
         NATS-->>Domain: metadata refresh job
         Domain->>RPC: Resolve tokenURI
         Domain->>MetaHTTP: Fetch / parse metadata
         Domain->>DB: Commit canonical metadata
         Domain->>DB: Persist follow-up run, tasks, and outbox jobs
+        Domain->>NATS: Drain collection-extension.refresh-artifacts outbox
+        NATS-->>Ext: collection-extension.refresh-artifacts
+        Ext->>DB: Read enabled install + normalized attributes
+        opt Extension generates artifacts
+            Ext->>RPC: Read collection-specific artifact inputs
+            Ext->>MetaHTTP: Parse/fetch extension metadata if needed
+            Ext->>DB: Upsert artifact/traits
+        end
+        Ext->>DB: Finalize follow-up and retain stats when last task settles
     else Confirmed 111K hatch
-        Ext->>DB: Select current eggs
-        Ext->>RPC: Read baseURI once unless a URL template applies
-        Ext->>MetaHTTP: Check each eligible egg
-        Ext->>DB: Recheck egg and commit artwork with follow-ups
+        Ext->>DB: Select owned eggs without active metadata work
+        Ext->>RPC: First eligible egg only, read baseURI unless a template applies
+        Ext->>DB: Recheck install and token
+        Ext->>MetaHTTP: One GET, no redirects
+        Ext->>DB: Recheck and commit artwork, catalog, stats and eligible image work together
     end
-    Domain->>NATS: Drain collection-extension.refresh-artifacts outbox
-
-    NATS-->>Ext: collection-extension.refresh-artifacts
-    Ext->>DB: Read enabled install + normalized attributes
-    opt Extension generates artifacts
-        Ext->>RPC: Read collection-specific artifact inputs
-        Ext->>MetaHTTP: Parse/fetch extension metadata if needed
-        Ext->>DB: Upsert artifact/traits
-    end
-    Ext->>DB: Mark task terminal
-    alt Last required extension task is terminal
-        Ext->>DB: Finalize follow-up + insert stats outbox row
-        Domain->>NATS: Drain metadata stats recompute outbox
-        NATS-->>Domain: domain.metadata.stats-recompute
-        Domain->>DB: Replace collection trait stats transactionally
-    end
+    Domain->>NATS: Drain metadata stats recompute outbox
+    NATS-->>Domain: domain.metadata.stats-recompute
+    Domain->>DB: Replace collection trait stats transactionally
 ```
 
 ## OpenSea Stream + Reconcile

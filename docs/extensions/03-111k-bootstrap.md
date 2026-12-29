@@ -80,7 +80,8 @@ warehouses and relics, and artwork metadata explicitly categorized as an egg,
 are ready without `collection block`. Other responses still require that root;
 a declared reveal flag does not replace it. Once the collection is live,
 [periodic egg checks](01-collection-extensions.md#egg-hatches) can discover a
-hatch even without a metadata event.
+hatch even without a metadata event. Hatches use live media selection.
+A blank animation field during bootstrap does not suppress later animated artwork.
 The extension schedules incomplete-content checks at absolute ages of 5m, 15m,
 1h, 3h, 5h, 8h, 13h, 21h and 24h after the first incomplete response. A final
 unsuccessful check leaves an exhausted obligation outside automatic work;

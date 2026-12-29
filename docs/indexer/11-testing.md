@@ -245,6 +245,13 @@ deterministic RPC/broker test doubles. They do not use a live chain, broker, or 
   and SQLite adapters to cover fixed root/origin/scope through several cursors,
   duplicate publication identity, orphan admission, ordinary/legacy envelopes,
   invalid scope/cursor rejection and large token IDs.
+- `tests/111k-egg-poll.test.ts` exercises indexed eligibility, RPC deferral,
+  request pacing and backoff, rejection diagnostics, live media selection and
+  direct stats settlement. `tests/trait-catalog.test.ts` covers exhausted-row
+  cleanup, rollback, competing refreshes and commit-time ownership.
+  `tests/http-metadata-fetcher.test.ts` covers single-request failures, and
+  `tests/market-fetch.test.ts` verifies the shared one-hour server delay cap
+  against a persisted VVV read.
 - `tests/sync-result-canonical.test.ts` verifies atomic rejection of orphaned
   facts and hints across every sync output group, mismatched receipts, missing
   headers, conflicting stored/duplicate headers and mixed parent chains. It also

@@ -337,7 +337,10 @@ dedicated boundary.
 Metadata stats recompute jobs use `domain.metadata.stats-recompute` on
 `metadata-stats`. Bootstrap finalization, canonical metadata refresh follow-ups,
 and extension-artifact terminality publish this job only after their owning
-state is committed.
+state is committed. A confirmed [111K hatch](../extensions/01-collection-extensions.md#egg-hatches)
+retains the stats job directly in the canonical write transaction. It skips
+`collection-extension.refresh-artifacts` and shares the normal ten-second
+stats deduplication window.
 
 `offchain.order.raw` jobs are produced by the OpenSea stream/bootstrap/reconcile workers and consumed by the offchain ingest worker. These payloads carry:
 
@@ -399,6 +402,8 @@ metadata sync, token/range refresh and pending completion when the collection
 image cache mode is `refresh_on_metadata`. Initial sync and pending completion
 retain required image jobs with the canonical write through the SQLite outbox,
 so first-fetch success and delayed metadata both populate the cache.
+The collection-extension worker also retains an image job on a confirmed
+hatch under the same cache policy. The domain worker publishes and consumes it.
 
 `token-image-cache.refresh-collection` jobs are produced by the backend when a collection image cache policy switches to an active mode or changes max dimension. They are consumed by `domain-worker` in cursor pages and produce settled `token_image_cache` rows.
 
