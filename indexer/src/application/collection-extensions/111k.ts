@@ -27,12 +27,15 @@ import type {
     MetadataTarget,
 } from "../../domain/metadata-pending.js";
 import { decodeNftTransferLog } from "../nft-transfers.js";
+import { normalizeMetadataAttributes } from "../../domain/attributes.js";
 import type {
     CollectionExtensionBootstrapEnumerationContext,
+    CollectionMetadataPoll,
     IndexerCollectionExtension,
 } from "./types.js";
 
 export const NFT111K_READ_FUNCTION = {
+    BaseUri: "baseURI",
     TotalSupply: "totalSupply",
     GetTokenInfos: "getTokenInfos",
 } as const;
@@ -91,6 +94,21 @@ export function isNft111kMetadataReady(
     target: MetadataTarget,
     metadata: TokenMetadata,
 ): boolean {
+    return hasReadyRepresentation(target.tokenId, metadata, false);
+}
+
+function isArtworkId(id: bigint): boolean {
+    return (
+        id >= NFT111K_TOKEN_RANGES.Artwork.first &&
+        id <= NFT111K_TOKEN_RANGES.Artwork.last
+    );
+}
+
+function hasReadyRepresentation(
+    id: string,
+    metadata: TokenMetadata,
+    requireArtwork: boolean,
+): boolean {
     const image = metadata.image?.trim().split(/[?#]/, 1)[0];
     if (!image || image === NFT111K_METADATA.PlaceholderImage) return false;
     let raw: unknown;
@@ -100,7 +118,7 @@ export function isNft111kMetadataReady(
         return false;
     }
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
-    const normalizedId = normalizeEvmTokenId(target.tokenId);
+    const normalizedId = normalizeEvmTokenId(id);
     if (normalizedId === null) return false;
     const tokenId = BigInt(normalizedId);
     if (
@@ -108,14 +126,13 @@ export function isNft111kMetadataReady(
             (range) => tokenId >= range.first && tokenId <= range.last,
         )
     )
-        return true;
+        return !requireArtwork;
     if (
-        tokenId >= NFT111K_TOKEN_RANGES.Artwork.first &&
-        tokenId <= NFT111K_TOKEN_RANGES.Artwork.last &&
+        isArtworkId(tokenId) &&
         Reflect.get(raw, NFT111K_METADATA.Category) === NFT111K_METADATA.Egg
     )
         // An egg is a complete current representation, independent of its future artwork reveal.
-        return true;
+        return !requireArtwork;
     if (
         NFT111K_METADATA.RevealStatus in raw &&
         Reflect.get(raw, NFT111K_METADATA.RevealStatus) !==
@@ -130,11 +147,54 @@ export function isNft111kMetadataReady(
     );
 }
 
+const baseUriAbi = parseAbi([
+    `function ${NFT111K_READ_FUNCTION.BaseUri}() view returns (string)`,
+]);
+
+export const nft111kEggPoll: CollectionMetadataPoll = {
+    chainId: NFT111K_MAINNET_CHAIN_ID,
+    contract: NFT111K_MAINNET_CONTRACT_ADDRESS,
+    trait: { key: NFT111K_METADATA.Type, value: NFT111K_METADATA.Egg },
+    minimumSweepMs: 15 * MINUTE_MS,
+    includes: (id) => normalizeEvmTokenId(id) === id && isArtworkId(BigInt(id)),
+    createUriReader(rpc) {
+        let base: string | undefined;
+        return async (tokenId) => {
+            if (!base) {
+                const uri = await rpc.readContract({
+                    address: NFT111K_MAINNET_CONTRACT_ADDRESS as Hex,
+                    abi: baseUriAbi,
+                    functionName: NFT111K_READ_FUNCTION.BaseUri,
+                });
+                if (
+                    typeof uri !== "string" ||
+                    !uri.startsWith("https://") ||
+                    !uri.endsWith("/")
+                )
+                    throw new Error("Invalid 111K metadata base URI");
+                base = uri;
+            }
+            // The deployed contract builds tokenURI from the mutable base and decimal token ID.
+            return base + tokenId + ".json";
+        };
+    },
+    isTransition(tokenId, metadata) {
+        if (!hasReadyRepresentation(tokenId, metadata, true)) return false;
+        // Conflicting blocks or a remaining egg type would leave the token unclassified.
+        return (
+            nft111kTraitCatalog.classify(
+                normalizeMetadataAttributes(metadata.attributes),
+            ).parent !== null
+        );
+    },
+};
+
 export const nft111kIndexerExtension: IndexerCollectionExtension = {
     key: NFT111K_EXTENSION_KEY,
     traitCatalog: nft111kTraitCatalog,
     isMetadataReady: isNft111kMetadataReady,
     metadataContentRetryPolicy: NFT111K_METADATA_CONTENT_RETRY_POLICY,
+    metadataPoll: nft111kEggPoll,
     enumerateBootstrapTokenIds,
     buildSyncWatchSpecs: () => [],
     // Existing canonical-metadata follow-ups can schedule these harmless jobs.
