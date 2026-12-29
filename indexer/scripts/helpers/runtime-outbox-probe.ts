@@ -21,7 +21,7 @@ import {
     startQueueOutboxDrainer,
 } from "../../src/application/queue-outbox/drainer.js";
 import { RevalidateMakerOrders } from "../../src/application/orders/revalidate-maker.js";
-import { runWorker } from "../../src/application/worker-runner.js";
+import { runWorker } from "../../src/runtime/worker-runner.js";
 import {
     DOMAIN_JOB_KIND,
     type DomainSyncPayload,

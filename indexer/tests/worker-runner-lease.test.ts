@@ -14,6 +14,26 @@ describe("worker acknowledgement renewal", () => {
     beforeEach(() => vi.useFakeTimers());
     afterEach(() => vi.useRealTimers());
 
+    it("requires an isolation boundary for renewable workers", async () => {
+        const queue: QueuePort = {
+            publish: vi.fn(),
+            subscribe: vi.fn(),
+            close: vi.fn(),
+        };
+        await expect(
+            runWorker(
+                queue,
+                {
+                    queue: QUEUE_NAMES.OrdersDomain,
+                    consumerName: "fixture",
+                    extendLeaseMs: 500,
+                },
+                async () => {},
+            ),
+        ).rejects.toThrow(/lease expiry/);
+        expect(queue.subscribe).not.toHaveBeenCalled();
+    });
+
     it("passes broker origin to the handler and defers lease contention without ACK or DLQ", async () => {
         let deliver!: (message: QueueMessage<unknown>) => Promise<void>;
         const publish = vi.fn();
@@ -95,6 +115,11 @@ describe("worker acknowledgement renewal", () => {
                 async () => {
                     await barrier;
                     if (fails) throw new Error("fixture scan failed");
+                },
+                {
+                    onLeaseExpired: () => {
+                        throw Error("unexpected expiry");
+                    },
                 },
             );
             const message: QueueMessage<unknown> = {

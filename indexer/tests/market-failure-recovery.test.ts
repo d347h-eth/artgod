@@ -16,6 +16,7 @@ import {
     type DeadLetterPayload,
 } from "../src/domain/dead-letter.js";
 import { ORDERBOOK_POLICY } from "../src/domain/orderbook.js";
+import { QUEUE_OUTBOX_STATUS } from "../src/domain/queue-outbox.js";
 import type { JobEnvelope } from "../src/domain/jobs.js";
 import { QUEUE_NAMES } from "../src/domain/queues.js";
 const report = (n: number): JobEnvelope<DeadLetterPayload> => ({
@@ -116,7 +117,11 @@ it("drains several pages immediately with a damaged first report", async () => {
                 .prepare("SELECT job_id,status,attempts FROM queue_outbox")
                 .all(),
         ).toEqual([
-            { job_id: "report-0", status: "failed_retry", attempts: 1 },
+            {
+                job_id: "report-0",
+                status: QUEUE_OUTBOX_STATUS.FailedTerminal,
+                attempts: 1,
+            },
         ]);
     } finally {
         await stop();

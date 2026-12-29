@@ -151,7 +151,7 @@ describe("pipeline work allocation", () => {
     it("creates separate durable slots and retains quota deferrals even after many broker deliveries", async () => {
         const subscriptions: Array<{
             options: SubscribeOptions;
-            handler: (message: QueueMessage) => Promise<void>;
+            handler: (message: QueueMessage<unknown>) => Promise<void>;
         }> = [];
         const publish = vi.fn();
         const queue: QueuePort = {
@@ -161,7 +161,7 @@ describe("pipeline work allocation", () => {
                 subscriptions.push({
                     options,
                     handler: handler as (
-                        message: QueueMessage,
+                        message: QueueMessage<unknown>,
                     ) => Promise<void>,
                 });
                 return async () => {};
@@ -183,7 +183,12 @@ describe("pipeline work allocation", () => {
                 acceptGapWork: true,
             },
             handler,
-            { workScope: scope },
+            {
+                workScope: scope,
+                onLeaseExpired: () => {
+                    throw Error("unexpected expiry");
+                },
+            },
         );
         expect(
             subscriptions.map((s) => [

@@ -26,12 +26,17 @@ import {
 import { gapConsumerName } from "@artgod/shared/queue/nats-job-stream";
 import { getRpcBudgetDeferral } from "@artgod/shared/evm/rpc-budget";
 
+// A single quota wait may outlive several broker ACK windows. This last-resort
+// ceiling is deliberately much longer than normal provider and SQLite retries.
+const MAX_RENEWED_ATTEMPT_MS = 60 * 60_000;
+
 export type WorkerOptions = {
     queue: QueueName;
     consumerName: string;
     maxInFlight?: number;
     ackWaitMs?: number;
     extendLeaseMs?: number;
+    maxLeaseDurationMs?: number;
     maxAttempts?: number;
     deadLetterQueue?: QueueName;
     retryDelayMs?: number;
@@ -40,6 +45,8 @@ export type WorkerOptions = {
 };
 
 export type WorkerRuntimeHooks = {
+    // Non-cancellable work must be isolated before the broker retries it.
+    onLeaseExpired?: () => never;
     apm?: ApmPort;
     spanName?: string;
     admission?: { isCurrent(job: JobEnvelope): boolean };
@@ -55,6 +62,18 @@ export async function runWorker<TPayload>(
     ) => Promise<void>,
     runtimeHooks?: WorkerRuntimeHooks,
 ): Promise<() => Promise<void>> {
+    const expire = runtimeHooks?.onLeaseExpired;
+    const deadlineMs = options.maxLeaseDurationMs ?? MAX_RENEWED_ATTEMPT_MS;
+    if (options.extendLeaseMs || options.acceptGapWork) {
+        if (!expire)
+            throw new Error("Renewable workers require a lease expiry handler");
+        if (
+            !Number.isSafeInteger(deadlineMs) ||
+            deadlineMs <= 0 ||
+            deadlineMs > MAX_RENEWED_ATTEMPT_MS
+        )
+            throw new Error("Invalid worker lease duration");
+    }
     if (options.acceptGapWork) {
         const main = await runWorker(
             queue,
@@ -126,7 +145,25 @@ export async function runWorker<TPayload>(
                     }
 
                     let leaseTimer: ReturnType<typeof setInterval> | undefined;
-                    if (options.extendLeaseMs) {
+                    let deadline: ReturnType<typeof setTimeout> | undefined;
+                    if (options.extendLeaseMs && expire) {
+                        deadline = setTimeout(() => {
+                            clearInterval(leaseTimer);
+                            try {
+                                logger.error(
+                                    "Worker attempt exceeded its renewable lease",
+                                    {
+                                        queue: options.queue,
+                                        consumer: options.consumerName,
+                                        jobId: message.data.jobId,
+                                        attempt: message.data.attempt,
+                                        deadlineMs,
+                                    },
+                                );
+                            } finally {
+                                expire();
+                            }
+                        }, deadlineMs);
                         leaseTimer = setInterval(() => {
                             message.touch().catch(() => {});
                         }, options.extendLeaseMs);
@@ -255,6 +292,7 @@ export async function runWorker<TPayload>(
                         });
                     } finally {
                         if (leaseTimer) clearInterval(leaseTimer);
+                        clearTimeout(deadline);
                     }
                 },
             );

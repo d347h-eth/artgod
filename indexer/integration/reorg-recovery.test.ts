@@ -13,7 +13,7 @@ import { SYNC_WORK_CLASS } from "@artgod/shared/types/sync-work-class";
 import { resolveNatsJobStreamName } from "@artgod/shared/queue/nats-job-stream";
 import { buildIndexerTestWorker } from "../../scripts/build/build-indexer-test-worker.mjs";
 import { NatsJetStreamQueue } from "../src/infra/queue/nats.js";
-import { runWorker } from "../src/application/worker-runner.js";
+import { runWorker } from "../src/runtime/worker-runner.js";
 import { planSyncGapRepairBatches } from "../src/domain/sync-gap-repair.js";
 import { startQueueOutboxDrainer } from "../src/application/queue-outbox/drainer.js";
 import { SyncGapScheduler } from "../src/application/sync-gap-scheduler.js";
@@ -784,6 +784,65 @@ describe("isolated broker and process reorg recovery", () => {
         const resumed = await worker({ role: ROLE.Resync });
         await complete();
         await resumed.stop();
+    });
+
+    it("bounds a hung backfill lease and redelivers to a fresh process before any late write", async () => {
+        const job = {
+            jobId: "deadline-backfill",
+            kind: SYNC_JOB_KIND.BackfillRange,
+            queue: QUEUE_NAMES.BackfillSync,
+            chainId: F.ChainId,
+            collectionId,
+            attempt: 0,
+            scheduledAt: 0,
+            payload: {
+                fromBlock: F.Anchor + 1,
+                toBlock: F.Anchor + 1,
+                source: BACKFILL_SOURCE.ManualHistorical,
+                orderMaintenancePolicy:
+                    BACKFILL_ORDER_MAINTENANCE_POLICY.SkipGlobalMakerRevalidation,
+            },
+        };
+        const isolated = { role: ROLE.Manual, resume: false, publish: false };
+        const hung = await worker({
+            ...isolated,
+            holdAcquisition: true,
+            maxLeaseDurationMs: 700,
+        });
+        await queue.publish(job.queue, job);
+        await hung.wait(
+            () => hung.reports.some((r) => r.phase === PHASE.AcquisitionHeld),
+            "blocked publication RPC",
+        );
+        await waitForFixture(
+            () => hung.child.exitCode !== null,
+            "expired lease stops the worker",
+            3500,
+        );
+        expect(hung.child.exitCode).toBe(1);
+        expect(hung.reports.some((r) => r.phase === PHASE.Touch)).toBe(true);
+        expect(hung.reports.some((r) => r.phase === PHASE.Acknowledged)).toBe(
+            false,
+        );
+        expect(
+            services.storage.getBlockHash(F.ChainId, job.payload.fromBlock),
+        ).toBeNull();
+        const next = await worker(isolated);
+        await next.wait(
+            () =>
+                next.reports.some(
+                    (r) =>
+                        r.phase === PHASE.Acknowledged &&
+                        r.jobId === job.jobId &&
+                        (r.attempt ?? 0) > 1,
+                ),
+            "redelivery after lease expiry",
+        );
+        expect(
+            services.storage.getBlockHash(F.ChainId, job.payload.fromBlock),
+        ).toBe(syncBlockFixture(job.payload.fromBlock).hash);
+        expect(deadLetters).toHaveLength(0);
+        await next.stop();
     });
 
     it("retries acquisition after process death during RPC with intent and progress unchanged", async () => {

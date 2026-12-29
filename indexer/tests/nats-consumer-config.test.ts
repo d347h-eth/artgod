@@ -51,6 +51,9 @@ describe("NATS consumer config reconciliation", () => {
         expect(configs.get(NATS_BIDDING_SIGNAL_CONSUMER)?.deliver_policy).toBe(
             DeliverPolicy.New,
         );
+        expect(configs.get(NATS_BIDDING_SIGNAL_CONSUMER)?.max_ack_pending).toBe(
+            1,
+        );
         consumers.add.mockClear();
         await provision();
         expect(consumers.add).not.toHaveBeenCalled();

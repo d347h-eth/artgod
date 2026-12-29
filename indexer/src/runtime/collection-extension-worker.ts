@@ -28,7 +28,7 @@ import {
     handleCollectionExtensionRefreshArtifactsLifecycle,
     resolveCollectionExtensionArtifactLeaseRenewMs,
 } from "../application/collection-extensions/refresh-artifacts-lifecycle.js";
-import { runWorker } from "../application/worker-runner.js";
+import { runWorker } from "./worker-runner.js";
 import {
     COLLECTION_EXTENSION_JOB_KIND,
     type CollectionExtensionRefreshArtifactsPayload,

@@ -49,7 +49,7 @@ import { SqliteCollectionExtensions } from "../infra/collection-extensions/sqlit
 import { installedCatalogMapper } from "../application/collection-extensions/trait-catalog.js";
 import { CanonicalSyncJobAdmission } from "../application/canonical-sync-job-admission.js";
 import { SqliteStorage } from "../infra/storage/sqlite.js";
-import { runWorker } from "../application/worker-runner.js";
+import { runWorker } from "./worker-runner.js";
 import { enqueueMetadataRefreshFollowups } from "../application/metadata/refresh-followups.js";
 import { createMetadataRefreshRangeHandler } from "../application/metadata/refresh-range.js";
 import { SqliteMetadataRangeTokens } from "../infra/metadata/sqlite-metadata-range-tokens.js";

@@ -25,7 +25,7 @@ import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { NATS_BIDDING_SIGNAL_CONSUMER } from "@artgod/shared/queue/nats-trading-signals";
 import { NatsJetStreamQueue } from "../src/infra/queue/nats.js";
 import { NatsRpcBudget } from "../src/infra/rpc/nats-budget.js";
-import { runWorker } from "../src/application/worker-runner.js";
+import { runWorker } from "../src/runtime/worker-runner.js";
 import { resolveNatsConsumerDelivery } from "@artgod/shared/queue/nats-push-consumer";
 import { provisionInstalledConsumers } from "../src/infra/queue/nats-job-stream-maintenance.js";
 import {
@@ -932,6 +932,7 @@ try {
         NATS_BIDDING_SIGNAL_CONSUMER,
     );
     assert.equal(resumedBidder.created, previousBidder.created);
+    assert.equal(resumedBidder.config.max_ack_pending, 1);
     assert.equal(resumedBidder.ack_floor.stream_seq, pendingSignal.seq);
     assert(
         resumedBidder.config.deliver_subject?.startsWith(
@@ -996,9 +997,13 @@ try {
     const sources = [
         "indexer/scripts/verify-runtime-nats-security.ts",
         "indexer/scripts/helpers/runtime-outbox-probe.ts",
+        "indexer/src/domain/jobs.ts",
+        "indexer/src/ports/queue.ts",
         "indexer/src/domain/queue-outbox.ts",
         "indexer/src/infra/queue/sqlite-queue-outbox.ts",
         "indexer/src/application/queue-outbox/drainer.ts",
+        "indexer/src/application/worker-runner.ts",
+        "indexer/src/runtime/worker-runner.ts",
         "indexer/src/application/sync-range-processing.ts",
         "indexer/src/infra/storage/sqlite-sync-range-commit.ts",
         "indexer/src/domain/maker-revalidation.ts",
@@ -1014,6 +1019,7 @@ try {
         "indexer/src/runtime/opensea-reconcile-worker.ts",
         "shared/queue/nats-job-stream.ts",
         "shared/queue/nats-push-consumer.ts",
+        "shared/queue/nats-trading-signals.ts",
         "trading/src/adapters/jobs/nats-bidding-job-command-signal-listener.ts",
         "shared/security/nats-runtime.ts",
         "shared/queue/nats-rpc-budget.ts",

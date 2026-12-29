@@ -4,8 +4,15 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { db, setDbPath } from "@artgod/shared/database";
+import { connect, ErrorCode, NatsError, type NatsConnection } from "nats";
+import { NATS_JOB_STREAM_MAX_AGE_NANOS } from "@artgod/shared/queue/nats-job-stream";
+import { NatsJetStreamQueue } from "../src/infra/queue/nats.js";
+import { SYNC_FOLLOW_UP_KIND } from "../src/domain/sync-follow-ups.js";
 import { createMigrationRunner } from "@artgod/shared/migrations";
-import { drainQueueOutbox } from "../src/application/queue-outbox/drainer.js";
+import {
+    drainQueueOutbox,
+    startQueueOutboxDrainer,
+} from "../src/application/queue-outbox/drainer.js";
 import {
     DOMAIN_JOB_KIND,
     METADATA_STATS_RECOMPUTE_REASON,
@@ -35,6 +42,10 @@ import { QUEUE_OUTBOX_OPERATION } from "../src/application/queue-outbox/drainer.
 
 const CHAIN_ID = 1;
 const COLLECTION_ID = 7;
+vi.mock("nats", async (load) => ({
+    ...(await load<typeof import("nats")>()),
+    connect: vi.fn(),
+}));
 
 describe("queue outbox drainer", () => {
     beforeEach(async () => {
@@ -94,6 +105,98 @@ describe("queue outbox drainer", () => {
         expect(outbox.listDue(Date.now(), 100)).toHaveLength(rows.length);
     });
 
+    it("retains rejected required publications for repair, retries outages and sends later rows", async () => {
+        const outbox = new SqliteQueueOutbox();
+        const publish = vi
+            .fn()
+            .mockRejectedValueOnce(
+                NatsError.errorForCode(ErrorCode.MaxPayloadExceeded),
+            )
+            .mockRejectedValueOnce(
+                NatsError.errorForCode(ErrorCode.PermissionsViolation),
+            )
+            .mockRejectedValueOnce(NatsError.errorForCode(ErrorCode.Timeout))
+            .mockResolvedValue({ seq: 1 });
+        vi.mocked(connect).mockResolvedValueOnce({
+            jetstream: () => ({ publish }),
+            jetstreamManager: async () => ({
+                streams: {
+                    info: async () => ({
+                        config: {
+                            name: "jobs",
+                            max_age: NATS_JOB_STREAM_MAX_AGE_NANOS,
+                        },
+                        created: "fixture",
+                    }),
+                },
+            }),
+            drain: async () => {},
+            isClosed: () => true,
+        } as unknown as NatsConnection);
+        const queue = await NatsJetStreamQueue.connect({
+            natsUrl: "nats://127.0.0.1:42720",
+            streamPrefix: "fixture",
+        });
+        try {
+            for (const jobId of [
+                "broken",
+                "malformed",
+                "large",
+                "denied",
+                "timeout",
+                "ok",
+            ]) {
+                const id = outbox.enqueueSyncFollowUp({
+                    revision: 1,
+                    followUp: {
+                        kind: SYNC_FOLLOW_UP_KIND.Range,
+                        job: { ...buildStatsJob(), jobId },
+                    },
+                });
+                if (jobId === "broken")
+                    db.prepare(
+                        "UPDATE queue_outbox SET job_json='{' WHERE outbox_id=?",
+                    ).run(id);
+                if (jobId === "malformed")
+                    db.prepare(
+                        "UPDATE queue_outbox SET job_json='null' WHERE outbox_id=?",
+                    ).run(id);
+            }
+            expect(
+                await drainQueueOutbox(outbox, queue, { maxAttempts: 1 }),
+            ).toBe(1);
+            expect(publish).toHaveBeenCalledTimes(4);
+            const rows = db
+                .prepare(
+                    "SELECT job_json,status,attempts,last_error FROM queue_outbox ORDER BY outbox_id",
+                )
+                .all() as {
+                job_json: string;
+                status: string;
+                attempts: number;
+                last_error: string;
+            }[];
+            expect(rows.map((row) => row.status)).toEqual([
+                QUEUE_OUTBOX_STATUS.FailedTerminal,
+                QUEUE_OUTBOX_STATUS.FailedTerminal,
+                QUEUE_OUTBOX_STATUS.FailedTerminal,
+                QUEUE_OUTBOX_STATUS.FailedTerminal,
+                QUEUE_OUTBOX_STATUS.FailedRetry,
+            ]);
+            expect(rows[0].job_json).toBe("{");
+            expect(
+                rows.every((row) => row.attempts === 1 && row.last_error),
+            ).toBe(true);
+            expect(
+                outbox
+                    .listDue(Number.MAX_SAFE_INTEGER, 10)
+                    .map((row) => row.jobId),
+            ).toEqual(["timeout:chain-revision:1"]);
+        } finally {
+            await queue.close();
+        }
+    });
+
     it("publishes due rows and marks them sent", async () => {
         const telemetry = await processingTelemetry();
         const outbox = new SqliteQueueOutbox();
@@ -121,6 +224,33 @@ describe("queue outbox drainer", () => {
                 [LABEL.Status]: QUEUE_OUTBOX_STATUS.Sent,
             }),
         ).toBe(1);
+    });
+
+    it("stops after settling the current publish and leaves the rest of the page pending", async () => {
+        const outbox = new SqliteQueueOutbox();
+        const job = buildStatsJob();
+        outbox.enqueueJob(job);
+        outbox.enqueueJob({ ...job, jobId: "second" });
+        let enter!: () => void;
+        let finish!: () => void;
+        const entered = new Promise<void>((resolve) => {
+            enter = resolve;
+        });
+        const held = new Promise<void>((resolve) => {
+            finish = resolve;
+        });
+        const publish = vi.fn(async () => {
+            enter();
+            await held;
+        });
+        const stop = startQueueOutboxDrainer(outbox, { publish });
+        await entered;
+        const stopping = stop();
+        finish();
+        await stopping;
+        expect(publish).toHaveBeenCalledOnce();
+        expect(selectOutboxStatus(job.jobId)).toBe(QUEUE_OUTBOX_STATUS.Sent);
+        expect(selectOutboxStatus("second")).toBe(QUEUE_OUTBOX_STATUS.Pending);
     });
 
     it("observes publication failure before persisting retry, then counts the successful retry once", async () => {
