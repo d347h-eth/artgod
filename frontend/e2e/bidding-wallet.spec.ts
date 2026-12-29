@@ -62,6 +62,11 @@ test('keeps active authority frozen when Config changes', async ({ page }, testI
 	await openScenario(page, ADMIN_BOTS_SCENARIO.ConfigDrift);
 	const activeLimits = page.getByRole('region', { name: 'Active wallet limits' });
 	const nextStartSettings = page.getByRole('region', { name: 'Bidding settings' });
+	for (const settings of [activeLimits, nextStartSettings]) {
+		await expect(
+			settings.getByText(/SignedZone for trait and sub-collection offers/)
+		).toBeVisible();
+	}
 	await expect(activeLimits.getByText('0.5 WETH for the OpenSea conduit')).toBeVisible();
 	await expect(nextStartSettings.getByText('9 WETH for the OpenSea conduit')).toBeVisible();
 	await expect(

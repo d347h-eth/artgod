@@ -160,16 +160,17 @@ separately authenticate live endpoints.
 
 The installed Backend validates the session, permission and domain input
 for each Userland job edit. Admin and native unlock review wallet settings
-without querying jobs. Each enabled job can run, including jobs saved before
-the upgrade and jobs edited after unlock. The
+without querying jobs. Trading checks enabled jobs, including earlier saves
+and later edits, against live collection and OpenSea readiness. The
 [wallet threat model](03-wallet-keystore-and-bot-unlock.md) and
 [bidding runtime](../trading/01-bidding-runtime-and-jobs.md) own those limits.
 
 Revocation blocks subsequent admission. An accepted command may finish
 afterward. Browser expiry leaves jobs and tracked orders in place. An update
-arriving during strategy processing queues the next job revision. The current
-operation retains its earlier terms. A lost marketplace response can leave
-an untracked order.
+arriving during strategy processing queues the next job revision. The wallet
+checks that the placing revision is still enabled before signing a Seaport
+offer for OpenSea. An already signed order can still reach the marketplace.
+A lost response can leave an untracked order.
 
 Direct app-data/SQLite and process-memory access are separate capabilities from an
 unauthorized loopback client. File permissions do not isolate arbitrary same-user
@@ -215,7 +216,8 @@ Startup maintenance now owns [NATS consumer provisioning](#nats-consumer-provisi
 for SL-007.
 
 Installed Userland supports [collection purge](../backend/01-api-and-application-architecture.md#collection-lifecycle-controls-and-purge).
-It cannot stop all producers or cancel marketplace orders. Work in progress
+Trading checks the durable job before signing and removes purged jobs during
+normal command polling. Purge cannot stop all producers or cancel marketplace orders. Work in progress
 can recreate data. BKL-064/065 remain partial. Credential theft, same-origin script and
 trusted-core compromise retain the stated threat-model limits; no full-machine
 compromise prevention is claimed.

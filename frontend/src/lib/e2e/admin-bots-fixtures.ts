@@ -11,6 +11,7 @@ import {
 	type AdminBotState
 } from '$lib/admin/bots/ports';
 import type { AdminWalletPort, AdminWalletRecord } from '$lib/admin/wallets/ports';
+import { DESKTOP_ADMIN_CONFIG_SCHEMA } from './generated-desktop-admin-config';
 
 // Query key owned by the deterministic Admin wallet limits harness.
 export const ADMIN_BOTS_SCENARIO_QUERY_PARAM = 'scenario';
@@ -203,12 +204,14 @@ function configState(scenario: AdminBotsScenario): AdminConfigState {
 }
 
 function biddingSettingFields(): AdminConfigField[] {
+	const trust = DESKTOP_ADMIN_CONFIG_SCHEMA.groups
+		.find((group) => group.id === 'bidding')
+		?.fields.find(
+			(setting) => setting.key === BIDDING_CONFIG_ENV_KEY.TrustOpenSeaSignedZoneTraitOffers
+		);
+	if (!trust) throw new Error('Missing SignedZone setting in the desktop schema');
 	return [
-		field(
-			BIDDING_CONFIG_ENV_KEY.TrustOpenSeaSignedZoneTraitOffers,
-			'trust OpenSea SignedZone for trait offers',
-			"Explicitly allows live trait offers through OpenSea's pinned SignedZone."
-		),
+		{ ...trust, options: [...trust.options] },
 		field(
 			BIDDING_CONFIG_ENV_KEY.WethAllowanceCapEth,
 			'WETH allowance cap',

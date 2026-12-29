@@ -332,48 +332,53 @@ To start the bidding bot, ArtGod needs:
 - OpenSea integration and bidding enabled
 - all required OpenSea credential fields filled
 - an assigned bidding wallet
-- at least one eligible collection selected
-- at least one enabled or paused bidding job for that collection
 
-An eligible collection must be `live`, have an OpenSea slug, and have completed its initial OpenSea snapshot at least once.
+You can start the bot with no enabled jobs to process pending cancellations.
+To enable a bid, the collection must be `live`, have an OpenSea slug and
+have completed its initial OpenSea snapshot at least once.
 
 ### Wallet limits
 
 Every bot start requires a fresh wallet review and unlock. Check the chain,
 WETH allowance for the OpenSea conduit, transaction fee limits, pending
-transaction behavior and whether to trust OpenSea SignedZone for trait offers.
+transaction behavior and whether to trust OpenSea SignedZone for trait and
+sub-collection offers.
 To change those limits, save your settings and restart the bot. A live start
-can change the onchain allowance even if you have no enabled jobs.
+can reduce or revoke the onchain allowance even if you have no enabled jobs.
 
 Manage jobs and prices in Userland. Each job has a ceiling per NFT. There is
-no combined budget across open offers. Changing a job can leave an offer
-already in progress under its earlier terms.
+no combined budget across open offers. Editing a job cannot recall an offer
+the wallet has already signed for OpenSea.
 
 If you pause or archive while the bot is stopped, start it again to process
 pending cancellations. Check that the offers are cancelled. Stopping the bot
 leaves existing orders and the onchain allowance in place.
 
-### Trait Bidding
+### Trait and sub-collection bidding
 
-Live trait and multi-trait bidding is disabled by default.
+Live offers for traits or a sub-collection on a shared contract are disabled
+by default. An offer for a specific token ID does not require this setting.
 
-Enable `trust OpenSea SignedZone for trait offers` only after reading its help text and accepting that OpenSea's pinned SignedZone enforces the exact trait criteria. Save the setting, restart infra, and review that trust decision again when starting the bot.
+Enable `trust OpenSea SignedZone for trait and sub-collection offers` only if
+you trust OpenSea to enforce the traits and the collection's token range or
+ID list. The wallet signature alone may cover the whole contract. Save the
+setting, restart infra and review that decision again when starting the bot.
 
 ### WETH Allowance Cap
 
-`WETH allowance cap` is the exact onchain allowance ArtGod reconciles for the OpenSea conduit. It is not a cumulative bidding budget.
+`WETH allowance cap` limits how much WETH the OpenSea conduit may spend under an approval. It does not cap the sum of your open offers.
 
-The default value is `0`. During a normal live bot start:
+The default cap is `0`.
 
-- if the current allowance is already zero, no approval transaction is needed
-- if the current allowance is nonzero, ArtGod submits a transaction to revoke it
-- if you configure a nonzero value, ArtGod reconciles the allowance to exactly that value
+- With a zero cap, ArtGod revokes an existing approval at startup.
+- With a nonzero cap, ArtGod reduces a higher allowance at startup.
+- If the allowance is lower, ArtGod waits until a job needs to place a live offer before raising it to the cap. A job enabled after startup can trigger this transaction.
 
 The wallet needs enough ETH to pay for any approval or revocation transaction. Keep the configured allowance and the wallet's WETH balance as small as is practical for what you are testing.
 
 ### Startup and Response Time
 
-The bot starts in a `bootstrapping` phase. Before becoming active, it reconciles the WETH allowance, refreshes authoritative collection snapshots, warms current prices for token jobs, and replays pending commands.
+The bot starts in a `bootstrapping` phase. It checks the WETH allowance, refreshes collection snapshots and current prices for token jobs, and starts processing pending commands.
 
 Startup time depends on the number and size of collection order books, the number of token jobs, OpenSea and RPC latency, rate limits, and retries. A large setup can take several minutes, but raw job count alone is not a useful estimate.
 

@@ -1090,11 +1090,11 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 				},
 				{
 					key: 'BIDDING_TRUST_OPENSEA_SIGNED_ZONE_FOR_TRAIT_OFFERS',
-					label: 'trust OpenSea SignedZone for trait offers',
+					label: 'trust OpenSea SignedZone for trait and sub-collection offers',
 					inputKind: 'checkbox',
 					secret: false,
 					options: [],
-					help: "Explicitly allows live trait and multi-trait offers whose target criteria are enforced by OpenSea's pinned SignedZone rather than committed in the maker signature.",
+					help: "Rely on OpenSea to enforce traits and the collection's token range or ID list on a shared contract. The wallet signature alone may cover the whole contract. Exact-token offers are unaffected.",
 					requiredForLaunch: false,
 					validation: null,
 					view: 'basic'

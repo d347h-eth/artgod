@@ -145,15 +145,17 @@ list, collection selection, startup grant or periodic synchronization.
 
 Trading loads enabled declarations from SQLite after unlock. New Userland
 writes wake it over authenticated NATS. Startup and polling also read pending
-commands. A strategy pass keeps its individual job revision. Later edits
-produce another command and leave other jobs alone. The bot checks the SDK
+commands. Polling also removes jobs that disappeared during purge. A strategy
+pass checks its own enabled revision before placement and at offer signing.
+Later edits produce another command and leave other jobs alone. The bot checks the SDK
 order against that job and the frozen wallet limits. Its unlocked wallet key
 signs EIP-712 Seaport order data for submission to OpenSea. Backend never
 receives that key or signs on the wallet's behalf.
 
 Stopping the bot leaves cancellation commands pending. A normal manual
-start processes them even with no enabled jobs. Live startup can change the
-WETH allowance in this case. Normal market discovery and tracked-order
+start processes them even with no enabled jobs. In that case live startup
+can reduce or revoke the WETH allowance. An increase waits for a live bidding
+decision. Normal market discovery and tracked-order
 recovery remain. If OpenSea receives an offer but Trading misses its response,
 there may be no local order ID to cancel. See the [runtime contract](../../trading/01-bidding-runtime-and-jobs.md).
 

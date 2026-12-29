@@ -6,7 +6,7 @@ import {
 
 // Explains how an operator enables live trait-scoped bidding in the effective runtime config.
 export const BIDDING_TRAIT_OFFER_TRUST_REQUIRED_MESSAGE =
-	'trait bidding disabled: enable trust OpenSea SignedZone for trait offers in Admin Config, then restart infra';
+	'Enable “trust OpenSea SignedZone for trait and sub-collection offers” in Admin Config, save and restart infra.';
 
 // Identifies draft or persisted targets whose exact criteria rely on OpenSea SignedZone.
 export function isBiddingAutomationTraitTarget(input: {

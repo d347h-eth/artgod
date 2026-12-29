@@ -210,7 +210,8 @@ produce a new failure: anti-bait downward holds (`anti_bait_hold`), dead-zone
 ceiling draws (`dead_zone_draw`), natural-expiry ERC-721 renewals
 (`erc721_natural_renewal`), `ORDER_ALREADY_EXISTS` adoptions
 (`adopt_existing_order`), and deferred `< 5m` offchain cancels
-(`strategy_cancel_deferred_offchain`, `explicit_cancel_opted_out_deferred`).
+(`strategy_cancel_deferred_offchain`, `explicit_cancel_opted_out_deferred`,
+`explicit_cancel_gas_cap_deferred`).
 `OpenSea Errors by Category` (`bidding_opensea_errors_total`, labelled by
 `lane`, `operation`, and bounded `category`) isolates orderbook-rule rejections
 and unmapped `unknown` errors (paired with bounded `openSeaErrorCodes` arrays in

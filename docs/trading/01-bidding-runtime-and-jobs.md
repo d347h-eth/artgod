@@ -60,8 +60,9 @@ Admin start eligibility depends on OpenSea capability. If `OPENSEA_INTEGRATION_M
   membership. SQLite contains the accepted declarations. A running bot picks up
   new jobs and edits without another unlock. Local changes made by an independent
   database writer are outside this trust model.
-- Strategy processes one job revision at a time. A later edit queues another
-  command. It cannot recall an offer already being prepared.
+- Strategy, replacement and removal of a scheduled job share its lock. A later
+  edit invalidates the old revision for new offers. An order already signed
+  for OpenSea may still reach the marketplace.
 - The bot can cancel a tracked order after a pause or archive. Background retries
   always use offchain cancellation.
 - Each offer must respect the job ceiling per NFT and the wallet allowance cap
@@ -92,7 +93,8 @@ Collection-offer SDK calls require the OpenSea slug to equal the job slug.
 The bot uses the unlocked wallet key to sign the validated EIP-712 Seaport
 `OrderComponents` supplied by the SDK for submission to OpenSea. The wallet
 compares the target, quantity, spend and price ceiling with the strategy's job
-snapshot. It never fetches another job revision during this operation. For an
+snapshot. Immediately before the wallet signs, Trading checks that the same
+job revision is still scheduled and eligible in SQLite. For an
 offchain cancellation the bot signs the specific order hash for OpenSea.
 Ethereum transactions for allowance changes and explicit onchain cancellation
 use the separate, fee-limited adapters below.
@@ -110,10 +112,14 @@ The strict alpha policy also fails closed for collection-specific custom zones
 and OpenSea Shared Storefront/lazy-mint target remapping until ArtGod models and
 pins those target rules explicitly.
 
-OpenSea trait and multi-trait offers are the explicit trust exception. Their
-exact trait criteria can be enforced by OpenSea SignedZone rather than committed
-in the maker's EIP-712 order. Live placement is therefore disabled by default
-for those targets. `BIDDING_TRUST_OPENSEA_SIGNED_ZONE_FOR_TRAIT_OFFERS=true`
+Trait, multi-trait and sub-collection offers may rely on OpenSea SignedZone
+to enforce which tokens the maker accepts. A collection on a shared contract
+can represent only a token range or an explicit list. A contract-wide order
+with a zero criteria root does not commit to that subset. A nonzero criteria
+root alone does not prove it matches the saved subset either. Trading requires
+explicit SignedZone trust for both cases. Exact-token offers still require
+the requested token ID. A plain whole-contract collection offer still requires
+a zero criteria root. `BIDDING_TRUST_OPENSEA_SIGNED_ZONE_FOR_TRAIT_OFFERS=true`
 consciously accepts that pinned OpenSea service boundary; discovery, bid-book
 display, and negative management of existing trait jobs remain available while
 placement is disabled. The bidding panel does not expose a creation form for a
@@ -177,10 +183,10 @@ A single manual start handles both new bids and pending cancellations.
 2. Check the typed trading config against those limits. Publish the starting
    heartbeat, invalidate prior verification for enabled jobs and load the
    current enabled declarations from SQLite.
-3. Prepare the market and wallet adapters. In live mode reconcile the OpenSea
-   conduit allowance to the exact WETH cap, including reducing an existing
-   approval or revoking it at zero. This can send an Ethereum transaction
-   even when no jobs are enabled.
+3. Prepare the market and wallet adapters. In live mode read the OpenSea
+   conduit allowance and reduce any excess to the reviewed WETH cap. A zero
+   cap revokes an existing approval. With no enabled jobs, allowance changes
+   are limited to reductions. Explicit onchain cancellation has its own fee cap.
 4. Prepare market data for the enabled jobs. Drain claimable commands in order,
    including cancellations for paused or archived jobs.
 5. Start streams and snapshot polling for the resulting job set, continuous
@@ -303,6 +309,18 @@ OpenSea secret keys, or raw OpenSea request/stream payloads.
 SQLite is the only supported declared-job source.
 The temporary JSON job file source has been removed.
 
+Enabling a job requires a live collection with a nonempty OpenSea slug and
+the durable initial snapshot timestamp `opensea_ready_at`. A later retry of
+OpenSea reconciliation does not invalidate that evidence. Neither the zero
+address nor mainnet WETH, Seaport, SignedZone or the conduit is a valid NFT
+target. Trading checks eligibility again when loading jobs. Cancellation can
+still use the saved order when a collection loses eligibility.
+
+ArtGod accepts quantities from 1 to 1,000 per offer. This is an application
+limit. Each price in wei must fit a positive uint256. An out-of-bounds saved
+spec cannot place offers. Correct the inputs before enabling it again, or
+archive it and confirm any outstanding cancellation.
+
 Primary tables:
 
 - `trading_jobs`: common declared job envelope for bidding and future sniping
@@ -342,17 +360,24 @@ Backend mutation contract:
 
 ## Runtime Reconciliation
 
-The bot treats DB job state as authoritative declared state.
-A wake-up requests a scan of durable commands. For a create or update the bot
-loads the latest enabled declaration for that job. Strategy takes the resulting
-revision into processing. A subsequent edit or pause runs through the next
-command. There is no schedule-wide revision or final database check before
-submission. Runtime evidence retains the revision that placed the order.
+The bot treats SQLite as authoritative. A wake-up requests a scan of durable
+commands. The bot loads the latest enabled declaration for a create or update.
+Placement checks that individual revision before calling the marketplace and
+again at the wallet. An edit, pause, archive or purge can invalidate a pending
+decision while it awaits market data. If the marketplace request is already
+under way, its result belongs to the revision that placed it. Replacement and
+cancellation wait for that job's strategy pass to finish before using its state.
+
+Purge deletes the commands along with the jobs. The regular command poll
+therefore also compares the in-memory schedule with eligible job IDs,
+including when the command queue is empty. It drops missing or disabled jobs and
+reconciles streams, snapshots and bid-book projections for the remaining jobs.
+There is no separate policy refresh loop. Purge cannot withdraw a signed order.
 
 Command effects:
 
 - `job_created` / `job_updated`: add or replace an enabled job and run an immediate refresh when safe; otherwise skip and complete the command without marketplace work
-- `job_paused` / `job_archived`: remove the job from scheduling. Backend queues any necessary cancellation separately
+- `job_paused` / `job_archived`: remove the job from scheduling unless a newer revision has already reactivated it. A delayed cancellation for the old revision must leave the newer order intact
 - `cancel_active_offer`: cancel the job-scoped active offer through the bot's OpenSea adapter
 - `cancel_active_offer` is idempotent when neither the command payload nor the recovered job state has a tracked active OpenSea order id; the bot completes the command without probing OpenSea by target
 - `cancel_active_offer` is also idempotent when OpenSea active-offer discovery and direct order recovery prove the tracked order id is already absent; the bot records the cancellation as completed and clears runtime state
@@ -360,6 +385,16 @@ Command effects:
 - terminal cancellation failures are written back to `trading_bidding_order_cancellations` so the bid book renders `cancel failed` instead of leaving an unresolved `canceling` row
 - failed cancellation rows are periodically rechecked by `BIDDING_FAILED_CANCELLATION_RECONCILE_MS` and marked completed only after OpenSea proves the tracked order is absent
 - dry-run keeps those recovery lookups and may repair local state when OpenSea proves the order absent, but it never places a live offer or emits a cancellation signature; an active remote order remains unresolved
+
+Trading claims one command at a time in command ID order among eligible jobs.
+Each job waits for its earlier commands to complete or fail terminally. Other
+jobs can progress in the same batch. A failed attempt writes `failed_retry`
+and a UTC `next_retry_at` on the command. The retry delay starts at failure,
+doubles from 500 ms up to a 10 s base and includes ±20% jitter. Polls and
+wakes skip that job until the deadline. Older retry rows with no deadline
+are immediately eligible. `BIDDING_COMMAND_MAX_ATTEMPTS` limits attempts.
+Malformed JSON or a non-object payload goes directly to `failed_terminal`
+with the original command retained for diagnosis.
 
 Skipping a command leaves its saved declaration unchanged. At a later
 start, startup loads the latest enabled spec without depending on replay of the
@@ -391,8 +426,13 @@ the ordered command queue behind repeated SDK retries:
   offers above `effectiveCeiling` still cancel immediately; ERC-721 item
   renewals near expiry place a fresh offer and let the expiring one lapse
   naturally
-- offer expirations combine static per-scope config bounds with startup/hourly
-  `duration_limits` sync and reactive adjustment on expiration errors
+- live duration advice cannot override the static bounds. The wallet separately
+  checks expiration against the local clock and a 180-day maximum. The pinned
+  SDK supplies the current time as the order start during the signing session
+- a transient creation error can be retried before signing. Once the signer
+  has been invoked, a failed response cannot trigger a second order signature
+  within that placement attempt. A later strategy pass still relies on market
+  discovery and the local record of confirmed orders
 - durable `OfferPolicyGate` deferrals (`repost_cooldown`, `rate_limited`,
   `credits_exhausted`, `active_offer_cap`, `duration_too_soon`,
   `onchain_cancel_required`) persist in `trading_bidding_job_runtime_state` so
@@ -400,9 +440,12 @@ the ordered command queue behind repeated SDK retries:
 - explicit inbound `cancel_active_offer` commands fall back to pinned Seaport
   1.6 onchain `cancel(OrderComponents[])` inside OpenSea's 5-minute window when
   `BIDDING_ONCHAIN_CANCEL_MAX_GAS_FEE_ETH > 0`; strategy-driven cancellations
-  and explicit cancels with cap `0` never send onchain transactions and instead
-  schedule free offchain retry (`next_retry_at`) after the 5-minute window via
-  `FailedOfferCancellationReconciler`
+  and explicit cancels with cap `0` never send onchain transactions. When the
+  cap is zero or the estimated fee exceeds it, an explicit command may finish
+  once the order's cancellation row records the offchain retry deadline.
+  `FailedOfferCancellationReconciler` handles that retry after the 5-minute
+  window. If the deferral cannot be saved, the command stays subject to
+  ordinary command retries.
 
 ## Bid Book Projection
 
@@ -612,10 +655,20 @@ Trading-specific rules:
 - WETH allowance amount is configured in Ether units through
   `BIDDING_WETH_ALLOWANCE_ETH`, converted by Rust to a canonical wei string,
   and frozen into the native-reviewed start policy
-- startup enforces the exact allowance. Higher and unlimited existing
-  approvals are reduced, and `0` revokes instead of skipping the chain read
-- after a submitted approval confirms, startup re-reads the onchain allowance
-  and fails closed unless it equals the reviewed cap
+- startup reduces higher and unlimited approvals. A lower allowance stays
+  untouched until an eligible enabled job needs to place a live offer,
+  including a job enabled after startup. Pending or processing cancellation
+  commands get their first attempt before this increase, even across batches.
+  Deferred jobs stay scheduled for the next scan. A failed cancellation on
+  its own retry schedule does not block unrelated bids
+- a deferred increase restores the exact reviewed cap, even if the remaining
+  allowance covers the first bid. Concurrent placements share one approval
+  attempt per unlock. Later fills do not trigger another top-up. Approval
+  and onchain cancellation serialize nonce selection and submission. Each
+  uses the latest nonce checked against the pending nonce by transaction policy
+- after approval confirms, Trading re-reads the allowance and requires the
+  reviewed amount. A failed increase blocks new offers until restart. Check
+  the transaction before restarting. Cancellations can continue
 - OpenSea cannot create approval or cancellation transactions; only ArtGod's
   WETH allowance adapter and explicit-only Seaport 1.6 onchain-cancel adapter
   (`ViemSeaportOrderCancelService`) receive the transaction-capable wallet client
@@ -699,7 +752,7 @@ Bidding runtime groups:
 - command reconciliation: `BIDDING_COMMAND_*`
 - failed cancellation recovery: `BIDDING_FAILED_CANCELLATION_RECONCILE_MS`
 - WETH allowance cap: `BIDDING_WETH_ALLOWANCE_ETH`
-- OpenSea SignedZone trait-placement trust:
+- OpenSea SignedZone trust for traits and shared-contract sub-collections:
   `BIDDING_TRUST_OPENSEA_SIGNED_ZONE_FOR_TRAIT_OFFERS`
 - EIP-1559 fee/nonce policy: `BIDDING_TX_*`
 - WETH approval gas-fee cap: `BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH`
