@@ -5,6 +5,14 @@ Notable changes for ArtGod users, following
 Earlier releases are available in
 [GitHub Releases](https://github.com/d347h-eth/artgod/releases).
 
+## Unreleased
+
+## 0.1.4-alpha - 2026-12-29
+
+### Release summary
+
+- ArtGod continuously tracks 111K egg hatches. Detection can take 3–4 hours.
+
 ## 0.1.3-alpha - 2026-12-17
 
 ### Release summary
