@@ -38,7 +38,7 @@ export type MetadataPollToken = {
 export interface MetadataPollStore {
     activePollCollection(
         scope: MetadataPollScope,
-    ): (MetadataFetchOptions & { metadataUrlOverride: string | null }) | null;
+    ): { metadataUrlOverride: string | null } | null;
     pollTokenIds(scope: MetadataPollScope): string[];
     pollToken(
         scope: MetadataPollScope,
