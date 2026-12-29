@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { logger } from "../utils/logger.js";
 import {
     HTTP_RETRY_AFTER_CLAMPED,
+    HTTP_REDIRECT_STATUS,
     HTTP_RETRY_AFTER_HEADER,
     MAX_HTTP_RETRY_AFTER_MS,
     readRetryAfterMs,
@@ -66,13 +67,13 @@ describe("bounded Retry-After", () => {
 });
 
 describe("metadata gateway redirects", () => {
-    it.each([200, 302])(
+    it.each([200, HTTP_REDIRECT_STATUS.Found])(
         "negotiates a headerless 302 once with the same URL and deadline (HTTP %i)",
         async (status) => {
             const input = "https://gateway.example/123";
             const redirect = Response.json(
                 { location: "//untrusted.example/123" },
-                { status: 302 },
+                { status: HTTP_REDIRECT_STATUS.Found },
             );
             const fetcher = vi
                 .fn<typeof fetch>()

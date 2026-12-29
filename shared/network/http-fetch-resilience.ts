@@ -42,6 +42,19 @@ export const HTTP_REDIRECT_MODE = {
     Error: "error",
 } as const satisfies Record<string, RequestRedirect>;
 
+export const HTTP_REDIRECT_STATUS = {
+    MovedPermanently: 301,
+    Found: 302,
+    SeeOther: 303,
+    TemporaryRedirect: 307,
+    PermanentRedirect: 308,
+} as const;
+const redirects = new Set<number>(Object.values(HTTP_REDIRECT_STATUS));
+
+export function isHttpRedirect(status: number): boolean {
+    return redirects.has(status);
+}
+
 export const HTTP_RETRY_AFTER_HEADER = "retry-after";
 export const MAX_HTTP_RETRY_AFTER_MS = 3_600_000;
 export const HTTP_RETRY_AFTER_CLAMPED = "HTTP Retry-After delay capped";
@@ -133,7 +146,10 @@ export function fetchTokenMetadataResponse(
         ...options,
         fetchImpl: async (input, init) => {
             const response = await requestTokenMetadata(input, init);
-            if (response.status !== 302 || response.headers.has("location"))
+            if (
+                response.status !== HTTP_REDIRECT_STATUS.Found ||
+                response.headers.has("location")
+            )
                 return response;
             await response.body?.cancel();
             return fetch(input, { ...init, headers: { accept: "*/*" } });

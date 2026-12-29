@@ -27,6 +27,8 @@ import {
     startMetadataPoller,
 } from "../src/application/collection-extensions/metadata-poll.js";
 import { installedCatalogMapper } from "../src/application/collection-extensions/trait-catalog.js";
+import { METADATA_POLL_REJECTION as REJECTION } from "../src/application/collection-extensions/types.js";
+import { METADATA_PROBE_FAILURE as FAILURE } from "../src/ports/metadata.js";
 import { createMetadataPollFollowups } from "../src/application/metadata/pending-followups.js";
 import { METADATA_REFRESH_REASON } from "../src/domain/domain-jobs.js";
 import { SqliteCollectionExtensions } from "../src/infra/collection-extensions/sqlite.js";
@@ -176,7 +178,7 @@ async function fixture(ids: string[]) {
 
 describe("111K direct egg polling", () => {
     it("reads each known egg once per sweep, accepting only settled, unambiguous artwork", async () => {
-        const { start, read, observed } = await fixture([
+        const { start, read, observed, metrics } = await fixture([
             "127",
             "128",
             "129",
@@ -198,6 +200,7 @@ describe("111K direct egg polling", () => {
         ];
         for (const doc of responses)
             observed.mockResolvedValueOnce(Response.json(doc));
+        const warn = vi.spyOn(logger, "warn");
         const before = changes();
         start();
         await vi.advanceTimersByTimeAsync(policy.minimumSweepMs - 1);
@@ -206,6 +209,19 @@ describe("111K direct egg polling", () => {
             NFT111K_READ_FUNCTION.BaseUri,
         );
         expect(changes()).toBe(before);
+        const scrape = await metrics.metricsText();
+        expect(scrape).toContain(`result="${RESULT.Rejected}"} 4`);
+        expect(scrape).toContain(`result="${RESULT.Unchanged}"} 1`);
+        expect(warn).toHaveBeenCalledTimes(3);
+        for (const [id, reason] of [
+            ["128", REJECTION.Placeholder],
+            ["129", REJECTION.Incomplete],
+            ["130", REJECTION.Ambiguous],
+        ])
+            expect(warn).toHaveBeenCalledWith(
+                POLL.rejected,
+                expect.objectContaining({ tokenId: id, reason }),
+            );
         observed.mockResolvedValueOnce(Response.json(artwork));
         await vi.advanceTimersByTimeAsync(1);
         expect(read).toHaveBeenCalledTimes(2);
@@ -281,6 +297,80 @@ describe("111K direct egg polling", () => {
         },
     );
 
+    it.each([RESULT.Rejected, RESULT.Updated, RESULT.Superseded])(
+        "resets throttling after a parsed %s candidate",
+        async (result) => {
+            const { start, observed, metrics, store } = await fixture([
+                "1",
+                "2",
+                "3",
+                "4",
+            ]);
+            if (result === RESULT.Superseded)
+                vi.spyOn(store, "applyPolledMetadata").mockReturnValueOnce(
+                    false,
+                );
+            const limited = () =>
+                new Response(null, {
+                    status: HTTP_RETRYABLE_STATUS.TooManyRequests,
+                });
+            observed
+                .mockResolvedValueOnce(limited())
+                .mockResolvedValueOnce(
+                    Response.json(
+                        result === RESULT.Rejected
+                            ? { ...artwork, attributes: [] }
+                            : artwork,
+                    ),
+                )
+                .mockResolvedValueOnce(limited());
+            start();
+            await vi.advanceTimersByTimeAsync(
+                POLL.cooldownMs * 2 + POLL.intervalMs,
+            );
+            expect(observed).toHaveBeenCalledTimes(4);
+            expect(await metrics.metricsText()).toContain(
+                `result="${result}"} 1`,
+            );
+        },
+    );
+
+    it("reports bad JSON without logging the rejected body and resets the failure streak on parsed candidates", async () => {
+        const { start, observed, metrics } = await fixture([
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+        ]);
+        const warn = vi.spyOn(logger, "warn");
+        const invalid = () => new Response("<private diagnostic text>");
+        observed
+            .mockResolvedValueOnce(invalid())
+            .mockResolvedValueOnce(invalid())
+            .mockResolvedValueOnce(Response.json({ ...artwork, image: null }))
+            .mockResolvedValueOnce(invalid());
+        start();
+        await vi.advanceTimersByTimeAsync(POLL.intervalMs * 4);
+        expect(observed).toHaveBeenCalledTimes(5);
+        expect(warn).toHaveBeenCalledWith(
+            POLL.failed,
+            expect.objectContaining({
+                tokenId: "1",
+                failure: FAILURE.InvalidJson,
+                status: 200,
+                error: expect.any(String),
+            }),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(
+            "private diagnostic text",
+        );
+        const scrape = await metrics.metricsText();
+        expect(scrape).toContain(`result="${RESULT.Failed}"} 3`);
+        expect(scrape).not.toContain("tokenId");
+        expect(scrape).not.toContain(base);
+    });
+
     it("honors a short Retry-After before ordinary failures trigger local backoff", async () => {
         const { start, observed } = await fixture(["1", "2"]);
         observed.mockResolvedValueOnce(
@@ -314,6 +404,9 @@ describe("111K direct egg polling", () => {
             expect.objectContaining({
                 status: HTTP_RETRYABLE_STATUS.TooManyRequests,
                 delayMs: 85_000,
+                tokenId: "1",
+                failure: FAILURE.HttpError,
+                error: expect.any(String),
                 collectionId,
             }),
         );

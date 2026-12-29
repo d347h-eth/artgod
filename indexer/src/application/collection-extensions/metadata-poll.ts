@@ -16,13 +16,18 @@ import type {
 } from "../../ports/metadata-store.js";
 import type { RpcProviderPort } from "../../ports/rpc.js";
 import { resolveIndexerCollectionExtension } from "./index.js";
-import type { CollectionMetadataPoll } from "./types.js";
+import {
+    METADATA_POLL_ASSESSMENT as ASSESSMENT,
+    type CollectionMetadataPoll,
+    type MetadataPollRejection,
+} from "./types.js";
 
 export const METADATA_POLL = {
     component: "CollectionMetadataPoll",
     requests: "metadata.poll.requests",
     rateLimited: "Metadata polling rate limited",
     failed: "Metadata polling failed",
+    rejected: "Metadata candidate rejected",
     completed: "Metadata sweep completed",
     idleMs: 30_000,
     cooldownMs: 60_000,
@@ -31,7 +36,8 @@ export const METADATA_POLL = {
     intervalMs: 1_000,
 } as const;
 export const METADATA_POLL_RESULT = {
-    Unchanged: "unchanged",
+    Unchanged: ASSESSMENT.Unchanged,
+    Rejected: ASSESSMENT.Rejected,
     Updated: "updated",
     Superseded: "superseded",
     RateLimited: "rate_limited",
@@ -100,7 +106,9 @@ async function run(input: PollInput, signal: AbortSignal) {
             });
         for (const result of Object.values(METADATA_POLL_RESULT))
             count(result, 0);
-        let updated = 0;
+        const warned = new Set<MetadataPollRejection>();
+        let updated = 0,
+            rejected = 0;
         for (let i = 0; i < ids.length; i++) {
             signal.throwIfAborted();
             const tokenId = ids[(first + i) % ids.length]!;
@@ -124,18 +132,18 @@ async function run(input: PollInput, signal: AbortSignal) {
             const token = store.pollToken(scope, tokenId);
             if (!token) continue;
             nextRequestAt = performance.now() + intervalMs;
-            const { metadata, status, retryAfterMs } =
-                await input.fetcher.probeMetadata(
-                    source.uri,
-                    {
-                        imageSourceField: active.imageSourceField,
-                        animationSourceField: active.animationSourceField,
-                        mediaOverride: source.mediaOverride,
-                    },
-                    signal,
-                );
+            const probe = await input.fetcher.probeMetadata(
+                source.uri,
+                {
+                    imageSourceField: active.imageSourceField,
+                    animationSourceField: active.animationSourceField,
+                    mediaOverride: source.mediaOverride,
+                },
+                signal,
+            );
             signal.throwIfAborted();
-            if (!metadata) {
+            if (!probe.metadata) {
+                const { status, retryAfterMs, failure, detail } = probe;
                 const limited =
                     status === HTTP_RETRYABLE_STATUS.TooManyRequests;
                 throttles = limited ? throttles + 1 : 0;
@@ -150,26 +158,42 @@ async function run(input: PollInput, signal: AbortSignal) {
                         ? METADATA_POLL_RESULT.RateLimited
                         : METADATA_POLL_RESULT.Failed,
                 );
-                if (delayMs > 0) {
+                if (delayMs > 0 || failures === 1) {
                     logger.warn(
                         limited
                             ? METADATA_POLL.rateLimited
                             : METADATA_POLL.failed,
                         {
                             ...context,
+                            tokenId,
+                            failure,
+                            error: detail,
                             status,
                             failures: limited ? throttles : failures,
                             delayMs,
                         },
                     );
-                    await pause(delayMs);
                 }
+                if (delayMs > 0) await pause(delayMs);
                 continue;
             }
             failures = 0;
             throttles = 0;
-            if (!policy.isTransition(tokenId, metadata)) {
-                count(METADATA_POLL_RESULT.Unchanged);
+            const { metadata } = probe;
+            const assessment = policy.assess(tokenId, metadata);
+            if (assessment.kind !== ASSESSMENT.Transition) {
+                count(assessment.kind);
+                if (assessment.kind === ASSESSMENT.Rejected) {
+                    rejected++;
+                    if (!warned.has(assessment.reason)) {
+                        warned.add(assessment.reason);
+                        logger.warn(METADATA_POLL.rejected, {
+                            ...context,
+                            tokenId,
+                            reason: assessment.reason,
+                        });
+                    }
+                }
                 continue;
             }
             let applied: boolean;
@@ -205,6 +229,7 @@ async function run(input: PollInput, signal: AbortSignal) {
             ...context,
             candidates: ids.length,
             updated,
+            rejected,
             durationMs,
         });
         return Math.max(0, policy.minimumSweepMs - durationMs);

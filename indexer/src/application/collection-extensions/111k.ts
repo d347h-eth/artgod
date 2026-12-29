@@ -28,10 +28,13 @@ import type {
 } from "../../domain/metadata-pending.js";
 import { decodeNftTransferLog } from "../nft-transfers.js";
 import { normalizeMetadataAttributes } from "../../domain/attributes.js";
-import type {
-    CollectionExtensionBootstrapEnumerationContext,
-    CollectionMetadataPoll,
-    IndexerCollectionExtension,
+import {
+    METADATA_POLL_ASSESSMENT as ASSESSMENT,
+    METADATA_POLL_REJECTION as REJECTION,
+    type MetadataPollRejection,
+    type CollectionExtensionBootstrapEnumerationContext,
+    type CollectionMetadataPoll,
+    type IndexerCollectionExtension,
 } from "./types.js";
 
 export const NFT111K_READ_FUNCTION = {
@@ -94,7 +97,7 @@ export function isNft111kMetadataReady(
     target: MetadataTarget,
     metadata: TokenMetadata,
 ): boolean {
-    return hasReadyRepresentation(target.tokenId, metadata, false);
+    return inspectRepresentation(target.tokenId, metadata).ready;
 }
 
 function isArtworkId(id: bigint): boolean {
@@ -104,47 +107,59 @@ function isArtworkId(id: bigint): boolean {
     );
 }
 
-function hasReadyRepresentation(
+/** Ordinary refreshes can accept an egg. A poll can only replace it with artwork. */
+function inspectRepresentation(
     id: string,
     metadata: TokenMetadata,
-    requireArtwork: boolean,
-): boolean {
+):
+    | { ready: true; egg: boolean }
+    | { ready: false; reason: MetadataPollRejection } {
     const image = metadata.image?.trim().split(/[?#]/, 1)[0];
-    if (!image || image === NFT111K_METADATA.PlaceholderImage) return false;
+    if (!image) return { ready: false, reason: REJECTION.MissingImage };
+    if (image === NFT111K_METADATA.PlaceholderImage)
+        return { ready: false, reason: REJECTION.Placeholder };
     let raw: unknown;
     try {
         raw = JSON.parse(metadata.rawJson);
     } catch {
-        return false;
+        return { ready: false, reason: REJECTION.Incomplete };
     }
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
     const normalizedId = normalizeEvmTokenId(id);
-    if (normalizedId === null) return false;
+    if (
+        !raw ||
+        typeof raw !== "object" ||
+        Array.isArray(raw) ||
+        normalizedId === null
+    )
+        return { ready: false, reason: REJECTION.Incomplete };
     const tokenId = BigInt(normalizedId);
     if (
         CONTAINER_TOKEN_RANGES.some(
             (range) => tokenId >= range.first && tokenId <= range.last,
         )
     )
-        return !requireArtwork;
+        return { ready: true, egg: false };
     if (
         isArtworkId(tokenId) &&
         Reflect.get(raw, NFT111K_METADATA.Category) === NFT111K_METADATA.Egg
     )
         // An egg is a complete current representation, independent of its future artwork reveal.
-        return !requireArtwork;
+        return { ready: true, egg: true };
     if (
         NFT111K_METADATA.RevealStatus in raw &&
         Reflect.get(raw, NFT111K_METADATA.RevealStatus) !==
             NFT111K_METADATA.Revealed
     )
-        return false;
-    return metadata.attributes.some(
+        return { ready: false, reason: REJECTION.Unrevealed };
+    const hasBlock = metadata.attributes.some(
         (attribute) =>
             isNft111kBlockKey(attribute.traitType) &&
             typeof attribute.value === "string" &&
             attribute.value.trim().length > 0,
     );
+    return hasBlock
+        ? { ready: true, egg: false }
+        : { ready: false, reason: REJECTION.Incomplete };
 }
 
 const baseUriAbi = parseAbi([
@@ -178,14 +193,23 @@ export const nft111kEggPoll: CollectionMetadataPoll = {
             return base + tokenId + ".json";
         };
     },
-    isTransition(tokenId, metadata) {
-        if (!hasReadyRepresentation(tokenId, metadata, true)) return false;
-        // Conflicting blocks or a remaining egg type would leave the token unclassified.
-        return (
-            nft111kTraitCatalog.classify(
-                normalizeMetadataAttributes(metadata.attributes),
-            ).parent !== null
-        );
+    assess(tokenId, metadata) {
+        const state = inspectRepresentation(tokenId, metadata);
+        if (!state.ready)
+            return { kind: ASSESSMENT.Rejected, reason: state.reason };
+        const traits = normalizeMetadataAttributes(metadata.attributes);
+        if (state.egg) {
+            const conflict = traits.some(
+                ({ key, value }) =>
+                    isNft111kBlockKey(key) ||
+                    (key === NFT111K_METADATA.Type &&
+                        value !== NFT111K_METADATA.Egg),
+            );
+            if (!conflict) return { kind: ASSESSMENT.Unchanged };
+        } else if (nft111kTraitCatalog.classify(traits).parent !== null) {
+            return { kind: ASSESSMENT.Transition };
+        }
+        return { kind: ASSESSMENT.Rejected, reason: REJECTION.Ambiguous };
     },
 };
 
