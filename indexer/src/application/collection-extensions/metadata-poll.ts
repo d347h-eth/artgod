@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import { getSqliteErrorCode } from "@artgod/shared/database/sqlite-errors";
+import { getRpcBudgetDeferral } from "@artgod/shared/evm/rpc-budget";
 import { resolveMetadataSource } from "@artgod/shared/media/metadata-url-override";
 import {
     getHttpFetchRetryDelayMs,
@@ -27,6 +29,8 @@ export const METADATA_POLL = {
     requests: "metadata.poll.requests",
     rateLimited: "Metadata polling rate limited",
     failed: "Metadata polling failed",
+    deferred: "Metadata polling deferred by RPC allocation",
+    stopped: "Metadata polling stopped unexpectedly",
     rejected: "Metadata candidate rejected",
     completed: "Metadata sweep completed",
     idleMs: 30_000,
@@ -34,6 +38,11 @@ export const METADATA_POLL = {
     maxCooldownMs: 300_000,
     failureThreshold: 3,
     intervalMs: 1_000,
+} as const;
+export const METADATA_POLL_FAILURE = {
+    Read: "storage_read",
+    Write: "storage_write",
+    Sweep: "sweep",
 } as const;
 export const METADATA_POLL_RESULT = {
     Unchanged: ASSESSMENT.Unchanged,
@@ -44,6 +53,15 @@ export const METADATA_POLL_RESULT = {
     Failed: "failed",
 } as const;
 type Result = (typeof METADATA_POLL_RESULT)[keyof typeof METADATA_POLL_RESULT];
+
+// Exceptions from storage and RPC may include upstream URLs or payloads.
+function errorDetail(error: unknown) {
+    const code = getSqliteErrorCode(error);
+    if (code && /^SQLITE_[A-Z0-9_]{1,48}$/.test(code)) return code;
+    return error instanceof Error && /^[A-Za-z]{0,40}Error$/.test(error.name)
+        ? error.name
+        : "Unknown error";
+}
 
 function failureDelayMs(failures: number, threshold: number) {
     if (failures < threshold) return 0;
@@ -68,7 +86,12 @@ export function startMetadataPoller(input: PollInput): () => Promise<void> {
     const controller = new AbortController();
     const { signal } = controller;
     const running = run(input, signal).catch((error) => {
-        if (!signal.aborted) throw error;
+        if (!signal.aborted)
+            logger.error(METADATA_POLL.stopped, {
+                component: METADATA_POLL.component,
+                chainId: input.chainId,
+                error: errorDetail(error),
+            });
     });
     return async () => {
         controller.abort();
@@ -99,6 +122,36 @@ async function run(input: PollInput, signal: AbortSignal) {
         const readUri = policy.createUriReader(input.rpc);
         const { collectionId, extensionKey } = scope;
         const context = { component, chainId, collectionId, extensionKey };
+        // An inactive collection ends the sweep. A missing or unreadable token
+        // only skips its own visit, so the next candidate can still progress.
+        const checkCandidate = async (tokenId: string) => {
+            try {
+                const active = store.activePollCollection(scope);
+                if (
+                    !active ||
+                    active.metadataUrlOverride !==
+                        collection.metadataUrlOverride
+                )
+                    return null;
+                return { token: store.pollToken(scope, tokenId) };
+            } catch (error) {
+                throttles = 0;
+                const delayMs = failureDelayMs(
+                    ++failures,
+                    METADATA_POLL.failureThreshold,
+                );
+                logger.warn(METADATA_POLL.failed, {
+                    ...context,
+                    tokenId,
+                    failure: METADATA_POLL_FAILURE.Read,
+                    error: errorDetail(error),
+                    failures,
+                    delayMs,
+                });
+                if (delayMs > 0) await pause(delayMs);
+                return { token: null };
+            }
+        };
         const count = (result: Result, n = 1) =>
             metrics.increment(METADATA_POLL.requests, n, {
                 extension: extensionKey,
@@ -107,30 +160,37 @@ async function run(input: PollInput, signal: AbortSignal) {
         for (const result of Object.values(METADATA_POLL_RESULT))
             count(result, 0);
         const warned = new Set<MetadataPollRejection>();
-        let updated = 0,
-            rejected = 0;
+        let updated = 0;
+        let rejected = 0;
+        let firstSource = true;
         for (let i = 0; i < ids.length; i++) {
             signal.throwIfAborted();
             const tokenId = ids[(first + i) % ids.length]!;
-            const source = await resolveMetadataSource(
-                collection.metadataUrlOverride,
-                tokenId,
-                () => readUri(tokenId),
-            );
-            if (!source) throw new Error("Missing metadata source");
             // Wait before checking live state, but start the interval only after
             // SQLite returns. A slow eligibility read must not earn a second GET.
             while (nextRequestAt > performance.now())
                 await pause(Math.ceil(nextRequestAt - performance.now()));
             signal.throwIfAborted();
-            const active = store.activePollCollection(scope);
-            if (
-                !active ||
-                active.metadataUrlOverride !== collection.metadataUrlOverride
-            )
-                return idleMs;
-            const token = store.pollToken(scope, tokenId);
+            let candidate = await checkCandidate(tokenId);
+            if (!candidate) return idleMs;
+            if (!candidate.token) continue;
+            signal.throwIfAborted();
+            const source = await resolveMetadataSource(
+                collection.metadataUrlOverride,
+                tokenId,
+                () => readUri(tokenId),
+            );
+            signal.throwIfAborted();
+            if (!source) throw new Error("Missing metadata source");
+            // The first resolution can wait for an RPC permit and a contract read.
+            if (firstSource) {
+                firstSource = false;
+                candidate = await checkCandidate(tokenId);
+                if (!candidate) return idleMs;
+            }
+            const { token } = candidate;
             if (!token) continue;
+            signal.throwIfAborted();
             nextRequestAt = performance.now() + intervalMs;
             const probe = await input.fetcher.probeMetadata(
                 source.uri,
@@ -208,7 +268,8 @@ async function run(input: PollInput, signal: AbortSignal) {
                     ...context,
                     tokenId,
                     delayMs: cooldownMs,
-                    error: String(error),
+                    failure: METADATA_POLL_FAILURE.Write,
+                    error: errorDetail(error),
                 });
                 await pause(cooldownMs);
                 continue;
@@ -252,13 +313,29 @@ async function run(input: PollInput, signal: AbortSignal) {
             }
         } catch (error) {
             if (signal.aborted) return;
-            delayMs = cooldownMs;
-            logger.warn(METADATA_POLL.failed, {
-                component,
-                chainId,
-                delayMs,
-                error: String(error),
-            });
+            const deferred = getRpcBudgetDeferral(error);
+            if (deferred) {
+                delayMs = Number.isSafeInteger(deferred.retryAfterMs)
+                    ? Math.min(
+                          METADATA_POLL.maxCooldownMs,
+                          Math.max(1, deferred.retryAfterMs),
+                      )
+                    : idleMs;
+                logger.debug(METADATA_POLL.deferred, {
+                    component,
+                    chainId,
+                    delayMs,
+                });
+            } else {
+                delayMs = cooldownMs;
+                logger.warn(METADATA_POLL.failed, {
+                    component,
+                    chainId,
+                    delayMs,
+                    failure: METADATA_POLL_FAILURE.Sweep,
+                    error: errorDetail(error),
+                });
+            }
         }
         await pause(delayMs);
     }

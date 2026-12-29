@@ -6,6 +6,7 @@ import {
     BOOTSTRAP_RUN_STATUS,
 } from "@artgod/shared/bootstrap/pipeline";
 import { db, setDbPath } from "@artgod/shared/database";
+import { RpcBudgetDeferred } from "@artgod/shared/evm/rpc-budget";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { readCanonicalTokenTraits } from "@artgod/shared/database/canonical-traits";
 import { TOKEN_METADATA_IMAGE_SOURCE_FIELD } from "@artgod/shared/media/token-metadata-image-source";
@@ -23,6 +24,7 @@ import {
 } from "../src/application/collection-extensions/111k.js";
 import {
     METADATA_POLL as POLL,
+    METADATA_POLL_FAILURE as POLL_FAILURE,
     METADATA_POLL_RESULT as RESULT,
     startMetadataPoller,
 } from "../src/application/collection-extensions/metadata-poll.js";
@@ -228,6 +230,121 @@ describe("111K direct egg polling", () => {
         expect(read).not.toHaveBeenCalled();
         expect(observed).not.toHaveBeenCalled();
         expect(changes()).toBe(before);
+    });
+
+    it("rechecks the collection after resolving the base URI", async () => {
+        const { start, read, observed } = await fixture(["1"]);
+        read.mockImplementationOnce(() => {
+            db.prepare(
+                "UPDATE collections SET status=? WHERE collection_id=?",
+            ).run(COLLECTION_STATUS.Paused, collectionId);
+            return base;
+        });
+        start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(read).toHaveBeenCalledOnce();
+        expect(observed).not.toHaveBeenCalled();
+    });
+
+    it("skips a new pending request admitted during the initial RPC, then uses the same base for the next egg", async () => {
+        const { store, start, read, observed } = await fixture(["1", "2"]);
+        read.mockImplementationOnce(() => {
+            store.begin(
+                store.target(chainId, collectionId, "1")!,
+                {},
+                Date.now(),
+            );
+            return base;
+        });
+        start();
+        await vi.advanceTimersByTimeAsync(POLL.intervalMs);
+        expect(read).toHaveBeenCalledOnce();
+        expect(observed.mock.calls.map(([url]) => url)).toEqual([
+            base + "2.json",
+        ]);
+    });
+
+    it.each([
+        [7000, 7000],
+        [Number.MAX_SAFE_INTEGER, POLL.maxCooldownMs],
+    ])(
+        "waits for a bounded RPC allocation deferral of %i ms without recording a provider failure",
+        async (requested, delayMs) => {
+            const { start, read, observed } = await fixture(["1"]);
+            const debug = vi.spyOn(logger, "debug");
+            const warn = vi.spyOn(logger, "warn");
+            read.mockImplementationOnce(() => {
+                throw new Error("RPC allocation", {
+                    cause: new RpcBudgetDeferred(requested),
+                });
+            });
+            start();
+            await vi.advanceTimersByTimeAsync(delayMs - 1);
+            expect(observed).not.toHaveBeenCalled();
+            expect(warn).not.toHaveBeenCalled();
+            expect(debug).toHaveBeenCalledWith(
+                POLL.deferred,
+                expect.objectContaining({ chainId, delayMs }),
+            );
+            await vi.advanceTimersByTimeAsync(1);
+            expect(observed).toHaveBeenCalledOnce();
+        },
+    );
+
+    it("moves past per-token read failures, throttling a persistent SQLite outage before any network request", async () => {
+        const { store, start, read, observed } = await fixture([
+            "1",
+            "2",
+            "3",
+            "4",
+        ]);
+        const warn = vi.spyOn(logger, "warn");
+        const busy = () => {
+            throw Object.assign(new Error("private diagnostic text"), {
+                code: "SQLITE_BUSY",
+            });
+        };
+        const getCollection = store.activePollCollection.bind(store);
+        vi.spyOn(store, "activePollCollection")
+            .mockImplementationOnce(getCollection)
+            .mockImplementationOnce(busy);
+        vi.spyOn(store, "pollToken")
+            .mockImplementationOnce(busy)
+            .mockImplementationOnce(busy);
+        start();
+        await vi.advanceTimersByTimeAsync(POLL.cooldownMs - 1);
+        expect(read).not.toHaveBeenCalled();
+        expect(observed).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledTimes(3);
+        expect(warn).toHaveBeenLastCalledWith(
+            POLL.failed,
+            expect.objectContaining({
+                tokenId: "3",
+                failures: 3,
+                delayMs: POLL.cooldownMs,
+                failure: POLL_FAILURE.Read,
+                error: "SQLITE_BUSY",
+            }),
+        );
+        await vi.advanceTimersByTimeAsync(1);
+        expect(observed.mock.calls.map(([url]) => url)).toEqual([
+            base + "4.json",
+        ]);
+    });
+
+    it("logs an unexpected idle timer rejection and keeps shutdown awaitable", async () => {
+        const { start } = await fixture([]);
+        const log = vi.spyOn(logger, "error").mockImplementation(() => {});
+        vi.spyOn(globalThis, "setTimeout").mockImplementationOnce(() => {
+            throw new Error("timer rejected");
+        });
+        start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(log).toHaveBeenCalledWith(
+            POLL.stopped,
+            expect.objectContaining({ chainId, component: POLL.component }),
+        );
+        await expect(stop!()).resolves.toBeUndefined();
     });
 
     it("reads each known egg once per sweep, accepting only settled, unambiguous artwork", async () => {
