@@ -1037,40 +1037,31 @@ try {
                 tokenCommand,
             ),
         read: () => browserFetch(page, tokenJobPath),
+        purge: async () => {
+            assert.ok(
+                commands().some(
+                    (row) => row.status === TRADING_JOB_COMMAND_STATUS.Pending,
+                ),
+            );
+            const purgeLive = await mutate(page, randomUUID(), confirmation, {
+                ...purge,
+                path: `/api/ethereum/${fixture.collectionSlug}`,
+            });
+            check(
+                "Confirmed purge also removes a live collection with a pending bidding command",
+                purgeLive.status === 200 &&
+                    purgeLive.body.collection.slug === fixture.collectionSlug &&
+                    commands().length === 0 &&
+                    !database
+                        .prepare(
+                            "SELECT 1 FROM collections WHERE collection_id=?",
+                        )
+                        .get(fixture.collectionId),
+            );
+        },
         commands,
         check,
     });
-    // The test bot has stopped. Leave one accepted job change waiting for it.
-    const pendingEdit = await mutate(
-        page,
-        randomUUID(),
-        {
-            ...tokenBody,
-            status: TRADING_JOB_STATUS.Enabled,
-        },
-        tokenCommand,
-    );
-    assert.equal(pendingEdit.status, 200);
-    assert.ok(
-        commands().some(
-            (row) =>
-                row.job_id === pendingEdit.body.job.jobId &&
-                row.status === TRADING_JOB_COMMAND_STATUS.Pending,
-        ),
-    );
-    const purgeLive = await mutate(page, randomUUID(), confirmation, {
-        ...purge,
-        path: `/api/ethereum/${fixture.collectionSlug}`,
-    });
-    check(
-        "Confirmed purge also removes a live collection with a pending bidding command",
-        purgeLive.status === 200 &&
-            purgeLive.body.collection.slug === fixture.collectionSlug &&
-            commands().length === 0 &&
-            !database
-                .prepare("SELECT 1 FROM collections WHERE collection_id=?")
-                .get(fixture.collectionId),
-    );
     status = await command("restart");
     checkBackendTempEnvironment(status, "After bidding");
     const session = await browserFetch(page, contract.routes.session);
@@ -1169,6 +1160,7 @@ try {
         "backend/src/infra/queue/backend-command-publisher.ts",
         "database/migrations/076_backend_command_outbox.sql",
         "database/migrations/087_retire_bidding_authorization.sql",
+        "database/migrations/088_trading_command_retry.sql",
         "frontend/src/routes/connect/+page.svelte",
         "frontend/src/lib/session/browser-session-controller.ts",
         "frontend/src/lib/session/browser-session-http.ts",

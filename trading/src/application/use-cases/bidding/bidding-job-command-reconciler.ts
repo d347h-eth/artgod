@@ -38,7 +38,7 @@ export const BIDDING_COMMAND_TRIGGER = {
 export type BiddingCommandTrigger =
     (typeof BIDDING_COMMAND_TRIGGER)[keyof typeof BIDDING_COMMAND_TRIGGER];
 
-// Reconciliation results distinguish a drained batch from a batch stopped by a command failure.
+// A completed batch can include failed commands alongside successful ones.
 export const BIDDING_COMMAND_RECONCILIATION_RESULT = {
     Success: "success",
     CompletedWithFailures: "completed_with_failures",
@@ -141,7 +141,7 @@ const BIDDING_COMMAND_RECONCILER_LOG_ACTION = {
         "cancellationTerminalFailureRecordFailed",
 } as const;
 
-// Ordered command replay claims one row at a time so later commands do not hide behind an earlier retry.
+// Claim only the next eligible row so later work is never leased while waiting.
 const ORDERED_COMMAND_CLAIM_LIMIT = 1;
 
 // BiddingJobCommandReconciler applies durable DB Outbox commands to the live bidder.
@@ -178,13 +178,13 @@ export class BiddingJobCommandReconciler {
             BIDDING_COMMAND_RECONCILIATION_RESULT.Failure;
         try {
             const batch = await this.mutex.runExclusive(async () => {
+                let completedWithFailures = false;
                 // Check after mutex acquisition and between claims: queued signal handlers
                 // must not turn scheduler shutdown into admission of another batch.
                 while (
                     this.acceptingCommands &&
                     processed < this.options.batchSize
                 ) {
-                    // Claim the next command only after all earlier commands have completed.
                     const commands =
                         await this.commandRepository.claimNextBatch({
                             limit: ORDERED_COMMAND_CLAIM_LIMIT,
@@ -192,7 +192,7 @@ export class BiddingJobCommandReconciler {
                         });
                     const command = commands[0];
                     if (!command) {
-                        return { processed, completedWithFailures: false };
+                        break;
                     }
                     if (command.reclaimed)
                         this.reportDurableOutcome(
@@ -252,11 +252,18 @@ export class BiddingJobCommandReconciler {
                             succeeded: commandSucceeded,
                         });
                     });
-                    if (!commandSucceeded) {
-                        return { processed, completedWithFailures: true };
-                    }
+                    if (!commandSucceeded) completedWithFailures = true;
                 }
-                return { processed, completedWithFailures: false };
+                if (
+                    this.acceptingCommands &&
+                    trigger !== BIDDING_COMMAND_TRIGGER.Signal &&
+                    this.jobSource.getEnabledRevisions
+                ) {
+                    const enabled = this.jobSource.getEnabledRevisions();
+                    if (await this.bidder.pruneSchedule(enabled))
+                        await this.reconcileEnabledJobs();
+                }
+                return { processed, completedWithFailures };
             });
             processed = batch.processed;
             result = batch.completedWithFailures
@@ -302,6 +309,9 @@ export class BiddingJobCommandReconciler {
             this.observability?.onCommandInFlightChanged(1);
         });
         try {
+            if (command.invalidPayload) {
+                throw new Error("Invalid bidding command payload");
+            }
             await this.applyCommand(command, (strategyStartedAtMs) => {
                 observeBestEffort(() => {
                     this.observability?.onCommandStrategyStarted({
@@ -332,7 +342,10 @@ export class BiddingJobCommandReconciler {
         } catch (error) {
             const message =
                 error instanceof Error ? error.message : String(error);
-            if (command.attempts >= this.options.maxAttempts) {
+            if (
+                command.invalidPayload ||
+                command.attempts >= this.options.maxAttempts
+            ) {
                 await this.commandRepository.markFailedTerminal(
                     command.commandId,
                     message,
@@ -356,6 +369,7 @@ export class BiddingJobCommandReconciler {
             await this.commandRepository.markFailedRetry(
                 command.commandId,
                 message,
+                command.attempts,
             );
             this.reportDurableOutcome(
                 command,
@@ -452,7 +466,7 @@ export class BiddingJobCommandReconciler {
             command.commandKind === TRADING_JOB_COMMAND_KIND.JobPaused ||
             command.commandKind === TRADING_JOB_COMMAND_KIND.JobArchived
         ) {
-            this.removeJobFromScheduling(command);
+            await this.removeJobFromScheduling(command);
             return;
         }
 
@@ -475,7 +489,7 @@ export class BiddingJobCommandReconciler {
         // Admission precedes snapshots, streams, order recovery and strategy execution.
         const job = await this.jobSource.loadEnabledJobById(command.jobId);
         if (!job) {
-            this.bidder.removeJob(command.jobId);
+            await this.bidder.removeJob(command.jobId);
             log.info(
                 BIDDING_COMMAND_RECONCILER_LOG_ACTION.UnschedulableJobSkipped,
                 "Skipped bidding job command without an enabled job",
@@ -489,6 +503,9 @@ export class BiddingJobCommandReconciler {
             return;
         }
 
+        // Preparation can install a watch before a failed snapshot read.
+        // A later purge can delete the command before its next retry.
+        this.bidder.invalidateWatches();
         await observeBiddingWork(
             this.observability,
             BIDDING_WORK_STAGE.JobPreparation,
@@ -499,7 +516,7 @@ export class BiddingJobCommandReconciler {
         if (this.completeAlreadySatisfiedJobCommand(command, job)) {
             return;
         }
-        this.bidder.addJob(job);
+        await this.bidder.addJob(job);
 
         log.info("enabledJobApplied", "Applied enabled bidding job", {
             ...commandLogFields(command),
@@ -532,8 +549,13 @@ export class BiddingJobCommandReconciler {
         return true;
     }
 
-    private removeJobFromScheduling(command: BiddingJobCommand): void {
-        const removed = this.bidder.removeJob(command.jobId);
+    private async removeJobFromScheduling(
+        command: BiddingJobCommand,
+    ): Promise<void> {
+        const removed = await this.bidder.removeJob(
+            command.jobId,
+            command.requestedRevision,
+        );
         log.info("jobRemoved", "Removed bidding job from scheduling", {
             ...commandLogFields(command),
             removed: Boolean(removed),
@@ -541,57 +563,69 @@ export class BiddingJobCommandReconciler {
     }
 
     private async cancelActiveOffer(command: BiddingJobCommand): Promise<void> {
-        const inMemoryJob = this.bidder.getJob(command.jobId);
-        // Read the durable declaration before deciding whether the live schedule should stop.
-        const record = await this.jobSource.loadJobById(command.jobId);
-        const removed =
-            record?.status === TRADING_JOB_STATUS.Enabled
-                ? undefined
-                : this.bidder.removeJob(command.jobId);
-        if (removed || record?.status !== TRADING_JOB_STATUS.Enabled) {
-            log.info("jobRemoved", "Removed bidding job from scheduling", {
-                ...commandLogFields(command),
-                removed: Boolean(removed),
-            });
-        }
-
-        const job = removed ?? inMemoryJob ?? record?.job ?? null;
-        if (!job) {
-            log.warn(
-                "cancelMissingJob",
-                "Cannot cancel active offer for missing bidding job",
-                commandLogFields(command),
-            );
-            return;
-        }
-
-        this.applyCancellationPayload(job, command.payload);
-        if (!hasTrackedActiveOrder(job)) {
-            log.info(
-                "activeOfferCancellationSkipped",
-                "Skipped active-offer cancellation because no tracked active order exists",
-                commandLogFields(command),
-            );
-            return;
-        }
-
-        const originalRevision = job.revision;
-        const activeOrderJobRevision =
-            parseOptionalPayloadNumber(
-                command.payload.activeOrderJobRevision,
-            ) ??
-            (record?.job.state.activeOrderId === job.state.activeOrderId
-                ? (record?.activeOrderJobRevision ?? undefined)
-                : undefined);
-        if (activeOrderJobRevision !== undefined) {
-            job.revision = activeOrderJobRevision;
-        }
-        let cancelled = 0;
-        try {
-            cancelled = await this.bidder.cancelActiveOffersForCommand(job);
-        } finally {
-            job.revision = originalRevision;
-        }
+        const cancelled = await this.bidder.reconcileCancellation(
+            command.jobId,
+            async (resident) => {
+                const record = await this.jobSource.loadJobById(command.jobId);
+                const unschedule =
+                    record?.status !== TRADING_JOB_STATUS.Enabled;
+                // A placement may have finished after Backend queued this request.
+                // Recover the latest order before falling back to the original payload.
+                const job = resident ?? record?.job;
+                if (!job) return { unschedule };
+                if (
+                    !hasTrackedActiveOrder(job) &&
+                    record &&
+                    hasTrackedActiveOrder(record.job)
+                ) {
+                    job.state = { ...record.job.state };
+                }
+                const payloadId = parseOptionalPayloadString(
+                    command.payload.activeOrderId,
+                );
+                const trackedRevision =
+                    record?.job.state.activeOrderId === job.state.activeOrderId
+                        ? record?.activeOrderJobRevision
+                        : null;
+                // Startup can already have loaded a reactivated job. Its new
+                // order is outside the earlier pause's cancellation request.
+                if (
+                    !unschedule &&
+                    (trackedRevision ?? job.revision) >
+                        command.requestedRevision
+                ) {
+                    if (!payloadId || payloadId === job.state.activeOrderId)
+                        return { unschedule };
+                    const prior = {
+                        ...job,
+                        state: {},
+                        revision:
+                            parseOptionalPayloadNumber(
+                                command.payload.activeOrderJobRevision,
+                            ) ?? command.requestedRevision,
+                    };
+                    this.applyCancellationPayload(prior, command.payload);
+                    return { job: prior, unschedule, priorOrderOnly: true };
+                }
+                const matchesPayload =
+                    !job.state.activeOrderId ||
+                    job.state.activeOrderId === payloadId;
+                if (matchesPayload)
+                    this.applyCancellationPayload(job, command.payload);
+                if (!hasTrackedActiveOrder(job)) return { unschedule };
+                const revision =
+                    trackedRevision ??
+                    (matchesPayload
+                        ? parseOptionalPayloadNumber(
+                              command.payload.activeOrderJobRevision,
+                          )
+                        : undefined) ??
+                    job.revision;
+                // Cancellation uses the placing revision without changing the
+                // resident declaration. Clearing the tracked order updates its state.
+                return { job: { ...job, revision }, unschedule };
+            },
+        );
         log.info(
             "activeOfferCancellationProcessed",
             "Active-offer cancellation processed",
@@ -654,8 +688,10 @@ export class BiddingJobCommandReconciler {
 
     private async reconcileEnabledJobs(): Promise<void> {
         // Reload enabled declarations so runtime watch state follows DB truth after each command.
-        const jobs = await this.jobSource.loadEnabledJobs();
-        await this.jobPreparationPort.reconcileEnabledJobs(jobs);
+        await this.bidder.reconcileWatches(async () => {
+            const jobs = await this.jobSource.loadEnabledJobs();
+            await this.jobPreparationPort.reconcileEnabledJobs(jobs);
+        });
     }
 }
 

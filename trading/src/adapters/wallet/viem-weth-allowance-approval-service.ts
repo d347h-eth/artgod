@@ -99,6 +99,7 @@ type WethAllowanceWriteClient = {
         functionName: "approve";
         args: [Address, bigint];
         gas: bigint;
+        nonce: number;
         maxFeePerGas: bigint;
         maxPriorityFeePerGas: bigint;
     }): Promise<Hash>;
@@ -107,6 +108,8 @@ type WethAllowanceWriteClient = {
 export type EnsureWethAllowanceInput = {
     ownerAddress: string;
     dryRun?: boolean;
+    // Called before fee estimation and again immediately before an increase.
+    canIncrease: () => boolean;
     onProgress?: (detail: string) => void;
 };
 
@@ -117,9 +120,10 @@ export type WethApprovalAuthorization = {
     maxTotalGasFeeWei: bigint;
 };
 
-// Result states for exact startup reconciliation of the OpenSea conduit allowance cap.
+// Startup reduces excess approval. Any increase waits for a live placement.
 export const WETH_ALLOWANCE_RECONCILIATION_STATUS = {
     Exact: "exact",
+    IncreaseDeferred: "increase_deferred",
     DryRun: "dry_run",
     Updated: "updated",
 } as const;
@@ -153,7 +157,7 @@ type WethApprovalSubmission = Parameters<
     WethAllowanceWriteClient["writeContract"]
 >[0];
 
-// ViemWethAllowanceApprovalService owns the startup WETH approval transaction for OpenSea bidding.
+// Owns WETH approval transactions for OpenSea bidding.
 export class ViemWethAllowanceApprovalService {
     private readonly wethAddress: Address;
     private readonly spenderAddress: Address;
@@ -197,18 +201,14 @@ export class ViemWethAllowanceApprovalService {
     ): Promise<EnsureWethAllowanceResult> {
         const ownerAddress = getAddress(input.ownerAddress);
         const desiredAllowanceWei = this.authorization.allowanceWei;
-        log.info(
-            "ensureAllowanceStarted",
-            "Reconciling startup WETH allowance cap",
-            {
-                ownerAddress,
-                spenderAddress: this.spenderAddress,
-                wethAddress: this.wethAddress,
-                desiredAllowanceWei: desiredAllowanceWei.toString(),
-                desiredAllowanceWeth: formatWeth(desiredAllowanceWei),
-                dryRun: input.dryRun === true,
-            },
-        );
+        log.info("ensureAllowanceStarted", "Reconciling WETH allowance cap", {
+            ownerAddress,
+            spenderAddress: this.spenderAddress,
+            wethAddress: this.wethAddress,
+            desiredAllowanceWei: desiredAllowanceWei.toString(),
+            desiredAllowanceWeth: formatWeth(desiredAllowanceWei),
+            dryRun: input.dryRun === true,
+        });
 
         // Read the current WETH allowance before deciding whether an approval transaction is needed.
         input.onProgress?.(
@@ -276,6 +276,18 @@ export class ViemWethAllowanceApprovalService {
             };
         }
 
+        const deferIncrease = () =>
+            currentAllowanceWei < desiredAllowanceWei && !input.canIncrease();
+        const deferred = (): EnsureWethAllowanceResult => ({
+            status: WETH_ALLOWANCE_RECONCILIATION_STATUS.IncreaseDeferred,
+            ownerAddress,
+            spenderAddress: this.spenderAddress,
+            desiredAllowanceWei,
+            previousAllowanceWei: currentAllowanceWei,
+            currentAllowanceWei,
+        });
+        if (deferIncrease()) return deferred();
+
         log.info(
             "approvalRequired",
             "Existing WETH allowance does not match the authorized cap",
@@ -312,6 +324,7 @@ export class ViemWethAllowanceApprovalService {
             ownerAddress,
             desiredAllowanceWei,
         });
+        if (deferIncrease()) return deferred();
         input.onProgress?.(
             `status=submitting_approval, desired=${formatWeth(desiredAllowanceWei)}, current=${formatWeth(currentAllowanceWei)}`,
         );
@@ -350,6 +363,7 @@ export class ViemWethAllowanceApprovalService {
                 functionName: "approve",
                 args: [this.spenderAddress, desiredAllowanceWei],
                 gas: preparedApproval.gasLimit,
+                nonce: preparedApproval.transactionPolicy.latestNonce,
                 maxFeePerGas:
                     preparedApproval.transactionPolicy.maxFeePerGasWei,
                 maxPriorityFeePerGas:
