@@ -290,6 +290,31 @@ async fn userland_repair_trust(
 }
 
 #[tauri::command]
+async fn userland_resolve_trust_conflict(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    target: String,
+    expected_fingerprint: String,
+    previous_fingerprint: String,
+    install_current: bool,
+) -> Result<artgod_runtime_identity::trust::TrustStatus, String> {
+    let manager = state.runtime.userland.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager
+            .trust_manager(&app)?
+            .resolve_conflict(
+                &target,
+                &expected_fingerprint,
+                &previous_fingerprint,
+                install_current,
+            )
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "Native trust task stopped")?
+}
+
+#[tauri::command]
 async fn userland_replace_identity(
     app: AppHandle,
     state: State<'_, DesktopState>,
@@ -637,6 +662,7 @@ pub fn run() {
             userland_enroll_trust,
             userland_repair_trust,
             userland_remove_trust,
+            userland_resolve_trust_conflict,
             userland_replace_identity,
             runtime_list_log_processes,
             runtime_preflight,

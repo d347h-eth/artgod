@@ -1,7 +1,7 @@
 //! Explicit per-user trust operations. Discovery and status never create a trust
 //! database. Only targets discovered from native configuration may be mutated.
 use crate::{
-    BrowserIdentity, IdentityError, Result,
+    BrowserIdentity, BrowserIdentitySummary, IdentityError, Result,
     certificates::{ISSUER_PREFIX, fingerprint, validate_public_root},
     storage,
 };
@@ -34,6 +34,50 @@ pub struct TrustTargetStatus {
     pub available: bool,
     pub enrolled: bool,
     pub message: Option<String>,
+    pub conflicts: Vec<TrustConflict>,
+    pub can_replace: bool,
+}
+
+/// Only public, validated certificate metadata crosses the Admin bridge.
+/// The native store and certificate nickname are never taken from the UI.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustConflict {
+    pub fingerprint: String,
+    pub expires_at: i64,
+    pub hostname: String,
+    #[serde(skip)]
+    nickname: String,
+}
+
+#[derive(Default)]
+struct Inspection {
+    enrolled: bool,
+    conflicts: Vec<TrustConflict>,
+}
+
+impl Inspection {
+    fn single_conflict(&self) -> bool {
+        !self.enrolled && self.conflicts.len() == 1
+    }
+
+    fn ensure_clear(&self) -> Result<()> {
+        if self.conflicts.is_empty() {
+            Ok(())
+        } else {
+            Err(IdentityError::Trust(
+                "Another ArtGod certificate covers this address. Refresh and review browser trust."
+                    .to_owned(),
+            ))
+        }
+    }
+}
+
+fn issuer_nickname(issuer: &BrowserIdentitySummary) -> String {
+    format!(
+        "{ISSUER_PREFIX}{} {}",
+        issuer.installation_id, issuer.root_fingerprint
+    )
 }
 
 /// Linux packaging and native discovery share this prefix-relative location.
@@ -168,10 +212,7 @@ impl TrustManager {
             fingerprint: summary.root_fingerprint.clone(),
             expires_at: summary.root_expires_at,
             root_path,
-            nickname: format!(
-                "{ISSUER_PREFIX}{} {}",
-                summary.installation_id, summary.root_fingerprint
-            ),
+            nickname: issuer_nickname(&summary),
             hostname: summary.hostname,
             certutil: paths.certutil,
             targets: Vec::new(),
@@ -329,7 +370,7 @@ impl TrustManager {
             || status
                 .targets
                 .iter()
-                .any(|target| !target.available || target.enrolled || target.message.is_some())
+                .any(|target| !target.available || target.enrolled || !target.conflicts.is_empty())
         {
             return Err(IdentityError::Trust("Remove this issuer from every listed browser store before replacing the identity; all stores must be readable.".to_owned()));
         }
@@ -379,47 +420,54 @@ impl TrustManager {
             }
             _ => None,
         };
-        let (enrolled, message) = if let Some(reason) = unavailable {
-            (false, Some(reason.to_owned()))
+        let (inspection, message) = if let Some(reason) = unavailable {
+            (Inspection::default(), Some(reason.to_owned()))
         } else {
             match self.inspect(target) {
-                Ok((enrolled, conflict)) => {
-                    (enrolled, conflict.map(|id| self.conflict_message(&id)))
-                }
-                Err(error) => (false, Some(error.to_string())),
+                Ok(inspection) => (inspection, None),
+                Err(error) => (Inspection::default(), Some(error.to_string())),
             }
         };
-        // Keep removal of our own issuer possible even if another one is present.
+        let can_replace = inspection.single_conflict() && self.ensure_installable().is_ok();
         TrustTargetStatus {
             id: target.id.clone(),
             label: target.label.clone(),
-            available: enrolled || message.is_none(),
-            enrolled,
+            available: message.is_none()
+                && (inspection.enrolled || inspection.conflicts.is_empty()),
+            enrolled: inspection.enrolled,
             message,
+            conflicts: inspection.conflicts,
+            can_replace,
         }
     }
 
-    pub fn enroll(&self, target_id: &str, expected_fingerprint: &str) -> Result<TrustStatus> {
-        let _lock = self.mutation_lock()?;
+    fn ensure_installable(&self) -> Result<()> {
         if self.removal_only {
             return Err(IdentityError::RepairRequired(
                 "damaged identity permits trust removal only; replace it before enrollment",
             ));
         }
-        let target = self.confirmed_target(target_id, expected_fingerprint)?;
         if self.expires_at <= time::OffsetDateTime::now_utc().unix_timestamp() {
             return Err(IdentityError::RepairRequired(
                 "expired issuer must be replaced before enrollment",
             ));
         }
-        // Admin may have displayed this store before another installation
-        // enrolled. Refuse overlapping grants even on a direct IPC retry.
-        if let Some(id) = self.inspect(target)?.1 {
-            return Err(IdentityError::Trust(self.conflict_message(&id)));
-        }
+        Ok(())
+    }
+
+    pub fn enroll(&self, target_id: &str, expected_fingerprint: &str) -> Result<TrustStatus> {
+        let _lock = self.mutation_lock()?;
+        let target = self.confirmed_target(target_id, expected_fingerprint)?;
+        self.ensure_installable()?;
+        self.inspect(target)?.ensure_clear()?;
         // Record before mutation so even an interrupted or partially successful
         // platform operation remains discoverable during uninstall/replacement.
         self.remember(target)?;
+        self.install(target)?;
+        self.status()
+    }
+
+    fn install(&self, target: &Target) -> Result<()> {
         match &target.store {
             Store::Nss { directory, create } => {
                 let binary = self.nss_tool()?;
@@ -489,10 +537,12 @@ impl TrustManager {
                 )?;
             }
         }
-        if !self.inspect(target)?.0 {
+        let result = self.inspect(target)?;
+        result.ensure_clear()?;
+        if !result.enrolled {
             return Err(IdentityError::Trust("Trust tool completed but the exact issuer is not trusted; close the browser and repair trust.".to_owned()));
         }
-        self.status()
+        Ok(())
     }
 
     /// Repair re-applies the exact existing issuer, never a replacement root.
@@ -503,45 +553,118 @@ impl TrustManager {
     pub fn remove(&self, target_id: &str, expected_fingerprint: &str) -> Result<TrustStatus> {
         let _lock = self.mutation_lock()?;
         let target = self.confirmed_target(target_id, expected_fingerprint)?;
+        self.delete_issuer(target, &self.nickname, &self.fingerprint)?;
+        self.status()
+    }
+
+    /// Both fingerprints and the store must still match the user's review.
+    /// Keep a single lock across removal and installation; a second conflict
+    /// requires a separate explicit removal, never bulk deletion.
+    pub fn resolve_conflict(
+        &self,
+        target_id: &str,
+        expected_fingerprint: &str,
+        previous_fingerprint: &str,
+        install_current: bool,
+    ) -> Result<TrustStatus> {
+        let _lock = self.mutation_lock()?;
+        let target = self.confirmed_target(target_id, expected_fingerprint)?;
+        let inspection = self.inspect(target)?;
+        let previous = inspection
+            .conflicts
+            .iter()
+            .find(|other| other.fingerprint == previous_fingerprint)
+            .ok_or(IdentityError::InvalidInput(
+                "previous issuer changed since confirmation",
+            ))?;
+        if install_current {
+            self.ensure_installable()?;
+            if !inspection.single_conflict() {
+                return Err(IdentityError::InvalidInput(
+                    "review each conflicting certificate separately",
+                ));
+            }
+            // Do fallible local preparation before disturbing the previous trust.
+            self.remember(target)?;
+        }
+        self.delete_issuer(target, &previous.nickname, &previous.fingerprint)?;
+        if install_current {
+            self.confirmed_target(target_id, expected_fingerprint)?;
+            self.inspect(target)?.ensure_clear()?;
+            self.install(target)?;
+        }
+        self.status()
+    }
+
+    fn delete_issuer(&self, target: &Target, nickname: &str, expected: &str) -> Result<()> {
         match &target.store {
             Store::Nss { directory, .. } => {
-                if let Some(pem) = self.nss_certificate(directory, &self.nickname)? {
-                    self.assert_certificate(&pem)?;
-                    checked(
-                        self.nss_tool()?,
-                        &[
-                            "-D".into(),
-                            "-d".into(),
-                            nss_db(directory),
-                            "-n".into(),
-                            self.nickname.clone().into(),
-                        ],
-                    )?;
+                let Some(pem) = self.nss_certificate(directory, nickname)? else {
+                    if expected == self.fingerprint {
+                        return Ok(());
+                    }
+                    return Err(IdentityError::InvalidInput(
+                        "previous issuer is no longer present",
+                    ));
+                };
+                if fingerprint(&pem)? != expected {
+                    return Err(IdentityError::InvalidInput(
+                        "browser certificate changed since confirmation",
+                    ));
+                }
+                checked(
+                    self.nss_tool()?,
+                    &[
+                        "-D".into(),
+                        "-d".into(),
+                        nss_db(directory),
+                        "-n".into(),
+                        nickname.into(),
+                    ],
+                )?;
+                if self.nss_certificate(directory, nickname)?.is_some() {
+                    return Err(IdentityError::Trust(
+                        "Browser certificate removal could not be verified.".to_owned(),
+                    ));
                 }
             }
             Store::Keychain(path) => {
-                // Remove user-domain trust even if its Keychain copy was removed.
-                checked(
-                    Path::new("/usr/bin/security"),
-                    &[
-                        "remove-trusted-cert".into(),
-                        self.root_path.clone().into_os_string(),
-                    ],
-                )?;
-                if self.keychain_issuers(path)?.0 {
+                let security = Path::new("/usr/bin/security");
+                // The old installation's PEM may be gone. Select its exact
+                // SHA-256 in the login Keychain and delete user trust only.
+                if expected == self.fingerprint {
+                    // Also clear user trust when the Keychain copy was already removed.
                     checked(
-                        Path::new("/usr/bin/security"),
+                        security,
                         &[
-                            "delete-certificate".into(),
-                            "-Z".into(),
-                            self.fingerprint.clone().into(),
-                            path.clone().into_os_string(),
+                            "remove-trusted-cert".into(),
+                            self.root_path.clone().into_os_string(),
                         ],
                     )?;
+                    if !self.keychain_issuers(path)?.enrolled {
+                        return Ok(());
+                    }
+                }
+                let mut args = vec!["delete-certificate".into(), "-Z".into(), expected.into()];
+                if expected != self.fingerprint {
+                    args.push("-t".into());
+                }
+                args.push(path.clone().into_os_string());
+                checked(security, &args)?;
+                let remaining = self.keychain_issuers(path)?;
+                if (expected == self.fingerprint && remaining.enrolled)
+                    || remaining
+                        .conflicts
+                        .iter()
+                        .any(|other| other.fingerprint == expected)
+                {
+                    return Err(IdentityError::Trust(
+                        "Keychain certificate removal could not be verified.".to_owned(),
+                    ));
                 }
             }
         }
-        self.status()
+        Ok(())
     }
 
     fn confirmed_target(&self, id: &str, expected: &str) -> Result<&Target> {
@@ -613,35 +736,34 @@ impl TrustManager {
             ))
         }
     }
-    fn conflict_message(&self, fingerprint: &str) -> String {
-        format!(
-            "Another ArtGod certificate covers {} (SHA-256 {}). Verify the fingerprint before removing the old CA, or choose another store.",
-            self.hostname, fingerprint
-        )
-    }
-
-    fn conflicting_issuer(&self, pem: &str) -> Option<String> {
+    fn conflicting_issuer(&self, pem: &str) -> Option<TrustConflict> {
         let issuer = validate_public_root(pem).ok()?;
-        (issuer.hostname == self.hostname && issuer.root_fingerprint != self.fingerprint)
-            .then_some(issuer.root_fingerprint)
+        if issuer.hostname != self.hostname || issuer.root_fingerprint == self.fingerprint {
+            return None;
+        }
+        Some(TrustConflict {
+            nickname: issuer_nickname(&issuer),
+            fingerprint: issuer.root_fingerprint,
+            expires_at: issuer.root_expires_at,
+            hostname: issuer.hostname,
+        })
     }
 
     /// Detect other ArtGod issuers in the selected store, without treating a
     /// matching nickname alone as proof of either trust or an address conflict.
-    fn inspect(&self, target: &Target) -> Result<(bool, Option<String>)> {
+    fn inspect(&self, target: &Target) -> Result<Inspection> {
         match &target.store {
             Store::Nss { directory, .. } => {
                 let db = directory.join("cert9.db");
                 storage::reject_symlink(&db)?;
                 if !db.try_exists()? {
-                    return Ok((false, None));
+                    return Ok(Inspection::default());
                 }
                 let listing = checked(
                     self.nss_tool()?,
                     &["-L".into(), "-d".into(), nss_db(directory)],
                 )?;
-                let mut enrolled = false;
-                let mut conflict = None;
+                let mut result = Inspection::default();
                 for line in listing
                     .lines()
                     .map(str::trim_end)
@@ -652,7 +774,7 @@ impl TrustManager {
                     };
                     let name = name.trim_end();
                     let trusted = flags.split(',').next().is_some_and(|tls| tls.contains('C'));
-                    if name != self.nickname && (!trusted || conflict.is_some()) {
+                    if name != self.nickname && !trusted {
                         continue;
                     }
                     let pem = self.nss_certificate(directory, name)?.ok_or_else(|| {
@@ -662,17 +784,25 @@ impl TrustManager {
                     })?;
                     if name == self.nickname {
                         self.assert_certificate(&pem)?;
-                        enrolled = flags == "C,,";
-                    } else {
-                        conflict = self.conflicting_issuer(&pem);
+                        result.enrolled = flags == "C,,";
+                    } else if let Some(other) = self.conflicting_issuer(&pem) {
+                        // Only the exact nickname ArtGod assigned to this
+                        // certificate is safe for nickname-based deletion.
+                        if name != other.nickname || flags != "C,," {
+                            return Err(IdentityError::Trust(format!(
+                                "Review the modified ArtGod certificate in the browser certificate manager (SHA-256 {}).",
+                                other.fingerprint
+                            )));
+                        }
+                        result.conflicts.push(other);
                     }
                 }
-                Ok((enrolled, conflict))
+                Ok(result)
             }
             Store::Keychain(path) => {
-                let (present, conflict) = self.keychain_issuers(path)?;
-                if !present {
-                    return Ok((false, conflict));
+                let mut result = self.keychain_issuers(path)?;
+                if !result.enrolled {
+                    return Ok(result);
                 }
                 let output = run(
                     Path::new("/usr/bin/security"),
@@ -688,11 +818,12 @@ impl TrustManager {
                         path.clone().into_os_string(),
                     ],
                 )?;
-                Ok((output.success, conflict))
+                result.enrolled = output.success;
+                Ok(result)
             }
         }
     }
-    fn keychain_issuers(&self, path: &Path) -> Result<(bool, Option<String>)> {
+    fn keychain_issuers(&self, path: &Path) -> Result<Inspection> {
         let output = run(
             Path::new("/usr/bin/security"),
             &[
@@ -707,20 +838,19 @@ impl TrustManager {
                 "Cannot read login Keychain.".to_owned(),
             ));
         }
-        let mut present = false;
-        let mut conflict = None;
+        let mut result = Inspection::default();
         for pem in output
             .stdout
             .split_inclusive("-----END CERTIFICATE-----")
             .map(str::trim)
         {
             if fingerprint(pem).ok().as_deref() == Some(&self.fingerprint) {
-                present = true;
-            } else if conflict.is_none() {
-                conflict = self.conflicting_issuer(pem);
+                result.enrolled = true;
+            } else if let Some(other) = self.conflicting_issuer(pem) {
+                result.conflicts.push(other);
             }
         }
-        Ok((present, conflict))
+        Ok(result)
     }
 }
 
