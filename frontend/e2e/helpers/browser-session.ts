@@ -8,10 +8,21 @@ import {
 import { fixtureBrowserSession } from '../../src/lib/e2e/browser-session-fixtures';
 
 /** Stand in for the gateway on fixture-only Vite servers, using the actual isolated renderer. */
-export async function installBrowserSessionMock(page: Page) {
+export async function installBrowserSessionMock(
+	page: Page,
+	scopes: string[] = [
+		RUNTIME_SECURITY.scopes.catalogRead,
+		RUNTIME_SECURITY.scopes.biddingRead,
+		RUNTIME_SECURITY.scopes.biddingConfigure
+	]
+) {
 	const { routes } = RUNTIME_SECURITY;
 	for (const path of [routes.session, routes.activity]) {
-		await page.route(`**${path}`, (route) => route.fulfill({ json: fixtureBrowserSession(true) }));
+		await page.route(`**${path}`, (route) => {
+			const status = fixtureBrowserSession(true);
+			status.session!.scopes = scopes;
+			return route.fulfill({ json: status });
+		});
 	}
 	await page.route(`**${TOKEN_MEDIA_FRAME.path}`, (route) =>
 		route.fulfill({

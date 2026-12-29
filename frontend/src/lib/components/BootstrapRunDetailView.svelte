@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { untrack } from 'svelte';
+	import { useWorkspaceActive } from '$lib/session/browser-session-context';
 	import {
 		applyBootstrapStepAction,
 		getBootstrapRunDetail,
@@ -75,8 +76,10 @@
 		detail = initialDetail;
 	});
 
-	onMount(() => {
-		startDetailLiveRefresh();
+	const workspaceActive = useWorkspaceActive();
+	$effect(() => {
+		if (!workspaceActive()) return;
+		untrack(startDetailLiveRefresh);
 		const clockTimer = window.setInterval(() => {
 			refreshClockNowMs = Date.now();
 		}, LIVE_REFRESH_RELATIVE_TIME_TICK_MS);
@@ -110,7 +113,7 @@
 	}
 
 	function startDetailLiveRefresh(): void {
-		if (liveRefreshHandle || !chainRef || !runId || detail?.flow.shouldPoll === false) return;
+		if (!workspaceActive() || liveRefreshHandle || !chainRef || !runId || detail?.flow.shouldPoll === false) return;
 		liveRefreshHandle = startScheduledLiveRefresh({
 			refresh: () => refreshRunDetail(),
 			intervalMs: () => BOOTSTRAP_RUN_DETAIL_LIVE_REFRESH_INTERVAL_MS,

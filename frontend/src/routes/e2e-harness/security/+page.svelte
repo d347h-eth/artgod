@@ -16,6 +16,11 @@
 		if (!target) throw new Error('Unknown fixture profile');
 		return target;
 	}
+	if (trustScenario === SESSION_HARNESS.partialKeychain) {
+		const target = native.trust.targets[0];
+		target.certificatePresent = true;
+		native.trust.targets = [target];
+	}
 	if (trustScenario === SESSION_HARNESS.multipleIssuers) {
 		const target = store(SESSION_HARNESS.conflictTarget);
 		target.conflicts.push({ ...target.conflicts[0], fingerprint: '12'.repeat(32) });
@@ -53,7 +58,11 @@
 			return structuredClone(native.trust);
 		},
 		repairTrust: async () => structuredClone(native.trust),
-		removeTrust: async (target) => { store(target).enrolled = false; return structuredClone(native.trust); },
+		removeTrust: async (target) => {
+			store(target).enrolled = false;
+			store(target).certificatePresent = false;
+			return structuredClone(native.trust);
+		},
 		resolveTrustConflict: async (input) => {
 			lastAction = JSON.stringify(input);
 			const target = store(input.target);

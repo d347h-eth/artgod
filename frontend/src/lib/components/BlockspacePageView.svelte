@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { goto, pushState } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onMount, tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
+	import { useWorkspaceActive } from '$lib/session/browser-session-context';
 	import {
 		BLOCKSPACE_CONTEXT_ANY,
 		BLOCKSPACE_GRID_CELL_COUNT
@@ -197,8 +198,9 @@
 	let activeSelectedRangeScopeKey: string | null = $state(null);
 	let appliedRouteNavigationUrlKey: string | null = $state(null);
 
-	onMount(() => {
-		if (!blockspaceState) return;
+	const workspaceActive = useWorkspaceActive();
+	$effect(() => {
+		if (!workspaceActive() || !untrack(() => blockspaceState)) return;
 		const refresh = startBlockspaceLiveRefresh({ refresh: refreshVisibleStack });
 		const handleKeydown = (event: KeyboardEvent) => {
 			if (event.key !== 'Escape' || !backfillSelectionMode) return;

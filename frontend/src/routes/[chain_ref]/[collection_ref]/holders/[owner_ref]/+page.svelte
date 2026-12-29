@@ -31,6 +31,7 @@
 		owner: string;
 		requestCursor: string | null;
 		displayMode: 'grid' | 'table';
+			biddingAvailable?: boolean;
 			biddingSettings: ApiBiddingCollectionSettings;
 			priceTiers: ApiBiddingPriceTier[];
 			trustOpenSeaSignedZoneTraitOffers?: boolean;
@@ -77,6 +78,7 @@
 	owner={data?.owner ?? ''}
 	requestCursor={data?.requestCursor ?? null}
 	displayMode={data?.displayMode ?? 'grid'}
+	biddingAvailable={data?.biddingAvailable}
 	biddingSettings={data?.biddingSettings ?? defaultBiddingCollectionSettings()}
 		priceTiers={data?.priceTiers ?? []}
 		trustOpenSeaSignedZoneTraitOffers={data?.trustOpenSeaSignedZoneTraitOffers}

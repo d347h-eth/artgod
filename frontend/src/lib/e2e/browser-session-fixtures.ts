@@ -16,6 +16,7 @@ export const SESSION_HARNESS = {
 	origin: 'https://artgod.localhost:42710',
 	trustProfileParameter: 'trust_profiles',
 	interruptedInstall: 'interrupted',
+	partialKeychain: 'partial-keychain',
 	holdInstall: 'hold',
 	multipleIssuers: 'multiple',
 	conflictTarget: 'snap-firefox',
