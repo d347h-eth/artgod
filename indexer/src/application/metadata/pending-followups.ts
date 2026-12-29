@@ -9,6 +9,7 @@ import type { MetadataUpdatedToken } from "../../domain/metadata.js";
 import type { JobEnvelope } from "../../domain/jobs.js";
 import type { CollectionExtensionInstallPort } from "../../ports/collection-extensions.js";
 import {
+    buildFollowupRun,
     enqueueMetadataRefreshFollowups,
     type MetadataRefreshFollowupStoragePort,
 } from "./refresh-followups.js";
@@ -35,16 +36,22 @@ export function createMetadataPendingFollowups(
             updated,
             attempt.owner,
             METADATA_REFRESH_RUN_ID_SCOPE.MetadataPending,
+            true,
         );
 }
 
 export function createMetadataPollFollowups(input: BackgroundMetadataEffects) {
-    return (updated: MetadataUpdatedToken, observationId: string) =>
+    return (
+        updated: MetadataUpdatedToken,
+        observationId: string,
+        refreshArtifacts: boolean,
+    ) =>
         retainBackgroundEffects(
             input,
             updated,
             observationId,
             METADATA_REFRESH_RUN_ID_SCOPE.ExtensionPoll,
+            refreshArtifacts,
         );
 }
 
@@ -55,6 +62,7 @@ function retainBackgroundEffects(
     runScope:
         | typeof METADATA_REFRESH_RUN_ID_SCOPE.MetadataPending
         | typeof METADATA_REFRESH_RUN_ID_SCOPE.ExtensionPoll,
+    refreshArtifacts: boolean,
 ) {
     const poll = runScope === METADATA_REFRESH_RUN_ID_SCOPE.ExtensionPoll;
     const common = {
@@ -66,15 +74,27 @@ function retainBackgroundEffects(
             ? METADATA_REFRESH_SOURCE.CollectionExtension
             : METADATA_REFRESH_SOURCE.Onchain,
     };
-    enqueueMetadataRefreshFollowups({
+    const stats = {
         ...common,
-        followups: input.followups,
-        collectionExtensions: input.extensions,
         runScope,
-        artifactReason: runScope,
         statsReason: METADATA_STATS_RECOMPUTE_REASON.MetadataRefresh,
         sourceJobId: traceId,
-    });
+    };
+    if (refreshArtifacts) {
+        enqueueMetadataRefreshFollowups({
+            ...stats,
+            followups: input.followups,
+            collectionExtensions: input.extensions,
+            artifactReason: runScope,
+        });
+    } else {
+        input.followups.enqueueFinalStatsOnce({
+            run: buildFollowupRun({
+                ...stats,
+                collectionId: updated.collectionId,
+            }),
+        });
+    }
     retainMetadataImageRefreshes({
         ...common,
         outbox: input.outbox,
