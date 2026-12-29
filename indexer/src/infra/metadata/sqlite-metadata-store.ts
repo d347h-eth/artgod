@@ -2,6 +2,11 @@ import type { CanonicalTraitCatalogSink } from "../../application/collection-ext
 import { randomUUID } from "node:crypto";
 import { zeroAddress } from "viem";
 import { db } from "@artgod/shared/database";
+import {
+    CANONICAL_TRAIT_KEYS_RELATION_SQL,
+    CANONICAL_TRAIT_RELATION_SQL,
+} from "@artgod/shared/database/canonical-traits";
+import { BOOTSTRAP_RUN_STATUS } from "@artgod/shared/bootstrap/pipeline";
 import { externalTokenResourceUri } from "@artgod/shared/media/token-resource-uri";
 import { COLLECTION_STATUS } from "@artgod/shared/types";
 import {
@@ -35,6 +40,9 @@ import {
 import type { DomainSyncContext } from "../../ports/domain-handlers.js";
 import type {
     MetadataCandidate,
+    MetadataPollScope,
+    MetadataPollStore,
+    MetadataPollToken,
     MetadataStorePort,
 } from "../../ports/metadata-store.js";
 import { normalizeMetadataAttributes } from "../../domain/attributes.js";
@@ -75,7 +83,9 @@ type PendingRow = {
 };
 
 /** SQLite owns canonical writes and pending intent in one transaction. */
-export class SqliteMetadataStore implements MetadataStorePort {
+export class SqliteMetadataStore
+    implements MetadataStorePort, MetadataPollStore
+{
     private collectionCursor = 0;
     private selectMetadata = db.prepare<[number, number, string]>(
         "SELECT 1 AS present FROM token_metadata WHERE chain_id = ? AND collection_id = ? AND token_id = ? LIMIT 1",
@@ -216,7 +226,9 @@ export class SqliteMetadataStore implements MetadataStorePort {
         return row?.status ?? null;
     }
 
-    private balance(target: MetadataTarget): MetadataAttribution | null {
+    private balance(
+        target: Pick<MetadataTarget, "chainId" | "collectionId" | "tokenId">,
+    ): MetadataAttribution | null {
         const row = db
             .prepare(
                 "SELECT last_block_number AS blockNumber,last_block_hash AS blockHash,last_block_timestamp AS blockTimestamp,last_tx_hash AS txHash,last_log_index AS logIndex FROM nft_balances WHERE chain_id=? AND collection_id=? AND token_id=? AND amount!='0' AND substr(amount,1,1)!='-' ORDER BY last_block_number DESC,last_log_index DESC LIMIT 1",
@@ -225,6 +237,128 @@ export class SqliteMetadataStore implements MetadataStorePort {
             | MetadataAttribution
             | undefined;
         return row ?? null;
+    }
+
+    activePollCollection(scope: MetadataPollScope) {
+        const row = db
+            .prepare(
+                `
+            SELECT c.metadata_url_override AS metadataUrlOverride,
+                   r.run_id AS runId, r.request_image_source_field AS imageSourceField,
+                   r.request_animation_source_field AS animationSourceField
+            FROM collections c
+            JOIN collection_extension_installs i USING(chain_id,collection_id)
+            LEFT JOIN bootstrap_runs r ON r.run_id=(
+                SELECT run_id FROM bootstrap_runs
+                WHERE chain_id=c.chain_id AND collection_id=c.collection_id AND status=?
+                ORDER BY run_id DESC LIMIT 1
+            )
+            WHERE c.chain_id=? AND c.collection_id=? AND c.address=? AND c.status=?
+              AND i.enabled=1 AND i.extension_key=?
+        `,
+            )
+            .get(
+                BOOTSTRAP_RUN_STATUS.Completed,
+                scope.chainId,
+                scope.collectionId,
+                scope.contract,
+                COLLECTION_STATUS.Live,
+                scope.extensionKey,
+            ) as
+            | (MetadataFetchOptions & {
+                  metadataUrlOverride: string | null;
+                  runId: number | null;
+              })
+            | undefined;
+        if (!row) return null;
+        // A selected null animation field disables capture. No saved selection uses the usual defaults.
+        return {
+            metadataUrlOverride: row.metadataUrlOverride,
+            imageSourceField: row.imageSourceField,
+            animationSourceField:
+                row.runId === null ? undefined : row.animationSourceField,
+        };
+    }
+
+    pollTokenIds(scope: MetadataPollScope): string[] {
+        // One indexed pass, holding only matching IDs so no reader spans HTTP or sleep.
+        return db.raw
+            .prepare(
+                `
+            SELECT token_id FROM (${CANONICAL_TRAIT_KEYS_RELATION_SQL})
+            WHERE chain_id=? AND collection_id=? AND key=? AND value=?
+        `,
+            )
+            .pluck()
+            .all(
+                scope.chainId,
+                scope.collectionId,
+                scope.trait.key,
+                scope.trait.value,
+            ) as string[];
+    }
+
+    pollToken(
+        scope: MetadataPollScope,
+        tokenId: string,
+    ): MetadataPollToken | null {
+        const row = db
+            .prepare(
+                `
+            SELECT m.revision, coalesce(r.revision,0) AS checkpoint
+            FROM (${CANONICAL_TRAIT_RELATION_SQL}) t
+            JOIN token_metadata d USING(chain_id,collection_id,token_id)
+            LEFT JOIN trait_catalog_members m USING(chain_id,collection_id,token_id)
+            LEFT JOIN chain_sync_revisions r USING(chain_id)
+            LEFT JOIN metadata_pending p USING(chain_id,collection_id,token_id)
+            WHERE t.chain_id=? AND t.collection_id=? AND t.token_id=? AND t.key=? AND t.value=?
+                AND d.contract_address=? AND (p.token_id IS NULL OR p.exhausted_at IS NOT NULL)
+        `,
+            )
+            .get(
+                scope.chainId,
+                scope.collectionId,
+                tokenId,
+                scope.trait.key,
+                scope.trait.value,
+                scope.contract,
+            ) as Pick<MetadataPollToken, "revision" | "checkpoint"> | undefined;
+        if (!row) return null;
+        const attribution = this.balance({ ...scope, tokenId });
+        return attribution ? { tokenId, attribution, ...row } : null;
+    }
+
+    applyPolledMetadata(
+        scope: MetadataPollScope,
+        token: MetadataPollToken,
+        metadata: TokenMetadata,
+        afterWrite: (updated: MetadataUpdatedToken) => void,
+    ): boolean {
+        return db.writeTransaction(() => {
+            if (!this.activePollCollection(scope)) return false;
+            const current = this.pollToken(scope, token.tokenId);
+            if (
+                !current ||
+                current.revision !== token.revision ||
+                current.checkpoint !== token.checkpoint
+            )
+                return false;
+            const { chainId, collectionId, contract } = scope;
+            const updated = this.persistMetadata(
+                chainId,
+                collectionId,
+                contract,
+                token.tokenId,
+                metadata,
+                current.attribution,
+            );
+            // A confirmed transition can settle an exhausted observation. Active requests keep ownership.
+            db.prepare(
+                "DELETE FROM metadata_pending WHERE chain_id=? AND collection_id=? AND token_id=? AND exhausted_at IS NOT NULL",
+            ).run(chainId, collectionId, token.tokenId);
+            afterWrite(updated);
+            return true;
+        })();
     }
 
     private burned(target: MetadataTarget): boolean {
@@ -527,7 +661,7 @@ export class SqliteMetadataStore implements MetadataStorePort {
             // Never replace a previous observation with an incomplete response.
             if (readiness.ready || !this.hasMetadata(attempt.target)) {
                 const t = attempt.target;
-                this.persistMetadata(
+                updated = this.persistMetadata(
                     t.chainId,
                     t.collectionId,
                     t.contract,
@@ -535,12 +669,6 @@ export class SqliteMetadataStore implements MetadataStorePort {
                     metadata,
                     attempt.attribution,
                 );
-                updated = {
-                    collectionId: t.collectionId,
-                    contract: t.contract,
-                    tokenId: t.tokenId,
-                    image: metadata.image ?? null,
-                };
                 afterWrite?.(updated);
             }
             if (readiness.ready) this.remove(attempt);
@@ -581,7 +709,7 @@ export class SqliteMetadataStore implements MetadataStorePort {
         tokenId: string,
         metadata: TokenMetadata,
         attribution?: MetadataAttribution,
-    ): void {
+    ): MetadataUpdatedToken {
         const normalizedAttributes = normalizeMetadataAttributes(
             metadata.attributes ?? [],
         );
@@ -640,5 +768,11 @@ export class SqliteMetadataStore implements MetadataStorePort {
         });
 
         persist();
+        return {
+            collectionId,
+            contract,
+            tokenId,
+            image: metadata.image ?? null,
+        };
     }
 }

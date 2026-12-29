@@ -1,3 +1,5 @@
+import { METADATA_REFRESH_REASON } from "./domain-jobs.js";
+
 // Metadata refresh follow-up run statuses guard one final stats enqueue per run.
 export const METADATA_REFRESH_RUN_STATUS = {
     Pending: "pending",
@@ -31,7 +33,8 @@ export const METADATA_REFRESH_RUN_ID_SCOPE = {
     MetadataSync: "metadata-sync",
     MetadataRefresh: "metadata-refresh",
     MetadataRefreshRange: "metadata-refresh-range",
-    MetadataPending: "metadata-pending",
+    MetadataPending: METADATA_REFRESH_REASON.Pending,
+    ExtensionPoll: METADATA_REFRESH_REASON.ExtensionPoll,
     BootstrapMetadataSnapshot: "bootstrap-metadata-snapshot",
     Bootstrap: "bootstrap",
 } as const;

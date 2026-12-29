@@ -44,6 +44,7 @@ export type MetadataStatsRecomputeReason =
 export const METADATA_REFRESH_REASON = {
     BootstrapSnapshot: "bootstrap-snapshot",
     Pending: "metadata-pending",
+    ExtensionPoll: "extension-poll",
 } as const;
 
 export type MetadataRefreshReason =
@@ -53,6 +54,7 @@ export type MetadataRefreshReason =
 export const METADATA_REFRESH_SOURCE = {
     Bootstrap: "bootstrap",
     Onchain: "onchain",
+    CollectionExtension: "collection-extension",
 } as const;
 
 export type MetadataRefreshSource =

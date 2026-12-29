@@ -1,3 +1,5 @@
+import type { CollectionExtensionInstall } from "@artgod/shared/extensions";
+import type { TraitFilter } from "@artgod/shared/types/browse";
 import type { DomainSyncContext } from "./domain-handlers.js";
 import type {
     TokenMetadata,
@@ -16,6 +18,40 @@ import type {
 export type MetadataCandidate = MetadataTarget & {
     attribution: MetadataAttribution;
 };
+
+export type MetadataPollScope = Pick<
+    CollectionExtensionInstall,
+    "chainId" | "collectionId" | "extensionKey"
+> & {
+    contract: string;
+    trait: TraitFilter;
+};
+
+/** Read-only evidence captured before HTTP. Older observations can predate catalog membership. */
+export type MetadataPollToken = {
+    tokenId: string;
+    revision: number | null;
+    checkpoint: number;
+    attribution: MetadataAttribution;
+};
+
+export interface MetadataPollStore {
+    activePollCollection(
+        scope: MetadataPollScope,
+    ): (MetadataFetchOptions & { metadataUrlOverride: string | null }) | null;
+    pollTokenIds(scope: MetadataPollScope): string[];
+    pollToken(
+        scope: MetadataPollScope,
+        tokenId: string,
+    ): MetadataPollToken | null;
+    /** Recheck the observed version and eligibility in the same transaction as the write and follow-ups. */
+    applyPolledMetadata(
+        scope: MetadataPollScope,
+        token: MetadataPollToken,
+        metadata: TokenMetadata,
+        afterWrite: (updated: MetadataUpdatedToken) => void,
+    ): boolean;
+}
 
 /** Owns atomic token materialization and durable retry obligations, never broker delivery. */
 export interface MetadataStorePort {
