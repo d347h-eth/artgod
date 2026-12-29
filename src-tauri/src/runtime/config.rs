@@ -2,15 +2,17 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
 
 use super::app_config::{ensure_desktop_config_paths, load_or_materialize_process_env};
 use super::bot_runtime::BotRuntimeSpec;
 use super::env_keys::{
-    BACKEND_HOST_ENV_KEY, BACKEND_PORT_ENV_KEY, COMMON_MEDIA_CACHE_DIR_ENV_KEY,
-    DESKTOP_AUTO_START_ENV_KEY, NATS_URL_ENV_KEY, OPENSEA_API_KEY_ENV_KEY,
-    RPC_ENDPOINT_LIST_ENV_KEY, TRADING_METRICS_HOST_ENV_KEY, USERLAND_UI_DIST_DIR_ENV_KEY,
+    BACKEND_HOST_ENV_KEY, BACKEND_PORT_ENV_KEY, BROWSER_SESSION_IDLE_TIMEOUT_MINUTES,
+    BROWSER_SESSION_LIFETIME_DAYS, COMMON_MEDIA_CACHE_DIR_ENV_KEY, DESKTOP_AUTO_START_ENV_KEY,
+    NATS_URL_ENV_KEY, OPENSEA_API_KEY_ENV_KEY, RPC_ENDPOINT_LIST_ENV_KEY,
+    RUNTIME_IDENTITY_LIFETIME_DAYS, TRADING_METRICS_HOST_ENV_KEY, USERLAND_UI_DIST_DIR_ENV_KEY,
 };
 #[cfg(target_os = "linux")]
 use super::resource_contract::LINUX_SHARED_DATA_DIR_NAME;
@@ -22,6 +24,7 @@ use super::runtime_integrity::verify_wallet_recipient_runtime;
 
 pub struct DesktopRuntimeConfig {
     pub(crate) runtime_security: Option<std::sync::Arc<artgod_runtime_authority::NativeRuntime>>,
+    pub(super) runtime_lifetimes: RuntimeLifetimes,
     pub env_file_path: PathBuf,
     pub node_bin: PathBuf,
     pub nats_bin: PathBuf,
@@ -39,6 +42,22 @@ pub struct DesktopRuntimeConfig {
     pub capabilities: DesktopRuntimeCapabilities,
     #[allow(dead_code)]
     pub wallet: DesktopWalletConfig,
+}
+
+/// Frozen when infrastructure starts. Browser TLS leaf renewal is independent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct RuntimeLifetimes {
+    pub(super) identity_days: u64,
+    pub(super) absolute_lifetime: Duration,
+    pub(super) idle_timeout: Option<Duration>,
+}
+
+#[cfg(test)]
+impl Default for RuntimeLifetimes {
+    fn default() -> Self {
+        let manifest = super::app_config_manifest::load_app_config_manifest().unwrap();
+        runtime_lifetimes(&manifest.defaults).unwrap()
+    }
 }
 
 /// Immutable executable/config snapshot used from native unlock through bot spawn.
@@ -126,6 +145,7 @@ impl DesktopRuntimeConfig {
             BACKEND_HOST_ENV_KEY,
         )?;
         let backend_port = userland_port(&process_env)?;
+        let runtime_lifetimes = runtime_lifetimes(&process_env)?;
         let chain_id = parse_u64(get_required(&process_env, "CHAIN_ID")?)?;
         let auto_start = parse_bool(get_required(&process_env, DESKTOP_AUTO_START_ENV_KEY)?)?;
         let restart_backoff_ms =
@@ -193,6 +213,7 @@ impl DesktopRuntimeConfig {
 
         Ok(Self {
             runtime_security: None,
+            runtime_lifetimes,
             env_file_path,
             node_bin,
             nats_bin,
@@ -396,6 +417,32 @@ fn get_required<'a>(values: &'a HashMap<String, String>, key: &str) -> Result<&'
 
 pub(super) fn userland_port(values: &HashMap<String, String>) -> Result<u16, String> {
     parse_port(get_required(values, BACKEND_PORT_ENV_KEY)?)
+}
+
+pub(super) fn runtime_lifetimes(
+    values: &HashMap<String, String>,
+) -> Result<RuntimeLifetimes, String> {
+    let max_days = artgod_runtime_authority::contract()["limits"]["desktopLifetimeDays"]
+        .as_u64()
+        .ok_or("Missing desktop lifetime limit")?;
+    let integer = |key: &str, min: u64, max: u64| {
+        let text = get_required(values, key)?;
+        text.parse::<u64>()
+            .ok()
+            .filter(|n| n.to_string() == text && (min..=max).contains(n))
+            .ok_or_else(|| format!("{key} must be a whole number from {min} to {max}."))
+    };
+    let identity_days = integer(RUNTIME_IDENTITY_LIFETIME_DAYS, 1, max_days)?;
+    let days = integer(BROWSER_SESSION_LIFETIME_DAYS, 1, max_days)?;
+    let idle_minutes = integer(BROWSER_SESSION_IDLE_TIMEOUT_MINUTES, 0, max_days * 24 * 60)?;
+    let absolute_lifetime = Duration::from_secs(days * 86_400);
+    let idle_timeout =
+        (idle_minutes != 0).then(|| Duration::from_secs(idle_minutes * 60).min(absolute_lifetime));
+    Ok(RuntimeLifetimes {
+        identity_days,
+        absolute_lifetime,
+        idle_timeout,
+    })
 }
 
 fn parse_port(raw: &str) -> Result<u16, String> {
@@ -665,6 +712,71 @@ mod tests {
     use super::*;
     use crate::runtime::bot_runtime::BIDDING_BOT_SPEC;
 
+    #[test]
+    fn desktop_lifetime_settings_resolve_custom_values_and_cap_idle_at_session_expiry() {
+        let mut values = super::super::app_config_manifest::load_app_config_manifest()
+            .unwrap()
+            .defaults;
+        assert_eq!(
+            runtime_lifetimes(&values).unwrap(),
+            RuntimeLifetimes {
+                identity_days: 365,
+                absolute_lifetime: Duration::from_secs(31_536_000),
+                idle_timeout: None,
+            }
+        );
+        values.insert(RUNTIME_IDENTITY_LIFETIME_DAYS.into(), "3650".into());
+        values.insert(BROWSER_SESSION_LIFETIME_DAYS.into(), " 1 ".into());
+        values.insert(BROWSER_SESSION_IDLE_TIMEOUT_MINUTES.into(), "30".into());
+        assert_eq!(
+            runtime_lifetimes(&values).unwrap(),
+            RuntimeLifetimes {
+                identity_days: 3650,
+                absolute_lifetime: Duration::from_secs(86_400),
+                idle_timeout: Some(Duration::from_secs(1_800)),
+            }
+        );
+        values.insert(
+            BROWSER_SESSION_IDLE_TIMEOUT_MINUTES.into(),
+            "5256000".into(),
+        );
+        assert_eq!(
+            runtime_lifetimes(&values).unwrap().idle_timeout,
+            Some(Duration::from_secs(86_400))
+        );
+    }
+
+    #[test]
+    fn desktop_lifetime_settings_reject_invalid_saved_values_on_launch() {
+        let defaults = super::super::app_config_manifest::load_app_config_manifest()
+            .unwrap()
+            .defaults;
+        for (key, out_of_range) in [
+            (RUNTIME_IDENTITY_LIFETIME_DAYS, "3651"),
+            (BROWSER_SESSION_LIFETIME_DAYS, "3651"),
+            (BROWSER_SESSION_IDLE_TIMEOUT_MINUTES, "5256001"),
+        ] {
+            let mut values = defaults.clone();
+            values.remove(key);
+            assert!(runtime_lifetimes(&values).unwrap_err().contains(key));
+            for bad in [
+                "",
+                " ",
+                "-1",
+                "+1",
+                "01",
+                "1e2",
+                "0.5",
+                "0x10",
+                "18446744073709551616",
+                out_of_range,
+            ] {
+                values.insert(key.into(), bad.into());
+                assert!(runtime_lifetimes(&values).unwrap_err().contains(key));
+            }
+        }
+    }
+
     fn write_runtime_file(runtime_dir: &Path, relative_path: &str) -> PathBuf {
         let path = runtime_dir.join(relative_path);
         fs::create_dir_all(path.parent().expect("runtime file parent")).expect("create parent");
@@ -681,6 +793,7 @@ mod tests {
 
         DesktopRuntimeConfig {
             runtime_security: None,
+            runtime_lifetimes: RuntimeLifetimes::default(),
             env_file_path: app_data_dir.join("config/.env"),
             node_bin,
             nats_bin,

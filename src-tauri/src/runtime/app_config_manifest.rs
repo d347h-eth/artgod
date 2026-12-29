@@ -459,6 +459,42 @@ mod tests {
     }
 
     #[test]
+    fn desktop_lifetime_settings_match_native_security_defaults() {
+        use super::super::env_keys::{
+            BROWSER_SESSION_IDLE_TIMEOUT_MINUTES, BROWSER_SESSION_LIFETIME_DAYS,
+            RUNTIME_IDENTITY_LIFETIME_DAYS,
+        };
+        let model = load_app_config_manifest().unwrap();
+        let contract = artgod_runtime_authority::contract();
+        let identity_days = artgod_runtime_identity::RuntimeIdentity::DEFAULT_LIFETIME_DAYS;
+        for (key, expected, rule) in [
+            (
+                RUNTIME_IDENTITY_LIFETIME_DAYS,
+                identity_days,
+                "desktop_lifetime_days",
+            ),
+            (BROWSER_SESSION_LIFETIME_DAYS, 365, "desktop_lifetime_days"),
+            (
+                BROWSER_SESSION_IDLE_TIMEOUT_MINUTES,
+                0,
+                "desktop_idle_minutes",
+            ),
+        ] {
+            let setting = model.settings.iter().find(|s| s.key == key).expect(key);
+            assert_eq!(setting.group, "desktop-runtime");
+            assert!(setting.required_for_launch);
+            assert_eq!(setting.validation.as_deref(), Some(rule));
+            assert_eq!(model.defaults[key], expected.to_string());
+        }
+        assert_eq!(contract["lifetimes"]["absoluteSeconds"], 365 * 86_400);
+        assert_eq!(contract["lifetimes"]["idleSeconds"], 0);
+        assert_eq!(
+            contract["limits"]["desktopLifetimeDays"],
+            artgod_runtime_identity::RuntimeIdentity::MAX_LIFETIME_DAYS
+        );
+    }
+
+    #[test]
     fn manifest_marks_desktop_log_retention_positive_integer() {
         let model = load_app_config_manifest().expect("load settings manifest");
         let setting = model

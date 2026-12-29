@@ -24,12 +24,17 @@ manifest own configured ports; private endpoints come from native bootstrap.
 There are two distinct identity lifetimes:
 
 - The browser identity persists in application data. Explicit native trust controls
-  enroll its constrained issuer; normal leaf renewal preserves hostname and trust.
+  enroll its constrained three-year issuer. The 30-day server certificate renews
+  seven days before expiry, preserving the hostname and trust. Live renewal
+  failures appear in Admin and the supervisor log. The runtime keeps trading
+  and retries each minute, even if the browser can no longer connect.
   Repair/removal/replacement identify the exact issuer and retain cleanup evidence.
 - A new private CA and service identities belong to each runtime epoch. Gateway,
   backend, supervisor, workers and broker authenticate permitted peers. Restart
-  invalidates old service credentials and interactive admission. This CA is never
-  enrolled in browsers or OS trust stores.
+  invalidates old service credentials and interactive admission. The private CA
+  defaults to 365 days. The supervisor restarts the core five minutes before
+  expiry, stopping bots until the operator unlocks them again. This CA is
+  never enrolled in browsers or OS trust stores.
 
 The [identity contract](../../src-tauri/crates/artgod-runtime-identity/README.md)
 owns constraints, storage, renewal and supported trust adapters.
@@ -109,6 +114,15 @@ infra is stopped, Browser settings can inspect or replace the installation
 identity and manage trust. Status shows the configured address, an empty epoch
 and no sessions. Opening Userland and issuing bot credentials require a live
 runtime. A failed startup also closes the gateway before a retry.
+
+Browser status shows the saved session limits while stopped and the active
+limits while running. The [desktop settings](01-tauri-build-and-runtime.md)
+take effect at infrastructure start. By default an approved profile can use
+its permissions for up to 365 days, even after long periods without interaction.
+Anyone with access to that profile can use those permissions. Set a positive
+idle timeout on a shared machine or revoke the session in Admin. Logout,
+revocation and the end of the runtime epoch all end access earlier. The
+browser can also discard the session cookie before its deadline.
 
 1. Native launches the current epoch in dependency order. Node children receive
    bounded bootstrap over inherited channels; NATS uses native-owned guarded

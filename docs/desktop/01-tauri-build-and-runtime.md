@@ -829,6 +829,19 @@ Desktop-specific required keys:
 
 - `DESKTOP_AUTO_START` (rendered from the Admin `autostart infra` checkbox)
 - `DESKTOP_RESTART_BACKOFF_MS`
+- `DESKTOP_RUNTIME_IDENTITY_LIFETIME_DAYS` sets the lifetime of the private
+  runtime CA and its service certificates. The default is 365 days.
+- `DESKTOP_BROWSER_SESSION_LIFETIME_DAYS` sets the absolute lifetime of a
+  connected browser. The default is 365 days. Both day settings accept whole
+  numbers from 1 through 3650.
+- `DESKTOP_BROWSER_SESSION_IDLE_TIMEOUT_MINUTES` defaults to 0, disabling
+  idle expiry. It accepts whole minutes up to 5,256,000. A positive timeout
+  is capped at the absolute session lifetime.
+
+Set these lifetimes in Admin under **Advanced → Desktop Runtime** before
+starting infrastructure. Rust reads them at startup and keeps them out of
+child environments. Changes take effect on the next explicit infrastructure
+start. Stopping infrastructure ends browser sessions and stops running bots.
 
 Desktop executable resources are not operator configuration:
 
@@ -1200,18 +1213,27 @@ for the unlock prompt owned by that bot generation.
 Core composition is fail-fast:
 
 - if any core process exits unexpectedly, supervisor stops all and restarts the full stack
-- certificate maintenance checks the installation issuer, browser leaf and
-  runtime epoch validity, including clock rollback before certificate start.
-  Loss of the native authority triggers the same supervised restart path
+- once a minute, native maintenance checks the private certificates. A clock
+  rollback before their start or reaching the final five minutes of their
+  lifetime stops the native authority and triggers the same restart path
 - before the next gateway, broker or SQLite maintenance starts, the supervisor
   waits for cancelled bot controllers to finish. If they still own a process
   after 60 seconds, startup stops and reports the failure
 - status and last error are emitted to frontend via runtime events
 
+The browser needs a valid HTTPS identity at startup. During operation,
+maintenance renews the 30-day browser certificate under the same three-year
+issuer starting on day 23. A failed renewal or live certificate swap leaves
+core services and bots running. The supervisor logs the failure and retries
+each minute. Admin shows the warning in Browser until recovery. If the
+certificate expires first, browser access can fail while trading continues.
+
 Wallet-bound bot runtimes use separate restart semantics:
 
 - a bot crash does not restart the core composition
-- a bot stops if one of its declared critical dependencies becomes unhealthy
+- both bot definitions have empty `critical_processes` lists. A core restart
+  still stops every bot. Long indexer jobs can keep renewing their broker
+  leases without triggering a timed worker exit
 - a bot restart always returns to a locked state and requires a fresh native unlock prompt
 - a hard desktop-parent death closes the portable liveness lease; Linux also
   delivers the configured parent-death signal and Windows closes the retained

@@ -9,11 +9,14 @@ import {
 } from '@artgod/shared/config/block-explorer';
 import { TCP_PORT_RANGE, isTcpPort } from '@artgod/shared/config/tcp-port';
 import { SETTINGS_VALIDATION_RULE } from '@artgod/shared/config/generated-settings-validation-rules';
+import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
 import { isPositiveInteger, isPositiveNumber } from '@artgod/shared/utils/env';
 
 export const ADMIN_CONFIG_VALIDATION_RULES = {
 	url: SETTINGS_VALIDATION_RULE.Url,
 	positiveInteger: SETTINGS_VALIDATION_RULE.PositiveInteger,
+	desktopLifetimeDays: SETTINGS_VALIDATION_RULE.DesktopLifetimeDays,
+	desktopIdleMinutes: SETTINGS_VALIDATION_RULE.DesktopIdleMinutes,
 	positiveNumber: SETTINGS_VALIDATION_RULE.PositiveNumber,
 	tcpPort: SETTINGS_VALIDATION_RULE.TcpPort,
 	rpcEndpointList: SETTINGS_VALIDATION_RULE.RpcEndpointList,
@@ -109,6 +112,20 @@ export function validateAdminConfigField(
 			ADMIN_CONFIG_VALIDATION_ISSUE_KINDS.required,
 			`${field.key} is required for app launch.`
 		);
+	}
+	const idle = field.validation === ADMIN_CONFIG_VALIDATION_RULES.desktopIdleMinutes;
+	if (idle || field.validation === ADMIN_CONFIG_VALIDATION_RULES.desktopLifetimeDays) {
+		const days = RUNTIME_SECURITY.limits.desktopLifetimeDays;
+		const maximum = idle ? days * 24 * 60 : days;
+		if (idle && trimmed === '0') return null;
+		if (!isPositiveInteger(trimmed) || Number(trimmed) > maximum) {
+			return buildValidationIssue(
+				field,
+				ADMIN_CONFIG_VALIDATION_ISSUE_KINDS.integer,
+				`${field.label} must be a whole number from ${idle ? 0 : 1} to ${maximum}.`
+			);
+		}
+		return null;
 	}
 	if (field.validation === ADMIN_CONFIG_VALIDATION_RULES.tcpPort && trimmed.length === 0) {
 		return buildValidationIssue(

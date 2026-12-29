@@ -13,6 +13,13 @@ persists across restarts. A different private CA authenticates each runtime epoc
 backend, gateway, supervisor, worker and broker role. Readiness checks require the
 expected certificate identity, epoch and nonce.
 
+Native startup requires a valid browser identity and issues private service
+certificates for the configured epoch (365 days by default). During operation
+the 30-day browser certificate renews in place from day 23. Browser renewal
+errors trigger a warning and retry, preserving the gateway, private authority
+and bot processes. Private epoch expiry or rollback before its validity window
+still forces a [core restart](../01-tauri-build-and-runtime.md#restart-strategy).
+
 [The shared contract](../../../shared/security/runtime-contract.json) owns scopes,
 roles, routes, headers and lifecycle vocabulary. Only composed scopes can be
 admitted. `yarn check:runtime-security` checks generated TypeScript bindings and
@@ -52,12 +59,20 @@ in that profile. No browser launch, return URL or fragment is involved.
    stale request returns 401 without consuming a different approval.
    A match consumes the approval, replaces any previous session and exchanges
    the proof cookie for a Secure, HttpOnly, host-only, SameSite Strict session
-   cookie. Admin receives the public session list after issuance.
+   cookie. The gateway sets its `Max-Age` from the active authority's absolute
+   lifetime, which defaults to 31,536,000 seconds. Admin receives the public
+   session list after issuance.
 4. The tab returns to passive session checks after connection or invalidation.
    These reads never extend idle expiry. On a lost response it can recover a
    delivered cookie from session status. If the cookie never arrived, create
    a new code. Revoke all and runtime shutdown clear pending approvals.
    A locked workspace keeps drafts mounted while blocking interaction.
+
+The in-memory authority enforces the absolute deadline using monotonic time.
+By default `idleSeconds` is zero, `idleExpiresAt` is null and Userland sends
+no activity heartbeats. With a positive idle timeout, user interaction can
+extend the idle deadline up to the absolute deadline. Session status polling
+continues in both modes so a tab detects revocation or an epoch change.
 
 Only approve a code visible in your own tab at the exact workspace address.
 A local client can request its own code. Approving a substituted code grants

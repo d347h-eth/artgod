@@ -15,6 +15,7 @@ use super::runtime_roles as role;
 /// map. Windows variable names are case-insensitive.
 fn permits(role_name: &str, key: &str) -> bool {
     if key.bytes().any(|b| b.is_ascii_lowercase())
+        || key.starts_with("DESKTOP_")
         || key.starts_with("LD_")
         || key.starts_with("DYLD_")
         || key.starts_with("NODE_")
@@ -101,6 +102,25 @@ mod tests {
     use crate::runtime::app_config_manifest::load_app_config_manifest;
     use crate::runtime::env_keys::RPC_ENDPOINT_LIST_ENV_KEY;
     use crate::runtime::process_registry::runtime_log_process_names;
+
+    #[test]
+    fn desktop_lifetime_settings_and_other_native_controls_stay_out_of_child_environments() {
+        let mut settings = load_app_config_manifest().unwrap().defaults;
+        settings.insert(
+            super::super::env_keys::DESKTOP_AUTO_START_ENV_KEY.into(),
+            "true".into(),
+        );
+        for role in runtime_log_process_names() {
+            let mut command = Command::new("not-executed");
+            configure(&mut command, role, &settings);
+            assert!(
+                !command
+                    .get_envs()
+                    .any(|(key, _)| key.to_string_lossy().starts_with("DESKTOP_")),
+                "{role}"
+            );
+        }
+    }
 
     #[test]
     fn every_desktop_secret_and_endpoint_has_an_explicit_recipient_set() {
