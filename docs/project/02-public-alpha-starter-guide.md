@@ -139,7 +139,9 @@ the release you downloaded; the verification transcripts below are examples.
 4. Open **Browser** in Admin. Choose the browser profile or login Keychain
    you use and select **Install**. This lets the browser recognize your local
    ArtGod certificate. If the profile is missing, open the browser once, close
-   it and refresh. Start the infrastructure. **Enter the Userland** opens
+   it and refresh. After a clean reinstall, use **Replace trust** if an
+   older ArtGod installation is still trusted. Check the selected profile
+   and confirm the change. Start the infrastructure. **Enter the Userland** opens
    your default browser. For another browser or profile, open the workspace
    address shown in Admin there.
 

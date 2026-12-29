@@ -53,12 +53,22 @@ storage and site permissions. For a second independent workspace use a
 [development suffix](../development/01-local-development.md#development-browser-identity)
 or a separate trust store and browser profile.
 
-Admin checks each discovered store before enrollment. A different ArtGod
-issuer covering the same host triggers a warning with the other fingerprint
-and blocks installing or repairing into that store. Remove the obsolete
-issuer through the installation that owns it, then refresh. If that
-installation is gone, verify the fingerprint in the browser's certificate
-manager before removing it. Changing the port alone will not resolve a clash.
+After a clean reinstall, an old ArtGod certificate can remain trusted for the
+same workspace address. Close the browser. In **Admin → Browser** choose
+**Replace trust** for the affected store. Review the previous and current
+fingerprints and confirm inline. The previous installation loses trust in
+that store. Repeat for each affected store and reopen the browser. Chrome
+and Chromium may share a user store. Firefox profiles use separate stores.
+The macOS login Keychain applies to browsers that use it.
+
+**Details → Remove previous trust** removes only the certificate you confirm.
+If several old certificates cover the same address, review them individually.
+Once only one remains, you can replace it. If removal succeeds but installation
+is interrupted, refresh and choose **Install**. Keep the existing hostname.
+You do not need the previous installation, a different port or a new identity.
+
+If ArtGod cannot verify a modified trust entry, compare its fingerprint in
+the browser certificate manager before removing it manually.
 These checks cover recognizable ArtGod entries in accessible stores. They
 cannot detect another account's data, an arbitrary renamed NSS entry or every
 external trust source. They do not protect against a compromised trust store.

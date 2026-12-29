@@ -34,7 +34,21 @@ profile registry. The AppImage has a private copy of the tool. Debian packaging 
 `libnss3-tools`. Source builds use a host installation of NSS tools.
 No browser profile is automatically created. Initialize the profile in the
 browser first. Admin checks other recognizable ArtGod issuers for overlapping
-hostnames and reports their fingerprint before enrollment.
+hostnames and reports their fingerprints and expiration dates before enrollment.
+
+After a reinstall, `TrustManager::resolve_conflict` requires the selected store
+ID and both reviewed fingerprints. It rediscovers the previous CA in that
+store, validates its signature and constraints and checks the exact hostname.
+NSS removal requires the original ArtGod nickname and TLS trust flags. On
+macOS, `security delete-certificate -t -Z` targets the previous certificate and
+its user trust settings in the login Keychain. Verify this path on macOS.
+
+An explicit removal selects one previous issuer. Replace trust requires a
+single conflict and a usable current CA. The installation lock covers the
+checked removal and subsequent installation. These are separate platform
+operations. Admin refreshes the store on failure so a missing installation
+can be completed without restoring the previous CA. This flow leaves the
+installation identity, workspace address and other stores unchanged.
 
 The Linux adapter checks existing Firefox profile registries and NSS stores
 in the following roots. Firefox profiles must resolve within the corresponding

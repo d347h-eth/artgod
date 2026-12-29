@@ -15,6 +15,13 @@ export const SESSION_HARNESS = {
 	challenge: 'a'.repeat(64),
 	origin: 'https://artgod.localhost:42710',
 	trustProfileParameter: 'trust_profiles',
+	interruptedInstall: 'interrupted',
+	holdInstall: 'hold',
+	multipleIssuers: 'multiple',
+	conflictTarget: 'snap-firefox',
+	previousFingerprint: 'cd'.repeat(32),
+	currentFingerprint: 'ab'.repeat(32),
+	conflictLabel: 'Firefox (Snap) — Personal',
 	installationId: 'fixture-installation',
 	epoch: 'fixture-epoch',
 	draftLabel: 'unsaved job name'
@@ -43,7 +50,7 @@ export function fixtureNativeSession(showPackagedProfiles = false): NativeBrowse
 		installationId: SESSION_HARNESS.installationId,
 		epoch: SESSION_HARNESS.epoch,
 		trust: {
-			fingerprint: 'ab'.repeat(32),
+			fingerprint: SESSION_HARNESS.currentFingerprint,
 			expiresAt: Math.floor(Date.now() / 1000) + 365 * 86400,
 			targets: [
 				{
@@ -51,22 +58,34 @@ export function fixtureNativeSession(showPackagedProfiles = false): NativeBrowse
 					label: 'Test browser profile',
 					available: true,
 					enrolled: false,
+					canReplace: false,
+					conflicts: [],
 					message: null
 				},
 				...(showPackagedProfiles
 					? [
 							{
-								id: 'snap-firefox',
-								label: 'Firefox (Snap) — Personal',
+								id: SESSION_HARNESS.conflictTarget,
+								label: SESSION_HARNESS.conflictLabel,
 								available: false,
 								enrolled: false,
-								message: `Another ArtGod certificate covers artgod.localhost (SHA-256 ${'cd'.repeat(32)}). Verify the fingerprint before removing the old CA, or choose another store.`
+								message: null,
+								canReplace: true,
+								conflicts: [
+									{
+										hostname: new URL(SESSION_HARNESS.origin).hostname,
+										fingerprint: SESSION_HARNESS.previousFingerprint,
+										expiresAt: Math.floor(Date.now() / 1000) + 60 * 86400
+									}
+								]
 							},
 							{
 								id: 'flatpak-chromium',
 								label: 'Chromium (Flatpak)',
 								available: true,
 								enrolled: true,
+								canReplace: false,
+								conflicts: [],
 								message: null
 							}
 						]
