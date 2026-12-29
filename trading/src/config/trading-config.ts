@@ -38,7 +38,7 @@ import {
     parseOpenSeaHttpConfig,
     type OpenSeaHttpConfig,
 } from "@artgod/shared/config/opensea-http";
-import { resolveRuntimeEnvPath } from "@artgod/shared/utils/runtime-env";
+import { hydrateRuntimeEnv } from "@artgod/shared/utils/runtime-env";
 import { parseEther, parseGwei } from "viem";
 import {
     BIDDING_DEFAULT_BOOTSTRAP_CONCURRENCY,
@@ -201,10 +201,8 @@ export function loadTradingConfig(
     env: Record<string, string | undefined> = process.env,
     options: LoadTradingConfigOptions = {},
 ): TradingConfig {
-    const envFilePath =
-        options.envFilePath ?? resolveRuntimeEnvPath(env, ".env");
     if (env === process.env && options.hydrateProcessEnv !== false) {
-        dotenv.config({ path: envFilePath });
+        hydrateRuntimeEnv(dotenv.config, options.envFilePath);
     }
 
     const dbPath = parseRequiredString(env.ARTGOD_DB_PATH, "ARTGOD_DB_PATH");

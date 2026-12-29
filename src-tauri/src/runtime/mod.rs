@@ -3,6 +3,7 @@ mod app_config_manifest;
 mod bidding_start_policy;
 mod bot_lifecycle;
 mod bot_runtime;
+mod child_environment;
 mod config;
 mod env_keys;
 mod http_client;
@@ -37,7 +38,9 @@ pub use bot_runtime::{
 };
 pub(crate) use config::BotRuntimeLaunchConfig;
 pub use config::{DesktopRuntimeConfig, DesktopWalletConfig};
-pub(crate) use env_keys::RPC_ENDPOINT_LIST_ENV_KEY;
+pub(crate) use env_keys::{
+    BIDDING_OPEN_SEA_SECRET_KEYS, RPC_ENDPOINT_LIST_ENV_KEY, USERLAND_UI_DIST_DIR_ENV_KEY,
+};
 pub(crate) use http_client::native_http_client_builder;
 pub(crate) use http_routes::runtime_api_routes;
 pub(crate) use log_files::ensure_runtime_log_files;

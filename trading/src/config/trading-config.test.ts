@@ -1,5 +1,7 @@
 import { strict as assert } from "node:assert";
-import { describe, it } from "vitest";
+import { describe, it, vi } from "vitest";
+import dotenv from "dotenv";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { parseEther } from "viem";
 import {
     getDefaultRpcEndpointResilienceConfig,
@@ -62,6 +64,30 @@ describe("bidding runtime env key ownership", () => {
 });
 
 describe("loadTradingConfig", () => {
+    it("does not load an env file to restore keys missing from an installed launch", () => {
+        const load = vi.spyOn(dotenv, "config").mockReturnValue({ parsed: {} });
+        try {
+            for (const [key, value] of Object.entries(requiredBaseEnv))
+                vi.stubEnv(key, value);
+            vi.stubEnv("BIDDING_ENABLED", "false");
+            vi.stubEnv("ARTGOD_ENV_FILE", "untrusted.env");
+            vi.stubEnv(
+                RUNTIME_SECURITY.env.runtimeMode,
+                RUNTIME_SECURITY.modes.installed,
+            );
+            loadTradingConfig(process.env, { hydrateProcessEnv: true });
+            assert.equal(load.mock.calls.length, 0);
+            vi.stubEnv(
+                RUNTIME_SECURITY.env.runtimeMode,
+                RUNTIME_SECURITY.modes.development,
+            );
+            loadTradingConfig();
+            assert.deepEqual(load.mock.calls, [[{ path: "untrusted.env" }]]);
+        } finally {
+            load.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
     it("loads enabled bidding config with defaults", () => {
         const config = loadTradingConfig(
             {

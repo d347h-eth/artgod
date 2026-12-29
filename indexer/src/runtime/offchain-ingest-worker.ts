@@ -16,7 +16,7 @@ import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-boots
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
-import { loadConfig } from "../config/index.js";
+import { loadIngestConfig } from "../config/index.js";
 import { runWorker } from "../application/worker-runner.js";
 import { dispatchOffchainPayload } from "../application/offchain/dispatch.js";
 import { shouldProcessOffchainPayload } from "../application/offchain/ingestion-gate.js";
@@ -45,7 +45,7 @@ async function main() {
         await initializeRuntimeSecurity(
             RUNTIME_SECURITY.roles.indexerOffchainIngest,
         );
-        const config = loadConfig();
+        const config = loadIngestConfig();
         setDbPath(config.dbPath);
         const runtimeApm = await initRuntimeApm({
             enabled: config.apm.enabled,

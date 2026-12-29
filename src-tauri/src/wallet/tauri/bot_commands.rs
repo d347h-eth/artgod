@@ -9,10 +9,11 @@ use zeroize::Zeroizing;
 
 use crate::desktop_log::append_desktop_log;
 use crate::runtime::{
-    BiddingStartPolicy, BotCriticalDependencyStatus, BotRuntimeLaunchConfig, BotRuntimeSnapshot,
-    BotRuntimeState, BotStartReservation, DesktopRuntimeConfig, DesktopWalletConfig,
-    ETHEREUM_MAINNET_CHAIN_ID, RuntimeManager, bot_runtime_spec,
-    build_trading_secret_envelope_with_runtime, format_wei_as_eth, format_wei_as_gwei,
+    BIDDING_OPEN_SEA_SECRET_KEYS, BiddingStartPolicy, BotCriticalDependencyStatus,
+    BotRuntimeLaunchConfig, BotRuntimeSnapshot, BotRuntimeState, BotStartReservation,
+    DesktopRuntimeConfig, DesktopWalletConfig, ETHEREUM_MAINNET_CHAIN_ID, RuntimeManager,
+    bot_runtime_spec, build_trading_secret_envelope_with_runtime, format_wei_as_eth,
+    format_wei_as_gwei,
 };
 use crate::wallet::application::use_cases::{
     AssignWalletToBot, AssignWalletToBotError, AssignWalletToBotInput, UnlockWalletForBotStart,
@@ -28,11 +29,6 @@ use crate::wallet::infra::storage::FsWalletStore;
 use super::WalletCommandState;
 use crate::DesktopState;
 
-const BIDDING_OPEN_SEA_SECRET_KEYS: &[&str] = &[
-    "OPENSEA_STREAM_SECRET_KEY",
-    "OPENSEA_BIDDING_SECRET_KEY",
-    "OPENSEA_SNAPSHOT_SECRET_KEY",
-];
 const BOT_LOG_LEVEL_INFO: &str = "info";
 const BOT_LOG_LEVEL_ERROR: &str = "error";
 

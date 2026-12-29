@@ -363,8 +363,8 @@ help = "Initial Grafana admin password; change before exposing Grafana beyond a 
 key = "USERLAND_UI_DIST_DIR"
 group = "desktop-runtime"
 label = "userland ui dist dir"
-defaults = { local = "", desktop = "frontend/userland" }
-targets = ["local", "desktop"]
+defaults = { local = "" }
+targets = ["local"]
 help = "Directory containing the built userland UI served by the backend."
 
 [[settings]]

@@ -26,13 +26,16 @@ The manifest has three consumers:
 
 The desktop settings file is not a full default snapshot. If a key is missing from `settings.json`, desktop `.env` rendering uses the current manifest default without mutating `settings.json`. Resetting defaults clears overrides instead of writing every default into the settings file.
 
-The rendered desktop `.env` remains the child-process startup contract for backend, indexer, trading, NATS, and userland. It is generated from:
+Rust builds the desktop process environment in memory from the same values
+it writes to the private `.env` file. The file can contain secrets. Neither the
+supervisor nor the installed children reload it. Values must be single-line
+strings without CR, LF or NUL. Use compact JSON in text fields. The source is:
 
 ```text
 settings.manifest.toml defaults + settings.json overrides
 ```
 
-For bidding starts, Rust freezes that rendered process config before prompting
+For bidding starts, Rust freezes that in-memory process config before prompting
 and derives the immutable `biddingStartPolicy` from the same snapshot. Node
 requires the typed security-relevant settings to agree exactly with the
 reviewed limits before runtime composition, then enforces those limits. Editing Admin settings while a generation is active affects only a
@@ -55,7 +58,7 @@ Public web deployment manages public-hosting-only values directly through deploy
 The root manifest `default` is the local developer `.env.example` baseline.
 Use the nested `defaults` table when a setting needs context-specific values.
 Values that only make sense in another runtime context should stay blank locally and be supplied by the context that owns them.
-For example, hosted Docker deploy provides `INTERNAL_BACKEND_ORIGIN=http://backend:42710` through `defaults.deploy`, while desktop provides `USERLAND_UI_DIST_DIR=frontend/userland` through `defaults.desktop`.
+For example, hosted Docker deploy provides `INTERNAL_BACKEND_ORIGIN=http://backend:42710` through `defaults.deploy`. The local backend can use `USERLAND_UI_DIST_DIR`. Desktop builds always select the bundled `frontend/userland` directory through the native resource contract.
 
 ## Manifest Fields
 
@@ -185,7 +188,7 @@ Additional fields use their local defaults; ordinary desktop fields keep their
 desktop defaults. Backend/indexer metrics hosts stay native-owned `127.0.0.1`.
 
 This selected native schema drives the generic Admin form, saved overrides, and
-rendered child environment together. No frontend mode flag controls the live
+effective process environment together. No frontend mode flag controls the live
 form. Use `yarn dev:composition:observability` or `yarn build:desktop:local`
 to select both this capability and the matching instrumented resources.
 

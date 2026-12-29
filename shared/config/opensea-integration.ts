@@ -27,6 +27,7 @@ export type OpenSeaIntegrationStatus = {
 
 export function resolveOpenSeaIntegrationStatus(
     env: Record<string, string | undefined>,
+    keyConfigured = Boolean(env[OPENSEA_API_KEY_ENV]?.trim()),
 ): OpenSeaIntegrationStatus {
     let mode: OpenSeaIntegrationMode;
     try {
@@ -40,7 +41,6 @@ export function resolveOpenSeaIntegrationStatus(
             requiredKeys: [OPENSEA_API_KEY_ENV],
         };
     }
-    const apiKey = env[OPENSEA_API_KEY_ENV]?.trim() ?? "";
     const requiredKeys = [OPENSEA_API_KEY_ENV];
 
     if (mode === OPENSEA_INTEGRATION_MODE.Disabled) {
@@ -53,7 +53,7 @@ export function resolveOpenSeaIntegrationStatus(
         };
     }
 
-    if (apiKey.length > 0) {
+    if (keyConfigured) {
         try {
             parseOpenSeaOrderbookSettings(env);
         } catch (error) {

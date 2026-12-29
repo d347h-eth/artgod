@@ -9,7 +9,9 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use super::app_config_manifest::{
     AppConfigManifestModel, AppConfigManifestSetting, load_app_config_manifest,
 };
+use super::env_keys::{DESKTOP_AUTO_START_ENV_KEY, USERLAND_UI_DIST_DIR_ENV_KEY};
 use super::log_files::ensure_runtime_log_files;
+use super::resource_contract::USERLAND_RUNTIME_RELATIVE_PATH;
 use crate::private_file::write_private_file_atomic;
 
 const SETTINGS_VERSION: u8 = 1;
@@ -154,12 +156,7 @@ pub fn load_effective_app_config_values(
     let paths = ensure_desktop_config_paths_without_runtime_logs(app)?;
     let model = load_app_config_manifest()?;
     let settings = read_settings_document_if_exists(&paths)?;
-    let mut values = model.defaults.clone();
-    if let Some(document) = settings {
-        let effective_overrides = migrate_legacy_overrides(&document.overrides);
-        merge_known_values(&mut values, &effective_overrides, &model.ordered_keys);
-    }
-    Ok(values)
+    Ok(effective_values(&model, settings.as_ref()))
 }
 
 fn build_app_config_state(
@@ -170,11 +167,7 @@ fn build_app_config_state(
     let defaults = model.defaults.clone();
 
     let configured = settings.is_some();
-    let mut values = defaults.clone();
-    if let Some(document) = settings {
-        let effective_overrides = migrate_legacy_overrides(&document.overrides);
-        merge_known_values(&mut values, &effective_overrides, &model.ordered_keys);
-    }
+    let values = effective_values(model, settings);
 
     let auto_launch_on_startup = settings
         .map(|document| document.desktop.auto_launch_on_startup)
@@ -199,9 +192,14 @@ pub fn save_app_config(
     input: SaveAppConfigInput,
 ) -> Result<AppConfigState, String> {
     let paths = ensure_desktop_config_paths(app)?;
-    let previous = read_settings_document_if_exists(&paths)?;
+    save_app_config_at(&paths, input)?;
+    load_app_config_state(app)
+}
+
+fn save_app_config_at(paths: &DesktopConfigPaths, input: SaveAppConfigInput) -> Result<(), String> {
+    let previous = read_settings_document_if_exists(paths)?;
     let model = load_app_config_manifest()?;
-    let overrides = extract_value_overrides(&input.values, &model);
+    let overrides = extract_value_overrides(&input.values, &model)?;
 
     let now = now_rfc3339();
     let document = AppSettingsDocument {
@@ -217,9 +215,8 @@ pub fn save_app_config(
         overrides,
     };
 
-    write_settings_document(&paths, &document)?;
-    render_env_file(&paths, &document, &model)?;
-    load_app_config_state(app)
+    write_settings_document(paths, &document)?;
+    render_env_file(paths, &document, &model).map(|_| ())
 }
 
 /// Marks desktop config as default-backed and renders the runtime `.env`.
@@ -233,86 +230,22 @@ pub fn use_default_app_config(app: &AppHandle) -> Result<AppConfigState, String>
     )
 }
 
-/// Loads process env from settings/rendered env. `Ok(None)` means first launch is unconfigured.
+/// Loads process env from manifest defaults and saved overrides. `Ok(None)` means first launch is unconfigured.
 pub fn load_or_materialize_process_env(
     app: &AppHandle,
 ) -> Result<Option<HashMap<String, String>>, String> {
     let paths = ensure_desktop_config_paths(app)?;
-    if let Some(document) = read_settings_document_if_exists(&paths)? {
+    materialize_process_env_at(&paths)
+}
+
+fn materialize_process_env_at(
+    paths: &DesktopConfigPaths,
+) -> Result<Option<HashMap<String, String>>, String> {
+    if let Some(document) = read_settings_document_if_exists(paths)? {
         let model = load_app_config_manifest()?;
-        render_env_file(&paths, &document, &model)?;
-        return parse_env_file(&paths.env_file_path).map(Some);
+        return render_env_file(paths, &document, &model).map(Some);
     }
     Ok(None)
-}
-
-/// Parses a dotenv-style file into raw key/value pairs.
-pub fn parse_env_file(path: &Path) -> Result<HashMap<String, String>, String> {
-    let content = fs::read_to_string(path).map_err(|error| {
-        format!(
-            "Failed to read desktop env file {}: {error}",
-            path.display()
-        )
-    })?;
-    Ok(parse_env_content(&content).defaults)
-}
-
-fn parse_env_content(content: &str) -> ParsedEnvFile {
-    let mut defaults = HashMap::<String, String>::new();
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((raw_key, raw_value)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let key = raw_key.trim();
-        if key.is_empty() {
-            continue;
-        }
-        let value = strip_env_value_comment(raw_value.trim());
-        defaults.insert(key.to_owned(), unquote_env_value(value));
-    }
-
-    ParsedEnvFile { defaults }
-}
-
-struct ParsedEnvFile {
-    defaults: HashMap<String, String>,
-}
-
-fn strip_env_value_comment(raw: &str) -> &str {
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut previous_was_whitespace = false;
-    for (index, character) in raw.char_indices() {
-        match character {
-            '\'' if !in_double => in_single = !in_single,
-            '"' if !in_single => in_double = !in_double,
-            '#' if !in_single && !in_double && previous_was_whitespace => {
-                return raw[..index].trim_end();
-            }
-            _ => {}
-        }
-        previous_was_whitespace = character.is_whitespace();
-    }
-    raw
-}
-
-fn unquote_env_value(raw: &str) -> String {
-    if let Some(without_prefix) = raw.strip_prefix('"')
-        && let Some(value) = without_prefix.strip_suffix('"')
-    {
-        return value.to_owned();
-    }
-    if let Some(without_prefix) = raw.strip_prefix('\'')
-        && let Some(value) = without_prefix.strip_suffix('\'')
-    {
-        return value.to_owned();
-    }
-    raw.to_owned()
 }
 
 fn migrate_legacy_overrides(overrides: &HashMap<String, String>) -> HashMap<String, String> {
@@ -350,32 +283,59 @@ fn migrate_legacy_overrides(overrides: &HashMap<String, String>) -> HashMap<Stri
     migrated
 }
 
-fn merge_known_values(
-    target: &mut HashMap<String, String>,
-    input: &HashMap<String, String>,
-    ordered_keys: &[String],
-) {
-    for key in ordered_keys {
-        if let Some(value) = input.get(key) {
-            target.insert(key.clone(), value.clone());
+/// The Admin editor must still be able to load and correct an invalid saved
+/// value. Validate before saving and before rendering a runnable configuration.
+fn effective_values(
+    model: &AppConfigManifestModel,
+    settings: Option<&AppSettingsDocument>,
+) -> HashMap<String, String> {
+    let mut values = model.defaults.clone();
+    if let Some(document) = settings {
+        let mut migrated = migrate_legacy_overrides(&document.overrides);
+        for (key, value) in &mut values {
+            if let Some(saved) = migrated.remove(key) {
+                *value = saved;
+            }
         }
     }
+    values
+}
+
+fn validate_env_value(key: &str, value: &str) -> Result<(), String> {
+    if value.contains(['\n', '\r', '\0']) {
+        return Err(format!(
+            "{key} must be a single line without NUL characters"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_userland_setting(settings: &HashMap<String, String>) -> Result<(), String> {
+    if settings
+        .get(USERLAND_UI_DIST_DIR_ENV_KEY)
+        .is_some_and(|value| value != USERLAND_RUNTIME_RELATIVE_PATH)
+    {
+        return Err("Userland must use the bundled application. Save Config again to remove the obsolete directory override.".to_owned());
+    }
+    Ok(())
 }
 
 fn extract_value_overrides(
     input: &HashMap<String, String>,
     model: &AppConfigManifestModel,
-) -> HashMap<String, String> {
+) -> Result<HashMap<String, String>, String> {
+    validate_userland_setting(input)?;
     let mut overrides = HashMap::<String, String>::new();
     for key in &model.ordered_keys {
         let Some(value) = input.get(key) else {
             continue;
         };
+        validate_env_value(key, value)?;
         if model.defaults.get(key) != Some(value) {
             overrides.insert(key.clone(), value.clone());
         }
     }
-    overrides
+    Ok(overrides)
 }
 
 fn read_settings_document_if_exists(
@@ -415,26 +375,28 @@ fn write_settings_document(
     write_private_file_atomic(&paths.settings_file_path, &payload)
 }
 
+/// Return the exact unquoted values that were rendered. The file is a
+/// diagnostic projection, never a way to add keys to a child environment.
 fn render_env_file(
     paths: &DesktopConfigPaths,
     document: &AppSettingsDocument,
     model: &AppConfigManifestModel,
-) -> Result<(), String> {
+) -> Result<HashMap<String, String>, String> {
+    validate_userland_setting(&document.overrides)?;
+    let mut values = effective_values(model, Some(document));
+    values.insert(
+        DESKTOP_AUTO_START_ENV_KEY.to_owned(),
+        document.desktop.auto_launch_on_startup.to_string(),
+    );
     let mut output = String::new();
     output.push_str("# ArtGod desktop runtime env\n");
     output.push_str("# Generated from Admin configuration settings.\n\n");
     output.push_str("# Desktop supervisor\n");
     push_env_line(
         &mut output,
-        "DESKTOP_AUTO_START",
-        if document.desktop.auto_launch_on_startup {
-            "true"
-        } else {
-            "false"
-        },
-    );
-
-    let effective_overrides = migrate_legacy_overrides(&document.overrides);
+        DESKTOP_AUTO_START_ENV_KEY,
+        &values[DESKTOP_AUTO_START_ENV_KEY],
+    )?;
 
     for group in &model.groups {
         let fields = model
@@ -450,34 +412,32 @@ fn render_env_file(
         output.push_str(&group.label);
         output.push('\n');
         for setting in fields {
-            let value = effective_overrides
-                .get(&setting.key)
-                .or_else(|| model.defaults.get(&setting.key))
-                .map(String::as_str)
-                .unwrap_or("");
-            push_env_line(&mut output, &setting.key, value);
+            push_env_line(&mut output, &setting.key, &values[&setting.key])?;
         }
     }
 
-    write_private_file_atomic(&paths.env_file_path, output.as_bytes())
+    write_private_file_atomic(&paths.env_file_path, output.as_bytes())?;
+    Ok(values)
 }
 
-fn push_env_line(output: &mut String, key: &str, value: &str) {
+fn push_env_line(output: &mut String, key: &str, value: &str) -> Result<(), String> {
     output.push_str(key);
     output.push('=');
-    output.push_str(&quote_env_value(value));
+    output.push_str(&quote_env_value(key, value)?);
     output.push('\n');
+    Ok(())
 }
 
-fn quote_env_value(value: &str) -> String {
+fn quote_env_value(key: &str, value: &str) -> Result<String, String> {
+    validate_env_value(key, value)?;
     let needs_quotes = value
         .chars()
         .any(|character| character.is_whitespace() || character == '#');
     if !needs_quotes {
-        return value.to_owned();
+        return Ok(value.to_owned());
     }
     let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\"")
+    Ok(format!("\"{escaped}\""))
 }
 
 fn build_schema_groups(model: &AppConfigManifestModel) -> Vec<AppConfigGroup> {
@@ -528,6 +488,7 @@ fn now_rfc3339() -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::env_keys::{NODE_OPTIONS_ENV_KEY, OPENSEA_API_KEY_ENV_KEY};
     use super::*;
 
     #[test]
@@ -614,34 +575,22 @@ mod tests {
             local
         );
         assert_eq!(state.values["ARTGOD_DB_PATH"], "shared-data.sqlite");
-        render_env_file(&paths, &loaded, &model).expect("render shared settings");
-        let env = parse_env_content(&fs::read_to_string(&paths.env_file_path).unwrap());
-        assert_eq!(env.defaults.contains_key(enabled), local);
-        if local {
-            assert_eq!(env.defaults[enabled], "true");
-        }
-        assert!(!env.defaults.contains_key("BACKEND_METRICS_HOST"));
+        let env = render_env_file(&paths, &loaded, &model).expect("render shared settings");
+        let rendered = fs::read_to_string(&paths.env_file_path).unwrap();
+        assert_eq!(env.contains_key(enabled), local);
+        assert_eq!(rendered.contains("BACKEND_APM_ENABLED=true\n"), local);
+        assert!(!env.contains_key("BACKEND_METRICS_HOST"));
+        assert!(!rendered.contains("BACKEND_METRICS_HOST="));
 
         // Saving uses the existing recognized-key replacement behavior in both builds.
         let saved = AppSettingsDocument {
-            overrides: extract_value_overrides(&input, &model),
+            overrides: extract_value_overrides(&input, &model).unwrap(),
             ..loaded
         };
         write_settings_document(&paths, &saved).expect("save selected overrides");
         let reloaded = read_settings_document_if_exists(&paths).unwrap().unwrap();
         assert_eq!(reloaded.overrides.contains_key(enabled), local);
         assert!(!reloaded.overrides.contains_key("BACKEND_METRICS_HOST"));
-    }
-
-    #[test]
-    fn env_file_parser_strips_inline_comments() {
-        let model = parse_env_content("RPC_RATE_LIMIT_REQUESTS_PER_SECOND=50 # requests/sec\nA='x # y'\n");
-
-        assert_eq!(
-            model.defaults.get("RPC_RATE_LIMIT_REQUESTS_PER_SECOND"),
-            Some(&"50".to_owned())
-        );
-        assert_eq!(model.defaults.get("A"), Some(&"x # y".to_owned()));
     }
 
     #[test]
@@ -656,6 +605,129 @@ mod tests {
         for key in model.ordered_keys {
             assert!(fields.iter().any(|field| field.key == key));
         }
+    }
+
+    fn isolated_paths(root: &Path) -> DesktopConfigPaths {
+        DesktopConfigPaths {
+            app_data_dir: root.to_owned(),
+            logs_dir: root.join("logs"),
+            env_file_path: root.join(".env"),
+            settings_file_path: root.join("settings.json"),
+        }
+    }
+
+    fn input(key: &str, value: &str) -> SaveAppConfigInput {
+        SaveAppConfigInput {
+            values: HashMap::from([(key.to_owned(), value.to_owned())]),
+            auto_launch_on_startup: true,
+        }
+    }
+
+    #[test]
+    fn admin_save_rejects_control_bytes_before_changing_either_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = isolated_paths(temp.path());
+        save_app_config_at(&paths, input(OPENSEA_API_KEY_ENV_KEY, "previous")).unwrap();
+        let saved = fs::read(&paths.settings_file_path).unwrap();
+        let rendered = fs::read(&paths.env_file_path).unwrap();
+        for control in ['\n', '\r', '\0'] {
+            let value = format!("secret{control}NODE_OPTIONS=sentinel");
+            let error =
+                save_app_config_at(&paths, input(OPENSEA_API_KEY_ENV_KEY, &value)).unwrap_err();
+            assert!(!error.contains("secret"));
+            assert_eq!(fs::read(&paths.settings_file_path).unwrap(), saved);
+            assert_eq!(fs::read(&paths.env_file_path).unwrap(), rendered);
+        }
+    }
+
+    #[test]
+    fn invalid_saved_values_do_not_render_or_reach_a_child() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = isolated_paths(temp.path());
+        let model = load_app_config_manifest().unwrap();
+        save_app_config_at(&paths, input(OPENSEA_API_KEY_ENV_KEY, "previous")).unwrap();
+        let mut saved = read_settings_document_if_exists(&paths).unwrap().unwrap();
+        let original = fs::read(&paths.env_file_path).unwrap();
+        for control in ['\n', '\r', '\0'] {
+            let value = format!("secret{control}LD_PRELOAD=sentinel");
+            saved
+                .overrides
+                .insert(OPENSEA_API_KEY_ENV_KEY.to_owned(), value);
+            write_settings_document(&paths, &saved).unwrap();
+            assert!(render_env_file(&paths, &saved, &model).is_err());
+            assert!(materialize_process_env_at(&paths).is_err());
+            assert_eq!(fs::read(&paths.env_file_path).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn desktop_env_preserves_literal_values_and_ignores_unknown_keys_and_stale_dotenv() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = isolated_paths(temp.path());
+        let value = r#"{"1": ["a # b", "c\\d"]}"#;
+        let key = "BIDDING_TOKEN_CRITERIA_TRAITS_BY_COLLECTION";
+        let mut settings = input(key, value);
+        settings
+            .values
+            .insert(NODE_OPTIONS_ENV_KEY.to_owned(), "sentinel".to_owned());
+        save_app_config_at(&paths, settings).unwrap();
+        fs::write(&paths.env_file_path, "NODE_OPTIONS=sentinel\n").unwrap();
+        let env = materialize_process_env_at(&paths).unwrap().unwrap();
+        let model = load_app_config_manifest().unwrap();
+        assert_eq!(env.len(), model.ordered_keys.len() + 1);
+        assert!(model.ordered_keys.iter().all(|key| env.contains_key(key)));
+        assert_eq!(env[key], value);
+        assert_eq!(env[DESKTOP_AUTO_START_ENV_KEY], "true");
+        assert!(!env.contains_key(NODE_OPTIONS_ENV_KEY));
+        assert!(!env.contains_key("ARTGOD_ENV_FILE"));
+    }
+
+    #[test]
+    fn admin_cannot_select_the_trusted_ui_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = isolated_paths(temp.path());
+        assert!(
+            !load_app_config_manifest()
+                .unwrap()
+                .defaults
+                .contains_key(USERLAND_UI_DIST_DIR_ENV_KEY)
+        );
+        for path in ["../other", "node", &temp.path().to_string_lossy()] {
+            assert!(save_app_config_at(&paths, input(USERLAND_UI_DIST_DIR_ENV_KEY, path)).is_err());
+            assert!(!paths.settings_file_path.exists());
+            assert!(!paths.env_file_path.exists());
+        }
+    }
+
+    #[test]
+    fn saved_untrusted_ui_override_blocks_launch_until_resaved() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = isolated_paths(temp.path());
+        save_app_config_at(&paths, input("ARTGOD_DB_PATH", "previous.sqlite")).unwrap();
+        let mut saved = read_settings_document_if_exists(&paths).unwrap().unwrap();
+        saved.overrides.insert(
+            USERLAND_UI_DIST_DIR_ENV_KEY.to_owned(),
+            USERLAND_RUNTIME_RELATIVE_PATH.to_owned(),
+        );
+        write_settings_document(&paths, &saved).unwrap();
+        let old_default = materialize_process_env_at(&paths).unwrap().unwrap();
+        assert_eq!(old_default["ARTGOD_DB_PATH"], "previous.sqlite");
+        assert!(!old_default.contains_key(USERLAND_UI_DIST_DIR_ENV_KEY));
+        let original = fs::read(&paths.env_file_path).unwrap();
+        saved.overrides.insert(
+            USERLAND_UI_DIST_DIR_ENV_KEY.to_owned(),
+            "../other".to_owned(),
+        );
+        write_settings_document(&paths, &saved).unwrap();
+        assert!(materialize_process_env_at(&paths).is_err());
+        assert_eq!(fs::read(&paths.env_file_path).unwrap(), original);
+        save_app_config_at(&paths, input("ARTGOD_DB_PATH", "previous.sqlite")).unwrap();
+        assert!(
+            !materialize_process_env_at(&paths)
+                .unwrap()
+                .unwrap()
+                .contains_key(USERLAND_UI_DIST_DIR_ENV_KEY)
+        );
     }
 
     #[test]
@@ -682,7 +754,7 @@ mod tests {
         let rendered = fs::read_to_string(paths.env_file_path).expect("read env");
 
         assert!(rendered.contains("DESKTOP_AUTO_START=true\n"));
-        assert!(rendered.contains("USERLAND_UI_DIST_DIR=frontend/userland\n"));
+        assert!(!rendered.contains("USERLAND_UI_DIST_DIR="));
         assert!(rendered.contains("ARTGOD_DB_PATH=sqlite/main/db\n"));
         assert!(!rendered.contains("PUBLIC_BACKEND_ORIGIN="));
         assert!(!rendered.contains("PUBLIC_APP_DEPLOYMENT_MODE="));
@@ -744,7 +816,7 @@ mod tests {
             ("BIDDING_COMMAND_POLL_MS".to_owned(), "1000".to_owned()),
         ]);
 
-        let overrides = extract_value_overrides(&input, &model);
+        let overrides = extract_value_overrides(&input, &model).unwrap();
 
         assert_eq!(overrides.len(), 1);
         assert_eq!(
@@ -798,7 +870,10 @@ mod tests {
         };
         let state = build_app_config_state(&paths, Some(&legacy_doc), &model);
         assert_eq!(
-            state.values.get(BIDDING_ITEM_OFFER_EXPIRATION_KEY).map(String::as_str),
+            state
+                .values
+                .get(BIDDING_ITEM_OFFER_EXPIRATION_KEY)
+                .map(String::as_str),
             Some("3900")
         );
         assert_eq!(
@@ -818,8 +893,14 @@ mod tests {
         // Explicit new keys always win over legacy fallback.
         let explicit_doc = AppSettingsDocument {
             overrides: HashMap::from([
-                (LEGACY_BIDDING_OFFER_EXPIRATION_KEY.to_owned(), "7200".to_owned()),
-                (BIDDING_ITEM_OFFER_EXPIRATION_KEY.to_owned(), "10800".to_owned()),
+                (
+                    LEGACY_BIDDING_OFFER_EXPIRATION_KEY.to_owned(),
+                    "7200".to_owned(),
+                ),
+                (
+                    BIDDING_ITEM_OFFER_EXPIRATION_KEY.to_owned(),
+                    "10800".to_owned(),
+                ),
             ]),
             ..legacy_doc
         };

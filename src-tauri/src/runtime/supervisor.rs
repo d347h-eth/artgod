@@ -17,7 +17,9 @@ use zeroize::Zeroizing;
 
 use super::app_config::load_app_config_state;
 use super::bot_lifecycle::{BotLifecycleCoordinator, BotStartReservation, BotWorkerLifecycleLease};
-use super::env_keys::{NATS_STREAM_PREFIX_ENV_KEY, NODE_OPTIONS_ENV_KEY, NODE_PATH_ENV_KEY};
+use super::env_keys::NATS_STREAM_PREFIX_ENV_KEY;
+#[cfg(test)]
+use super::env_keys::{NODE_OPTIONS_ENV_KEY, NODE_PATH_ENV_KEY};
 use super::nats_store::{
     PREPARE_STORE_GUARD_ARG, PREPARE_STORE_PROCESS_NAME, acquire_runtime_store_lock,
 };
@@ -1844,15 +1846,6 @@ fn build_trading_bot_process_args(config: &BotRuntimeLaunchConfig) -> Vec<String
         .collect()
 }
 
-/// Replaces ambient parent variables with the frozen ArtGod bot environment.
-fn configure_key_bearing_node_environment(
-    command: &mut Command,
-    process_env: &HashMap<String, String>,
-) {
-    // Prevent launcher-controlled Node and dynamic-loader settings from running before key intake.
-    command.env_clear().envs(process_env);
-}
-
 fn spawn_contained_trading_bot_child(
     config: &BotRuntimeLaunchConfig,
     args: &[String],
@@ -1865,7 +1858,7 @@ fn spawn_contained_trading_bot_child(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    configure_key_bearing_node_environment(&mut command, &config.process_env);
+    super::child_environment::configure(&mut command, spec.process_name, &config.process_env);
 
     let prepared_containment = prepare_process_containment(&mut command).map_err(|error| {
         format!(
@@ -2935,18 +2928,6 @@ struct ManagedProcess {
     nats_config: Option<super::nats_security::NatsConfig>,
 }
 
-fn configure_runtime_process_environment(
-    command: &mut Command,
-    process_env: &HashMap<String, String>,
-) {
-    command.env_clear().envs(process_env);
-    // `yarn dev:desktop` supplies PnP loaders for build tools. Packaged children
-    // resolve their own staged node_modules; inheriting those loaders breaks
-    // lazy imports such as Sharp even though the staged native packages work.
-    command.env_remove(NODE_OPTIONS_ENV_KEY);
-    command.env_remove(NODE_PATH_ENV_KEY);
-}
-
 fn spawn_process(
     app: &AppHandle,
     config: &DesktopRuntimeConfig,
@@ -2970,16 +2951,8 @@ fn spawn_process(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    configure_runtime_process_environment(&mut command, &config.process_env);
+    super::child_environment::configure(&mut command, &spec.name, &config.process_env);
     let security_contract = artgod_runtime_authority::contract();
-    command.env(
-        security_contract["env"]["runtimeMode"]
-            .as_str()
-            .expect("runtime mode key"),
-        security_contract["modes"]["installed"]
-            .as_str()
-            .expect("installed mode"),
-    );
     let prepared = prepare_process_containment(&mut command)
         .map_err(|error| format!("Failed to prepare runtime containment: {error}"))?;
     let mut child = command.spawn().map_err(|error| {
@@ -3710,7 +3683,7 @@ mod tests {
                     "ARTGOD_DB_PATH".to_owned(),
                     "/runtime/artgod.sqlite".to_owned(),
                 ),
-                ("NODE_ENV".to_owned(), "production".to_owned()),
+                ("CHAIN_ID".to_owned(), "1".to_owned()),
             ]),
             logs_dir: PathBuf::from("/runtime/logs"),
             capabilities: DesktopRuntimeCapabilities {
@@ -4493,12 +4466,90 @@ mod tests {
     }
 
     #[test]
+    fn runtime_environment_frozen_child_maps_cannot_supply_loaders_or_disable_tls() {
+        let bootstrap = artgod_runtime_authority::contract();
+        let mode = bootstrap["env"]["runtimeMode"].as_str().unwrap();
+        let blocked = [
+            NODE_OPTIONS_ENV_KEY,
+            NODE_PATH_ENV_KEY,
+            "LD_PRELOAD",
+            "LD_AUDIT",
+            "LD_LIBRARY_PATH",
+            "Ld_PreLoad",
+            "DYLD_INSERT_LIBRARIES",
+            "DYLD_LIBRARY_PATH",
+            "NODE_EXTRA_CA_CERTS",
+            "NODE_TLS_REJECT_UNAUTHORIZED",
+            "Node_Options",
+            "OPENSSL_CONF",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "ARTGOD_ENV_FILE",
+        ];
+        let mut env: HashMap<_, _> = blocked
+            .iter()
+            .map(|key| (key.to_string(), "fixture".to_owned()))
+            .collect();
+        env.insert(
+            mode.to_owned(),
+            bootstrap["modes"]["development"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        );
+        for name in [
+            BACKEND_PROCESS_NAME,
+            SQLITE_MARKET_DATA_MAINTENANCE_PROCESS_NAME,
+            SQLITE_COMPACTION_PROCESS_NAME,
+            crate::runtime::bot_runtime::BIDDING_BOT_SPEC.process_name,
+        ] {
+            let mut command = Command::new("not-executed");
+            command.env("AMBIENT", "fixture");
+            crate::runtime::child_environment::configure(&mut command, name, &env);
+            let actual = command.get_envs().collect::<HashMap<_, _>>();
+            for key in blocked.into_iter().chain(["AMBIENT"]) {
+                assert!(
+                    !actual.contains_key(std::ffi::OsStr::new(key)),
+                    "{key} in {name}"
+                );
+            }
+            assert_eq!(
+                actual[std::ffi::OsStr::new(mode)],
+                Some(std::ffi::OsStr::new(
+                    bootstrap["modes"]["installed"].as_str().unwrap()
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_environment_native_guards_do_not_receive_application_secrets() {
+        use crate::runtime::{BIDDING_OPEN_SEA_SECRET_KEYS, RPC_ENDPOINT_LIST_ENV_KEY};
+        let env = HashMap::from([
+            (
+                BIDDING_OPEN_SEA_SECRET_KEYS[0].to_owned(),
+                "fixture".to_owned(),
+            ),
+            (RPC_ENDPOINT_LIST_ENV_KEY.to_owned(), "fixture".to_owned()),
+        ]);
+        for role in [NATS_PROCESS_NAME, PREPARE_STORE_PROCESS_NAME] {
+            let mut command = Command::new("not-executed");
+            crate::runtime::child_environment::configure(&mut command, role, &env);
+            assert_eq!(command.get_envs().count(), 0, "{role}");
+        }
+    }
+
+    #[test]
     fn key_bearing_bot_environment_is_rebuilt_from_frozen_config() {
         let config = build_test_runtime_config();
         let mut command = Command::new(&config.node_bin);
         command.env(NODE_OPTIONS_ENV_KEY, "--require=artgod-env-injection.cjs");
 
-        configure_key_bearing_node_environment(&mut command, &config.process_env);
+        crate::runtime::child_environment::configure(
+            &mut command,
+            crate::runtime::bot_runtime::BIDDING_BOT_SPEC.process_name,
+            &config.process_env,
+        );
 
         let explicit_env = command
             .get_envs()
@@ -4513,7 +4564,13 @@ mod tests {
             })
             .collect::<HashMap<_, _>>();
 
-        assert_eq!(explicit_env, config.process_env);
+        let mut expected = config.process_env;
+        let contract = artgod_runtime_authority::contract();
+        expected.insert(
+            contract["env"]["runtimeMode"].as_str().unwrap().to_owned(),
+            contract["modes"]["installed"].as_str().unwrap().to_owned(),
+        );
+        assert_eq!(explicit_env, expected);
         assert!(!explicit_env.contains_key(NODE_OPTIONS_ENV_KEY));
     }
 
@@ -4526,7 +4583,11 @@ mod tests {
         );
         let mut command = Command::new(&config.node_bin);
         command.env(NODE_PATH_ENV_KEY, "/build-only/node_modules");
-        configure_runtime_process_environment(&mut command, &config.process_env);
+        crate::runtime::child_environment::configure(
+            &mut command,
+            BACKEND_PROCESS_NAME,
+            &config.process_env,
+        );
         let explicit_env = command.get_envs().collect::<HashMap<_, _>>();
         for key in [NODE_OPTIONS_ENV_KEY, NODE_PATH_ENV_KEY] {
             assert!(!explicit_env.contains_key(std::ffi::OsStr::new(key)));
@@ -4571,7 +4632,11 @@ mod tests {
         assert!(
             String::from_utf8_lossy(&before.stderr).contains("artgod-missing-build-loader.cjs")
         );
-        configure_runtime_process_environment(&mut command, &HashMap::new());
+        crate::runtime::child_environment::configure(
+            &mut command,
+            BACKEND_PROCESS_NAME,
+            &HashMap::new(),
+        );
         let after = command.output().expect("sanitized staged Node must start");
         assert!(
             after.status.success(),
