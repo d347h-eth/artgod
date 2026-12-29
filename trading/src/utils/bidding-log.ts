@@ -22,6 +22,7 @@ export const BIDDING_LOG_COMPONENT = {
     OpenSeaSdk: "OpenSeaSdk",
     SeaportOrderCancelService: "SeaportOrderCancelService",
     SqliteBiddingBidBookProjection: "SqliteBiddingBidBookProjection",
+    SqliteBiddingJobSource: "SqliteBiddingJobSource",
     WethAllowanceApprovalService: "WethAllowanceApprovalService",
 } as const;
 

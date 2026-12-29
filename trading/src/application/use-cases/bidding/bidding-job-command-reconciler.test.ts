@@ -1,3 +1,4 @@
+import { COLLECTION_TOKEN_SCOPE_KIND } from "@artgod/shared/collections/token-scope";
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
 import {
@@ -47,6 +48,7 @@ function makeJob(jobId: string): BidderJob {
         id: jobId,
         revision: 1,
         network: "eth",
+        tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
         collectionId: 1,
         collectionAddress: "0x1111111111111111111111111111111111111111",
         collectionSlug: "terraforms",

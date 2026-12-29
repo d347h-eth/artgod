@@ -27,6 +27,8 @@ export type BiddingServiceRequestPriority =
 
 export type BiddingServiceRequestContext = {
     priority?: BiddingServiceRequestPriority;
+    // Recheck the exact job after SDK preparation, just before signing.
+    verifyPlacement?: () => void;
 };
 
 export type BiddingServiceCancelContext = BiddingServiceRequestContext & {

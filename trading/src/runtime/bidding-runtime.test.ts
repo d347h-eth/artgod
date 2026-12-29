@@ -1,3 +1,4 @@
+import { COLLECTION_TOKEN_SCOPE_KIND } from "@artgod/shared/collections/token-scope";
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
 import { Scope, Type, MarketEvent } from "../domain/market/event.js";
@@ -32,6 +33,7 @@ function makeJob(
         id,
         revision: 1,
         network: "eth",
+        tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
         collectionId: 1,
         collectionAddress: "0x0000000000000000000000000000000000000001",
         collectionSlug,

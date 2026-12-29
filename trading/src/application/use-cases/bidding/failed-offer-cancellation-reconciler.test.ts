@@ -1,3 +1,4 @@
+import { COLLECTION_TOKEN_SCOPE_KIND } from "@artgod/shared/collections/token-scope";
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
 import { OPEN_SEA_ERROR_CODE } from "@artgod/shared/trading/open-sea-error-codes";
@@ -606,6 +607,7 @@ describe("FailedOfferCancellationReconciler", () => {
             id: "job-token",
             revision: 1,
             network: "eth",
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionId: 1,
             collectionAddress: "0xcollection",
             collectionSlug: "terraforms",

@@ -312,13 +312,23 @@ export class OpenSeaOfferDurationPolicy {
         orderType: OpenSeaOfferDurationOrderType,
         limits: OpenSeaOrderDurationLimits,
     ): void {
-        const minSeconds = Number(limits.minDurationSeconds);
-        const maxSeconds = Number(limits.maxDurationSeconds);
+        const state = this.scopes[orderType];
+        const minSeconds = limits.minDurationSeconds;
+        const maxSeconds = limits.maxDurationSeconds;
+        const staticMin =
+            orderType === OPEN_SEA_OFFER_DURATION_ORDER_TYPE.ItemOffer
+                ? OPEN_SEA_OFFER_DURATION_BOUNDS.ItemMinSeconds
+                : OPEN_SEA_OFFER_DURATION_BOUNDS.CollectionTraitMinSeconds;
+        // Retain the last usable interval. Raising the minimum to the static
+        // maximum could otherwise extend even a short offer by its signing buffer.
         if (
-            !Number.isFinite(minSeconds) ||
-            !Number.isFinite(maxSeconds) ||
-            minSeconds <= 0 ||
-            maxSeconds < minSeconds
+            !Number.isSafeInteger(minSeconds) ||
+            !Number.isSafeInteger(maxSeconds) ||
+            minSeconds < staticMin ||
+            maxSeconds > OPEN_SEA_OFFER_DURATION_BOUNDS.MaxSeconds ||
+            minSeconds + state.signingBufferSeconds >
+                maxSeconds -
+                    OPEN_SEA_OFFER_DURATION_BOUNDS.MaxSafetyMarginSeconds
         ) {
             this.observeEvent(
                 orderType,
@@ -336,15 +346,13 @@ export class OpenSeaOfferDurationPolicy {
             return;
         }
 
-        const state = this.scopes[orderType];
         const previousMin = state.liveMinSeconds;
         const previousMax = state.liveMaxSeconds;
         const previousEffective =
             this.resolveEffectiveDurationSeconds(orderType);
 
-        // Preserve at least the static item minimum so a malformed lower reading cannot break 1h enforcement.
-        state.liveMinSeconds = Math.floor(minSeconds);
-        state.liveMaxSeconds = Math.floor(maxSeconds);
+        state.liveMinSeconds = minSeconds;
+        state.liveMaxSeconds = maxSeconds;
         // Reset reactive bounds when live limits catch up beyond them.
         if (
             state.reactiveMinFloorSeconds > 0 &&

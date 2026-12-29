@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { COLLECTION_TOKEN_SCOPE_KIND } from "@artgod/shared/collections/token-scope";
 import { describe, it } from "vitest";
 import { Chain, OpenSeaAPI } from "@opensea/sdk";
 import {
@@ -413,6 +414,7 @@ describe("OpenSeaBiddingService", () => {
                 revision: 1,
                 network: "eth",
                 collectionId: 1,
+                tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
                 collectionSlug,
                 collectionAddress,
                 target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
@@ -423,7 +425,7 @@ describe("OpenSeaBiddingService", () => {
                 },
                 state: {},
             };
-            bidder.addJob(job);
+            await bidder.addJob(job);
 
             await bidder.scanOnce();
 
@@ -469,6 +471,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: {
@@ -546,6 +549,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
@@ -611,6 +615,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
@@ -646,6 +651,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
@@ -690,6 +696,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
@@ -716,7 +723,7 @@ describe("OpenSeaBiddingService", () => {
         assert.ok(!retries.includes(OPEN_SEA_BIDDING_OPERATION.GetBestOffer));
     });
 
-    it("blocks trait placement before the SDK unless SignedZone trust is explicitly enabled", async () => {
+    it("blocks trait and sub-collection placement before the SDK unless SignedZone trust is explicitly enabled", async () => {
         const sdk = new MockOpenSeaSdk();
         let sdkCalls = 0;
         sdk.createCollectionOffer = async () => {
@@ -729,6 +736,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: {
@@ -745,6 +753,25 @@ describe("OpenSeaBiddingService", () => {
             () => service.placeOffer(traitJob, 1_000000000000000000n),
             new RegExp(OPENSEA_SIGNED_ZONE_TRAIT_TRUST_REQUIRED_ERROR),
         );
+        for (const tokenScopeKind of [
+            COLLECTION_TOKEN_SCOPE_KIND.TokenRange,
+            COLLECTION_TOKEN_SCOPE_KIND.ExplicitTokenIds,
+        ]) {
+            await assert.rejects(
+                service.placeOffer(
+                    {
+                        ...traitJob,
+                        tokenScopeKind,
+                        target: {
+                            type: BIDDER_TARGET_TYPE.Collection,
+                            quantity: 1,
+                        },
+                    },
+                    parseEther("1"),
+                ),
+                new RegExp(OPENSEA_SIGNED_ZONE_TRAIT_TRUST_REQUIRED_ERROR),
+            );
+        }
         assert.equal(sdkCalls, 0);
     });
 
@@ -759,6 +786,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: {
@@ -775,6 +803,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: {
@@ -854,6 +883,7 @@ describe("OpenSeaBiddingService", () => {
                 revision: 1,
                 network: "eth",
                 collectionId: 1,
+                tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
                 collectionSlug,
                 collectionAddress,
                 target: {
@@ -884,6 +914,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth",
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: {
@@ -911,6 +942,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
@@ -948,6 +980,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
@@ -959,6 +992,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Collection, quantity: 1 },
@@ -1235,6 +1269,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
@@ -1288,6 +1323,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: {
@@ -1319,6 +1355,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: {
@@ -1423,6 +1460,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: {
@@ -1482,6 +1520,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: {
@@ -1653,6 +1692,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: {
@@ -1687,6 +1727,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: {
@@ -1790,6 +1831,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: {
@@ -1937,6 +1979,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug: "terraforms",
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
@@ -2014,6 +2057,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug: "terraforms",
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
@@ -2079,6 +2123,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth" as const,
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug: "terraforms",
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
@@ -2103,6 +2148,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth",
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
@@ -2271,6 +2317,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth",
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
@@ -2282,6 +2329,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth",
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Collection, quantity: 1 },
@@ -2335,6 +2383,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth",
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Token, tokenId: "123" },
@@ -2383,6 +2432,7 @@ describe("OpenSeaBiddingService", () => {
             revision: 1,
             network: "eth",
             collectionId: 1,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionSlug,
             collectionAddress,
             target: { type: BIDDER_TARGET_TYPE.Collection, quantity: 1 },
