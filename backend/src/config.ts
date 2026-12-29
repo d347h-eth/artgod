@@ -1,5 +1,5 @@
 import dotenv from "dotenv";
-import { resolveRuntimeEnvPath } from "@artgod/shared/utils";
+import { hydrateRuntimeEnv } from "@artgod/shared/utils/runtime-env";
 import {
     OPENSEA_API_KEY_ENV,
     resolveOpenSeaIntegrationStatus,
@@ -60,7 +60,7 @@ import {
 } from "./ports/query-cache.js";
 import { normalizeOrigin } from "./http/common/origin-policy.js";
 
-dotenv.config({ path: resolveRuntimeEnvPath(process.env, ".env") });
+hydrateRuntimeEnv(dotenv.config);
 
 const DEFAULT_BACKEND_HOST = getSettingDefault("BACKEND_HOST");
 const DEFAULT_BACKEND_PORT = getSettingDefaultNumber("BACKEND_PORT");

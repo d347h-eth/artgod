@@ -440,7 +440,7 @@ fn runtime_preflight(app: AppHandle, state: State<'_, DesktopState>) -> RuntimeP
         &config.nats_bin,
     );
     push_env_check(&mut checks, &config, "ARTGOD_DB_PATH");
-    push_env_check(&mut checks, &config, "USERLAND_UI_DIST_DIR");
+    push_env_check(&mut checks, &config, runtime::USERLAND_UI_DIST_DIR_ENV_KEY);
     push_env_check(&mut checks, &config, RPC_ENDPOINT_LIST_ENV_KEY);
     push_env_check(&mut checks, &config, "RPC_RATE_LIMIT_REQUESTS_PER_SECOND");
     push_env_check(&mut checks, &config, "RPC_RATE_LIMIT_BURST");
@@ -451,7 +451,10 @@ fn runtime_preflight(app: AppHandle, state: State<'_, DesktopState>) -> RuntimeP
         config.capabilities.opensea.enabled,
         config.capabilities.opensea.reason.as_deref(),
     );
-    if let Some(userland_dist) = config.process_env.get("USERLAND_UI_DIST_DIR") {
+    if let Some(userland_dist) = config
+        .process_env
+        .get(runtime::USERLAND_UI_DIST_DIR_ENV_KEY)
+    {
         push_exists_check(
             &mut checks,
             "userlandUiDistDir",

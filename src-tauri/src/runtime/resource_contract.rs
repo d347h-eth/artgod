@@ -60,6 +60,9 @@ pub(crate) const NATS_BINARY_RELATIVE_PATH: &str = "nats/nats-server";
 /// Bundled Node distribution directory.
 pub(crate) const NODE_RUNTIME_RELATIVE_PATH: &str = "node";
 
+/// Trusted browser assets staged by both local and release desktop builds.
+pub(crate) const USERLAND_RUNTIME_RELATIVE_PATH: &str = "frontend/userland";
+
 /// Bundled wallet-bound trading runtime directory.
 pub(crate) const TRADING_RUNTIME_RELATIVE_PATH: &str = "trading";
 

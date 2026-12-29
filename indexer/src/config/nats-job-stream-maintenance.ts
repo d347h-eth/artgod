@@ -1,8 +1,8 @@
 import dotenv from "dotenv";
 import { resolveNatsRuntimeConfig } from "@artgod/shared/config/nats";
-import { resolveRuntimeEnvPath } from "@artgod/shared/utils";
+import { hydrateRuntimeEnv } from "@artgod/shared/utils/runtime-env";
 
-dotenv.config({ path: resolveRuntimeEnvPath() });
+hydrateRuntimeEnv(dotenv.config);
 
 export type NatsJobStreamMaintenanceConfig = {
     natsUrl: string;

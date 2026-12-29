@@ -20,6 +20,7 @@ export const runtimeContract = {
     },
     "env": {
         "runtimeMode": "ARTGOD_RUNTIME_MODE",
+        "openSeaApiKeyConfigured": "ARTGOD_OPENSEA_API_KEY_CONFIGURED",
         "natsUrl": "NATS_URL"
     },
     "modes": {

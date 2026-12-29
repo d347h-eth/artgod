@@ -1101,7 +1101,8 @@ section. The Rust app embeds `config/settings.manifest.toml` as the Admin config
 schema/default source, stores only operator overrides in a versioned app-data
 JSON file, and renders the runtime `.env` from effective manifest defaults plus
 overrides only after the operator chooses defaults, saves configuration, or
-launches from saved configuration.
+launches from saved configuration. Rust supplies validated settings directly to
+installed children. The generated file is a private copy, never a startup input.
 
 Executable resources are not configurable through Admin. Desktop Node, NATS,
 runtime artifacts, and their isolated package-local dependencies always come
@@ -1132,8 +1133,9 @@ Desktop-first path defaults:
 
 - `ARTGOD_DB_PATH=sqlite/main/db`, resolved relative to app-data dir unless
   absolute.
-- `USERLAND_UI_DIST_DIR=frontend/userland`, resolved relative to desktop
-  runtime resources dir unless absolute.
+- Desktop serves only the bundled `frontend/userland` directory. If an older
+  installation saved another `USERLAND_UI_DIST_DIR`, save Config again to clear
+  the override before launching.
 - `OPENSEA_INTEGRATION_MODE=auto`, so OpenSea workers start only when
   `OPENSEA_API_KEY` is configured.
 

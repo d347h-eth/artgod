@@ -8,14 +8,15 @@ use tauri::{AppHandle, Manager};
 use super::app_config::{ensure_desktop_config_paths, load_or_materialize_process_env};
 use super::bot_runtime::BotRuntimeSpec;
 use super::env_keys::{
-    BACKEND_HOST_ENV_KEY, BACKEND_PORT_ENV_KEY, COMMON_MEDIA_CACHE_DIR_ENV_KEY, NATS_URL_ENV_KEY,
-    RPC_ENDPOINT_LIST_ENV_KEY, TRADING_METRICS_HOST_ENV_KEY,
+    BACKEND_HOST_ENV_KEY, BACKEND_PORT_ENV_KEY, COMMON_MEDIA_CACHE_DIR_ENV_KEY,
+    DESKTOP_AUTO_START_ENV_KEY, NATS_URL_ENV_KEY, OPENSEA_API_KEY_ENV_KEY,
+    RPC_ENDPOINT_LIST_ENV_KEY, TRADING_METRICS_HOST_ENV_KEY, USERLAND_UI_DIST_DIR_ENV_KEY,
 };
 #[cfg(target_os = "linux")]
 use super::resource_contract::LINUX_SHARED_DATA_DIR_NAME;
 use super::resource_contract::{
     BUNDLED_RUNTIME_DIR_NAME, MACOS_BUNDLE_RESOURCES_DIR_NAME, NATS_BINARY_RELATIVE_PATH,
-    NODE_BINARY_RELATIVE_PATH, TAURI_BUNDLED_RESOURCES_DIR_NAME,
+    NODE_BINARY_RELATIVE_PATH, TAURI_BUNDLED_RESOURCES_DIR_NAME, USERLAND_RUNTIME_RELATIVE_PATH,
 };
 use super::runtime_integrity::verify_wallet_recipient_runtime;
 
@@ -126,7 +127,7 @@ impl DesktopRuntimeConfig {
         )?;
         let backend_port = userland_port(&process_env)?;
         let chain_id = parse_u64(get_required(&process_env, "CHAIN_ID")?)?;
-        let auto_start = parse_bool(get_required(&process_env, "DESKTOP_AUTO_START")?)?;
+        let auto_start = parse_bool(get_required(&process_env, DESKTOP_AUTO_START_ENV_KEY)?)?;
         let restart_backoff_ms =
             parse_u64(get_required(&process_env, "DESKTOP_RESTART_BACKOFF_MS")?)?;
         let wallet = build_wallet_config(&app_data_dir, &process_env)?;
@@ -139,7 +140,8 @@ impl DesktopRuntimeConfig {
         get_required(&process_env, RPC_ENDPOINT_LIST_ENV_KEY)?;
         get_required(&process_env, "WETH_ADDRESS")?;
         get_required(&process_env, "SEAPORT_CONDUIT_CONTROLLER")?;
-        get_required(&process_env, "USERLAND_UI_DIST_DIR")?;
+        let userland_ui_dist_dir =
+            resolve_userland_dir(&runtime_dir, USERLAND_RUNTIME_RELATIVE_PATH)?;
 
         let db_path =
             resolve_from_base_dir(&app_data_dir, get_required(&process_env, "ARTGOD_DB_PATH")?);
@@ -165,21 +167,7 @@ impl DesktopRuntimeConfig {
                 )
             })?;
         }
-        let userland_ui_dist_dir = resolve_from_base_dir(
-            &runtime_dir,
-            get_required(&process_env, "USERLAND_UI_DIST_DIR")?,
-        );
-        if !userland_ui_dist_dir.exists() {
-            return Err(format!(
-                "USERLAND_UI_DIST_DIR does not exist: {}",
-                userland_ui_dist_dir.display()
-            ));
-        }
-        let mut merged_env = process_env.clone();
-        merged_env.insert(
-            "ARTGOD_ENV_FILE".to_owned(),
-            env_file_path.to_string_lossy().into_owned(),
-        );
+        let mut merged_env = process_env;
         merged_env.insert(
             "ARTGOD_WORKSPACE_ROOT".to_owned(),
             runtime_dir.to_string_lossy().into_owned(),
@@ -195,7 +183,7 @@ impl DesktopRuntimeConfig {
             );
         }
         merged_env.insert(
-            "USERLAND_UI_DIST_DIR".to_owned(),
+            USERLAND_UI_DIST_DIR_ENV_KEY.to_owned(),
             userland_ui_dist_dir.to_string_lossy().into_owned(),
         );
         merged_env.insert(BACKEND_HOST_ENV_KEY.to_owned(), backend_host);
@@ -341,7 +329,7 @@ fn resolve_opensea_capability(
         }
     };
     let api_key = process_env
-        .get("OPENSEA_API_KEY")
+        .get(OPENSEA_API_KEY_ENV_KEY)
         .map(String::as_str)
         .unwrap_or("")
         .trim();
@@ -373,7 +361,7 @@ fn resolve_opensea_capability(
         enabled: false,
         mode,
         reason: Some(reason.to_owned()),
-        missing_keys: vec!["OPENSEA_API_KEY".to_owned()],
+        missing_keys: vec![OPENSEA_API_KEY_ENV_KEY.to_owned()],
     })
 }
 
@@ -605,29 +593,58 @@ fn resolve_bundled_runtime_file(
     relative_path: &str,
     label: &str,
 ) -> Result<PathBuf, String> {
+    let (path, metadata) = resolve_bundled_runtime_path(runtime_dir, relative_path, label)?;
+    if !metadata.is_file() {
+        return Err(format!("{label} is not a file: {}", path.display()));
+    }
+    Ok(path)
+}
+
+fn resolve_userland_dir(runtime_dir: &Path, relative_path: &str) -> Result<PathBuf, String> {
+    let (path, metadata) =
+        resolve_bundled_runtime_path(runtime_dir, relative_path, "Bundled Userland")?;
+    if !metadata.is_dir() {
+        return Err(format!(
+            "Bundled Userland is not a directory: {}",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
+/// The runtime root is canonical. Check each component, including an
+/// intermediate symlink that happens to point to another bundled asset.
+fn resolve_bundled_runtime_path(
+    runtime_dir: &Path,
+    relative_path: &str,
+    label: &str,
+) -> Result<(PathBuf, fs::Metadata), String> {
     let relative_path = Path::new(relative_path);
-    if relative_path.is_absolute()
-        || relative_path
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_)))
+    if relative_path
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_)))
     {
         return Err(format!(
             "{label} path must be a normalized bundled-resource path: {}",
             relative_path.display()
         ));
     }
-    let candidate = runtime_dir.join(relative_path);
-    let metadata = fs::symlink_metadata(&candidate)
-        .map_err(|error| format!("{label} is unavailable at {}: {error}", candidate.display()))?;
-    if metadata.file_type().is_symlink() {
-        return Err(format!(
-            "{label} must not be a symbolic link: {}",
-            candidate.display()
-        ));
+    let mut candidate = runtime_dir.to_path_buf();
+    let mut metadata = None;
+    for part in relative_path.components() {
+        candidate.push(part);
+        let current = fs::symlink_metadata(&candidate).map_err(|error| {
+            format!("{label} is unavailable at {}: {error}", candidate.display())
+        })?;
+        if current.file_type().is_symlink() {
+            return Err(format!(
+                "{label} must not use a symbolic link: {}",
+                candidate.display()
+            ));
+        }
+        metadata = Some(current);
     }
-    if !metadata.is_file() {
-        return Err(format!("{label} is not a file: {}", candidate.display()));
-    }
+    let metadata = metadata.ok_or_else(|| format!("{label} requires a bundled resource path"))?;
     let canonical = fs::canonicalize(&candidate).map_err(|error| {
         format!(
             "Failed to canonicalize {label} {}: {error}",
@@ -640,7 +657,7 @@ fn resolve_bundled_runtime_file(
             canonical.display()
         ));
     }
-    Ok(canonical)
+    Ok((canonical, metadata))
 }
 
 #[cfg(test)]
@@ -692,6 +709,46 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn userland_dist_rejects_a_symlink_even_when_it_resolves_inside_runtime() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fs::canonicalize(temp.path()).unwrap();
+        fs::create_dir_all(runtime.join("other/userland")).unwrap();
+        std::os::unix::fs::symlink("other", runtime.join("frontend")).unwrap();
+        assert!(resolve_userland_dir(&runtime, USERLAND_RUNTIME_RELATIVE_PATH).is_err());
+    }
+
+    #[test]
+    fn userland_dist_rejects_unbundled_paths_and_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let runtime = root.join("runtime");
+        let userland = USERLAND_RUNTIME_RELATIVE_PATH;
+        let bundled = runtime.join(userland);
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(&bundled).unwrap();
+        assert_eq!(resolve_userland_dir(&runtime, userland).unwrap(), bundled);
+        assert!(resolve_userland_dir(&runtime, outside.to_str().unwrap()).is_err());
+        assert!(resolve_userland_dir(&runtime, "../outside").is_err());
+        fs::remove_dir(&bundled).unwrap();
+        fs::write(&bundled, b"file").unwrap();
+        assert!(resolve_userland_dir(&runtime, userland).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            fs::remove_file(&bundled).unwrap();
+            symlink(&outside, &bundled).unwrap();
+            assert!(resolve_userland_dir(&runtime, userland).is_err());
+            fs::remove_file(&bundled).unwrap();
+            fs::remove_dir(runtime.join("frontend")).unwrap();
+            fs::create_dir(outside.join("userland")).unwrap();
+            symlink(&outside, runtime.join("frontend")).unwrap();
+            assert!(resolve_userland_dir(&runtime, userland).is_err());
+        }
+    }
+
+    #[test]
     fn desktop_metrics_host_overrides_persisted_non_loopback_value() {
         let mut process_env = HashMap::from([(
             TRADING_METRICS_HOST_ENV_KEY.to_owned(),
@@ -719,7 +776,10 @@ mod tests {
             capabilities.opensea.reason.as_deref(),
             Some("OpenSea integration disabled because OPENSEA_API_KEY is not configured")
         );
-        assert_eq!(capabilities.opensea.missing_keys, vec!["OPENSEA_API_KEY"]);
+        assert_eq!(
+            capabilities.opensea.missing_keys,
+            vec![OPENSEA_API_KEY_ENV_KEY]
+        );
     }
 
     #[test]
@@ -738,7 +798,7 @@ mod tests {
     #[test]
     fn opensea_auto_with_api_key_is_enabled() {
         let capabilities = build_runtime_capabilities(&HashMap::from([(
-            "OPENSEA_API_KEY".to_owned(),
+            OPENSEA_API_KEY_ENV_KEY.to_owned(),
             "test-opensea-api-key".to_owned(),
         )]))
         .expect("capabilities should resolve");

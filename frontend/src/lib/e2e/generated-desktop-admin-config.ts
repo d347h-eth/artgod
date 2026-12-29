@@ -402,16 +402,6 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 			label: 'Desktop Runtime',
 			fields: [
 				{
-					key: 'USERLAND_UI_DIST_DIR',
-					label: 'userland ui dist dir',
-					inputKind: 'text',
-					secret: false,
-					options: [],
-					help: 'Directory containing the built userland UI served by the backend.',
-					requiredForLaunch: false,
-					validation: null
-				},
-				{
 					key: 'DESKTOP_RESTART_BACKOFF_MS',
 					label: 'desktop restart backoff ms',
 					inputKind: 'text',
@@ -1516,7 +1506,6 @@ export const DESKTOP_ADMIN_CONFIG_SCHEMA = {
 		BACKEND_PUBLIC_COLLECTION_CACHE_REFRESH_MS: '30000',
 		BACKEND_PUBLIC_COLLECTION_PREVIEW_WARM_REFRESH_MS: '600000',
 		BACKEND_PUBLIC_BLOCKSPACE_CACHE_REFRESH_MS: '60000',
-		USERLAND_UI_DIST_DIR: 'frontend/userland',
 		DESKTOP_RESTART_BACKOFF_MS: '1500',
 		DESKTOP_LOG_RETENTION_HOURS: '48',
 		DESKTOP_WALLET_STORE_DIR: 'wallets',

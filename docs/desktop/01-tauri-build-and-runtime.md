@@ -817,13 +817,12 @@ Rendered runtime env file:
 - macOS: `~/Library/Application Support/network.artgod.desktop/config/.env`
 - Windows: `%APPDATA%\network.artgod.desktop\config\.env`
 
-The settings manifest at `config/settings.manifest.toml` is the embedded Admin schema/default source. The settings file stores only operator overrides plus desktop metadata; it is not a full default snapshot. The rendered `.env` remains the startup contract for backend/indexer/trading child processes and is regenerated from effective manifest defaults plus overrides when Admin defaults are applied or configuration is saved. A stale `.env` without `settings.json` is not treated as configured and cannot drive supervisor auto-start. See `docs/desktop/04-settings-manifest-process.md` for the manifest generation and drift-control process.
+The settings manifest at `config/settings.manifest.toml` is the embedded Admin schema/default source. The settings file stores only operator overrides plus desktop metadata; it is not a full default snapshot. Rust builds the launch environment directly from recognized settings and manifest defaults. It renders a private `.env` copy when defaults are applied, configuration is saved or saved configuration is launched. The copy can contain secrets. Editing it cannot change the launch environment. A stale `.env` without `settings.json` is not treated as configured and cannot drive supervisor auto-start. See `docs/desktop/04-settings-manifest-process.md` for the manifest generation and drift-control process.
 
 Desktop-specific required keys:
 
 - `DESKTOP_AUTO_START` (rendered from the Admin `autostart infra` checkbox)
 - `DESKTOP_RESTART_BACKOFF_MS`
-- `USERLAND_UI_DIST_DIR`
 
 Desktop executable resources are not operator configuration:
 
@@ -882,7 +881,6 @@ Core runtime keys are also validated (for backend/indexer startup), for example:
 
 - `ARTGOD_DB_PATH`
 - `BACKEND_HOST` (must be exactly `127.0.0.1` for installed desktop runtime)
-- `USERLAND_UI_DIST_DIR`
 - `RPC_URL_LIST` (JSON array of weighted HTTP JSON-RPC endpoints)
 - `NATS_URL` (must use `nats://127.0.0.1:<port>`; `localhost`, IPv6, and non-loopback hosts are rejected)
 - `WETH_ADDRESS`
@@ -897,7 +895,7 @@ Core runtime keys are also validated (for backend/indexer startup), for example:
 Desktop-first default path behavior:
 
 - `ARTGOD_DB_PATH` defaults to `sqlite/main/db` and is resolved relative to app-data dir unless absolute.
-- `USERLAND_UI_DIST_DIR` defaults to `frontend/userland` and is resolved relative to desktop runtime resources dir unless absolute.
+- Rust sets `USERLAND_UI_DIST_DIR` to the bundled `frontend/userland` directory. Each path component inside the runtime must be a real directory. A non-default path stored by an earlier version blocks startup. Save Config again to drop that obsolete override.
 - bidding jobs are loaded from the ArtGod SQLite database.
 - bidding bot heartbeat is written to SQLite as non-secret runtime state so backend reads can expose bot lifecycle independently from choosing the bot snapshot or indexed-orders bid-book feed.
 
@@ -905,12 +903,25 @@ Important:
 
 - if `settings.json` has no override for a current manifest key, `.env` rendering uses the manifest default for that key without rewriting the settings file during startup
 - resetting defaults clears stored overrides instead of writing all manifest defaults into `settings.json`
-- desktop runtime sets `ARTGOD_ENV_FILE` for child processes, so backend/indexer read this desktop config path explicitly
+- Admin rejects line breaks and NUL in settings. If a saved value contains one, correct that field in Config and save again before starting infra.
 - runtime artifact paths are resolved from bundled app resources, not from a workspace root path
 
-Startup-critical config remains env-file based at the child-process boundary. Do not move supervisor bootstrap config into the main SQLite database until Rust-owned startup and TS migrations have a shared ordering contract; the backend/indexer still own DB migrations. The Admin settings JSON is Rust-owned app-data. The rendered `.env` supplies application settings. Native passes private endpoints and credentials separately through inherited channels and guarded NATS configuration.
+The supervisor supplies startup settings through the child process environment. Do not move supervisor bootstrap config into the main SQLite database until Rust-owned startup and TS migrations have a shared ordering contract; the backend/indexer still own DB migrations. The Admin settings JSON is Rust-owned app-data. Native passes private endpoints and credentials separately through inherited channels and guarded NATS configuration.
 
 ## Supervisor Runtime Composition
+
+The supervisor clears the inherited environment before each launch.
+`src-tauri/src/runtime/child_environment.rs` filters the frozen settings by role
+and rejects Node, TLS and dynamic-loader overrides. Installed children never
+reload `.env`. The NATS guard, broker and store preparation use only their
+arguments and parent channel.
+
+Only the bidding bot receives the three bidding-specific OpenSea secrets.
+The general OpenSea API key goes to Backend and the OpenSea stream, bootstrap
+and reconciliation readers. Collection bootstrap and reconciliation scheduling
+receive only a key-presence flag. Backend, bidding and chain RPC workers get
+the primary endpoint list. Only sync and the RPC budget scheduler get backfill
+endpoints. Only the scheduler gets WebSocket endpoints.
 
 Runtime composition code lives in:
 
@@ -924,7 +935,7 @@ Startup trigger:
 2. Frontend lifecycle orchestrator (`runtime/lifecycle/orchestrator.ts`) waits for Tauri bridge and invokes `runtime_auto_start`.
 3. `runtime_auto_start` calls `RuntimeManager::auto_start`, which checks Admin configuration state.
 4. If no settings exist, or if `autostart infra` is disabled, runtime remains cleanly `stopped` and the Admin header action sequence guides `config` -> `start infra` -> `enter the userland`.
-5. If `autostart infra` is enabled, Rust renders/loads the desktop `.env`, validates runtime config, and starts the supervisor thread.
+5. If `autostart infra` is enabled, Rust loads saved settings, validates the launch environment, refreshes the private `.env` copy and starts the supervisor thread.
 
 Each start rotates the private service identities, invalidates earlier sessions
 and binds the native gateway at the stable installation origin. The supervisor
@@ -1078,8 +1089,8 @@ and configured child-process values into one immutable launch snapshot before
 the native unlock prompt opens. Saving Admin configuration while the prompt is
 open cannot redirect the process that receives the decrypted-key envelope.
 
-The wallet-bound Node command clears the parent process environment before it
-applies that frozen, Rust-resolved ArtGod map. Ambient launcher values such as
+The wallet-bound Node command receives the bot's subset of the frozen map.
+Ambient launcher values such as
 Node startup options or dynamic-loader controls therefore cannot execute code
 in the key-bearing process before the stdin envelope is consumed.
 All native-owned Node children use the shared protected argument policy in
