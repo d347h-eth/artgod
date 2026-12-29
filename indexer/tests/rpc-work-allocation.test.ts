@@ -183,12 +183,7 @@ describe("pipeline work allocation", () => {
                 acceptGapWork: true,
             },
             handler,
-            {
-                workScope: scope,
-                onLeaseExpired: () => {
-                    throw Error("unexpected expiry");
-                },
-            },
+            { workScope: scope },
         );
         expect(
             subscriptions.map((s) => [

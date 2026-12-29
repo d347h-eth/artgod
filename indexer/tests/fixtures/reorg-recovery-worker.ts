@@ -9,7 +9,7 @@ import { startAutomaticSyncLoop } from "../../src/application/automatic-sync-exe
 import { createBackfillSyncHandler } from "../../src/application/backfill-sync-handler.js";
 import { BackfillExecutionGate } from "../../src/application/backfill-execution.js";
 import { startQueueOutboxDrainer } from "../../src/application/queue-outbox/drainer.js";
-import { runWorker } from "../../src/runtime/worker-runner.js";
+import { runWorker } from "../../src/application/worker-runner.js";
 import { QUEUE_NAMES } from "../../src/domain/queues.js";
 import type { JobEnvelope } from "../../src/domain/jobs.js";
 import type { BackfillSyncPayload } from "../../src/domain/sync-jobs.js";
@@ -213,11 +213,7 @@ if (config.role === ROLE.All || config.role === ROLE.Reorg || config.resume)
             20,
         ),
     );
-if (
-    config.role === ROLE.All ||
-    config.role === ROLE.Resync ||
-    config.role === ROLE.Manual
-)
+if (config.role === ROLE.All || config.role === ROLE.Resync)
     stops.push(
         await runWorker(
             queue,
@@ -227,7 +223,6 @@ if (
                 maxInFlight: 1,
                 ackWaitMs: config.ackWaitMs,
                 extendLeaseMs: config.extendLeaseMs,
-                maxLeaseDurationMs: config.maxLeaseDurationMs,
                 maxAttempts: 2,
                 retryDelayMs: 20,
                 deadLetterQueue: QUEUE_NAMES.DeadLetter,

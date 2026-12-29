@@ -25,7 +25,7 @@ import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import { NATS_BIDDING_SIGNAL_CONSUMER } from "@artgod/shared/queue/nats-trading-signals";
 import { NatsJetStreamQueue } from "../src/infra/queue/nats.js";
 import { NatsRpcBudget } from "../src/infra/rpc/nats-budget.js";
-import { runWorker } from "../src/runtime/worker-runner.js";
+import { runWorker } from "../src/application/worker-runner.js";
 import { resolveNatsConsumerDelivery } from "@artgod/shared/queue/nats-push-consumer";
 import { provisionInstalledConsumers } from "../src/infra/queue/nats-job-stream-maintenance.js";
 import {
@@ -1003,7 +1003,6 @@ try {
         "indexer/src/infra/queue/sqlite-queue-outbox.ts",
         "indexer/src/application/queue-outbox/drainer.ts",
         "indexer/src/application/worker-runner.ts",
-        "indexer/src/runtime/worker-runner.ts",
         "indexer/src/application/sync-range-processing.ts",
         "indexer/src/infra/storage/sqlite-sync-range-commit.ts",
         "indexer/src/domain/maker-revalidation.ts",

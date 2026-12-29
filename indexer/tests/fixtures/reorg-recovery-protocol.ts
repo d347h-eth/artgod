@@ -5,7 +5,6 @@ export const REORG_FIXTURE_ROLE = {
     All: "all",
     Reorg: "reorg",
     Resync: "resync",
-    Manual: "manual",
     Publisher: "publisher",
     Direct: "direct",
     Writer: "writer",
@@ -44,7 +43,6 @@ export type ReorgFixtureConfig = {
     retryDelayMs: number;
     ackWaitMs: number;
     extendLeaseMs: number;
-    maxLeaseDurationMs?: number;
     publish: boolean;
     resume: boolean;
     holdOwner?: boolean;
