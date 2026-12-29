@@ -43,6 +43,7 @@ import {
 } from "@artgod/shared/media/token-image-cache-jobs";
 import { loadConfig } from "../config/index.js";
 import { SqliteCollectionExtensions } from "../infra/collection-extensions/sqlite.js";
+import { installedCatalogMapper } from "../application/collection-extensions/trait-catalog.js";
 import { CanonicalSyncJobAdmission } from "../application/canonical-sync-job-admission.js";
 import { SqliteStorage } from "../infra/storage/sqlite.js";
 import { runWorker } from "../application/worker-runner.js";
@@ -315,9 +316,12 @@ async function main() {
             metadataFetcher,
             config.debugPayloads,
         );
-        const metadataStatsDomain = new SqliteMetadataStatsDomain();
         const collectionExtensions = new SqliteCollectionExtensions(
             config.debugPayloads,
+        );
+        const resolveCatalog = installedCatalogMapper(collectionExtensions);
+        const metadataStatsDomain = new SqliteMetadataStatsDomain(
+            resolveCatalog,
         );
         const queueOutbox = new SqliteQueueOutbox();
         const syncJobAdmission = new CanonicalSyncJobAdmission(
