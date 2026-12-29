@@ -68,6 +68,26 @@ export class HttpFetchRetryableStatusError extends HttpFetchStatusError {
     }
 }
 
+/** Retry-After accepts either a delay in seconds or an HTTP date. */
+export function parseRetryAfter(value: string | null): number | undefined {
+    if (!value) return undefined;
+    const seconds = /^\d+$/.test(value.trim()) ? Number(value.trim()) : null;
+    const delay =
+        seconds === null ? Date.parse(value) - Date.now() : seconds * 1000;
+    return Number.isSafeInteger(delay) ? Math.max(0, delay) : undefined;
+}
+
+/** Callers that control every request can disable redirects and keep their signal alive through body consumption. */
+export function requestTokenMetadata(
+    input: RequestInfo | URL,
+    init?: RequestInit,
+): Promise<Response> {
+    return fetch(input, {
+        ...init,
+        headers: { accept: "application/json,text/plain;q=0.9,*/*;q=0.1" },
+    });
+}
+
 /** Some gateways serialize a redirect into JSON instead of emitting Location
  * when the client requests JSON. Repeat that GET once with normal browser
  * content negotiation under the same deadline. Only Fetch follows redirects.
@@ -80,11 +100,8 @@ export function fetchTokenMetadataResponse(
 ): Promise<Response> {
     return fetchWithHttpResilience({
         ...options,
-        init: {
-            headers: { accept: "application/json,text/plain;q=0.9,*/*;q=0.1" },
-        },
         fetchImpl: async (input, init) => {
-            const response = await fetch(input, init);
+            const response = await requestTokenMetadata(input, init);
             if (response.status !== 302 || response.headers.has("location"))
                 return response;
             await response.body?.cancel();

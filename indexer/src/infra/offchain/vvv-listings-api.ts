@@ -5,7 +5,10 @@ import {
     tryParseHash,
 } from "@artgod/shared/offchain/normalizer-utils";
 import { HttpTokenBucket } from "@artgod/shared/network/http-token-bucket";
-import { fetchWithHttpRequestTimeout } from "@artgod/shared/network/http-fetch-resilience";
+import {
+    fetchWithHttpRequestTimeout,
+    parseRetryAfter,
+} from "@artgod/shared/network/http-fetch-resilience";
 import {
     BOOK_OPERATION,
     NOOP_ORDERBOOK_OBSERVER,
@@ -237,14 +240,6 @@ function isUnixSeconds(value: unknown): value is number {
 
 function isSafeInteger(value: unknown): value is number {
     return typeof value === "number" && Number.isSafeInteger(value);
-}
-
-function parseRetryAfter(value: string | null): number | undefined {
-    if (!value) return undefined;
-    const seconds = /^\d+$/.test(value.trim()) ? Number(value.trim()) : null;
-    const delay =
-        seconds === null ? Date.parse(value) - Date.now() : seconds * 1000;
-    return Number.isSafeInteger(delay) ? Math.max(0, delay) : undefined;
 }
 
 function isSafeRequestId(value: string): boolean {

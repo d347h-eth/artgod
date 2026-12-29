@@ -22,3 +22,16 @@ export interface MetadataFetcherPort {
         options?: MetadataRequestOptions,
     ): Promise<TokenMetadata | null>;
 }
+
+/** A background check owns its pacing and backoff across tokens. */
+export interface MetadataProbePort {
+    probeMetadata(
+        uri: string,
+        options: MetadataRequestOptions,
+        signal: AbortSignal,
+    ): Promise<{
+        metadata: TokenMetadata | null;
+        status?: number;
+        retryAfterMs?: number;
+    }>;
+}

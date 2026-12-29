@@ -14,6 +14,63 @@ const TEST_FEATURE_ATTRIBUTE_KEY_WITH_SPACE = "Brush Style";
 const TEST_FEATURE_ATTRIBUTE_KEY_WITH_PIPE = "Diptych IDs";
 
 describe("HttpMetadataFetcher", () => {
+    it("reports throttling without spending a second request on retries or redirects", async () => {
+        const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+            new Response("slow down", {
+                status: 429,
+                headers: { "retry-after": "80" },
+            }),
+        );
+        vi.stubGlobal("fetch", fetcher);
+        try {
+            const result = await new HttpMetadataFetcher().probeMetadata(
+                "https://metadata.example/1",
+                {},
+                new AbortController().signal,
+            );
+            expect(result).toEqual({
+                metadata: null,
+                status: 429,
+                retryAfterMs: 80_000,
+            });
+            expect(fetcher).toHaveBeenCalledTimes(1);
+            expect(fetcher.mock.calls[0]?.[1]?.redirect).toBe("manual");
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it("aborts a stalled probe body after receiving headers", async () => {
+        const aborted = vi.fn();
+        vi.stubGlobal(
+            "fetch",
+            async (_input: unknown, init: RequestInit) =>
+                new Response(
+                    new ReadableStream({
+                        start(controller) {
+                            init.signal!.addEventListener("abort", () => {
+                                aborted();
+                                controller.error(init.signal!.reason);
+                            });
+                        },
+                    }),
+                ),
+        );
+        try {
+            const result = await new HttpMetadataFetcher({
+                timeoutMs: 40,
+            }).probeMetadata(
+                "https://metadata.example/1",
+                {},
+                new AbortController().signal,
+            );
+            expect(result.metadata).toBeNull();
+            expect(aborted).toHaveBeenCalledOnce();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it("normalizes matching media after a headerless redirect without rewriting the debug payload or unrelated URLs", async () => {
         const original = {
             image: "https://old.example/image?a=1#v",
