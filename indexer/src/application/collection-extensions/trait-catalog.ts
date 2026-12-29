@@ -17,6 +17,13 @@ export type CatalogMapperResolver = (
     collectionId: number,
 ) => TraitCatalogMapper | null;
 
+/** Catalog reads count the selected scope directly, including the canonical All view. */
+export function needsMaterializedTraitStats(
+    mapper: TraitCatalogMapper | null | undefined,
+): boolean {
+    return !mapper;
+}
+
 export function installedCatalogMapper(
     installs: Pick<CollectionExtensionInstallPort, "getInstall">,
 ): CatalogMapperResolver {
