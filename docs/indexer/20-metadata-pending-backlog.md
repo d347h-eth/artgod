@@ -181,8 +181,9 @@ refreshes still use the same readiness rule. The collection-extension worker
 separately [checks for egg hatches](../extensions/01-collection-extensions.md#egg-hatches).
 It skips active obligations and creates no pending work. A confirmed hatch
 clears an exhausted row in the same transaction as the canonical replacement,
-direct stats settlement and any required image job. If the transaction rolls
-back, the egg and exhausted row remain available for the next sweep.
+catalog membership change, projection work and any required image job. If the
+transaction rolls back, the egg and exhausted row remain available for the
+next sweep.
 
 Some previously captured artwork responses declared revealed while lacking the
 required root and without an explicit egg category. Retries cannot invent the

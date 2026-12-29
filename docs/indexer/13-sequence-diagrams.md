@@ -295,7 +295,7 @@ sequenceDiagram
 ## Canonical Metadata Refresh + Collection Extension Artifacts
 
 For an [offchain hatch](../extensions/01-collection-extensions.md#egg-hatches)
-the extension worker uses the canonical store and releases stats directly.
+the extension worker updates view membership and retains projection work.
 Unchanged eggs, rejected artwork and failed probes produce no follow-up work.
 
 ```mermaid
@@ -324,17 +324,23 @@ sequenceDiagram
             Ext->>MetaHTTP: Parse/fetch extension metadata if needed
             Ext->>DB: Upsert artifact/traits
         end
-        Ext->>DB: Finalize follow-up and retain stats when last task settles
+        Ext->>DB: Finalize follow-up on the last task, retaining a recount only without a catalog mapper
+        opt Collection uses stored counts
+            Domain->>NATS: Drain metadata stats recompute outbox
+            NATS-->>Domain: domain.metadata.stats-recompute
+            Domain->>DB: Check current install before taking the writer
+            opt Still requires stored counts
+                Domain->>DB: Replace collection trait stats transactionally
+            end
+        end
     else Confirmed 111K hatch
         Ext->>DB: Select owned eggs without active metadata work
         Ext->>RPC: First eligible egg only, read baseURI unless a template applies
         Ext->>DB: Recheck install and token
         Ext->>MetaHTTP: One GET, no redirects
-        Ext->>DB: Recheck and commit artwork, catalog, stats and eligible image work together
+        Ext->>DB: Recheck and commit artwork, membership, projection work and any image job together
+        Ext->>DB: Project saved traits into the artwork view
     end
-    Domain->>NATS: Drain metadata stats recompute outbox
-    NATS-->>Domain: domain.metadata.stats-recompute
-    Domain->>DB: Replace collection trait stats transactionally
 ```
 
 ## OpenSea Stream + Reconcile

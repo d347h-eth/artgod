@@ -318,9 +318,10 @@ token and chain revisions, and active pending work inside the write transaction.
 It uses the latest balance for attribution and clears any exhausted obligation.
 
 111K declares `refreshArtifacts: false` for these transitions. The same
-transaction retains catalog projection and policy-controlled image work and
-finalizes the stats run directly. It creates no artifact task or artifact job.
-Stats jobs for the same collection and reason share ten-second windows.
+transaction updates view membership and retains projection work and any
+required image refresh. A hatch creates no artifact task, stats run or
+recount job. [Catalog counts](04-111k-trait-catalogs.md#source-and-projection)
+follow the canonical write and local projection.
 
 ## Bundled Extension: Terraforms
 
