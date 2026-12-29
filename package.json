@@ -45,7 +45,7 @@
         "fast-uri@npm:^3.0.1": "npm:3.1.9",
         "fast-uri@npm:^4.0.0": "npm:4.2.3",
         "shell-quote@npm:1.9.0": "npm:1.11.0",
-        "tar@npm:^7.5.4": "npm:8.0.4",
+        "tar@npm:^7.5.4": "npm:8.2.3",
         "source-map-js@npm:^1.2.1": "npm:1.2.2",
         "postcss-selector-parser@npm:^7.0.0": "npm:7.1.8",
         "postcss-selector-parser@npm:6.0.10": "npm:7.1.8",
