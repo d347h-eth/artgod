@@ -1,5 +1,9 @@
 import { db } from "@artgod/shared/database";
 import type { CollectionExtensionKey } from "@artgod/shared/extensions";
+import {
+    needsMaterializedTraitStats,
+    type CatalogMapperResolver,
+} from "../../application/collection-extensions/trait-catalog.js";
 import type { JobEnvelope } from "../../domain/jobs.js";
 import {
     METADATA_REFRESH_EXTENSION_ARTIFACT_TASK_STATUS,
@@ -48,7 +52,7 @@ export class SqliteMetadataRefreshFollowups {
     private finalizeRunStmt = db.prepare<{
         runId: string;
         finalizedStatus: MetadataRefreshRunStatus;
-        statsQueueOutboxId: number;
+        statsQueueOutboxId: number | null;
         pendingStatus: MetadataRefreshRunStatus;
     }>(
         "UPDATE metadata_refresh_runs SET status = @finalizedStatus, " +
@@ -85,7 +89,10 @@ export class SqliteMetadataRefreshFollowups {
             "WHERE run_id = @runId AND status = @pendingStatus",
     );
 
-    constructor(private readonly queueOutbox: SqliteQueueOutbox) {}
+    constructor(
+        private readonly queueOutbox: SqliteQueueOutbox,
+        private readonly resolveCatalog: CatalogMapperResolver,
+    ) {}
 
     createRunWithExtensionArtifactTasks(input: {
         run: MetadataRefreshFollowupRunInput;
@@ -115,9 +122,11 @@ export class SqliteMetadataRefreshFollowups {
     enqueueFinalStatsOnce(input: {
         run: MetadataRefreshFollowupRunInput;
     }): boolean {
+        // Without artifacts, the only purpose of a run is to guard a recount.
+        if (!this.needsStats(input.run.statsJob.payload)) return false;
         const persist = db.writeTransaction(() => {
             this.insertRun(input.run);
-            return this.finalizeRunAndEnqueueStats(input.run.runId);
+            return this.finalizeRun(input.run.runId, input.run.statsJob);
         });
         return persist() as boolean;
     }
@@ -140,7 +149,7 @@ export class SqliteMetadataRefreshFollowups {
             if (this.countPendingTasks(input.runId) > 0) {
                 return false;
             }
-            return this.finalizeRunAndEnqueueStats(input.runId);
+            return this.finalizeRun(input.runId);
         });
         return persist() as boolean;
     }
@@ -174,10 +183,16 @@ export class SqliteMetadataRefreshFollowups {
         return row?.count ?? 0;
     }
 
-    private finalizeRunAndEnqueueStats(runId: string): boolean {
-        if (this.isRunFinalized(runId)) {
-            return false;
-        }
+    private needsStats(payload: MetadataStatsRecomputePayload): boolean {
+        return needsMaterializedTraitStats(
+            this.resolveCatalog(payload.chainId, payload.collectionId),
+        );
+    }
+
+    // Required artifacts still settle their parent, even if a catalog now supplies counts.
+    private statsAfterArtifacts(
+        runId: string,
+    ): JobEnvelope<MetadataStatsRecomputePayload> | null {
         const row = this.selectRunStatsJobStmt.get({
             runId,
         }) as MetadataRefreshRunStatsJobRow | undefined;
@@ -187,11 +202,21 @@ export class SqliteMetadataRefreshFollowups {
         const statsJob = JSON.parse(
             row.stats_job_json,
         ) as JobEnvelope<MetadataStatsRecomputePayload>;
-        const outboxId = this.queueOutbox.enqueueJob(statsJob);
+        return this.needsStats(statsJob.payload) ? statsJob : null;
+    }
+
+    private finalizeRun(
+        runId: string,
+        directStatsJob?: JobEnvelope<MetadataStatsRecomputePayload>,
+    ): boolean {
+        if (this.isRunFinalized(runId)) return false;
+        const statsJob = directStatsJob ?? this.statsAfterArtifacts(runId);
         const result = this.finalizeRunStmt.run({
             runId,
             finalizedStatus: METADATA_REFRESH_RUN_STATUS.Finalized,
-            statsQueueOutboxId: outboxId,
+            statsQueueOutboxId: statsJob
+                ? this.queueOutbox.enqueueJob(statsJob)
+                : null,
             pendingStatus: METADATA_REFRESH_RUN_STATUS.Pending,
         });
         return result.changes > 0;

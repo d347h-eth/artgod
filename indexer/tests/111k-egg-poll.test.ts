@@ -34,8 +34,6 @@ import { METADATA_PROBE_FAILURE as FAILURE } from "../src/ports/metadata.js";
 import { createMetadataPollFollowups } from "../src/application/metadata/pending-followups.js";
 import { METADATA_REFRESH_REASON } from "../src/domain/domain-jobs.js";
 import { METADATA_PENDING_REASON } from "../src/domain/metadata-pending.js";
-import { METADATA_REFRESH_RUN_STATUS } from "../src/domain/metadata-refresh-followups.js";
-import { METADATA_STATS_DEDUPE_BUCKET_MS } from "../src/application/metadata/stats-recompute.js";
 import { QUEUE_NAMES } from "../src/domain/queues.js";
 import { SqliteCollectionExtensions } from "../src/infra/collection-extensions/sqlite.js";
 import { SqliteImageCachePolicyResolver } from "../src/infra/media/sqlite-image-cache-policy.js";
@@ -144,9 +142,10 @@ async function fixture(ids: string[]) {
             reason: METADATA_REFRESH_REASON.BootstrapSnapshot,
         });
     }
+    const resolveCatalog = installedCatalogMapper(installs);
     const store = new SqliteMetadataStore(
         undefined,
-        new SqliteTraitCatalog(installedCatalogMapper(installs)),
+        new SqliteTraitCatalog(resolveCatalog),
     );
     const outbox = new SqliteQueueOutbox();
     const metrics = await createPrometheusMetrics({
@@ -174,7 +173,10 @@ async function fixture(ids: string[]) {
             afterWrite: createMetadataPollFollowups({
                 chainId,
                 extensions: installs,
-                followups: new SqliteMetadataRefreshFollowups(outbox),
+                followups: new SqliteMetadataRefreshFollowups(
+                    outbox,
+                    resolveCatalog,
+                ),
                 imagePolicy: new SqliteImageCachePolicyResolver(installs),
                 outbox,
             }),
@@ -411,8 +413,8 @@ describe("111K direct egg polling", () => {
                 .get(),
         ).toBe(0);
         expect(
-            db.raw.prepare("SELECT COUNT(*) FROM queue_outbox").pluck().get(),
-        ).toBe(2);
+            db.prepare("SELECT queue_name FROM queue_outbox").pluck().all(),
+        ).toEqual([QUEUE_NAMES.TokenImageCache]);
         await vi.advanceTimersByTimeAsync(policy.minimumSweepMs + 5_000);
         expect(observed.mock.calls.slice(10).map(([uri]) => uri)).not.toContain(
             url,
@@ -420,21 +422,18 @@ describe("111K direct egg polling", () => {
         expect(observed).toHaveBeenCalledTimes(14);
     });
 
-    it("settles hatches directly with one stats job per ten-second window and an image job per hatch", async () => {
+    it("retains an image per hatch without stats runs or artifact tasks", async () => {
         const { start, observed } = await fixture(["1", "2", "3"]);
-        vi.setSystemTime(
-            2 * METADATA_STATS_DEDUPE_BUCKET_MS - POLL.intervalMs * 2,
-        );
         observed.mockImplementation(async () => Response.json(artwork));
         start();
         await vi.advanceTimersByTimeAsync(POLL.intervalMs * 2);
         expect(
             db
                 .prepare(
-                    "SELECT COUNT(*) AS n FROM metadata_refresh_runs WHERE collection_id=? AND status=?",
+                    "SELECT COUNT(*) AS n FROM metadata_refresh_runs WHERE collection_id=?",
                 )
-                .get(collectionId, METADATA_REFRESH_RUN_STATUS.Finalized),
-        ).toEqual({ n: 3 });
+                .get(collectionId),
+        ).toEqual({ n: 0 });
         expect(
             db
                 .prepare(
@@ -451,7 +450,7 @@ describe("111K direct egg polling", () => {
         expect(jobs(QUEUE_NAMES.CollectionExtensionArtifacts)).toEqual({
             n: 0,
         });
-        expect(jobs(QUEUE_NAMES.MetadataStats)).toEqual({ n: 2 });
+        expect(jobs(QUEUE_NAMES.MetadataStats)).toEqual({ n: 0 });
         expect(jobs(QUEUE_NAMES.TokenImageCache)).toEqual({ n: 3 });
     });
 

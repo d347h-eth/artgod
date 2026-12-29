@@ -1,4 +1,8 @@
-import { readViewStatus } from "@artgod/shared/read-models/trait-catalog";
+import {
+    readCatalogFacets,
+    readCatalogTokenDetailTraits,
+    readViewStatus,
+} from "@artgod/shared/read-models/trait-catalog";
 import { zeroAddress, zeroHash } from "viem";
 import { TOKEN_SET_SCHEMA_KIND } from "@artgod/shared/types/token-sets";
 import { IMAGE_CACHE_MODE } from "@artgod/shared/media/token-image-cache";
@@ -17,6 +21,10 @@ import { advanceChainSyncRevision } from "../src/infra/storage/sqlite-chain-revi
 import { QUEUE_NAMES } from "../src/domain/queues.js";
 import { nft111kEggPoll } from "../src/application/collection-extensions/111k.js";
 import { METADATA_PENDING_REASON } from "../src/domain/metadata-pending.js";
+import {
+    METADATA_REFRESH_EXTENSION_ARTIFACT_TASK_STATUS,
+    METADATA_REFRESH_RUN_STATUS,
+} from "../src/domain/metadata-refresh-followups.js";
 import { SqliteMetadataRefreshFollowups } from "../src/infra/metadata/sqlite-refresh-followups.js";
 import { SqliteQueueOutbox } from "../src/infra/queue/sqlite-queue-outbox.js";
 import { SqliteTokenSetRegistry } from "../src/infra/token-sets/sqlite.js";
@@ -37,6 +45,7 @@ import {
     nft111kTraitCatalog,
 } from "@artgod/shared/extensions/111k";
 import {
+    TRAIT_CATALOG,
     TRAIT_CATALOG_REBUILD_STATUS as STATUS,
     type TraitCatalogMapper,
 } from "@artgod/shared/types/trait-catalog";
@@ -617,10 +626,15 @@ describe("local trait catalog lifecycle", () => {
             ],
         });
         const outbox = new SqliteQueueOutbox();
+        const extensions = new SqliteCollectionExtensions(debug);
+        const followups = new SqliteMetadataRefreshFollowups(
+            outbox,
+            installedCatalogMapper(extensions),
+        );
         const retain = createMetadataPendingFollowups({
             chainId,
-            followups: new SqliteMetadataRefreshFollowups(outbox),
-            extensions: new SqliteCollectionExtensions(debug),
+            followups,
+            extensions,
             imagePolicy: {
                 getImageCachePolicyConfig: () => ({
                     imageCacheMode: IMAGE_CACHE_MODE.RefreshOnMetadata,
@@ -630,20 +644,44 @@ describe("local trait catalog lifecycle", () => {
             outbox,
         });
         expect(await domain.retryPending(chainId, retain)).toBeTruthy();
+        const task = db
+            .prepare(
+                "SELECT run_id AS runId FROM metadata_refresh_extension_artifact_tasks WHERE collection_id=? AND token_id='81'",
+            )
+            .get(collectionId) as { runId: string };
+        const settle = () =>
+            followups.markExtensionArtifactTaskTerminal({
+                runId: task.runId,
+                tokenId: "81",
+                extensionKey: install.extensionKey,
+                status: METADATA_REFRESH_EXTENSION_ARTIFACT_TASK_STATUS.Succeeded,
+            });
+        expect(settle()).toBe(true);
+        expect(settle()).toBe(false);
         expect(
             db
                 .prepare(
-                    "SELECT COUNT(*) n FROM metadata_refresh_extension_artifact_tasks WHERE collection_id=? AND token_id='81'",
+                    "SELECT status,stats_queue_outbox_id FROM metadata_refresh_runs WHERE run_id=?",
                 )
-                .get(collectionId),
-        ).toEqual({ n: 1 });
+                .get(task.runId),
+        ).toEqual({
+            status: METADATA_REFRESH_RUN_STATUS.Finalized,
+            stats_queue_outbox_id: null,
+        });
         expect(
             db
                 .prepare(
-                    "SELECT COUNT(*) n FROM queue_outbox WHERE chain_id=? AND collection_id=?",
+                    "SELECT queue_name FROM queue_outbox WHERE chain_id=? AND collection_id=?",
                 )
-                .get(chainId, collectionId),
-        ).toEqual({ n: 2 });
+                .pluck()
+                .all(chainId, collectionId)
+                .sort(),
+        ).toEqual(
+            [
+                QUEUE_NAMES.CollectionExtensionArtifacts,
+                QUEUE_NAMES.TokenImageCache,
+            ].sort(),
+        );
         const hatched = membership("81");
         expect(hatched.viewId).not.toBe(egg.viewId);
         expect(hatched.revision).toBeGreaterThan(egg.revision);
@@ -751,6 +789,27 @@ describe("local trait catalog lifecycle", () => {
         observe("128", driMi);
         own(id);
         drain();
+        const allFacets = () =>
+            readCatalogFacets({
+                chainId,
+                collectionId,
+                traitContext: {
+                    catalog: TRAIT_CATALOG.Canonical,
+                    viewId: null,
+                    generation: null,
+                },
+            });
+        expect(allFacets()).toContainEqual(
+            expect.objectContaining({
+                key: trait.key,
+                values: [
+                    expect.objectContaining({
+                        value: trait.value,
+                        tokenCount: 1,
+                    }),
+                ],
+            }),
+        );
         db.prepare(
             "INSERT INTO metadata_pending(chain_id,collection_id,token_id,options_json,first_pending_at,due_at,exhausted_at,reason) VALUES(?,?,?,'{}',0,0,1,?)",
         ).run(chainId, collectionId, id, METADATA_PENDING_REASON.NotReady);
@@ -775,10 +834,14 @@ describe("local trait catalog lifecycle", () => {
             })),
         };
         const outbox = new SqliteQueueOutbox();
+        const extensions = new SqliteCollectionExtensions(debug);
         const retain = createMetadataPollFollowups({
             chainId,
-            followups: new SqliteMetadataRefreshFollowups(outbox),
-            extensions: new SqliteCollectionExtensions(debug),
+            followups: new SqliteMetadataRefreshFollowups(
+                outbox,
+                installedCatalogMapper(extensions),
+            ),
+            extensions,
             imagePolicy: {
                 getImageCachePolicyConfig: () => ({
                     imageCacheMode: IMAGE_CACHE_MODE.RefreshOnMetadata,
@@ -830,11 +893,29 @@ describe("local trait catalog lifecycle", () => {
             animation_url: artwork.animationUrl,
             block_number: 108,
         });
-        expect(jobs().sort()).toEqual(
-            [QUEUE_NAMES.MetadataStats, QUEUE_NAMES.TokenImageCache].sort(),
-        );
+        expect(jobs()).toEqual([QUEUE_NAMES.TokenImageCache]);
+        expect(allFacets()).toMatchObject([
+            {
+                key: driMi[0].key,
+                values: [{ value: driMi[0].value, tokenCount: 2 }],
+            },
+        ]);
         drain();
         expect(values(published(), id)).toEqual(driMi);
+        expect(
+            readCatalogTokenDetailTraits(
+                {
+                    chainId,
+                    collectionId,
+                    traitContext: {
+                        catalog: TRAIT_CATALOG.Derived,
+                        viewId: view.id,
+                        generation: published(),
+                    },
+                },
+                id,
+            ),
+        ).toMatchObject([{ ...driMi[0], tokenCount: 2, rarityPercent: 100 }]);
     });
 
     it("rejects a late poll on disable, pause, rollback, newer metadata, active retries or loss of ownership", () => {

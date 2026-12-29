@@ -102,8 +102,10 @@ async function main() {
             config.debugPayloads,
         );
         const queueOutbox = new SqliteQueueOutbox();
+        const resolveCatalog = installedCatalogMapper(collectionExtensions);
         const metadataRefreshFollowups = new SqliteMetadataRefreshFollowups(
             queueOutbox,
+            resolveCatalog,
         );
         const bootstrapStorage = new SqliteBootstrapStorage();
         const bootstrapRuns = new SqliteBootstrapRuns();
@@ -160,7 +162,6 @@ async function main() {
             },
         );
 
-        const resolveCatalog = installedCatalogMapper(collectionExtensions);
         const catalogStore = new SqliteTraitCatalog(resolveCatalog);
         const stopMetadataPoller = rpcAllocation.workScope.run(
             SYNC_WORK_CLASS.GapRepair,

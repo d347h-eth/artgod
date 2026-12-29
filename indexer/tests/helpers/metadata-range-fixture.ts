@@ -15,6 +15,7 @@ import {
 import type { JobEnvelope } from "../../src/domain/jobs.js";
 import type { QueuePort } from "../../src/ports/queue.js";
 import { createMetadataDomain } from "../../src/runtime/create-metadata-domain.js";
+import { installedCatalogMapper } from "../../src/application/collection-extensions/trait-catalog.js";
 import { SqliteMetadataRefreshFollowups } from "../../src/infra/metadata/sqlite-refresh-followups.js";
 import { SqliteCollectionExtensions } from "../../src/infra/collection-extensions/sqlite.js";
 import { SqliteImageCachePolicyResolver } from "../../src/infra/media/sqlite-image-cache-policy.js";
@@ -86,7 +87,10 @@ export function metadataRangeFixture(input: {
         queue: input.queue,
         metadata,
         tokens: new SqliteMetadataRangeTokens(),
-        followups: new SqliteMetadataRefreshFollowups(services.outbox),
+        followups: new SqliteMetadataRefreshFollowups(
+            services.outbox,
+            installedCatalogMapper(extensions),
+        ),
         extensions,
         imagePolicy: new SqliteImageCachePolicyResolver(extensions),
         chunkSize: 2,

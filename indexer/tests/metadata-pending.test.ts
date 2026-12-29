@@ -29,6 +29,7 @@ import { decodeMetadataRefreshLog } from "../src/application/metadata/refresh-tr
 import { createMetadataPendingFollowups } from "../src/application/metadata/pending-followups.js";
 import { retainMetadataImageRefreshes } from "../src/application/metadata/image-refresh.js";
 import { CollectionExtensionMetadataReadiness } from "../src/application/collection-extensions/metadata-readiness.js";
+import { installedCatalogMapper } from "../src/application/collection-extensions/trait-catalog.js";
 import {
     NFT111K_METADATA,
     NFT111K_METADATA_CONTENT_RETRY_POLICY,
@@ -938,7 +939,10 @@ describe("durable metadata pending backlog", () => {
         const outbox = new SqliteQueueOutbox();
         const effect = createMetadataPendingFollowups({
             chainId: CHAIN,
-            followups: new SqliteMetadataRefreshFollowups(outbox),
+            followups: new SqliteMetadataRefreshFollowups(
+                outbox,
+                installedCatalogMapper(f.installs),
+            ),
             extensions: f.installs,
             imagePolicy: {
                 getImageCachePolicyConfig: () => ({
