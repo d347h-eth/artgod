@@ -32,7 +32,6 @@ export type MetadataPollToken = {
     tokenId: string;
     revision: number | null;
     checkpoint: number;
-    attribution: MetadataAttribution;
 };
 
 export interface MetadataPollStore {

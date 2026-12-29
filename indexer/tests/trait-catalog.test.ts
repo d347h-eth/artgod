@@ -15,6 +15,7 @@ import {
 } from "../src/application/metadata/pending-followups.js";
 import { advanceChainSyncRevision } from "../src/infra/storage/sqlite-chain-revisions.js";
 import { QUEUE_NAMES } from "../src/domain/queues.js";
+import { METADATA_PENDING_REASON } from "../src/domain/metadata-pending.js";
 import { SqliteMetadataRefreshFollowups } from "../src/infra/metadata/sqlite-refresh-followups.js";
 import { SqliteQueueOutbox } from "../src/infra/queue/sqlite-queue-outbox.js";
 import { SqliteTokenSetRegistry } from "../src/infra/token-sets/sqlite.js";
@@ -749,7 +750,19 @@ describe("local trait catalog lifecycle", () => {
         observe("128", driMi);
         own(id);
         drain();
+        db.prepare(
+            "INSERT INTO metadata_pending(chain_id,collection_id,token_id,options_json,first_pending_at,due_at,exhausted_at,reason) VALUES(?,?,?,'{}',0,0,1,?)",
+        ).run(chainId, collectionId, id, METADATA_PENDING_REASON.NotReady);
+        const pending = () =>
+            db
+                .prepare(
+                    "SELECT exhausted_at FROM metadata_pending WHERE chain_id=? AND collection_id=? AND token_id=?",
+                )
+                .get(chainId, collectionId, id);
         const snapshot = metadata.pollToken(scope, id)!;
+        db.prepare(
+            "UPDATE nft_balances SET last_block_number=108 WHERE collection_id=? AND token_id=?",
+        ).run(collectionId, id);
         const artwork = {
             uri: "https://metadata.example/127.json",
             rawJson: "{}",
@@ -791,9 +804,11 @@ describe("local trait catalog lifecycle", () => {
                 .pluck()
                 .all(collectionId);
         expect(() => apply(true)).toThrow("failed follow-up");
+        expect(pending()).toEqual({ exhausted_at: 1 });
         expect(metadata.pollTokenIds(scope)).toEqual([id]);
         expect(jobs()).toEqual([]);
         expect(apply()).toBe(true);
+        expect(pending()).toBeUndefined();
         expect(apply()).toBe(false);
         expect(metadata.pollTokenIds(scope)).toEqual([]);
         expect(readCanonicalTokenTraits(chainId, collectionId, id)).toEqual(
@@ -802,12 +817,13 @@ describe("local trait catalog lifecycle", () => {
         expect(
             db
                 .prepare(
-                    "SELECT image, animation_url FROM token_metadata WHERE collection_id=? AND token_id=?",
+                    "SELECT image, animation_url, block_number FROM token_metadata WHERE collection_id=? AND token_id=?",
                 )
                 .get(collectionId, id),
         ).toEqual({
             image: artwork.image,
             animation_url: artwork.animationUrl,
+            block_number: 108,
         });
         expect(jobs().sort()).toEqual(
             [
@@ -860,8 +876,19 @@ describe("local trait catalog lifecycle", () => {
         observe(id, [trait]);
         expect(apply(current)).toBe(false);
         const request = metadata.pollToken(scope, id)!;
-        metadata.begin(metadata.target(chainId, collectionId, id)!, {}, 1);
+        const attempt = metadata.begin(
+            metadata.target(chainId, collectionId, id)!,
+            {},
+            1,
+        )!;
         expect(apply(request)).toBe(false);
+        expect(
+            db
+                .prepare(
+                    "SELECT lease_owner FROM metadata_pending WHERE collection_id=? AND token_id=?",
+                )
+                .get(collectionId, id),
+        ).toEqual({ lease_owner: attempt.owner });
         db.prepare("DELETE FROM metadata_pending WHERE collection_id=?").run(
             collectionId,
         );

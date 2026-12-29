@@ -49,6 +49,8 @@ import { COLLECTION_STANDARD } from "../../domain/collections.js";
 import { SqliteTokenAttributeWriter } from "../attributes/sqlite-token-attributes.js";
 import { captureChainSyncCheckpoint } from "../storage/sqlite-chain-revisions.js";
 
+const POSITIVE_BALANCE_SQL = "b.amount!='0' AND substr(b.amount,1,1)!='-'";
+
 type TokenRow = {
     metadata_url_override: string | null;
     collection_id: number;
@@ -230,7 +232,7 @@ export class SqliteMetadataStore
     ): MetadataAttribution | null {
         const row = db
             .prepare(
-                "SELECT last_block_number AS blockNumber,last_block_hash AS blockHash,last_block_timestamp AS blockTimestamp,last_tx_hash AS txHash,last_log_index AS logIndex FROM nft_balances WHERE chain_id=? AND collection_id=? AND token_id=? AND amount!='0' AND substr(amount,1,1)!='-' ORDER BY last_block_number DESC,last_log_index DESC LIMIT 1",
+                `SELECT last_block_number AS blockNumber,last_block_hash AS blockHash,last_block_timestamp AS blockTimestamp,last_tx_hash AS txHash,last_log_index AS logIndex FROM nft_balances b WHERE chain_id=? AND collection_id=? AND token_id=? AND ${POSITIVE_BALANCE_SQL} ORDER BY last_block_number DESC,last_log_index DESC LIMIT 1`,
             )
             .get(target.chainId, target.collectionId, target.tokenId) as
             | MetadataAttribution
@@ -260,12 +262,24 @@ export class SqliteMetadataStore
     }
 
     pollTokenIds(scope: MetadataPollScope): string[] {
-        // One indexed pass, holding only matching IDs so no reader spans HTTP or sleep.
-        return db.raw
+        // Match both numeric index columns. A collection-only balance scan per egg
+        // can otherwise dominate the sweep even with an indexed trait lookup.
+        return db
             .prepare(
                 `
-            SELECT token_id FROM (${CANONICAL_TRAIT_KEYS_RELATION_SQL})
-            WHERE chain_id=? AND collection_id=? AND key=? AND value=?
+            SELECT t.token_id FROM (${CANONICAL_TRAIT_KEYS_RELATION_SQL}) t
+            WHERE t.chain_id=? AND t.collection_id=? AND t.key=? AND t.value=?
+              AND NOT EXISTS (
+                  SELECT 1 FROM metadata_pending p
+                  WHERE p.chain_id=t.chain_id AND p.collection_id=t.collection_id
+                    AND p.token_id=t.token_id AND p.exhausted_at IS NULL
+              )
+              AND EXISTS (
+                  SELECT 1 FROM nft_balances b INDEXED BY nft_balances_collection_numeric_token_idx
+                  WHERE b.chain_id=t.chain_id AND b.collection_id=t.collection_id
+                    AND length(b.token_id)=length(t.token_id) AND b.token_id=t.token_id
+                    AND ${POSITIVE_BALANCE_SQL}
+              )
         `,
             )
             .pluck()
@@ -281,6 +295,11 @@ export class SqliteMetadataStore
         scope: MetadataPollScope,
         tokenId: string,
     ): MetadataPollToken | null {
+        return this.currentPollToken(scope, tokenId)?.token ?? null;
+    }
+
+    /** Ownership must exist before a probe, but only the commit-time balance attributes the write. */
+    private currentPollToken(scope: MetadataPollScope, tokenId: string) {
         const row = db
             .prepare(
                 `
@@ -301,10 +320,10 @@ export class SqliteMetadataStore
                 scope.trait.key,
                 scope.trait.value,
                 scope.contract,
-            ) as Pick<MetadataPollToken, "revision" | "checkpoint"> | undefined;
+            ) as Omit<MetadataPollToken, "tokenId"> | undefined;
         if (!row) return null;
         const attribution = this.balance({ ...scope, tokenId });
-        return attribution ? { tokenId, attribution, ...row } : null;
+        return attribution ? { token: { tokenId, ...row }, attribution } : null;
     }
 
     applyPolledMetadata(
@@ -315,11 +334,11 @@ export class SqliteMetadataStore
     ): boolean {
         return db.writeTransaction(() => {
             if (!this.activePollCollection(scope)) return false;
-            const current = this.pollToken(scope, token.tokenId);
+            const current = this.currentPollToken(scope, token.tokenId);
             if (
                 !current ||
-                current.revision !== token.revision ||
-                current.checkpoint !== token.checkpoint
+                current.token.revision !== token.revision ||
+                current.token.checkpoint !== token.checkpoint
             )
                 return false;
             const { chainId, collectionId, contract } = scope;
