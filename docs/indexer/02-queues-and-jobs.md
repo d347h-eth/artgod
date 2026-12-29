@@ -334,13 +334,13 @@ The domain worker consumes it separately from historical-safe
 `domain.activity.sync` so source-event idempotency and open-row coalescing have a
 dedicated boundary.
 
-Metadata stats recompute jobs use `domain.metadata.stats-recompute` on
-`metadata-stats`. Bootstrap finalization, canonical metadata refresh follow-ups,
-and extension-artifact terminality publish this job only after their owning
-state is committed. A confirmed [111K hatch](../extensions/01-collection-extensions.md#egg-hatches)
-retains the stats job directly in the canonical write transaction. It skips
-`collection-extension.refresh-artifacts` and shares the normal ten-second
-stats deduplication window.
+Collections that [maintain stored trait counts](08-domain-metadata.md#trait-stats-recompute)
+use `domain.metadata.stats-recompute` on `metadata-stats`. Bootstrap and
+metadata refresh runs release this job through the outbox when the relevant
+checkpoint or last required artifact task settles. Standalone artifact changes
+can also publish it directly. An enabled catalog mapper suppresses both paths.
+A confirmed [111K hatch](../extensions/01-collection-extensions.md#egg-hatches)
+retains only the local projection work and any required image job.
 
 `offchain.order.raw` jobs are produced by the OpenSea stream/bootstrap/reconcile workers and consumed by the offchain ingest worker. These payloads carry:
 

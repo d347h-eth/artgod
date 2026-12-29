@@ -503,7 +503,7 @@ Current v1 limits:
 - bootstrap metadata writes do not publish per-token extension work; the later
   collection-extension step seeds and publishes artifact tasks after the
   metadata snapshot settles
-- metadata snapshot completion enqueues a canonical metadata stats checkpoint so the token browser can use standard traits before extension artifacts converge
+- for collections using stored counts, metadata snapshot completion releases an early stats job so the token browser can show traits before extension artifacts converge
 
 ### 5. Token image cache
 
@@ -558,7 +558,8 @@ a separate hook in the earlier enumeration step.
 Current behavior:
 
 - bootstrap metadata writes `token_metadata` and normalized attributes first
-- bootstrap metadata snapshot completion releases canonical trait stats through the queue outbox
+- collections with a trait catalog mapper count directly from canonical metadata and local projections throughout bootstrap
+- for other collections the metadata snapshot releases canonical trait stats through the queue outbox
 - extension artifact refresh is queued afterward on the dedicated collection-extension queue
 - Terraforms may add extension-owned synthetic unminted-placement artifact tasks to that same queue after canonical metadata tasks are available
 - metadata-derived and extension-owned collection-extension artifact tasks are seeded together in one SQLite transaction
@@ -567,7 +568,7 @@ Current behavior:
   rendering/fetching, and only the current lease owner can settle success,
   retry, or terminal failure
 - bootstrap does not wait for extension artifact completion before moving to image cache, ownership snapshot, or later phases
-- extension artifact terminality releases a final stats recompute that includes extension-owned normalized traits
+- for collections using stored counts the last terminal artifact task releases a final recount that includes extension-owned traits
 
 This ordering is important because:
 
@@ -751,10 +752,10 @@ That tradeoff is intentional for now:
 - source-complete data is published quickly
 - canonical order rows and validation converge through the queue pipeline shortly after
 
-Bootstrap metadata stats follow the same availability-first shape: once
-metadata task counts satisfy the snapshot mode, bootstrap records the canonical
-stats follow-up and queue-outbox intent; the outbox drainer publishes it.
-Extension-owned trait stats converge after the extension side lane finishes.
+For collections using [stored counts](08-domain-metadata.md#trait-stats-recompute),
+the outbox drainer publishes the first recount after the metadata snapshot
+and the final recount once any required extension tasks settle. Catalog-backed
+collections skip both jobs.
 
 ## Relevant Tables
 
@@ -902,7 +903,7 @@ collection liveness, and the actions valid for its current state.
 - `skip` on the latest run's active or paused best-effort metadata step settles
   pending and retry tasks as `skipped` before ownership starts. One transaction
   revokes the current batch lease, removes pending metadata work for those IDs
-  and readies the step. The worker retains the normal stats follow-up, records
+  and readies the step. The worker retains any required stats follow-up, records
   the step as skipped and releases its dependencies. Successful tasks and
   existing terminal failures retain their outcomes. Strict mode is unchanged.
 - run-level `retry-failed` is metadata-specific. It requeues failed and skipped

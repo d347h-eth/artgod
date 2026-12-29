@@ -23,6 +23,12 @@ remains available while traits are pending. The collection-extension worker
 loads the saved pairs, runs the selected mapper locally and writes the tree
 and flat values together. A lease and revision fence discard superseded work.
 
+**All** counts canonical metadata pairs directly. **All blocks** restricts
+those pairs to current artwork members. After a hatch, the next canonical
+read sees the updated traits and membership. Derived block counts include the
+artwork once its new projection is available in the active generation.
+Neither read needs a [collection-wide recount](../indexer/08-domain-metadata.md#trait-stats-recompute).
+
 The normalized pairs retain case and distinct values for the same key.
 Normalization removes duplicate identical pairs and source ordering.
 Debug retention continues to govern the original URI and JSON columns.

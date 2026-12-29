@@ -240,10 +240,10 @@ Current model:
 - The step processes the due tasks through an in-process bounded worker pool with width `BOOTSTRAP_METADATA_CONCURRENCY`.
 - Each token calls the metadata domain refresh path, which transactionally
   stores canonical `tokens`, `token_metadata`, and normalized attributes.
-- Once task counts satisfy the metadata snapshot mode, bootstrap records the
-  early canonical stats follow-up and queue-outbox intent before marking the
-  metadata step succeeded. The later collection-extension step owns artifact
-  task seeding.
+- Once task counts satisfy the metadata snapshot mode, bootstrap records any
+  required canonical stats follow-up and queue-outbox intent before marking
+  the metadata step succeeded. The later collection-extension step owns
+  artifact task seeding.
 - Failed tasks are moved to retry or terminal failure according to the bootstrap metadata retry policy and snapshot mode.
 - Completion is derived from persisted metadata task counts.
 
@@ -303,7 +303,7 @@ Current model:
   retry, or terminal failure.
 - Extension artifact and trait writes happen before that fenced task settlement;
   the writes are not themselves conditioned on the lease owner.
-- Completion and final stats release are derived from persisted artifact task counts.
+- Persisted artifact task counts determine completion and any final stats release.
 - Synthetic Terraforms rows are published atomically with their extension artifact and trait writes, and synthetic identities are tombstoned when retired so delayed bootstrap tasks cannot recreate them after a real mint refresh.
 
 Scaling boundary:
@@ -419,6 +419,10 @@ Scaling boundary:
 - Page-level parallelism is not obviously clean because pagination cursors are sequential. The safe first concurrency boundary is collection-level, not page-level.
 
 ### 13. Metadata Stats Follow-Ups
+
+These jobs apply to collections without an enabled trait catalog mapper.
+Catalog-backed collections skip both checkpoints and continue to process
+[local projections](08-domain-metadata.md#extension-trait-catalogs).
 
 Current concurrency setting: effectively 1 in the domain worker.
 
