@@ -1,5 +1,6 @@
 import path from "node:path";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { resolveStaticFile, staticSecurityHeaders } from "./static-file.js";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { getRequestPathname } from "./request-query.js";
 import { TOKEN_MEDIA_FRAME } from "@artgod/shared/media/token-media-frame";
@@ -39,7 +40,7 @@ export function registerUserlandStaticRoutes(
     }
 
     app.get(TOKEN_MEDIA_FRAME.path, async (_request, reply) => {
-        securityHeaders(reply);
+        staticSecurityHeaders(reply);
         return reply.header("Content-Security-Policy", TOKEN_MEDIA_CONTENT_SECURITY_POLICY)
             .header("Cache-Control", "no-store")
             .type("text/html; charset=utf-8").send(tokenMediaFrameDocument());
@@ -80,26 +81,7 @@ function resolveStaticPath(distDir: string, pathname: string): string | null {
     if (!relativePath || relativePath.includes("\0")) {
         return null;
     }
-    const resolved = path.resolve(distDir, relativePath);
-    if (!resolved.startsWith(`${distDir}${path.sep}`)) {
-        return null;
-    }
-    if (!existsSync(resolved)) {
-        return null;
-    }
-    let stats;
-    let realPath;
-    try {
-        realPath = realpathSync(resolved);
-        if (!realPath.startsWith(`${distDir}${path.sep}`)) return null;
-        stats = statSync(realPath);
-    } catch {
-        return null;
-    }
-    if (!stats.isFile()) {
-        return null;
-    }
-    return realPath;
+    return resolveStaticFile(distDir, relativePath);
 }
 
 function sendFile(filePath: string, reply: FastifyReply) {
@@ -107,16 +89,10 @@ function sendFile(filePath: string, reply: FastifyReply) {
     const contentType =
         CONTENT_TYPE_BY_EXT.get(ext) || "application/octet-stream";
     const payload = readFileSync(filePath);
-    securityHeaders(reply);
+    staticSecurityHeaders(reply);
     if (ext === ".html") {
         reply.header("Content-Security-Policy", userlandContentSecurityPolicy(payload.toString("utf8")))
             .header("Cache-Control", "no-store");
     }
     return reply.type(contentType).send(payload);
-}
-
-function securityHeaders(reply: FastifyReply): void {
-    reply.header("X-Content-Type-Options", "nosniff")
-        .header("Referrer-Policy", "no-referrer")
-        .header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
 }

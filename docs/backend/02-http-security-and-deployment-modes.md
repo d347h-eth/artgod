@@ -53,6 +53,19 @@ marked as recovery. The [shared contract](../../shared/security/runtime-contract
 owns the headers and outcome values. Streamed bootstrap commands carry their
 outcome in the terminal record.
 
+New installed writes use the browser's creation time in Unix milliseconds,
+an underscore and a random UUID v4. Backend looks up an admitted existing
+result first. If none exists, an undated, malformed, future or at least
+30-day-old ID cannot execute a mutation. Earlier plain UUIDs can only recover
+an existing result. Reload an older tab before making new changes. Backend
+returns the `expired` outcome for a retired ID with no result. Userland
+releases that ID and reports the failure without resubmitting. Check the
+current state and any marketplace effects before starting a new operation.
+
+New DTO digests use UTF-16 code-unit ordering for object keys. A reserved
+string prefix distinguishes bigint values from ordinary objects and strings.
+Only lookup of undated browser requests uses the earlier JSON ordering.
+
 Backend admits bidding writes from connected Userland with the required
 permission and validates the job or command. It commits the request receipt,
 job revision and command rows together. Trading reads durable work from
@@ -145,13 +158,14 @@ currently published numeric chain/collection identity. Missing or unpublished
 collections return 404, including after deletion/recreation changes their IDs.
 The proxy must forward this prefix to backend as well as API and health paths.
 The route rejects encoded separators, dot segments and malformed storage IDs
-before public admission. The route rejects lexical path traversal outside the
-configured cache root and serves targets that filesystem metadata reports as
-regular files. It currently follows symlinks during metadata and file reads, so
-the cache root must not contain untrusted symlinks. The cache is derived media,
-not a writable upload API.
+before public admission. The route resolves the configured cache root and
+target to their canonical paths and serves regular files inside that root.
+Public requests also reject aliases to a different cache path, including
+another collection. The cache can be created after Backend starts. Its owner
+must still protect it from concurrent filesystem tampering.
 
-Cached responses carry a passive CSP sandbox and `nosniff`. Original SVG bytes
+Cached responses carry a passive CSP sandbox, `nosniff`, `no-referrer` and
+the same Permissions Policy as Userland static responses. Original SVG bytes
 remain renderable as images and cannot gain application-origin scripting when
 opened directly. Script-enabled artwork uses the separate opaque renderer. This
 passive image policy is not a blanket egress policy.

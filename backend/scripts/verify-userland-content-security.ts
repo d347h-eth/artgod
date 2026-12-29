@@ -370,10 +370,39 @@ top.postMessage(outcome,'*');
     );
     await rejectedRendererResponse;
     await page.frames()[1]!.waitForLoadState("load");
+    await page.waitForFunction(
+        () => (window as any).mediaLoaded === false,
+        undefined,
+        { timeout: 3000 },
+    );
     check(
         "Renderer rejects executable navigation schemes",
         page.frames().length === 2 &&
             (await page.evaluate(() => !(window as any).fixtureEscaped)),
+    );
+    for (const invalid of [
+        null,
+        {
+            kind: TOKEN_MEDIA_FRAME.cachedImage,
+            value: "not a blob",
+            title: "Image",
+        },
+        { kind: "srcdoc", value: 123 },
+        { kind: "unknown", value: "" },
+    ]) {
+        await page.evaluate(
+            (source) => (window as any).renderArtwork(source),
+            invalid,
+        );
+        await page.waitForFunction(
+            () => (window as any).mediaLoaded === false,
+            undefined,
+            { timeout: 3000 },
+        );
+    }
+    check(
+        "Invalid renderer inputs settle promptly without loading a child",
+        (await relay.locator("iframe").count()) === 0,
     );
     const standalone = await context.newPage();
     await standalone.goto(`${origin}${TOKEN_MEDIA_FRAME.path}`);
@@ -405,6 +434,7 @@ top.postMessage(outcome,'*');
     const sourceFiles = [
         "backend/scripts/verify-userland-content-security.ts",
         "backend/src/http/common/userland-static.ts",
+        "backend/src/http/common/static-file.ts",
         "backend/src/http/common/userland-content-security.ts",
         "backend/src/http/common/token-image-cache-static.ts",
         "indexer/src/infra/media/sharp-token-image-cache.ts",
