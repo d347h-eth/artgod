@@ -13,6 +13,8 @@ export type BiddingJobSourceRecord = {
 export interface BiddingJobSource {
     // Startup, watches, snapshots and scans all consume the same enabled job set.
     loadEnabledJobs(): Promise<BidderJob[]>;
+    // Fast schedule reconciliation without parsing every strategy and runtime snapshot.
+    getEnabledRevisions?(): Map<string, number>;
     // Explicit cancellation can load any declaration, including paused or archived jobs.
     loadJobById(jobId: string): Promise<BiddingJobSourceRecord | null>;
     // Create/update commands must use this admission check before market preparation.

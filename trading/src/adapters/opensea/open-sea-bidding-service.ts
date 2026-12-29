@@ -9,6 +9,7 @@ import {
     type TradingBiddingTraitCriterion,
 } from "@artgod/shared/types";
 import { formatUnits } from "viem";
+import { isBiddingQuantity } from "@artgod/shared/config/bidding";
 import { matchesTraitCompetition } from "../../domain/market/strategy/trait-competition.js";
 import { dedupeTradingCompetitionSelectors } from "@artgod/shared/trading/trait-competition";
 import {
@@ -204,9 +205,9 @@ export interface OpenSeaBiddingServiceObservabilityPort {
     }): void;
 }
 
-// Stable error text for jobs blocked until the operator explicitly accepts OpenSea SignedZone trait enforcement.
+// Broad offers on a shared contract also rely on SignedZone for membership.
 export const OPENSEA_SIGNED_ZONE_TRAIT_TRUST_REQUIRED_ERROR =
-    "Trait and multi-trait offer placement requires explicit OpenSea SignedZone trust in Admin Config";
+    "Trait and sub-collection offers require explicit OpenSea SignedZone trust in Admin Config";
 
 const OPENSEA_MAINNET_CHAIN = "ethereum";
 const log = createBiddingComponentLogger(
@@ -792,7 +793,10 @@ export class OpenSeaBiddingService implements BiddingService {
         expirationTime?: number;
     }> {
         if (
-            bidderTargetRequiresOpenSeaSignedZoneTrust(job.target) &&
+            bidderTargetRequiresOpenSeaSignedZoneTrust(
+                job.target,
+                job.tokenScopeKind,
+            ) &&
             !this.trustOpenSeaSignedZoneTraitOffers
         ) {
             throw new Error(OPENSEA_SIGNED_ZONE_TRAIT_TRUST_REQUIRED_ERROR);
@@ -800,6 +804,17 @@ export class OpenSeaBiddingService implements BiddingService {
 
         const orderType = this.resolveDurationOrderType(job);
         let durationAdjustmentAttempted = false;
+        // A new SDK invocation builds a distinct Seaport order. Once the
+        // signer is reached, a lost reply cannot safely restart placement.
+        let signingStarted = false;
+        const signing = {
+            verifyPlacement: () => {
+                signingStarted = true;
+                context.verifyPlacement?.();
+            },
+            shouldRetry: (error: unknown) =>
+                !signingStarted && isRetryableOpenSeaPlaceOfferError(error),
+        };
 
         while (true) {
             const durationSeconds =
@@ -810,6 +825,7 @@ export class OpenSeaBiddingService implements BiddingService {
                     amount,
                     durationSeconds,
                     context,
+                    signing,
                 );
             } catch (error) {
                 const classified = classifyOpenSeaError(error);
@@ -828,7 +844,7 @@ export class OpenSeaBiddingService implements BiddingService {
                             attemptedDurationSeconds: durationSeconds,
                             fetcher: this.createDurationLimitsFetcher(context),
                         });
-                    if (adjusted) {
+                    if (adjusted && !signingStarted) {
                         continue;
                     }
                 }
@@ -848,6 +864,10 @@ export class OpenSeaBiddingService implements BiddingService {
         amount: bigint,
         durationSeconds: number,
         context: BiddingServiceRequestContext,
+        signing: {
+            verifyPlacement: () => void;
+            shouldRetry: (error: unknown) => boolean;
+        },
     ): Promise<{
         orderHash: string;
         protocolAddress: string;
@@ -858,7 +878,9 @@ export class OpenSeaBiddingService implements BiddingService {
             job.target.type === BIDDER_TARGET_TYPE.Collection ||
             job.target.type === BIDDER_TARGET_TYPE.CompetitiveTrait
         ) {
-            const quantity = Math.max(1, Math.floor(job.target.quantity));
+            const quantity = job.target.quantity;
+            if (!isBiddingQuantity(quantity))
+                throw new Error("Invalid offer quantity");
             const totalAmountWei = amount * BigInt(quantity);
             const totalAmountDecimal = formatUnits(totalAmountWei, 18);
             const placementTraits = this.getPlacementTraits(job);
@@ -903,6 +925,7 @@ export class OpenSeaBiddingService implements BiddingService {
                                     job,
                                     totalAmountWei,
                                     expirationTime,
+                                    verifyPlacement: signing.verifyPlacement,
                                 },
                             ),
                         context,
@@ -910,7 +933,7 @@ export class OpenSeaBiddingService implements BiddingService {
                 },
                 this.retryPolicy,
                 {
-                    shouldRetry: isRetryableOpenSeaPlaceOfferError,
+                    shouldRetry: signing.shouldRetry,
                     onRetry: ({ attempt, error }) => {
                         this.observeRetry(
                             OPEN_SEA_BIDDING_OPERATION.CreateCollectionOffer,
@@ -977,6 +1000,7 @@ export class OpenSeaBiddingService implements BiddingService {
                                 job,
                                 totalAmountWei: amount,
                                 expirationTime,
+                                verifyPlacement: signing.verifyPlacement,
                             },
                         ),
                     context,
@@ -984,7 +1008,7 @@ export class OpenSeaBiddingService implements BiddingService {
             },
             this.retryPolicy,
             {
-                shouldRetry: isRetryableOpenSeaPlaceOfferError,
+                shouldRetry: signing.shouldRetry,
                 onRetry: ({ attempt, error }) => {
                     this.observeRetry(
                         OPEN_SEA_BIDDING_OPERATION.CreateOffer,
