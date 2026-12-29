@@ -313,9 +313,11 @@ writes; see [orders](../indexer/07-domain-orders.md#bounded-status-aggregates).
 ### Collection Extension Worker
 
 - Runtime: `indexer/src/runtime/collection-extension-worker.ts`.
-- Main use case: extension artifact refresh.
+- Main use cases: extension artifact refresh and [111K egg checks](../extensions/01-collection-extensions.md#egg-hatches).
 - HTTP lane: `collection-extension-http-rpc`.
 - RPC method paths: extension-owned transaction and contract reads.
+- A nonempty 111K egg sweep uses one latest-state `baseURI()` read under
+  background allocation. A configured token URL template skips this read.
 - Resilience: full indexer HTTP adapter coverage.
 
 ## Trading Details

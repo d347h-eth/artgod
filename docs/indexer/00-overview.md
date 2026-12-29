@@ -36,6 +36,7 @@ OpenSea runtimes are optional in desktop composition. `OPENSEA_INTEGRATION_MODE=
     - Consumes collection-extension artifact refresh jobs.
     - Loads enabled collection-extension installs and executes extension-specific artifact refresh logic.
     - Persists extension-owned token artifacts without blocking canonical metadata progress.
+    - Projects local trait catalogs and checks [111K eggs](../extensions/01-collection-extensions.md#egg-hatches) for offchain artwork changes.
 
 - Sync worker runtime (`indexer/src/runtime/sync-worker.ts`)
     - Consumes realtime/backfill sync jobs.
@@ -183,7 +184,10 @@ These assumptions are relied on by the implementation and should be preserved in
 
 Bootstrap adds one exception for user-facing availability: metadata snapshot completion enqueues a canonical metadata stats checkpoint before extension artifacts finish. The extension-artifact side lane still enqueues the final stats recompute after extension-owned normalized rows are terminal.
 
-Current embedded extension:
+Current embedded extensions:
+
+- `111k`
+    - enumerates the mainnet inventory, classifies accepted metadata and checks live eggs for hatches
 
 - `terraforms`
     - watches collection-specific onchain events and normalizes them into metadata refresh triggers
