@@ -100,6 +100,28 @@ export type CollectionExtensionArtifactRefreshResult = {
     attributesChanged: boolean;
 };
 
+export const METADATA_POLL_ASSESSMENT = {
+    Unchanged: "unchanged",
+    Transition: "transition",
+    Rejected: "rejected",
+} as const;
+export const METADATA_POLL_REJECTION = {
+    MissingImage: "missing_image",
+    Placeholder: "placeholder",
+    Incomplete: "incomplete",
+    Unrevealed: "unrevealed",
+    Ambiguous: "ambiguous",
+} as const;
+export type MetadataPollRejection =
+    (typeof METADATA_POLL_REJECTION)[keyof typeof METADATA_POLL_REJECTION];
+export type MetadataPollAssessment =
+    | { kind: typeof METADATA_POLL_ASSESSMENT.Unchanged }
+    | { kind: typeof METADATA_POLL_ASSESSMENT.Transition }
+    | {
+          kind: typeof METADATA_POLL_ASSESSMENT.Rejected;
+          reason: MetadataPollRejection;
+      };
+
 /** Only explicit transitions out of a canonical trait can replace an accepted observation. */
 export interface CollectionMetadataPoll {
     chainId: number;
@@ -111,7 +133,7 @@ export interface CollectionMetadataPoll {
     createUriReader(
         rpc: Pick<RpcProviderPort, "readContract">,
     ): (tokenId: string) => Promise<string>;
-    isTransition(tokenId: string, metadata: TokenMetadata): boolean;
+    assess(tokenId: string, metadata: TokenMetadata): MetadataPollAssessment;
 }
 
 export interface IndexerCollectionExtension {

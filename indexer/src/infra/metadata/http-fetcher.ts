@@ -1,9 +1,11 @@
 import { logger } from "@artgod/shared/utils";
 import type { Metrics } from "@artgod/shared/observability/metrics";
-import type {
-    MetadataFetcherPort,
-    MetadataProbePort,
-    MetadataRequestOptions,
+import {
+    METADATA_PROBE_FAILURE as FAILURE,
+    type MetadataFetcherPort,
+    type MetadataProbePort,
+    type MetadataProbeResult,
+    type MetadataRequestOptions,
 } from "../../ports/metadata.js";
 import {
     overrideIpfsUri,
@@ -27,10 +29,25 @@ import { getDefaultHttpFetchResilienceConfig } from "@artgod/shared/config/http-
 import {
     fetchTokenMetadataResponse,
     HTTP_REDIRECT_MODE,
+    isHttpRedirect,
     readRetryAfterMs,
     requestTokenMetadata,
     type HttpFetchResilienceConfig,
 } from "@artgod/shared/network/http-fetch-resilience";
+
+// Node fetch wraps DNS, TLS and socket errors in TypeError.cause. Its message
+// and JSON parser messages can contain arbitrary upstream content.
+function transportDetail(error: unknown): string {
+    const cause = error instanceof Error ? (error.cause ?? error) : error;
+    const code =
+        cause && typeof cause === "object" && "code" in cause
+            ? cause.code
+            : undefined;
+    return typeof code === "string" &&
+        /^(?:E[A-Z]|UND_ERR_|CERT_|UNABLE_|DEPTH_)[A-Z0-9_]{1,60}$/.test(code)
+        ? code
+        : "Metadata transfer failed";
+}
 
 export type HttpMetadataFetcherConfig = {
     timeoutMs?: number;
@@ -63,34 +80,74 @@ export class HttpMetadataFetcher
         uri: string,
         options: MetadataRequestOptions,
         signal: AbortSignal,
-    ): ReturnType<MetadataProbePort["probeMetadata"]> {
+    ): Promise<MetadataProbeResult> {
         const deadline = AbortSignal.any([
             signal,
             AbortSignal.timeout(this.fetchResilience.requestTimeoutMs),
         ]);
+        let status: number | undefined;
+        let raw: unknown;
         try {
             const response = await requestTokenMetadata(uri, {
                 redirect: HTTP_REDIRECT_MODE.Manual,
                 signal: deadline,
             });
+            status = response.status;
             if (!response.ok) {
                 await response.body?.cancel().catch(() => undefined);
+                const redirect = isHttpRedirect(status);
                 return {
                     metadata: null,
-                    status: response.status,
+                    failure: redirect ? FAILURE.Redirect : FAILURE.HttpError,
+                    detail: redirect
+                        ? "Redirect not followed"
+                        : `HTTP ${status}`,
+                    status,
                     retryAfterMs: readRetryAfterMs(response.headers),
                 };
             }
-            const raw = await response.json();
+            raw = await response.json();
             deadline.throwIfAborted();
-            return {
-                metadata: this.normalize(uri, raw, options),
-                status: response.status,
-            };
-        } catch {
+        } catch (error) {
             signal.throwIfAborted();
-            return { metadata: null };
+            if (deadline.aborted)
+                return {
+                    metadata: null,
+                    status,
+                    failure: FAILURE.Timeout,
+                    detail:
+                        status === undefined
+                            ? "Timed out awaiting headers"
+                            : "Timed out reading response body",
+                };
+            if (status !== undefined && error instanceof SyntaxError)
+                return {
+                    metadata: null,
+                    status,
+                    failure: FAILURE.InvalidJson,
+                    detail: "Response body is not valid JSON",
+                };
+            return {
+                metadata: null,
+                status,
+                failure: FAILURE.Transport,
+                detail: transportDetail(error),
+            };
         }
+        try {
+            const metadata = Array.isArray(raw)
+                ? null
+                : this.normalize(uri, raw, options);
+            if (metadata) return { metadata, status };
+        } catch {
+            // Preserve the status without exposing the rejected document.
+        }
+        return {
+            metadata: null,
+            status,
+            failure: FAILURE.InvalidMetadata,
+            detail: "Invalid metadata document",
+        };
     }
 
     private normalize(

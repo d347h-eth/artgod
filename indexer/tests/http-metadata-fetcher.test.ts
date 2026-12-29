@@ -2,12 +2,14 @@ import cambriaMetadata from "./fixtures/cambria-charter-1997-metadata.json" with
 import { describe, expect, it, vi } from "vitest";
 import {
     HTTP_REDIRECT_MODE,
+    HTTP_REDIRECT_STATUS,
     HTTP_RETRY_AFTER_HEADER,
     HTTP_RETRYABLE_STATUS,
 } from "@artgod/shared/network/http-fetch-resilience";
 import { TOKEN_METADATA_ANIMATION_SOURCE_FIELD } from "@artgod/shared/media/token-metadata-animation-source";
 import { TOKEN_METADATA_IMAGE_SOURCE_FIELD } from "@artgod/shared/media/token-metadata-image-source";
 import { HttpMetadataFetcher } from "../src/infra/metadata/http-fetcher.js";
+import { METADATA_PROBE_FAILURE as FAILURE } from "../src/ports/metadata.js";
 import {
     TOKEN_METADATA_ATTRIBUTE_CONTAINER_FIELD,
     TOKEN_METADATA_ATTRIBUTE_ITEM_FIELD,
@@ -33,8 +35,9 @@ describe("HttpMetadataFetcher", () => {
                 {},
                 new AbortController().signal,
             );
-            expect(result).toEqual({
+            expect(result).toMatchObject({
                 metadata: null,
+                failure: FAILURE.HttpError,
                 status: HTTP_RETRYABLE_STATUS.TooManyRequests,
                 retryAfterMs: 80_000,
             });
@@ -42,6 +45,88 @@ describe("HttpMetadataFetcher", () => {
             expect(fetcher.mock.calls[0]?.[1]?.redirect).toBe(
                 HTTP_REDIRECT_MODE.Manual,
             );
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it.each(Object.values(HTTP_REDIRECT_STATUS))(
+        "reports HTTP %i redirects without following or logging the location",
+        async (status) => {
+            const secret = "https://mirror.example/private?auth=secret";
+            const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+                new Response(null, {
+                    status,
+                    headers: { location: secret },
+                }),
+            );
+            vi.stubGlobal("fetch", fetcher);
+            try {
+                const result = await new HttpMetadataFetcher().probeMetadata(
+                    "https://metadata.example/1",
+                    {},
+                    new AbortController().signal,
+                );
+                expect(result).toMatchObject({
+                    metadata: null,
+                    failure: FAILURE.Redirect,
+                    status,
+                });
+                expect(fetcher).toHaveBeenCalledOnce();
+                expect(JSON.stringify(result)).not.toContain(secret);
+            } finally {
+                vi.unstubAllGlobals();
+            }
+        },
+    );
+
+    it.each([
+        ["<html>private upstream data</html>", FAILURE.InvalidJson],
+        ["null", FAILURE.InvalidMetadata],
+        ["[]", FAILURE.InvalidMetadata],
+    ] as const)(
+        "preserves HTTP 200 on unusable response %s",
+        async (body, failure) => {
+            vi.stubGlobal("fetch", async () => new Response(body));
+            try {
+                const result = await new HttpMetadataFetcher().probeMetadata(
+                    "https://metadata.example/1",
+                    {},
+                    new AbortController().signal,
+                );
+                expect(result).toMatchObject({
+                    metadata: null,
+                    failure,
+                    status: 200,
+                });
+                expect(JSON.stringify(result)).not.toContain(
+                    "private upstream data",
+                );
+            } finally {
+                vi.unstubAllGlobals();
+            }
+        },
+    );
+
+    it("keeps a safe transport code and drops URLs from exception messages", async () => {
+        const secret = "https://mirror.example/private?auth=secret";
+        const code = "ENOTFOUND";
+        vi.stubGlobal("fetch", async () => {
+            throw new TypeError(secret, { cause: { message: secret, code } });
+        });
+        try {
+            const result = await new HttpMetadataFetcher().probeMetadata(
+                secret,
+                {},
+                new AbortController().signal,
+            );
+            expect(result).toMatchObject({
+                metadata: null,
+                failure: FAILURE.Transport,
+                detail: code,
+            });
+            expect(result.status).toBeUndefined();
+            expect(JSON.stringify(result)).not.toContain(secret);
         } finally {
             vi.unstubAllGlobals();
         }
@@ -71,7 +156,11 @@ describe("HttpMetadataFetcher", () => {
                 {},
                 new AbortController().signal,
             );
-            expect(result.metadata).toBeNull();
+            expect(result).toMatchObject({
+                metadata: null,
+                status: 200,
+                failure: FAILURE.Timeout,
+            });
             expect(aborted).toHaveBeenCalledOnce();
         } finally {
             vi.unstubAllGlobals();
@@ -90,7 +179,7 @@ describe("HttpMetadataFetcher", () => {
             .mockImplementationOnce(async () =>
                 Response.json(
                     { location: "//cdn.example/token" },
-                    { status: 302 },
+                    { status: HTTP_REDIRECT_STATUS.Found },
                 ),
             )
             .mockImplementation(async () => Response.json(original));
