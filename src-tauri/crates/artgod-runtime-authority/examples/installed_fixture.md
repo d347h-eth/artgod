@@ -39,7 +39,10 @@ SQLite data and an empty OpenSea key. Neither exercises a Chromium renderer.
 Control uses bounded, newline-delimited JSON on private stdin/stdout pipes. The
 first response is `{event:"ready",status:{...}}`. Commands are `status`, `admit`
 with `challenge` and `scopes`, `revoke` with `sessionId`, `revokeAll`, `restart`, and
-`stop`. Each reply is `{ok:true,result:...}` or `{ok:false,error:...}`. Admission
+`stop`. The synthetic `restart` command accepts optional `absoluteSeconds`
+and `idleSeconds` to exercise session deadlines and cookie lifetime under
+a different policy. Omitting them uses the default settings.
+Each reply is `{ok:true,result:...}` or `{ok:false,error:...}`. Admission
 records the selected permissions in native memory and returns an empty result.
 The additional
 `biddingBootstrap` command issues a synthetic credential for the fixed bidding

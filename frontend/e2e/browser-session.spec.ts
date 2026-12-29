@@ -617,9 +617,7 @@ test('reviews exact trust identity, permissions and admission duration', async (
 	await expect(
 		page.getByLabel(RUNTIME_SECURITY.scopeLabels[RUNTIME_SECURITY.scopes.chatSend], { exact: true })
 	).toHaveCount(0);
-	await expect(
-		page.getByText('Expires after 8 hours, or 30 minutes without interaction.')
-	).toBeVisible();
+	await expect(page.getByText('Expires after 365 days. Idle timeout disabled.')).toBeVisible();
 	await page.screenshot({ path: info.outputPath('native-review.png'), fullPage: true });
 	await page.getByRole('button', { name: 'connect browser', exact: true }).click();
 	await expect(page.getByLabel('Harness invocation')).toHaveText(
@@ -633,6 +631,7 @@ test('reviews exact trust identity, permissions and admission duration', async (
 		})
 	);
 	await expect(page.getByText('browser-1', { exact: true })).toBeVisible();
+	await expect(page.getByText('idle timeout', { exact: true })).toHaveCount(0);
 	await expect(page.getByText('Browser connected.', { exact: true })).toBeVisible();
 	await expect(page.getByLabel('Userland launches')).toHaveText('0');
 	await expect(page.getByLabel('Status calls')).toHaveText('1');
@@ -651,6 +650,35 @@ test('reviews exact trust identity, permissions and admission duration', async (
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
 		true
 	);
+});
+
+test('reviews a custom browser lifetime and keeps revocation available during certificate renewal errors', async ({
+	page
+}, info) => {
+	const query = new URLSearchParams({
+		[SESSION_HARNESS.surfaceParameter]: SESSION_HARNESS.adminSurface,
+		[SESSION_HARNESS.sessionPolicyParameter]: SESSION_HARNESS.customPolicy
+	});
+	await page.goto(`${SESSION_HARNESS.path}?${query}`);
+	await page.getByRole('button', { name: 'browser', exact: true }).click();
+	await expect(
+		page.getByText('Expires after 1 day, or 1 hour 30 minutes without interaction.')
+	).toBeVisible();
+	await page.getByLabel('connection code', { exact: true }).fill(SESSION_HARNESS.challenge);
+	await page.getByRole('button', { name: 'connect browser', exact: true }).click();
+	const card = page.getByRole('article').filter({ hasText: 'browser-1' });
+	await expect(card.getByText('idle timeout', { exact: true })).toBeVisible();
+	await expect(card).not.toContainText('Invalid Date');
+	await card.scrollIntoViewIfNeeded();
+	await page.screenshot({ path: info.outputPath('custom-lifetime.png'), fullPage: true });
+	const refresh = page.getByRole('button', { name: 'refresh', exact: true });
+	await refresh.click();
+	await expect(page.getByRole('alert')).toHaveText(SESSION_HARNESS.renewalWarning);
+	await page.screenshot({ path: info.outputPath('renewal-warning.png'), fullPage: true });
+	await page.getByRole('button', { name: 'revoke connection', exact: true }).click();
+	await expect(page.getByText('No browsers connected.')).toBeVisible();
+	await refresh.click();
+	await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
 test('requires a completed explicit Stop before certificate replacement', async ({
@@ -777,10 +805,61 @@ test('revoking all while waiting clears the code and ignores late completion', a
 	await expect(page.getByLabel('Userland launches')).toHaveText('0');
 });
 
+test('default session sends no activity requests while the user types or clicks', async ({
+	page
+}) => {
+	let activities = 0;
+	let checks = 0;
+	await page.route(`**${routes.session}`, (route) => {
+		checks++;
+		return route.fulfill({ json: fixtureBrowserSession(true) });
+	});
+	await page.route(`**${routes.activity}`, (route) => {
+		activities++;
+		return route.fulfill({ json: fixtureBrowserSession(true) });
+	});
+	await page.clock.install();
+	await page.goto(SESSION_HARNESS.path);
+	const draft = page.getByLabel(SESSION_HARNESS.draftLabel);
+	await draft.click();
+	await draft.press('a');
+	const before = checks;
+	await page.clock.fastForward(65_000);
+	await expect.poll(() => checks).toBeGreaterThan(before);
+	await draft.press('b');
+	await page.waitForLoadState('networkidle');
+	expect(activities).toBe(0);
+	await expect(draft).toHaveValue('ab');
+});
+
+test('renews a one-minute idle session on interaction before its deadline', async ({ page }) => {
+	const session = fixtureBrowserSession(true, {
+		absoluteLifetimeSeconds: 86400,
+		idleTimeoutSeconds: 60
+	});
+	await page.route(`**${routes.session}`, (route) => route.fulfill({ json: session }));
+	let activities = 0;
+	await page.route(`**${routes.activity}`, (route) => {
+		activities++;
+		return route.fulfill({ json: session });
+	});
+	await page.clock.install();
+	await page.goto(SESSION_HARNESS.path);
+	const draft = page.getByLabel(SESSION_HARNESS.draftLabel);
+	await draft.click();
+	await expect.poll(() => activities).toBe(1);
+	await draft.press('a');
+	await page.clock.fastForward(35_000);
+	expect(activities).toBe(1);
+	await draft.press('b');
+	await expect.poll(() => activities).toBe(2);
+});
+
 test('pauses blockspace refresh during pairing and resumes it after approval', async ({
 	page
 }, info) => {
 	let active = true;
+	const timing = { absoluteLifetimeSeconds: 86400, idleTimeoutSeconds: 1800 };
 	let reads = 0;
 	await page.route(BLOCKSPACE_E2E.apiPattern, async (route) => {
 		reads++;
@@ -791,7 +870,7 @@ test('pauses blockspace refresh during pairing and resumes it after approval', a
 	});
 	await page.route(`**${routes.activity}`, (route) => route.fulfill({ status: 401, json: {} }));
 	await page.route(`**${routes.session}`, (route) =>
-		route.fulfill({ json: fixtureBrowserSession(active) })
+		route.fulfill({ json: fixtureBrowserSession(active, timing) })
 	);
 	await page.route(`**${routes.pairing}`, (route) =>
 		route.fulfill({
@@ -805,7 +884,7 @@ test('pauses blockspace refresh during pairing and resumes it after approval', a
 	let claims = 0;
 	await page.route(`**${routes.redeem}`, (route) => {
 		claims++;
-		return route.fulfill(active ? { json: fixtureBrowserSession(true) } : { status: 204 });
+		return route.fulfill(active ? { json: fixtureBrowserSession(true, timing) } : { status: 204 });
 	});
 	await page.clock.install();
 	await page.goto(BLOCKSPACE_E2E.path);

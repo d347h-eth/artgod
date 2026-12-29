@@ -11,6 +11,7 @@
 	import LoadingBladeBar from '$lib/components/LoadingBladeBar.svelte';
 	import { canOpenWorkspace, WORKSPACE_SCOPE } from '$lib/session/browser-session-controller';
 	import AdminSectionFrame from '../components/AdminSectionFrame.svelte';
+	import { formatDuration } from '../duration';
 	import type { AdminSessionPort } from './ports';
 	import { createTauriAdminSessionPort } from './tauri-admin-session-port';
 
@@ -346,6 +347,7 @@
 						</p>
 					{/if}
 				{:else}
+					{@const lifetime = formatDuration(status.absoluteLifetimeSeconds)}
 					<section class="runtime-section admin-config-group" aria-label="Connect a browser">
 						<h3>connect a browser</h3>
 						<label class="admin-setting-row admin-config-textarea-row">
@@ -373,7 +375,9 @@
 						{:else if !canOpenWorkspace(scopes)}
 							<p class="runtime-warn" role="status">This browser can use the selected permissions through the API. Select “{scopeLabel(WORKSPACE_SCOPE)}” to open the workspace.</p>
 						{/if}
-						<p class="muted">Expires after {status.absoluteLifetimeSeconds / 3600} hours, or {status.idleTimeoutSeconds / 60} minutes without interaction.</p>
+						<p class="muted">{status.idleTimeoutSeconds
+							? `Expires after ${lifetime}, or ${formatDuration(status.idleTimeoutSeconds)} without interaction.`
+							: `Expires after ${lifetime}. Idle timeout disabled.`}</p>
 						{#if pending === 'admit'}
 							<p class="muted" role="status">Waiting for the original tab. Keep it open.</p>
 						{/if}
@@ -394,7 +398,9 @@
 								<div><span class="runtime-k">session ID</span><span class="runtime-v mono">{session.id}</span></div>
 								<div><span class="runtime-k">permissions</span><span class="runtime-v">{session.scopes.map(scopeLabel).join(', ')}</span></div>
 								<div><span class="runtime-k">expires</span><span class="runtime-v">{new Date(session.expiresAt).toLocaleString()}</span></div>
-								<div><span class="runtime-k">idle timeout</span><span class="runtime-v">{new Date(session.idleExpiresAt).toLocaleString()}</span></div>
+								{#if session.idleExpiresAt}
+									<div><span class="runtime-k">idle timeout</span><span class="runtime-v">{new Date(session.idleExpiresAt).toLocaleString()}</span></div>
+								{/if}
 							</article>
 							<div class="runtime-controls">
 								<button type="button" class="action-button-negative" disabled={busy}

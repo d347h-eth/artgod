@@ -170,6 +170,37 @@ async function admit(page, status, scopes) {
     return session.body.session.id;
 }
 
+// Inspect public deadlines and expiry only. Never include a cookie value
+// in assertion failures or in the fixture's saved evidence.
+async function checkSessionLifetime(
+    page,
+    status,
+    { absoluteSeconds, idleSeconds },
+) {
+    const { body } = await browserFetch(page, contract.routes.session);
+    const session = body.session;
+    const cookie = (await page.context().cookies(status.origin)).find(
+        (entry) => entry.name === contract.cookies.session,
+    );
+    const absolute = Date.parse(session.expiresAt);
+    const idle = session.idleExpiresAt;
+    check(
+        `Browser cookie and native expiry agree for ${absoluteSeconds} seconds with idle ${idleSeconds} seconds`,
+        !!cookie &&
+            cookie.httpOnly &&
+            cookie.secure &&
+            Math.abs(cookie.expires * 1000 - absolute) < 5000 &&
+            Math.abs(absolute - Date.now() - absoluteSeconds * 1000) < 15_000 &&
+            (idleSeconds === 0
+                ? idle === null
+                : Math.abs(
+                      absolute -
+                          Date.parse(idle) -
+                          (absoluteSeconds - idleSeconds) * 1000,
+                  ) < 5000),
+    );
+}
+
 // Independent cookie jars, one real native gateway. Pause the intended profile's
 // first claim until a different profile has attempted to use the displayed code.
 async function checkPairingProfiles(page, status) {
@@ -463,6 +494,7 @@ try {
     if (process.argv.includes("--firefox"))
         await verifyFirefoxPairing(page, status, nss);
     const readOnlyId = await admit(page, status, [contract.scopes.biddingRead]);
+    await checkSessionLifetime(page, status, contract.lifetimes);
     await checkHealthAccess(403);
     check(
         "Runtime health requires inspection permission even on encoded paths",
@@ -984,7 +1016,8 @@ try {
         contract.scopes.biddingConfigure,
     ]);
     const priorEpoch = status.epoch;
-    status = await command("restart");
+    const customSession = { absoluteSeconds: 2 * 86_400, idleSeconds: 90 * 60 };
+    status = await command("restart", customSession);
     check(
         "Restart changes runtime epoch while retaining synthetic database",
         status.epoch !== priorEpoch && receipts().length === 1,
@@ -1000,6 +1033,7 @@ try {
         contract.scopes.biddingConfigure,
         contract.scopes.catalogConfigure,
     ]);
+    await checkSessionLifetime(page, status, customSession);
     const afterRestart = await mutate(
         page,
         operationId,

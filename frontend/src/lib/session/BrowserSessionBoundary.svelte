@@ -16,9 +16,14 @@
 	provideBrowserSession({ active: () => active, scopes: () => workspaceScopes ?? [] });
 	onMount(() => {
 		let previousPhase: typeof $sessionState.phase = BROWSER_SESSION_PHASE.Checking;
-		let lastActivity = 0;
+		let lastActivity = -Infinity;
+		let activeSession: string | undefined;
 		let lastRejection = get(browserSessionRejections);
 		const stopState = sessionState.subscribe((next) => {
+			if (activeSession !== next.status?.session?.id) {
+				activeSession = next.status?.session?.id;
+				lastActivity = -Infinity;
+			}
 			if (next.phase === BROWSER_SESSION_PHASE.Active && next.status?.session) {
 				const scopes = next.status.session.scopes;
 				if (workspaceScopes?.length !== scopes.length ||
@@ -34,9 +39,14 @@
 			lastRejection = count;
 		});
 		const activity = (event: Event) => {
-			if (!active || !event.isTrusted || document.visibilityState !== 'visible') return;
-			if (Date.now() - lastActivity < 60_000) return;
-			lastActivity = Date.now();
+			const idleExpiry = $sessionState.status?.session?.idleExpiresAt;
+			if (!active || !idleExpiry || !event.isTrusted || document.visibilityState !== 'visible') return;
+			// At the shortest (one-minute) timeout a full minute between
+			// requests would let the session expire during continuous use.
+			const now = Date.now();
+			const interval = Date.parse(idleExpiry) - now <= 30_000 ? 30_000 : 60_000;
+			if (now - lastActivity < interval) return;
+			lastActivity = now;
 			void controller.activity();
 		};
 		window.addEventListener('pointerdown', activity, { passive: true });

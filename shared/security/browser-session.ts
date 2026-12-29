@@ -3,7 +3,8 @@ export type BrowserSession = {
     id: string;
     scopes: string[];
     expiresAt: string;
-    idleExpiresAt: string;
+    /** No activity heartbeat is needed when idle expiry is disabled. */
+    idleExpiresAt: string | null;
 };
 
 export type BrowserSessionStatus = {
