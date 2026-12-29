@@ -31,6 +31,7 @@ import { METADATA_POLL_REJECTION as REJECTION } from "../src/application/collect
 import { METADATA_PROBE_FAILURE as FAILURE } from "../src/ports/metadata.js";
 import { createMetadataPollFollowups } from "../src/application/metadata/pending-followups.js";
 import { METADATA_REFRESH_REASON } from "../src/domain/domain-jobs.js";
+import { METADATA_PENDING_REASON } from "../src/domain/metadata-pending.js";
 import { SqliteCollectionExtensions } from "../src/infra/collection-extensions/sqlite.js";
 import { SqliteImageCachePolicyResolver } from "../src/infra/media/sqlite-image-cache-policy.js";
 import { HttpMetadataFetcher } from "../src/infra/metadata/http-fetcher.js";
@@ -68,6 +69,7 @@ vi.mock("node:timers/promises", async (original) => ({
 
 const install = nft111kTestInstall();
 const { chainId, collectionId } = install;
+const scope = { ...install, contract: policy.contract, trait: policy.trait };
 const base = "https://metadata.example/111k/";
 const egg = {
     category: META.Egg,
@@ -177,6 +179,57 @@ async function fixture(ids: string[]) {
 }
 
 describe("111K direct egg polling", () => {
+    it("seeks each matching token in the ownership and pending indexes and preserves exhausted candidates", async () => {
+        const { store } = await fixture(["1", "2", "3", "4", "5"]);
+        db.prepare(
+            "DELETE FROM nft_balances WHERE collection_id=? AND token_id='1'",
+        ).run(collectionId);
+        db.prepare(
+            "UPDATE nft_balances SET amount='0' WHERE collection_id=? AND token_id='2'",
+        ).run(collectionId);
+        db.prepare(
+            "UPDATE nft_balances SET amount='-1' WHERE collection_id=? AND token_id='3'",
+        ).run(collectionId);
+        store.begin(store.target(chainId, collectionId, "4")!, {}, Date.now());
+        db.prepare(
+            "INSERT INTO metadata_pending(chain_id,collection_id,token_id,options_json,first_pending_at,due_at,exhausted_at,reason) VALUES(?,?,'5','{}',0,0,1,?)",
+        ).run(chainId, collectionId, METADATA_PENDING_REASON.NotReady);
+        const prepare = vi.spyOn(db, "prepare");
+        const ids = store.pollTokenIds(scope);
+        const sql = prepare.mock.calls[0]![0];
+        prepare.mockRestore();
+        expect(ids).toEqual(["5"]);
+        const plan = db
+            .prepare("EXPLAIN QUERY PLAN " + sql)
+            .all(chainId, collectionId, scope.trait.key, scope.trait.value) as {
+            detail: string;
+        }[];
+        const details = plan.map(({ detail }) => detail).join("\n");
+        expect(details).toMatch(
+            /SEARCH .*token_attributes_source_attribute_idx .*attribute_id=\?/,
+        );
+        expect(details).toMatch(
+            /SEARCH .*nft_balances_collection_numeric_token_idx .*<expr>=\? AND token_id=\?/,
+        );
+        expect(details).toMatch(
+            /SEARCH .*metadata_pending.*chain_id=\? AND collection_id=\? AND token_id=\?/,
+        );
+    });
+
+    it("never resolves a base URI or requests metadata when every egg is ownerless or pending", async () => {
+        const { store, start, read, observed } = await fixture(["1", "2"]);
+        db.prepare(
+            "DELETE FROM nft_balances WHERE collection_id=? AND token_id='1'",
+        ).run(collectionId);
+        store.begin(store.target(chainId, collectionId, "2")!, {}, Date.now());
+        const before = changes();
+        start();
+        await vi.advanceTimersByTimeAsync(POLL.idleMs);
+        expect(read).not.toHaveBeenCalled();
+        expect(observed).not.toHaveBeenCalled();
+        expect(changes()).toBe(before);
+    });
+
     it("reads each known egg once per sweep, accepting only settled, unambiguous artwork", async () => {
         const { start, read, observed, metrics } = await fixture([
             "127",
