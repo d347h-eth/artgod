@@ -43,6 +43,23 @@ Observability containers run behind the `observability` compose profile in `dock
 
 ## Components and Wiring
 
+### Collection metadata polling
+
+Open **ArtGod Runtime Metrics Overview → Indexer Cache and Metadata → Collection
+Metadata Polling**. The left axis tracks the five-minute average request rate.
+The right axis counts HTTP 429 responses since worker startup. A rising count
+means the metadata host is throttling the [egg sweep](../extensions/01-collection-extensions.md#egg-hatches).
+Check the `CollectionMetadataPoll` warning for the HTTP status, consecutive
+failures and `delayMs` before the worker continues. A sweep summary reports
+candidate count, applied updates and duration. No individual success is logged.
+
+The existing collection-extension worker exporter exposes
+`artgod_indexer_metadata_poll_requests_total` by `extension` and `result`
+alongside the runtime's worker and chain labels. Results are `unchanged`
+(including incomplete artwork), `updated`, `superseded`, `rate_limited` and
+`failed`. No token IDs or URLs are metric labels. With metrics disabled,
+the same warnings and sweep summaries remain in the worker logs.
+
 ### Passive orderbooks
 
 Open **ArtGod Runtime Metrics Overview → Passive orderbooks** in Grafana for

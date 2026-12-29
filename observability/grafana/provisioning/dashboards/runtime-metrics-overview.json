@@ -1676,7 +1676,7 @@
             },
             "gridPos": {
                 "h": 8,
-                "w": 8,
+                "w": 6,
                 "x": 0,
                 "y": 100
             },
@@ -1729,8 +1729,8 @@
             },
             "gridPos": {
                 "h": 8,
-                "w": 8,
-                "x": 8,
+                "w": 6,
+                "x": 6,
                 "y": 100
             },
             "id": 7,
@@ -1775,8 +1775,8 @@
             },
             "gridPos": {
                 "h": 8,
-                "w": 8,
-                "x": 16,
+                "w": 6,
+                "x": 12,
                 "y": 100
             },
             "id": 8,
@@ -1803,6 +1803,53 @@
             ],
             "title": "Metadata Fetch Latency p95",
             "type": "timeseries"
+        },
+        {
+            "id": 302,
+            "title": "Collection Metadata Polling",
+            "type": "timeseries",
+            "datasource": { "type": "prometheus", "uid": "prometheus" },
+            "gridPos": { "h": 8, "w": 6, "x": 18, "y": 100 },
+            "fieldConfig": {
+                "defaults": {
+                    "color": { "mode": "palette-classic" },
+                    "unit": "reqps",
+                    "min": 0
+                },
+                "overrides": [
+                    {
+                        "matcher": { "id": "byFrameRefID", "options": "B" },
+                        "properties": [
+                            { "id": "custom.axisPlacement", "value": "right" },
+                            { "id": "unit", "value": "short" },
+                            { "id": "decimals", "value": 0 }
+                        ]
+                    }
+                ]
+            },
+            "options": {
+                "legend": {
+                    "calcs": ["lastNotNull"],
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": { "mode": "multi", "sort": "none" }
+            },
+            "targets": [
+                {
+                    "expr": "sum by (extension) (rate(artgod_indexer_metadata_poll_requests_total{worker=~\"$worker\", chain_id=~\"$chain_id\"}[5m]))",
+                    "legendFormat": "{{extension}} requests/s (5m)",
+                    "range": true,
+                    "refId": "A"
+                },
+                {
+                    "expr": "sum by (extension) (artgod_indexer_metadata_poll_requests_total{worker=~\"$worker\", chain_id=~\"$chain_id\", result=\"rate_limited\"})",
+                    "legendFormat": "{{extension}} HTTP 429 since start",
+                    "range": true,
+                    "refId": "B"
+                }
+            ]
         },
         {
             "datasource": {

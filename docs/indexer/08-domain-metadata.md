@@ -48,6 +48,11 @@ events, and bootstrap snapshot tasks. Runtime jobs support exact-token and
 chunked range shapes, but there is not yet a general Admin API for an
 operator-selected token, range, or whole-collection refresh.
 
+An enabled extension can also check an accepted representation directly.
+The [111K egg sweep](../extensions/01-collection-extensions.md#egg-hatches)
+passes confirmed artwork to the canonical store without a second fetch.
+An unsuccessful check leaves the existing metadata and pending retry schedule intact.
+
 ## Metadata Refresh Jobs
 
 Metadata refreshes are handled out-of-band via `domain.metadata.refresh` jobs. These jobs are produced by:

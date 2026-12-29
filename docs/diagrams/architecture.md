@@ -84,7 +84,7 @@ flowchart LR
     Bootstrap -->|runs, steps, tasks, snapshots| DB
     Ingest -->|blocks and raw observations| DB
     Domain -->|canonical projections and stats| DB
-    Extensions -->|artifacts and extension traits| DB
+    Extensions -->|artifacts, trait catalogs and confirmed hatches| DB
     Trading -->|jobs, commands, runtime state, bid-book projection| DB
 
     Bootstrap --> RPC
@@ -114,6 +114,9 @@ flowchart LR
   shared durable SQLite orderbook handoff.
 - Ethereum WebSocket heads trigger chain reads; persisted sync progress and
   subsequent RPC reads let the scheduler catch up after missed heads.
+- The [111K egg sweep](../extensions/01-collection-extensions.md#egg-hatches)
+  restarts from current canonical traits. A confirmed hatch and its required
+  follow-ups commit together.
 - The indexer's OpenSea stream feeds order and activity observations. OpenSea
   REST and VVV listing reconciliation build the current orderbook view, not a
   complete history of every stream event missed while offline.

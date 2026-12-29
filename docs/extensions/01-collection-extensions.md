@@ -212,6 +212,7 @@ Indexer extensions currently own:
 
 - optional anchored bootstrap inventory
 - sync watch specs
+- optional periodic checks for changes to accepted metadata
 - artifact refresh logic
 - extension-owned normalized trait enrichment
 
@@ -266,6 +267,42 @@ The [111K implementation contract and pilot checklist](03-111k-bootstrap.md)
 record the deployment, tests and remaining user-run mainnet validation.
 
 The installed 111K extension also projects normalized canonical traits into exclusive type and block views. See [collection views and trait catalogs](04-111k-trait-catalogs.md) for lifecycle, API and bidding semantics.
+
+### Egg hatches
+
+An owner can hatch an egg offchain without a transfer or metadata event.
+The [collection-extension worker](../../indexer/src/runtime/collection-extension-worker.ts)
+checks for enabled installs every 30 seconds when idle. Only live Ethereum
+mainnet 111K collections opt into this [poll](../../indexer/src/application/collection-extensions/111k.ts).
+It runs independently of VVV listings, OpenSea, artifact jobs and catalog projection.
+
+Each sweep reads only the IDs with canonical `type = egg` through the
+source-attribute index. The artwork range bounds the list at 111,111 IDs.
+Keeping the matching IDs in memory closes the SQLite reader before network
+work. The worker starts at a randomized offset on launch, visits each candidate
+once and starts sweeps at least 15 minutes apart. It saves no cursor, documents
+or retry records for checks. A restart can revisit eggs or delay checks of
+others. At one request per second, 10,608 eggs take at least 2 hours 56 minutes.
+
+The extension reads `baseURI()` once per nonempty sweep and uses the deployed
+contract's decimal `<tokenId>.json` format. A configured metadata template
+skips the RPC call. Base overrides and selected media fields follow the
+[ordinary metadata rules](../indexer/08-domain-metadata.md#uri-resolution).
+One HTTP GET per visit includes a deadline through the response body. Redirects
+and retries wait for the next sweep. The worker allows one request in flight
+and one start per second. HTTP 429 pauses the whole lane for at least 60 seconds,
+honoring a longer `Retry-After`. Three consecutive fetch failures also trigger
+a minute of backoff. See [polling metrics](../indexer/10-observability-and-metrics.md#collection-metadata-polling).
+
+An unchanged egg, a placeholder, an incomplete response or conflicting block
+traits leave the saved egg untouched. The extension requires ready artwork
+that classifies into one block. The canonical metadata store rechecks the
+live install, current ownership, egg trait, token revision, chain revision
+and absence of active metadata work inside the write transaction. It applies
+the fetched document once, removes any exhausted obligation and retains
+the normal catalog, artifact, statistics and policy-controlled image work.
+Only confirmed transitions can trigger these effects. The normal stats queue
+combines updates for the same collection and reason in ten-second windows.
 
 ## Bundled Extension: Terraforms
 
