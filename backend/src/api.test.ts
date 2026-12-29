@@ -6,6 +6,7 @@ import {
 import { SqliteBiddingJobsRepository } from "./infra/trading/sqlite-bidding-jobs-repository.js";
 import { SqliteNativeTokenRead } from "./infra/trading/sqlite-native-token-read.js";
 import { TRADING_BATCH_TOKEN_BIDDING_JOB_SELECTION_KIND } from "@artgod/shared/types";
+import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import {
     buildCollectionViewsPath,
     buildTraitCatalogRebuildsPath,
@@ -45,6 +46,7 @@ import {
     getSettingDefaultNumber,
 } from "@artgod/shared/config/generated-settings-defaults";
 import {
+    MAX_BIDDING_QUANTITY,
     DEFAULT_BIDDING_BID_BOOK_LIVE_REFRESH_CONFIG,
     DEFAULT_BIDDING_BID_BOOK_SNAPSHOT_STALE_MS,
     DEFAULT_BIDDING_RUNTIME_HEARTBEAT_INTERVAL_MS,
@@ -3301,14 +3303,17 @@ describe("backend api routes", () => {
             },
         });
 
-        const applied = await resolve(
-            "POST",
-            `/api/ethereum/milady/bidding/price-tiers/${createdTier.payload.tier.tierId}/reapply`,
-            {
-                jobIds: [createdJob.payload.job.jobId],
-            },
-            csrf,
-        );
+        const reapply = () =>
+            resolve(
+                "POST",
+                `/api/ethereum/milady/bidding/price-tiers/${createdTier.payload.tier.tierId}/reapply`,
+                { jobIds: [createdJob.payload.job.jobId] },
+                csrf,
+            );
+        await withUnavailableBiddingCollection(async () => {
+            expect((await reapply()).statusCode).toBe(422);
+        });
+        const applied = await reapply();
         expect(applied.statusCode).toBe(200);
         expect(applied.payload.jobs[0].config).toMatchObject({
             floorEth: "0.13",
@@ -3412,6 +3417,26 @@ describe("backend api routes", () => {
         expect(
             (await resolvePublic("POST", applyPath, body, csrf)).statusCode,
         ).toBe(404);
+        await withUnavailableBiddingCollection(async () => {
+            const enabled = jobs[0];
+            const mixed = {
+                ...body,
+                jobs: [
+                    ...body.jobs,
+                    {
+                        jobId: enabled.jobId,
+                        expectedRevision: enabled.revision,
+                        versionId: v1.versionId,
+                    },
+                ],
+            };
+            expect(
+                (await resolve("POST", applyPath, mixed, csrf)).statusCode,
+            ).toBe(422);
+            expect(
+                (await resolve("POST", applyPath, body, csrf)).statusCode,
+            ).toBe(200);
+        });
         const applied = await resolve("POST", applyPath, body, csrf);
         expect(applied.statusCode).toBe(200);
         expect(applied.payload.jobs).toHaveLength(1);
@@ -4112,6 +4137,150 @@ describe("backend api routes", () => {
         ]);
     });
 
+    it.each([
+        ["1/bidding/job", {}],
+        [
+            "bidding/jobs/tokens/batch",
+            {
+                selection: {
+                    type: "filter",
+                    tokenStatus: "all",
+                    traits: [],
+                    traitRanges: [],
+                },
+            },
+        ],
+        ["bidding/jobs/collection", { quantity: 2 }],
+        [
+            "bidding/jobs/traits",
+            { targetTraits: [{ type: "Hat", value: "Beanie" }] },
+        ],
+    ] as const)(
+        "requires live, OpenSea-ready collections before enabling %s",
+        async (route, target) => {
+            const csrf = await issueAdminCsrf();
+            const id =
+                getCollectionFixtureByAddress(MILADY_ADDRESS).collection_id;
+            const update = db.prepare(
+                "UPDATE collections SET status=?, opensea_slug=?, opensea_status=?, opensea_ready_at=? WHERE collection_id=?",
+            );
+            const save = (status: string) =>
+                resolve(
+                    "PUT",
+                    `/api/ethereum/milady/${route}`,
+                    {
+                        status,
+                        floorEth: "0.1",
+                        ceilingEth: "0.2",
+                        deltaEth: "0.01",
+                        ...target,
+                    },
+                    csrf,
+                );
+            db.exec("SAVEPOINT bidding_readiness");
+            try {
+                clearTradingJobFixtures();
+                const readyAt = "2026-01-01T00:00:00Z";
+                for (const [status, slug, ready] of [
+                    [COLLECTION_STATUS.Bootstrapping, "milady", readyAt],
+                    [COLLECTION_STATUS.Live, "milady", null],
+                    [COLLECTION_STATUS.Live, null, readyAt],
+                ]) {
+                    update.run(
+                        status,
+                        slug,
+                        OPENSEA_COLLECTION_STATUS.Pending,
+                        ready,
+                        id,
+                    );
+                    expect(
+                        (await save(TRADING_JOB_STATUS.Enabled)).statusCode,
+                    ).toBe(422);
+                    expect(listTradingCommandKinds()).toEqual([]);
+                }
+                update.run(
+                    COLLECTION_STATUS.Live,
+                    "milady",
+                    OPENSEA_COLLECTION_STATUS.Retrying,
+                    readyAt,
+                    id,
+                );
+                expect(
+                    (await save(TRADING_JOB_STATUS.Enabled)).statusCode,
+                ).toBe(200);
+                update.run(
+                    COLLECTION_STATUS.Paused,
+                    "milady",
+                    OPENSEA_COLLECTION_STATUS.Failed,
+                    null,
+                    id,
+                );
+                expect((await save(TRADING_JOB_STATUS.Paused)).statusCode).toBe(
+                    200,
+                );
+            } finally {
+                db.exec("ROLLBACK TO bidding_readiness");
+                db.exec("RELEASE bidding_readiness");
+            }
+        },
+    );
+
+    it.each([
+        OPENSEA_MAINNET_SECURITY_POLICY.zeroAddress,
+        OPENSEA_MAINNET_SECURITY_POLICY.wethAddress,
+        OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+        OPENSEA_MAINNET_SECURITY_POLICY.conduitAddress,
+        OPENSEA_MAINNET_SECURITY_POLICY.signedZoneAddress,
+    ])("rejects a reserved bidding contract %s", async (address) => {
+        const csrf = await issueAdminCsrf();
+        const id = getCollectionFixtureByAddress(MILADY_ADDRESS).collection_id;
+        db.exec("SAVEPOINT reserved_bidding_address");
+        try {
+            clearTradingJobFixtures();
+            db.prepare(
+                "UPDATE collections SET address=? WHERE collection_id=?",
+            ).run(address.toLowerCase(), id);
+            const result = await resolve(
+                "PUT",
+                "/api/ethereum/milady/bidding/jobs/collection",
+                {
+                    status: TRADING_JOB_STATUS.Enabled,
+                    floorEth: "0.1",
+                    ceilingEth: "0.2",
+                    deltaEth: "0.01",
+                },
+                csrf,
+            );
+            expect(result.statusCode).toBe(422);
+            expect(listTradingCommandKinds()).toEqual([]);
+        } finally {
+            db.exec("ROLLBACK TO reserved_bidding_address");
+            db.exec("RELEASE reserved_bidding_address");
+        }
+    });
+
+    it.each([MAX_BIDDING_QUANTITY + 1, Number.MAX_SAFE_INTEGER + 1])(
+        "rejects excessive bidding quantity %s at HTTP admission",
+        async (quantity) => {
+            clearTradingJobFixtures();
+            const csrf = await issueAdminCsrf();
+            const result = await resolve(
+                "PUT",
+                "/api/ethereum/milady/bidding/jobs/collection",
+                {
+                    status: TRADING_JOB_STATUS.Enabled,
+                    floorEth: "0.1",
+                    ceilingEth: "0.2",
+                    deltaEth: "0.01",
+                    quantity,
+                },
+                csrf,
+            );
+            expect(result.statusCode).toBe(400);
+            expect(listTradingCommandKinds()).toEqual([]);
+        },
+    );
+
     it("rejects invalid token bidding job payloads", async () => {
         clearTradingJobFixtures();
         const csrf = await issueAdminCsrf();
@@ -4193,7 +4362,9 @@ describe("backend api routes", () => {
             label: "all contract tokens",
             items: [{ label: "scope", value: "all contract tokens" }],
         });
-        expect(first.payload.page.items[0].openseaReadyAt).toBeNull();
+        expect(first.payload.page.items[0].openseaReadyAt).toBe(
+            "2026-01-01T00:00:00Z",
+        );
         expect(
             first.payload.page.items[0].openseaSnapshotRefreshedAt,
         ).toBeNull();
@@ -9172,6 +9343,14 @@ function seedData(): void {
         ).lastInsertRowid,
     );
 
+    db.prepare(
+        "UPDATE collections SET opensea_slug=slug, opensea_status=?, opensea_ready_at=? WHERE collection_id=?",
+    ).run(
+        OPENSEA_COLLECTION_STATUS.Ready,
+        "2026-01-01T00:00:00Z",
+        miladyCollectionId,
+    );
+
     const terraformsCollectionId = Number(
         insertCollection.run(
             1,
@@ -9790,6 +9969,21 @@ function seedData(): void {
         dedupeKey: "offchain:opensea:item_received_bid:buy-order-token-2:2",
         isOpen: true,
     });
+}
+
+async function withUnavailableBiddingCollection(check: () => Promise<void>) {
+    const id = getCollectionFixtureByAddress(MILADY_ADDRESS).collection_id;
+    db.exec("SAVEPOINT unavailable_bidding_collection");
+    try {
+        db.prepare("UPDATE collections SET status=? WHERE collection_id=?").run(
+            COLLECTION_STATUS.Paused,
+            id,
+        );
+        await check();
+    } finally {
+        db.exec("ROLLBACK TO unavailable_bidding_collection");
+        db.exec("RELEASE unavailable_bidding_collection");
+    }
 }
 
 function clearTradingJobFixtures(): void {

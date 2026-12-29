@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
+import { maxUint256 } from "viem";
 import { ReadModelNotFoundError } from "@artgod/shared/read-models/errors";
 import {
     TRADING_BIDDING_JOB_PRICING_SOURCE_KIND,
@@ -42,6 +43,8 @@ const COLLECTION: CollectionListItem = {
     address: "0x1111111111111111111111111111111111111111",
     standard: "erc721",
     status: "live",
+    openseaSlug: "terraforms",
+    openseaReadyAt: "2026-01-01T00:00:00Z",
     deploymentBlock: 1,
     bootstrapAnchorBlock: null,
     createdAt: "2026-01-01T00:00:00Z",
@@ -49,6 +52,28 @@ const COLLECTION: CollectionListItem = {
 };
 
 describe("bidding price tier reapply", () => {
+    it("rejects reapplying an oversized saved tier delta", () => {
+        assert.throws(
+            () =>
+                buildBiddingPriceTierReapplyPlan({
+                    tierId: "tier-base",
+                    tiers: [
+                        {
+                            ...priceTier(),
+                            deltaWei: (maxUint256 + 1n).toString(),
+                        },
+                    ],
+                    jobs: [
+                        biddingJob({
+                            jobId: "job-tier",
+                            priceTierId: "tier-base",
+                        }),
+                    ],
+                }),
+            TradingValidationError,
+        );
+    });
+
     it("builds a changed reapply plan only for jobs linked to the selected tier", () => {
         const plan = buildBiddingPriceTierReapplyPlan({
             tierId: "tier-base",

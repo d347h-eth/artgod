@@ -1,8 +1,4 @@
-import type {
-    ChainRecord,
-    CollectionListItem,
-    TradingJobCommandRecord,
-} from "@artgod/shared/types";
+import type { ChainRecord, CollectionListItem } from "@artgod/shared/types";
 import {
     DIRECT_MUTATION_UNIT,
     type MutationUnitOfWorkPort,
@@ -17,11 +13,15 @@ import {
 } from "./bidding-job-pricing.js";
 import type { UpsertTokenBiddingJobOutput } from "./types.js";
 import {
+    assertBiddingJobAdmission,
     mapPersistedTokenBiddingJobToView,
     type TokenBiddingJobMutationStatus,
 } from "./types.js";
 import { assertTokenMarketplaceBiddingSupported } from "./token-marketplace-bidding.js";
-import type { TradingJobCommandSignalPort } from "./trading-job-command-signal-port.js";
+import {
+    commitBiddingMutation,
+    type TradingJobCommandSignalPort,
+} from "./trading-job-command-signal-port.js";
 export type { UpsertTokenBiddingJobOutput } from "./types.js";
 
 export type UpsertTokenBiddingJobInput = {
@@ -70,60 +70,63 @@ export class UpsertTokenBiddingJobUseCase {
     async upsertTokenBiddingJob(
         input: UpsertTokenBiddingJobInput,
     ): Promise<UpsertTokenBiddingJobOutput> {
-        let commands: TradingJobCommandRecord[] = [];
-        const saved = this.mutationUnit.run(() => {
-            // Resolve the requested chain against the configured backend default.
-            const chain = this.chainRefResolverPort.resolveChainRef(
-                input.chainRef,
-                this.defaultChainId,
-            );
-            // Resolve the collection before mutating its token-scoped job.
-            const collection = this.collectionReadPort.resolveCollectionRef(
-                chain.publicChainId,
-                input.collectionRef,
-            );
-            // Verify the token exists in this collection before mutating its job.
-            const token = this.collectionReadPort.getNativeTokenIdentity({
-                chainId: chain.publicChainId,
-                collectionId: collection.collectionId,
-                tokenId: input.tokenRef,
-            });
-            assertTokenMarketplaceBiddingSupported(token);
+        return commitBiddingMutation(
+            this.mutationUnit,
+            this.tradingJobCommandSignalPort,
+            () => this.write(input),
+        );
+    }
 
-            // Resolve manual or tier-backed pricing into bot-facing scalar wei values.
-            const pricing = resolveBiddingJobPricing({
-                chainId: chain.publicChainId,
-                collectionId: collection.collectionId,
-                input,
-                priceTierReadPort: this.biddingPriceTiersRepositoryPort,
-            });
+    private write(input: UpsertTokenBiddingJobInput) {
+        // Resolve the requested chain against the configured backend default.
+        const chain = this.chainRefResolverPort.resolveChainRef(
+            input.chainRef,
+            this.defaultChainId,
+        );
+        // Resolve the collection before mutating its token-scoped job.
+        const collection = this.collectionReadPort.resolveCollectionRef(
+            chain.publicChainId,
+            input.collectionRef,
+        );
+        assertBiddingJobAdmission(collection, input.status);
+        // Verify the token exists in this collection before mutating its job.
+        const token = this.collectionReadPort.getNativeTokenIdentity({
+            chainId: chain.publicChainId,
+            collectionId: collection.collectionId,
+            tokenId: input.tokenRef,
+        });
+        assertTokenMarketplaceBiddingSupported(token);
 
-            const persistedInput: PersistedUpsertTokenBiddingJobInput = {
-                chainId: chain.publicChainId,
-                collectionId: collection.collectionId,
-                tokenId: token.tokenId,
-                status: input.status,
-                floorWei: pricing.floorWei,
-                ceilingWei: pricing.ceilingWei,
-                deltaWei: pricing.deltaWei,
-                priceTierId: pricing.priceTierId,
-                pricingSource: pricing.pricingSource,
-            };
-            // Persist the desired job state and enqueue the matching Outbox command.
-            const result =
-                this.biddingJobsRepositoryPort.upsertTokenJob(persistedInput);
-            commands = result.commands;
-            return {
+        // Resolve manual or tier-backed pricing into bot-facing scalar wei values.
+        const pricing = resolveBiddingJobPricing({
+            chainId: chain.publicChainId,
+            collectionId: collection.collectionId,
+            input,
+            priceTierReadPort: this.biddingPriceTiersRepositoryPort,
+        });
+
+        const persistedInput: PersistedUpsertTokenBiddingJobInput = {
+            chainId: chain.publicChainId,
+            collectionId: collection.collectionId,
+            tokenId: token.tokenId,
+            status: input.status,
+            floorWei: pricing.floorWei,
+            ceilingWei: pricing.ceilingWei,
+            deltaWei: pricing.deltaWei,
+            priceTierId: pricing.priceTierId,
+            pricingSource: pricing.pricingSource,
+        };
+        // Persist the desired job state and enqueue the matching Outbox command.
+        const result =
+            this.biddingJobsRepositoryPort.upsertTokenJob(persistedInput);
+        return {
+            commands: result.commands,
+            output: {
                 chain,
                 collection,
                 tokenId: token.tokenId,
                 job: mapPersistedTokenBiddingJobToView(result.job),
-            };
-        });
-        if (commands.length)
-            this.tradingJobCommandSignalPort.publishBiddingJobCommandsChanged(
-                commands,
-            );
-        return saved;
+            },
+        };
     }
 }

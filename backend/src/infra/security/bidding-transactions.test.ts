@@ -6,6 +6,7 @@ import { createMigrationRunner } from "@artgod/shared/migrations";
 import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import type { ApplicationAuthorityPort } from "@artgod/shared/security/application-authority";
 import {
+    OPENSEA_COLLECTION_STATUS,
     TRADING_JOB_STATUS,
     TRADING_BIDDING_PRICE_TIER_FLOOR_CONFIG_KIND as Floor,
     TRADING_BIDDING_PRICE_TIER_CEILING_CONFIG_KIND as Ceiling,
@@ -24,7 +25,10 @@ import {
 import { ArchiveCollectionBiddingPriceTierUseCase } from "../../application/use-cases/trading/archive-collection-bidding-price-tier.js";
 import { SqliteBiddingPriceTiersRepository } from "../trading/sqlite-bidding-price-tiers-repository.js";
 import { SqliteBiddingJobsRepository } from "../trading/sqlite-bidding-jobs-repository.js";
-import { acceptedWriteTransaction } from "./sqlite-accepted-operation.js";
+import {
+    ACCEPTED_MUTATION_UNIT,
+    acceptedWriteTransaction,
+} from "./sqlite-accepted-operation.js";
 import { SqliteBiddingCompetitionPresetsRepository } from "../trading/sqlite-bidding-competition-presets-repository.js";
 import { BiddingCompetitionPresetsUseCase } from "../../application/use-cases/trading/bidding-competition-presets.js";
 import { BiddingCompetitionPresetReapplyUseCase } from "../../application/use-cases/trading/bidding-competition-preset-reapply.js";
@@ -76,9 +80,9 @@ beforeEach(async () => {
     await createMigrationRunner().runMigrations();
     const insert = db
         .prepare<
-            []
-        >("INSERT INTO collections(chain_id,slug,address,standard,status,token_scope_kind,opensea_slug) VALUES (1,'security-fixture','0x1111111111111111111111111111111111111111','erc721','live','contract_all_tokens','security-fixture')")
-        .run();
+            [string]
+        >("INSERT INTO collections(chain_id,slug,address,standard,status,token_scope_kind,opensea_slug,opensea_status,opensea_ready_at) VALUES (1,'security-fixture','0x1111111111111111111111111111111111111111','erc721','live','contract_all_tokens','security-fixture',?,CURRENT_TIMESTAMP)")
+        .run(OPENSEA_COLLECTION_STATUS.Ready);
     collection = {
         chainId: 1,
         collectionId: Number(insert.lastInsertRowid),
@@ -86,6 +90,9 @@ beforeEach(async () => {
         address: "0x1111111111111111111111111111111111111111",
         standard: "erc721",
         status: "live",
+        openseaSlug: "security-fixture",
+        openseaStatus: OPENSEA_COLLECTION_STATUS.Ready,
+        openseaReadyAt: new Date().toISOString(),
         deploymentBlock: 1,
         bootstrapAnchorBlock: null,
         createdAt: "",
@@ -204,7 +211,9 @@ describe("accepted competition preset transactions", () => {
         expect(currentJob()).toMatchObject({
             competitionPreset: { versionId: first.versionId },
         });
-        const signals = { publishBiddingJobCommandsChanged: vi.fn() };
+        const signals = {
+            publishBiddingJobCommandsChanged: vi.fn(() => db.raw.inTransaction),
+        };
         const reapply = protect(
             new BiddingCompetitionPresetReapplyUseCase(
                 1,
@@ -214,8 +223,8 @@ describe("accepted competition preset transactions", () => {
                 jobs,
                 targets,
                 signals,
+                ACCEPTED_MUTATION_UNIT,
             ),
-            true,
         );
         const reapplyInput = {
             chainRef: chain.slug,
@@ -241,6 +250,9 @@ describe("accepted competition preset transactions", () => {
             ),
         ).toEqual(reapplied);
         expect(signals.publishBiddingJobCommandsChanged).toHaveBeenCalledOnce();
+        expect(signals.publishBiddingJobCommandsChanged).toHaveReturnedWith(
+            false,
+        );
         const after = currentJob();
         expect(after.revision).toBe(before.revision + 1);
         expect(after).toMatchObject({

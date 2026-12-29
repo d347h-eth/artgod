@@ -1,3 +1,7 @@
+import {
+    DIRECT_MUTATION_UNIT,
+    type MutationUnitOfWorkPort,
+} from "../../security/mutation-unit-of-work.js";
 import type {
     ChainRecord,
     CollectionListItem,
@@ -13,11 +17,15 @@ import {
 } from "./bidding-job-pricing.js";
 import type { UpsertTraitBiddingJobOutput } from "./types.js";
 import {
+    assertBiddingJobAdmission,
     mapPersistedBiddingJobToView,
-    TradingValidationError,
+    parseBiddingQuantity,
     type BiddingJobMutationStatus,
 } from "./types.js";
-import type { TradingJobCommandSignalPort } from "./trading-job-command-signal-port.js";
+import {
+    commitBiddingMutation,
+    type TradingJobCommandSignalPort,
+} from "./trading-job-command-signal-port.js";
 export type { UpsertTraitBiddingJobOutput } from "./types.js";
 
 import {
@@ -62,11 +70,20 @@ export class UpsertTraitBiddingJobUseCase {
         >,
         readonly biddingPriceTiersRepositoryPort: BiddingJobPriceTierReadPort,
         readonly tradingJobCommandSignalPort: TradingJobCommandSignalPort,
+        private readonly mutationUnit: MutationUnitOfWorkPort = DIRECT_MUTATION_UNIT,
     ) {}
 
     upsertTraitBiddingJob(
         input: UpsertTraitBiddingJobInput,
     ): UpsertTraitBiddingJobOutput {
+        return commitBiddingMutation(
+            this.mutationUnit,
+            this.tradingJobCommandSignalPort,
+            () => this.write(input),
+        );
+    }
+
+    private write(input: UpsertTraitBiddingJobInput) {
         // Resolve the requested chain against the configured backend default.
         const chain = this.chainRefResolverPort.resolveChainRef(
             input.chainRef,
@@ -77,6 +94,7 @@ export class UpsertTraitBiddingJobUseCase {
             chain.publicChainId,
             input.collectionRef,
         );
+        assertBiddingJobAdmission(collection, input.status);
         const targetTraits = normalizeNativeJobTarget(input.targetTraits);
         // Resolve manual or tier-backed pricing into bot-facing scalar wei values.
         const pricing = resolveBiddingJobPricing({
@@ -95,7 +113,7 @@ export class UpsertTraitBiddingJobUseCase {
             deltaWei: pricing.deltaWei,
             priceTierId: pricing.priceTierId,
             pricingSource: pricing.pricingSource,
-            quantity: parseQuantity(input.quantity),
+            quantity: parseBiddingQuantity(input.quantity),
             targetTraits,
             competitionPresetVersionId: input.competitionPresetVersionId,
         };
@@ -111,25 +129,13 @@ export class UpsertTraitBiddingJobUseCase {
                         this.traitBiddingTargetSupportReadPort,
                 }),
         );
-        // Publish a post-commit wake-up so the running bot scans the durable command rows immediately.
-        this.tradingJobCommandSignalPort.publishBiddingJobCommandsChanged(
-            result.commands,
-        );
-
         return {
-            chain,
-            collection,
-            job: mapPersistedBiddingJobToView(result.job),
+            commands: result.commands,
+            output: {
+                chain,
+                collection,
+                job: mapPersistedBiddingJobToView(result.job),
+            },
         };
     }
-}
-
-function parseQuantity(value: number | undefined): number {
-    if (value === undefined) {
-        return 1;
-    }
-    if (!Number.isInteger(value) || value <= 0) {
-        throw new TradingValidationError("quantity must be an integer > 0");
-    }
-    return value;
 }

@@ -1,4 +1,5 @@
 import { formatEther } from "viem";
+import { isBiddingWeiAmount } from "@artgod/shared/config/bidding";
 import {
     resolveBiddingPriceTierCeilingWei,
     resolveBiddingPriceTierFloorWei,
@@ -39,6 +40,22 @@ export type ResolvedBiddingPriceTier = PersistedBiddingPriceTierRecord & {
     resolvedAt: string;
     lastError: string | null;
 };
+
+// Check before saving a tier or copying its scalars to a job. Existing
+// oversized tiers must remain readable so the operator can correct them.
+export function assertBiddingTierAmounts(tier: ResolvedBiddingPriceTier): void {
+    for (const [field, amount] of [
+        ["floor", tier.resolvedFloorWei],
+        ["ceiling", tier.resolvedCeilingWei],
+        ["delta", tier.deltaWei],
+    ] as const) {
+        if (!isBiddingWeiAmount(BigInt(amount))) {
+            throw new TradingValidationError(
+                `Tier ${field} must be a positive uint256 wei amount`,
+            );
+        }
+    }
+}
 
 type TierResolutionState = {
     tier: PersistedBiddingPriceTierRecord;

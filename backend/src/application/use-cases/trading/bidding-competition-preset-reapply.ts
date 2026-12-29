@@ -1,3 +1,7 @@
+import {
+    DIRECT_MUTATION_UNIT,
+    type MutationUnitOfWorkPort,
+} from "../../security/mutation-unit-of-work.js";
 import type { TraitReadContext } from "@artgod/shared/types/trait-catalog";
 import {
     resolveTraitScope,
@@ -28,8 +32,12 @@ import {
     assertMarketplaceBiddingSupportedTargetTraits,
     type TraitBiddingTargetSupportReadPort,
 } from "./trait-bidding-target.js";
-import type { TradingJobCommandSignalPort } from "./trading-job-command-signal-port.js";
 import {
+    commitBiddingMutation,
+    type TradingJobCommandSignalPort,
+} from "./trading-job-command-signal-port.js";
+import {
+    assertBiddingJobAdmission,
     mapPersistedBiddingJobToView,
     TradingValidationError,
     type BiddingJobView,
@@ -177,6 +185,7 @@ export class BiddingCompetitionPresetReapplyUseCase {
         readonly jobs: CompetitionPresetReapplyJobsPort,
         readonly targets: TraitBiddingTargetSupportReadPort,
         readonly signals: TradingJobCommandSignalPort,
+        private readonly mutationUnit: MutationUnitOfWorkPort = DIRECT_MUTATION_UNIT,
     ) {}
 
     previewCompetitionPresetReapply(
@@ -200,7 +209,7 @@ export class BiddingCompetitionPresetReapplyUseCase {
             .map((job) => {
                 let error: string | null = null;
                 try {
-                    this.assertEligibleJob(job, scope, preset);
+                    this.assertEligibleJob(job, collection, scope, preset);
                 } catch (cause) {
                     if (!(cause instanceof TradingValidationError)) throw cause;
                     error = cause.message;
@@ -221,6 +230,12 @@ export class BiddingCompetitionPresetReapplyUseCase {
     applyCompetitionPresetReapply(
         input: ApplyCompetitionPresetReapplyInput,
     ): ApplyCompetitionPresetReapplyOutput {
+        return commitBiddingMutation(this.mutationUnit, this.signals, () =>
+            this.write(input),
+        );
+    }
+
+    private write(input: ApplyCompetitionPresetReapplyInput) {
         if (
             !Number.isSafeInteger(input.expectedRevision) ||
             input.expectedRevision < 1
@@ -253,6 +268,7 @@ export class BiddingCompetitionPresetReapplyUseCase {
                 );
             this.assertEligibleJob(
                 this.jobs.getJobById(selection.jobId),
+                collection,
                 scope,
                 preset,
                 selection,
@@ -266,17 +282,20 @@ export class BiddingCompetitionPresetReapplyUseCase {
             assertTargetSupported: (job) =>
                 this.assertTargetSupported(job, scope),
         });
-        this.signals.publishBiddingJobCommandsChanged(result.commands);
         return {
-            chain,
-            collection,
-            preset,
-            jobs: result.jobs.map(mapPersistedBiddingJobToView),
+            commands: result.commands,
+            output: {
+                chain,
+                collection,
+                preset,
+                jobs: result.jobs.map(mapPersistedBiddingJobToView),
+            },
         };
     }
 
     private assertEligibleJob(
         job: PersistedBiddingJobRecord | null,
+        collection: CollectionListItem,
         scope: CompetitionPresetScope,
         preset: TradingCompetitionPreset,
         selection?: TradingCompetitionPresetReapplySelection,
@@ -287,6 +306,7 @@ export class BiddingCompetitionPresetReapplyUseCase {
             preset,
             selection,
         );
+        assertBiddingJobAdmission(collection, eligible.status);
         this.assertTargetSupported(eligible, scope);
     }
 

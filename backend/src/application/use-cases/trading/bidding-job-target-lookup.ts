@@ -11,6 +11,7 @@ import type { BiddingJobView } from "./types.js";
 import {
     TradingValidationError,
     mapPersistedBiddingJobToView,
+    parseBiddingQuantity,
 } from "./types.js";
 
 type MaybePromise<T> = T | Promise<T>;
@@ -127,29 +128,20 @@ export class BiddingJobTargetLookupUseCase {
         if (target.type === "collection") {
             return {
                 targetKind: TRADING_JOB_TARGET_KIND.Collection,
-                quantity: parseQuantity(target.quantity),
+                quantity: parseBiddingQuantity(
+                    target.quantity,
+                    "target.quantity",
+                ),
                 targetTraits: [],
             };
         }
 
         return {
             targetKind: TRADING_JOB_TARGET_KIND.Collection,
-            quantity: parseQuantity(target.quantity),
+            quantity: parseBiddingQuantity(target.quantity, "target.quantity"),
             targetTraits: normalizeNativeJobTarget(target.targetTraits),
         };
     }
-}
-
-function parseQuantity(value: number | undefined): number {
-    if (value === undefined) {
-        return 1;
-    }
-    if (!Number.isInteger(value) || value <= 0) {
-        throw new TradingValidationError(
-            "target.quantity must be an integer > 0",
-        );
-    }
-    return value;
 }
 
 function parseRequiredString(value: string, field: string): string {

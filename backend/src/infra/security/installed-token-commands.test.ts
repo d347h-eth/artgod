@@ -75,7 +75,7 @@ beforeEach(async () => {
     const collection = db
         .prepare<
             []
-        >("INSERT INTO collections(chain_id,slug,address,standard,status,token_scope_kind,opensea_slug) " + "VALUES (1,'fixture','0x1111111111111111111111111111111111111111','erc721','live','contract_all_tokens','fixture')")
+        >("INSERT INTO collections(chain_id,slug,address,standard,status,token_scope_kind,opensea_slug,opensea_ready_at) " + "VALUES (1,'fixture','0x1111111111111111111111111111111111111111','erc721','live','contract_all_tokens','fixture',CURRENT_TIMESTAMP)")
         .run();
     db.prepare<[number]>(
         "INSERT INTO tokens(chain_id,collection_id,contract_address,token_id) " +

@@ -8,6 +8,7 @@ import type {
 import { TRADING_JOB_STATUS } from "@artgod/shared/types";
 import type { BiddingPriceTiersRepositoryPort } from "./bidding-price-tier-ports.js";
 import {
+    assertBiddingTierAmounts,
     comparePriceTierRecords,
     mapResolvedBiddingPriceTierToView,
     resolveBiddingPriceTierGraph,
@@ -120,6 +121,7 @@ export class UpsertCollectionBiddingPriceTierUseCase {
         if (!resolvedCandidate) {
             throw new TradingValidationError("price tier did not resolve");
         }
+        assertBiddingTierAmounts(resolvedCandidate);
 
         // Persist the tier definition together with the scalar values resolved for the bot-facing model.
         const savedTier = this.biddingPriceTiersRepositoryPort.upsertPriceTier({

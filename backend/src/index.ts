@@ -704,6 +704,7 @@ export function createBackendApp(
         biddingJobsRepository,
         biddingPriceTiersRepository,
         tradingJobCommandSignalPublisher,
+        ACCEPTED_MUTATION_UNIT,
     );
     const upsertBatchTokenBiddingJobsUseCase =
         new UpsertBatchTokenBiddingJobsUseCase(
@@ -714,6 +715,7 @@ export function createBackendApp(
             biddingJobsRepository,
             biddingPriceTiersRepository,
             tradingJobCommandSignalPublisher,
+            ACCEPTED_MUTATION_UNIT,
         );
     const lookupBatchTokenBiddingJobsUseCase =
         new LookupBatchTokenBiddingJobsUseCase(
@@ -731,6 +733,7 @@ export function createBackendApp(
             biddingJobsRepository,
             biddingPriceTiersRepository,
             tradingJobCommandSignalPublisher,
+            ACCEPTED_MUTATION_UNIT,
         );
     const upsertCollectionBiddingPriceTierUseCase =
         new UpsertCollectionBiddingPriceTierUseCase(
@@ -762,6 +765,7 @@ export function createBackendApp(
             biddingJobsRepository,
             biddingPriceTiersRepository,
             tradingJobCommandSignalPublisher,
+            ACCEPTED_MUTATION_UNIT,
         );
     const archiveTokenBiddingJobUseCase = new ArchiveTokenBiddingJobUseCase(
         config.defaultChainId,
@@ -777,6 +781,7 @@ export function createBackendApp(
         extensionAwareCollectionsReadModel,
         biddingJobsRepository,
         tradingJobCommandSignalPublisher,
+        ACCEPTED_MUTATION_UNIT,
     );
     const archiveCollectionBiddingPriceTierUseCase =
         new ArchiveCollectionBiddingPriceTierUseCase(
@@ -809,6 +814,7 @@ export function createBackendApp(
             biddingJobsRepository,
             collectionsReadModel,
             tradingJobCommandSignalPublisher,
+            ACCEPTED_MUTATION_UNIT,
         );
     const installedRuntime = getRuntimeBootstrap();
     const app = createApiApp(
