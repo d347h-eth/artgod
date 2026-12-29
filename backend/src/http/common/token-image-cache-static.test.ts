@@ -47,6 +47,8 @@ describe("registerTokenImageCacheStaticRoutes", () => {
             TOKEN_IMAGE_CACHE_CONTENT_SECURITY_POLICY,
         );
         expect(image.headers["x-content-type-options"]).toBe("nosniff");
+        expect(image.headers["referrer-policy"]).toBe("no-referrer");
+        expect(image.headers["permissions-policy"]).toContain("camera=()");
 
         const traversal = await app.inject({
             method: "GET",
@@ -55,6 +57,52 @@ describe("registerTokenImageCacheStaticRoutes", () => {
         expect(traversal.statusCode).toBe(404);
 
         await app.close();
+    });
+
+    it("allows a late-created cache but rejects linked private files and collections", async () => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), "artgod-cache-"));
+        tempDirs.push(root);
+        const cache = path.join(root, "cache");
+        const visible = path.join(cache, "1", "2", "3");
+        const app = Fastify();
+        const local = Fastify();
+        registerTokenImageCacheStaticRoutes(local, cache);
+        registerTokenImageCacheStaticRoutes(app, cache, {
+            isPublished: (chain, collection) => chain === 1 && collection === 2,
+        });
+        const read = (name: string) =>
+            app.inject(buildTokenImageCachePublicPath("1/2/3/" + name));
+        try {
+            expect((await read("ok.webp")).statusCode).toBe(404);
+            await fs.mkdir(visible, { recursive: true });
+            await fs.writeFile(path.join(visible, "ok.webp"), "public");
+            expect((await read("ok.webp")).body).toBe("public");
+            for (const [name, dir] of [
+                ["outside", path.join(root, "cache-private")],
+                ["hidden", path.join(cache, "1", "4", "3")],
+            ] as const) {
+                await fs.mkdir(dir, { recursive: true });
+                const file = path.join(dir, "private.webp");
+                await fs.writeFile(file, "private");
+                await fs.symlink(file, path.join(visible, name + ".webp"));
+                await fs.symlink(dir, path.join(visible, name), "dir");
+                if (name === "outside") {
+                    const response = await local.inject(
+                        buildTokenImageCachePublicPath(
+                            "1/2/3/outside/private.webp",
+                        ),
+                    );
+                    expect(response.statusCode).toBe(404);
+                }
+                expect((await read(name + ".webp")).statusCode).toBe(404);
+                expect((await read(name + "/private.webp")).statusCode).toBe(
+                    404,
+                );
+            }
+        } finally {
+            await app.close();
+            await local.close();
+        }
     });
 
     it("keeps original SVG bytes while denying active document authority", async () => {

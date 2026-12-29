@@ -40,6 +40,7 @@ const MIN_TOKEN_PREVIEW_SCALE_PERCENT = 5;
 const MAX_TOKEN_PREVIEW_SCALE_PERCENT = 100;
 const TOKEN_PREVIEW_SCALE_STEP_PERCENT = 5;
 const TOKEN_PREVIEW_CONTEXT_KEY = Symbol('token-preview-controller');
+export const TOKEN_PREVIEW_CACHE_LIMITS = { entries: 128, bytes: 16 * 1024 * 1024 } as const;
 const TOKEN_PREVIEW_CACHE_CONTEXT_KIND = {
 	Token: 'token'
 } as const;
@@ -193,13 +194,15 @@ export function createTokenPreviewController(
 	let resolveLinks: TokenPreviewLinksResolver | undefined;
 	let listingRequest: AbortController | undefined;
 	let lastFailedRequest: TokenPreviewRequest | null = null;
-	const previewCache = new Map<string, CachedTokenPreview>();
+	const previewCache = new Map<string, { preview: CachedTokenPreview; bytes: number }>();
+	let previewBytes = 0;
 	const previewRequestsInFlight = new Map<string, Promise<CachedTokenPreview | null>>();
 	let previewCacheGeneration = 0;
 
 	function invalidateTokenPreviewCache(): void {
 		previewCacheGeneration += 1;
 		previewCache.clear();
+		previewBytes = 0;
 		previewRequestsInFlight.clear();
 	}
 
@@ -722,7 +725,9 @@ export function createTokenPreviewController(
 		const cacheKey = buildTokenPreviewCacheKey(request);
 		const cached = previewCache.get(cacheKey);
 		if (cached) {
-			return cached;
+			previewCache.delete(cacheKey);
+			previewCache.set(cacheKey, cached);
+			return cached.preview;
 		}
 
 		const inFlight = previewRequestsInFlight.get(cacheKey);
@@ -734,7 +739,7 @@ export function createTokenPreviewController(
 		const promise = fetchTokenPreview(request)
 			.then((preview) => {
 				// A customization save must also invalidate prefetches started before it.
-				if (preview && generation === previewCacheGeneration) previewCache.set(cacheKey, preview);
+				if (preview && generation === previewCacheGeneration) cachePreview(cacheKey, preview);
 				return preview;
 			})
 			.finally(() => {
@@ -744,6 +749,23 @@ export function createTokenPreviewController(
 
 		previewRequestsInFlight.set(cacheKey, promise);
 		return promise;
+	}
+
+	function cachePreview(key: string, preview: CachedTokenPreview): void {
+		// Budget both the JSON response and the separate renderer document as
+		// UTF-16 strings. A large response can still display without being retained.
+		const limit = TOKEN_PREVIEW_CACHE_LIMITS;
+		const sourceBytes = 2 * (key.length + preview.iframeSource.value.length);
+		if (sourceBytes > limit.bytes) return;
+		const bytes = sourceBytes + 2 * JSON.stringify(preview.response).length;
+		if (bytes > limit.bytes) return;
+		while (previewCache.size >= limit.entries || previewBytes + bytes > limit.bytes) {
+			const oldest = previewCache.entries().next().value!;
+			previewCache.delete(oldest[0]);
+			previewBytes -= oldest[1].bytes;
+		}
+		previewCache.set(key, { preview, bytes });
+		previewBytes += bytes;
 	}
 
 	function prefetchAdjacentNeighbors(request: TokenPreviewRequest): void {

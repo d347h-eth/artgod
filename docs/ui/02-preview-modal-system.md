@@ -188,6 +188,12 @@ Backend/read-contract notes:
 - only snapshot token previews are eligible for preview caching
 - request-time live media must bypass backend/frontend preview caches and
   adjacent-token prefetch
+- The shared preview controller retains up to 128 snapshots and activity
+  previews within a 16 MiB estimated UTF-16 payload budget. The least
+  recently used entries leave first. Larger previews can still open.
+- Static image fallbacks and metadata previews use script-free child
+  documents. In installed Userland the isolated relay itself still needs
+  scripts to receive the preview and notify the parent of success or failure.
 
 It should not take on responsibilities that belong to the iframe document, except for enforcing outer-box sizing and future explicit fixed-layout scaling.
 

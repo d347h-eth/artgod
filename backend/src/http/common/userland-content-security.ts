@@ -74,8 +74,6 @@ const parentOrigin = new URL(location.href).origin;
 addEventListener('message', function render(event) {
     if (parent === window || event.source !== parent || event.origin !== parentOrigin) return;
     const message = event.data;
-    if (!message || message.type !== contract.messageType || !message.source) return;
-    const source = message.source;
     // This private reply port belongs only to the current frame. No messages
     // from the artwork reach it. Only passive image loads supply a ratio.
     const [reply] = event.ports;
@@ -83,12 +81,14 @@ addEventListener('message', function render(event) {
         reply?.postMessage(loaded);
         reply?.close();
     }
+    if (!message || message.type !== contract.messageType || !message.source) return finish(false);
+    const source = message.source;
     if (source.kind === contract.cachedImage) {
         // Never navigate to cached originals. A direct SVG navigation could
         // run scripts, while an image element decodes it as passive media.
         if (!(source.value instanceof Blob) ||
             !(source.value.type.startsWith('image/') || source.value.type === contract.binaryImageType) ||
-            source.value.size > contract.maxImageBytes || typeof source.title !== 'string') return;
+            source.value.size > contract.maxImageBytes || typeof source.title !== 'string') return finish(false);
         removeEventListener('message', render);
         const image = document.createElement('img');
         image.alt = source.title;
@@ -101,8 +101,8 @@ addEventListener('message', function render(event) {
         document.body.append(image);
         return;
     }
-    if (typeof source.value !== 'string' || source.value.length > contract.maxSourceCharacters) return;
-    if (source.kind !== 'srcdoc' && (source.kind !== 'src' || !allowedUrl(source.value))) return;
+    if (typeof source.value !== 'string' || source.value.length > contract.maxSourceCharacters) return finish(false);
+    if (source.kind !== 'srcdoc' && (source.kind !== 'src' || !allowedUrl(source.value))) return finish(false);
     removeEventListener('message', render);
     const artwork = document.createElement('iframe');
     artwork.title = 'Token artwork';

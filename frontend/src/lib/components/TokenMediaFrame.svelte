@@ -27,6 +27,10 @@
 		onerror?: () => void;
 	} = $props();
 
+	// Only remote or data URL artwork can be interactive. The app generates
+	// srcdoc for static images and metadata, and cached blobs are passive.
+	const scriptsEnabled = $derived(allowScripts && iframeSource.kind === 'src');
+
 	// Legacy iframe scrolling control still applies before isolated documents load.
 	const IFRAME_SCROLLING_DISABLED = 'no';
 	function renderMedia(frame: HTMLIFrameElement) {
@@ -64,7 +68,7 @@
 				// The renderer's origin is opaque. Only artwork and the one-shot
 				// completion port cross this boundary.
 				frame.contentWindow?.postMessage(
-					{ type: TOKEN_MEDIA_FRAME.messageType, source: media, allowScripts },
+					{ type: TOKEN_MEDIA_FRAME.messageType, source: media, allowScripts: scriptsEnabled },
 					'*',
 					[port2]
 				);
@@ -87,7 +91,7 @@
 		use:renderMedia
 		onload={isolatedRenderer ? undefined : () => onload?.()}
 		{title}
-		sandbox={isolatedRenderer || allowScripts ? 'allow-scripts' : ''}
+		sandbox={isolatedRenderer || scriptsEnabled ? 'allow-scripts' : ''}
 		referrerpolicy="no-referrer"
 		scrolling={hideScrollbars ? IFRAME_SCROLLING_DISABLED : undefined}
 	></iframe>

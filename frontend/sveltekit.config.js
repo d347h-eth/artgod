@@ -5,7 +5,7 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 const buildTarget = process.env.FRONTEND_BUILD_TARGET?.trim() || 'web';
 const isAdminBuild = buildTarget === 'admin' || buildTarget === 'desktop';
 const isUserlandBuild = buildTarget === 'userland';
-const isStaticBuild = isAdminBuild || isUserlandBuild;
+export const isStaticBuild = isAdminBuild || isUserlandBuild;
 const staticOutDir = isAdminBuild ? 'dist' : 'dist-userland';
 
 const config = {
