@@ -2,6 +2,7 @@ import { logger } from "@artgod/shared/utils";
 import type { Metrics } from "@artgod/shared/observability/metrics";
 import type {
     MetadataFetcherPort,
+    MetadataProbePort,
     MetadataRequestOptions,
 } from "../../ports/metadata.js";
 import {
@@ -25,6 +26,8 @@ import { selectTokenMetadataImageSource } from "@artgod/shared/media/token-metad
 import { getDefaultHttpFetchResilienceConfig } from "@artgod/shared/config/http-fetch-resilience";
 import {
     fetchTokenMetadataResponse,
+    parseRetryAfter,
+    requestTokenMetadata,
     type HttpFetchResilienceConfig,
 } from "@artgod/shared/network/http-fetch-resilience";
 
@@ -35,7 +38,9 @@ export type HttpMetadataFetcherConfig = {
     metrics?: Metrics;
 };
 
-export class HttpMetadataFetcher implements MetadataFetcherPort {
+export class HttpMetadataFetcher
+    implements MetadataFetcherPort, MetadataProbePort
+{
     private fetchResilience: HttpFetchResilienceConfig;
     private ipfsGatewayOrigin: string;
     private metrics?: Metrics;
@@ -50,6 +55,55 @@ export class HttpMetadataFetcher implements MetadataFetcherPort {
         this.ipfsGatewayOrigin =
             config.ipfsGateway ?? DEFAULT_IPFS_GATEWAY_ORIGIN;
         this.metrics = config.metrics;
+    }
+
+    /** One HTTP request. Keep the deadline and shutdown signal attached to the body too. */
+    async probeMetadata(
+        uri: string,
+        options: MetadataRequestOptions,
+        signal: AbortSignal,
+    ): ReturnType<MetadataProbePort["probeMetadata"]> {
+        const deadline = AbortSignal.any([
+            signal,
+            AbortSignal.timeout(this.fetchResilience.requestTimeoutMs),
+        ]);
+        try {
+            const response = await requestTokenMetadata(uri, {
+                redirect: "manual",
+                signal: deadline,
+            });
+            if (!response.ok) {
+                await response.body?.cancel().catch(() => undefined);
+                return {
+                    metadata: null,
+                    status: response.status,
+                    retryAfterMs: parseRetryAfter(
+                        response.headers.get("retry-after"),
+                    ),
+                };
+            }
+            const raw = await response.json();
+            deadline.throwIfAborted();
+            return {
+                metadata: this.normalize(uri, raw, options),
+                status: response.status,
+            };
+        } catch {
+            signal.throwIfAborted();
+            return { metadata: null };
+        }
+    }
+
+    private normalize(
+        uri: string,
+        raw: unknown,
+        options?: MetadataRequestOptions,
+    ) {
+        return normalizeMetadata(uri, raw, {
+            ...options,
+            imageSourceField: options?.imageSourceField ?? null,
+            ipfsGatewayOrigin: this.ipfsGatewayOrigin,
+        });
     }
 
     async fetchMetadata(
@@ -76,12 +130,7 @@ export class HttpMetadataFetcher implements MetadataFetcherPort {
             const raw = resolved.startsWith("data:")
                 ? parseDataUri(resolved)
                 : await fetchJson(resolved, this.fetchResilience);
-            const metadata = normalizeMetadata(uri, raw, {
-                mediaOverride: options?.mediaOverride,
-                imageSourceField: options?.imageSourceField ?? null,
-                animationSourceField: options?.animationSourceField,
-                ipfsGatewayOrigin: this.ipfsGatewayOrigin,
-            });
+            const metadata = this.normalize(uri, raw, options);
             if (!metadata) {
                 this.metrics?.increment("metadata.fetch.failure", 1, {
                     reason: "invalid_json",
