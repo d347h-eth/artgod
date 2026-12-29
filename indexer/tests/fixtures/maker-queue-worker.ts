@@ -9,7 +9,7 @@ import { startMakerRevalidationRecovery } from "../../src/application/orders/rec
 import { createSeaportOrderValidationFactory } from "../../src/application/offchain/seaport-validation-batch.js";
 import { validateSeaportOrder } from "../../src/application/offchain/seaport-validate.js";
 import { startQueueOutboxDrainer } from "../../src/application/queue-outbox/drainer.js";
-import { runWorker } from "../../src/runtime/worker-runner.js";
+import { runWorker } from "../../src/application/worker-runner.js";
 import { SqliteOrdersDomain } from "../../src/infra/domain/orders.js";
 import { SqliteMakerRevalidations } from "../../src/infra/orders/sqlite-maker-revalidations.js";
 import { FairOrderValidationAdmission } from "../../src/infra/orders/fair-validation-admission.js";

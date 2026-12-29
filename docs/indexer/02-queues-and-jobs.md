@@ -189,16 +189,9 @@ Worker retry and DLQ behavior are handled in `indexer/src/application/worker-run
 
 - If a job's `scheduledAt` is in the future, the worker nacks with delay.
 - If a handler throws, the message is nacked.
-- A delivery with lease renewal has a one-hour ceiling per attempt. This is
-  a last resort for stalled asynchronous handlers, well beyond the five-minute
-  market fetch timeout and typical RPC or SQLite retries. On expiry the runtime
-  stops the worker process without acknowledging the message. The old handler
-  cannot keep a writer or an in-process gate alive after redelivery. The desktop
-  supervisor restarts core services and a running trading bot needs a fresh
-  manual unlock. A standalone worker needs a process restart. A legitimately
-  slow backfill or RPC quota wait can also hit this limit. Use smaller ranges
-  or review provider capacity if the same job repeatedly expires. This timer
-  cannot interrupt synchronous code that blocks the Node event loop.
+- A worker renews the delivery lease until its handler settles. A long
+  backfill or RPC quota wait must not terminate a healthy worker and restart
+  the whole desktop. The individual handlers and adapters own request timeouts.
 - The by-ID consumer retries application failures. For malformed envelopes and
   selected orderbook failures, the queue adapter can transfer the original
   into SQLite before acknowledging. Domain and offchain ingest have

@@ -326,9 +326,6 @@ outbox, SQLite and range/fanout implementations across:
   outage after five failed writes and healthy eventual recovery;
 - worker death after rollback, during RPC, after acquisition before publication,
   and during partial publication;
-- a stalled manual backfill in an isolated worker with a shortened lease
-  ceiling, including termination without an ACK, no late commit and successful
-  redelivery to a fresh worker;
 - broker restart over the retained private JetStream store;
 - accepted publication with a lost reply and stable identity inside NATS's
   dedupe window;
@@ -626,8 +623,9 @@ remains a known failure.
 verify epoch comparisons, inclusive date boundaries, snapshot fallback, separate
 startup/periodic thresholds, queue-delay admission, backlog suppression, failure
 and retry, manual refresh, collection removal and complete listings-plus-offers
-observations. `tests/worker-runner-lease.test.ts` covers long handlers, failure,
-shutdown waiting and renewal-timer cleanup. Consumer-policy updates are covered
+observations. `tests/worker-runner-lease.test.ts` advances the clock by two
+hours while a handler runs. It checks continued renewal while shutdown waits,
+ACK on success, NACK on failure and timer cleanup. Consumer-policy updates are covered
 in `tests/nats-consumer-config.test.ts`.
 
 The maintained broker fixture is separate from the offline suite:

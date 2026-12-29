@@ -20,7 +20,7 @@ import {
 } from "../src/infra/rpc/budget-metrics.js";
 import { NatsRpcBudget } from "../src/infra/rpc/nats-budget.js";
 import { NatsJetStreamQueue } from "../src/infra/queue/nats.js";
-import { runWorker } from "../src/runtime/worker-runner.js";
+import { runWorker } from "../src/application/worker-runner.js";
 import { RpcWorkScope } from "../src/infra/rpc/work-scope.js";
 import { QUEUE_NAMES } from "../src/domain/queues.js";
 import {

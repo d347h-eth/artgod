@@ -14,26 +14,6 @@ describe("worker acknowledgement renewal", () => {
     beforeEach(() => vi.useFakeTimers());
     afterEach(() => vi.useRealTimers());
 
-    it("requires an isolation boundary for renewable workers", async () => {
-        const queue: QueuePort = {
-            publish: vi.fn(),
-            subscribe: vi.fn(),
-            close: vi.fn(),
-        };
-        await expect(
-            runWorker(
-                queue,
-                {
-                    queue: QUEUE_NAMES.OrdersDomain,
-                    consumerName: "fixture",
-                    extendLeaseMs: 500,
-                },
-                async () => {},
-            ),
-        ).rejects.toThrow(/lease expiry/);
-        expect(queue.subscribe).not.toHaveBeenCalled();
-    });
-
     it("passes broker origin to the handler and defers lease contention without ACK or DLQ", async () => {
         let deliver!: (message: QueueMessage<unknown>) => Promise<void>;
         const publish = vi.fn();
@@ -87,7 +67,7 @@ describe("worker acknowledgement renewal", () => {
     });
 
     it.each([false, true])(
-        "renews through several ACK deadlines and clears timers on failure=%s",
+        "keeps renewing a multi-hour handler and clears timers on failure=%s",
         async (fails) => {
             let deliver!: (message: QueueMessage<unknown>) => Promise<void>;
             let active: Promise<void> | undefined;
@@ -116,11 +96,6 @@ describe("worker acknowledgement renewal", () => {
                     await barrier;
                     if (fails) throw new Error("fixture scan failed");
                 },
-                {
-                    onLeaseExpired: () => {
-                        throw Error("unexpected expiry");
-                    },
-                },
             );
             const message: QueueMessage<unknown> = {
                 data: {
@@ -141,8 +116,11 @@ describe("worker acknowledgement renewal", () => {
                 touch: vi.fn().mockResolvedValue(undefined),
             };
             active = deliver(message);
-            await vi.advanceTimersByTimeAsync(POLICY.extendLeaseMs * 10);
-            expect(message.touch).toHaveBeenCalledTimes(10);
+            const renewals = Math.ceil(
+                (2 * 60 * 60_000) / POLICY.extendLeaseMs,
+            );
+            await vi.advanceTimersByTimeAsync(POLICY.extendLeaseMs * renewals);
+            expect(message.touch).toHaveBeenCalledTimes(renewals);
             expect(message.ack).not.toHaveBeenCalled();
             let stopped = false;
             const stopping = stop().then(() => {
@@ -150,14 +128,14 @@ describe("worker acknowledgement renewal", () => {
             });
             await vi.advanceTimersByTimeAsync(POLICY.extendLeaseMs * 2);
             expect(stopped).toBe(false);
-            expect(message.touch).toHaveBeenCalledTimes(12);
+            expect(message.touch).toHaveBeenCalledTimes(renewals + 2);
             settle();
             await stopping;
             expect(message.ack).toHaveBeenCalledTimes(fails ? 0 : 1);
             expect(message.nack).toHaveBeenCalledTimes(fails ? 1 : 0);
             expect(vi.getTimerCount()).toBe(0);
             await vi.advanceTimersByTimeAsync(POLICY.ackWaitMs * 2);
-            expect(message.touch).toHaveBeenCalledTimes(12);
+            expect(message.touch).toHaveBeenCalledTimes(renewals + 2);
         },
     );
 });

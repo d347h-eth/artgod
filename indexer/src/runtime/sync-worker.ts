@@ -30,7 +30,7 @@ import { SYNC_WORK_COMPLETION } from "../domain/sync-work.js";
 import { SqliteSyncRangeCommit } from "../infra/storage/sqlite-sync-range-commit.js";
 import { SqliteReorgRecoveries } from "../infra/storage/sqlite-reorg-recoveries.js";
 import { SqliteQueueOutbox } from "../infra/queue/sqlite-queue-outbox.js";
-import { runWorker } from "./worker-runner.js";
+import { runWorker } from "../application/worker-runner.js";
 import { BidderIndex } from "../application/bidder-index.js";
 import type { JobEnvelope } from "../domain/jobs.js";
 import { QUEUE_NAMES } from "../domain/queues.js";
