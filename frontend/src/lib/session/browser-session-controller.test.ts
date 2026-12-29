@@ -44,6 +44,17 @@ function port(): BrowserSessionPort {
 }
 
 describe('browser session lifecycle', () => {
+	it('keeps a session active without sending activity when idle expiry is disabled', async () => {
+		const api = port();
+		const session = status();
+		session.session!.idleExpiresAt = null;
+		api.status = vi.fn(async () => session);
+		const controller = createBrowserSessionController(api);
+		await controller.refresh();
+		await controller.activity();
+		expect(api.activity).not.toHaveBeenCalled();
+		expect(get(controller.state).phase).toBe(BROWSER_SESSION_PHASE.Active);
+	});
 	it('does not refresh idle time during passive status polling', async () => {
 		const api = port();
 		const controller = createBrowserSessionController(api);

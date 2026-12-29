@@ -87,12 +87,13 @@ export const runtimeContract = {
         "runtime:operate": "Manage runtime"
     },
     "lifetimes": {
-        "absoluteSeconds": 28800,
-        "idleSeconds": 1800,
+        "absoluteSeconds": 31536000,
+        "idleSeconds": 0,
         "approvalSeconds": 30,
         "pairingSeconds": 300
     },
     "limits": {
+        "desktopLifetimeDays": 3650,
         "sessions": 2048,
         "pairings": 2048,
         "requestBodyBytes": 1048576,

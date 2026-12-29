@@ -206,7 +206,12 @@ export function createBrowserSessionController(port: BrowserSessionPort): Browse
 			);
 		},
 		activity() {
-			if (disposed || current.phase !== BROWSER_SESSION_PHASE.Active || current.busy) {
+			if (
+				disposed ||
+				current.phase !== BROWSER_SESSION_PHASE.Active ||
+				current.busy ||
+				!current.status?.session?.idleExpiresAt
+			) {
 				return Promise.resolve();
 			}
 			const started = revision;

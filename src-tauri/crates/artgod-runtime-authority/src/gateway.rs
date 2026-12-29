@@ -16,7 +16,7 @@ use tokio::sync::watch;
 
 use crate::contract::{number, text};
 use crate::server::{self, PeerRole};
-use crate::{AcceptOperation, Authority, ValidateScope};
+use crate::{AcceptOperation, Authority, SessionView, ValidateScope};
 
 #[derive(Clone)]
 pub(crate) struct GatewayState {
@@ -142,11 +142,15 @@ fn session_status(state: &GatewayState, token: &str) -> Result<Value, StatusCode
         .authority
         .lock()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let session = authority.session(token);
-    Ok(
-        json!({"authenticated":session.is_some(),"origin":state.origin,
-        "installationId":authority.installation_id(),"epoch":authority.epoch(),"session":session}),
-    )
+    Ok(session_body(state, &authority, authority.session(token)))
+}
+fn session_body(
+    state: &GatewayState,
+    authority: &Authority,
+    session: Option<SessionView>,
+) -> Value {
+    json!({"authenticated":session.is_some(),"origin":state.origin,
+        "installationId":authority.installation_id(),"epoch":authority.epoch(),"session":session})
 }
 
 /// Host/Origin/Fetch Metadata defend browser confused-deputy paths. Authentication
@@ -246,23 +250,19 @@ async fn public_request(State(state): State<GatewayState>, request: Request) -> 
         let Some(challenge) = body.get("challenge").and_then(Value::as_str) else {
             return error(StatusCode::BAD_REQUEST, "CHALLENGE_REQUIRED");
         };
-        let result = state
-            .authority
-            .lock()
-            .map_err(|_| ())
-            .and_then(|mut authority| authority.redeem(challenge, &proof, &token).map_err(|_| ()));
-        match result {
+        let mut authority = match state.authority.lock() {
+            Ok(value) => value,
+            Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "AUTHORITY_UNAVAILABLE"),
+        };
+        match authority.redeem(challenge, &proof, &token) {
             Ok(None) => StatusCode::NO_CONTENT.into_response(),
-            Ok(Some((session_token, _))) => {
-                let mut response = match session_status(&state, &session_token) {
-                    Ok(status) => json_response(status),
-                    Err(status) => return error(status, "AUTHORITY_UNAVAILABLE"),
-                };
+            Ok(Some((session_token, session))) => {
+                let mut response = json_response(session_body(&state, &authority, Some(session)));
                 set_cookie(
                     &mut response,
                     text("/cookies/session"),
                     &session_token,
-                    number("/lifetimes/absoluteSeconds"),
+                    authority.absolute_lifetime_seconds(),
                 );
                 set_cookie(&mut response, text("/cookies/pairing"), "", 0);
                 response

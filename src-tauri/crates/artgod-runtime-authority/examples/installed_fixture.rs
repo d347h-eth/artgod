@@ -1,7 +1,9 @@
 //! Maintained synthetic installed-runtime driver. See examples/installed_fixture.md.
 //! Stdout is a PRIVATE parent RPC pipe for native admission and test bidder credentials.
-use artgod_runtime_authority::{AdmissionInput, NativeRuntime, contract, nats_configuration};
-use artgod_runtime_identity::BrowserIdentity;
+use artgod_runtime_authority::{
+    AdmissionInput, AuthorityPolicy, NativeRuntime, contract, nats_configuration,
+};
+use artgod_runtime_identity::{BrowserIdentity, RuntimeIdentity};
 use artgod_sensitive_process::{ChildProcessContainment, prepare_process_containment};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -58,7 +60,10 @@ enum Request {
         session_id: String,
     },
     RevokeAll,
-    Restart,
+    Restart {
+        absolute_seconds: Option<u64>,
+        idle_seconds: Option<u64>,
+    },
     Stop,
 }
 
@@ -106,8 +111,15 @@ impl Fixture {
         public_port: u16,
         nats_port: u16,
         parent_alive: Arc<AtomicBool>,
+        policy: AuthorityPolicy,
     ) -> Result<Self, String> {
-        let runtime = NativeRuntime::start(browser, public_port, nats_port)?;
+        let runtime = NativeRuntime::start_with_policy(
+            browser,
+            public_port,
+            nats_port,
+            RuntimeIdentity::DEFAULT_LIFETIME_DAYS,
+            policy,
+        )?;
         let epoch_directory = config.directory.join(runtime.epoch());
         private_directory(&epoch_directory)?;
         let mut fixture = Self {
@@ -481,6 +493,7 @@ fn run() -> Result<(), String> {
         0,
         nats_port,
         parent_alive.clone(),
+        AuthorityPolicy::default(),
     )?);
     let public_port = reqwest::Url::parse(fixture.as_ref().unwrap().runtime.origin())
         .map_err(|_| "Invalid fixture origin")?
@@ -546,14 +559,25 @@ fn run() -> Result<(), String> {
                     .revoke_all();
                 Ok(current.status(&browser))
             }
-            Request::Restart => {
+            Request::Restart {
+                absolute_seconds,
+                idle_seconds,
+            } => {
                 drop(fixture.take());
+                let mut policy = AuthorityPolicy::default();
+                if let Some(absolute) = absolute_seconds {
+                    policy.absolute_lifetime = Duration::from_secs(absolute);
+                }
+                if let Some(idle) = idle_seconds {
+                    policy.idle_timeout = (idle != 0).then(|| Duration::from_secs(idle));
+                }
                 fixture = Some(Fixture::start(
                     &config,
                     &browser,
                     public_port,
                     nats_port,
                     parent_alive.clone(),
+                    policy,
                 )?);
                 Ok(fixture.as_ref().unwrap().status(&browser))
             }

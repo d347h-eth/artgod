@@ -7,6 +7,11 @@
 	import type { AdminSessionPort } from '$lib/admin/sessions/ports';
 	import { fixtureBrowserSession, fixtureNativeSession, SESSION_HARNESS } from '$lib/e2e/browser-session-fixtures';
 	const native = fixtureNativeSession(page.url.searchParams.has(SESSION_HARNESS.trustProfileParameter));
+	const customPolicy = page.url.searchParams.get(SESSION_HARNESS.sessionPolicyParameter) === SESSION_HARNESS.customPolicy;
+	if (customPolicy) {
+		native.absoluteLifetimeSeconds = 86400;
+		native.idleTimeoutSeconds = 90 * 60;
+	}
 	const hold = page.url.searchParams.get(SESSION_HARNESS.admissionParameter) === SESSION_HARNESS.heldAdmission;
 	const approval = Promise.withResolvers<boolean>();
 	const trustScenario = page.url.searchParams.get(SESSION_HARNESS.trustProfileParameter);
@@ -43,11 +48,15 @@
 		return structuredClone(native);
 	}
 	const adminPort: AdminSessionPort = {
-		status: async () => { statusCalls++; return sessionStatus(); },
+		status: async () => {
+			statusCalls++;
+			if (customPolicy) native.runtimeError = statusCalls === 2 ? SESSION_HARNESS.renewalWarning : null;
+			return sessionStatus();
+		},
 		admit: async (input) => {
 			lastAction = JSON.stringify(input);
 			if (hold && !(await approval.promise)) throw new Error('Fixture admission rejected');
-			native.sessions = [{ ...fixtureBrowserSession(true).session!, scopes: input.scopes }];
+			native.sessions = [{ ...fixtureBrowserSession(true, native).session!, scopes: input.scopes }];
 			return structuredClone(native.sessions);
 		},
 		revoke: async () => { native.sessions = []; return sessionStatus(); },

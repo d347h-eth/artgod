@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .into(),
         AuthorityPolicy {
             absolute_lifetime: Duration::from_secs(60),
-            idle_timeout: Duration::from_secs(30),
+            idle_timeout: Some(Duration::from_secs(30)),
             approval_lifetime: Duration::from_secs(30),
             pairing_lifetime: Duration::from_secs(30),
             capacity: 8,

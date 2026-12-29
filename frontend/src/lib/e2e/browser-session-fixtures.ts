@@ -11,6 +11,9 @@ export const SESSION_HARNESS = {
 	adminSurface: 'admin',
 	admissionParameter: 'admission',
 	heldAdmission: 'hold',
+	sessionPolicyParameter: 'session_policy',
+	customPolicy: 'custom',
+	renewalWarning: 'Browser certificate renewal failed. ArtGod will retry.',
 	workspaceSurface: 'workspace',
 	challenge: 'a'.repeat(64),
 	origin: 'https://artgod.localhost:42710',
@@ -28,7 +31,20 @@ export const SESSION_HARNESS = {
 	draftLabel: 'unsaved job name'
 } as const;
 
-export function fixtureBrowserSession(active: boolean): BrowserSessionStatus {
+type SessionTiming = Pick<
+	NativeBrowserSessionStatus,
+	'absoluteLifetimeSeconds' | 'idleTimeoutSeconds'
+>;
+
+const defaultTiming: SessionTiming = {
+	absoluteLifetimeSeconds: RUNTIME_SECURITY.lifetimes.absoluteSeconds,
+	idleTimeoutSeconds: RUNTIME_SECURITY.lifetimes.idleSeconds
+};
+
+export function fixtureBrowserSession(
+	active: boolean,
+	timing = defaultTiming
+): BrowserSessionStatus {
 	return {
 		authenticated: active,
 		origin: SESSION_HARNESS.origin,
@@ -38,8 +54,10 @@ export function fixtureBrowserSession(active: boolean): BrowserSessionStatus {
 			? {
 					id: 'browser-1',
 					scopes: [RUNTIME_SECURITY.scopes.catalogRead],
-					expiresAt: new Date(Date.now() + 8 * 3600_000).toISOString(),
-					idleExpiresAt: new Date(Date.now() + 30 * 60_000).toISOString()
+					expiresAt: new Date(Date.now() + timing.absoluteLifetimeSeconds * 1000).toISOString(),
+					idleExpiresAt: timing.idleTimeoutSeconds
+						? new Date(Date.now() + timing.idleTimeoutSeconds * 1000).toISOString()
+						: null
 				}
 			: null
 	};
@@ -97,8 +115,7 @@ export function fixtureNativeSession(showPackagedProfiles = false): NativeBrowse
 			const id = RUNTIME_SECURITY.scopes[key];
 			return { id, label: RUNTIME_SECURITY.scopeLabels[id] };
 		}),
-		absoluteLifetimeSeconds: RUNTIME_SECURITY.lifetimes.absoluteSeconds,
-		idleTimeoutSeconds: RUNTIME_SECURITY.lifetimes.idleSeconds,
+		...defaultTiming,
 		sessions: []
 	};
 }

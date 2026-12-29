@@ -7,6 +7,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+use crate::contract::number;
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Scope {
     pub id: String,
@@ -26,7 +28,7 @@ pub struct SessionView {
     pub id: String,
     pub scopes: Vec<String>,
     pub expires_at: String,
-    pub idle_expires_at: String,
+    pub idle_expires_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -99,7 +101,23 @@ impl PendingAdmission {
 struct Session {
     view: SessionView,
     absolute_deadline: Instant,
-    idle_deadline: Instant,
+    idle_deadline: Option<Instant>,
+}
+
+impl Session {
+    fn is_live(&self, now: Instant) -> bool {
+        now < self.absolute_deadline && self.idle_deadline.is_none_or(|deadline| now < deadline)
+    }
+
+    fn renew_idle(&mut self, now: Instant, timeout: Duration) {
+        let deadline = (now + timeout).min(self.absolute_deadline);
+        self.idle_deadline = Some(deadline);
+        self.view.idle_expires_at = Some(if deadline == self.absolute_deadline {
+            self.view.expires_at.clone()
+        } else {
+            wall_deadline(timeout)
+        });
+    }
 }
 
 pub struct Authority {
@@ -107,7 +125,7 @@ pub struct Authority {
     epoch: String,
     scopes: Vec<Scope>,
     absolute_lifetime: Duration,
-    idle_timeout: Duration,
+    idle_timeout: Option<Duration>,
     approval_lifetime: Duration,
     pairing_lifetime: Duration,
     capacity: usize,
@@ -118,10 +136,23 @@ pub struct Authority {
 
 pub struct AuthorityPolicy {
     pub absolute_lifetime: Duration,
-    pub idle_timeout: Duration,
+    pub idle_timeout: Option<Duration>,
     pub approval_lifetime: Duration,
     pub pairing_lifetime: Duration,
     pub capacity: usize,
+}
+
+impl Default for AuthorityPolicy {
+    fn default() -> Self {
+        let idle = number("/lifetimes/idleSeconds");
+        Self {
+            absolute_lifetime: Duration::from_secs(number("/lifetimes/absoluteSeconds")),
+            idle_timeout: (idle != 0).then(|| Duration::from_secs(idle)),
+            approval_lifetime: Duration::from_secs(number("/lifetimes/approvalSeconds")),
+            pairing_lifetime: Duration::from_secs(number("/lifetimes/pairingSeconds")),
+            capacity: number("/limits/sessions") as usize,
+        }
+    }
 }
 
 impl Authority {
@@ -144,14 +175,12 @@ impl Authority {
             || scopes.is_empty()
             || unique.len() != scopes.len()
             || capacity == 0
-            || [
-                absolute_lifetime,
-                idle_timeout,
-                approval_lifetime,
-                pairing_lifetime,
-            ]
-            .iter()
-            .any(Duration::is_zero)
+            || idle_timeout == Some(Duration::ZERO)
+            || absolute_lifetime
+                > Duration::from_secs(number("/limits/desktopLifetimeDays") * 86_400)
+            || [absolute_lifetime, approval_lifetime, pairing_lifetime]
+                .iter()
+                .any(Duration::is_zero)
         {
             return Err("Invalid native authority configuration".to_owned());
         }
@@ -160,7 +189,7 @@ impl Authority {
             epoch,
             scopes,
             absolute_lifetime,
-            idle_timeout,
+            idle_timeout: idle_timeout.map(|idle| idle.min(absolute_lifetime)),
             approval_lifetime,
             pairing_lifetime,
             capacity,
@@ -186,7 +215,7 @@ impl Authority {
         self.absolute_lifetime.as_secs()
     }
     pub fn idle_timeout_seconds(&self) -> u64 {
-        self.idle_timeout.as_secs()
+        self.idle_timeout.map_or(0, |timeout| timeout.as_secs())
     }
 
     /// The proof stays in an HttpOnly cookie. Only its digest enters the UI.
@@ -284,21 +313,22 @@ impl Authority {
             return Err("Session capacity reached".to_owned());
         }
         let token = random_token();
-        let idle = self.idle_timeout.min(self.absolute_lifetime);
-        let view = SessionView {
-            id: random_token(),
-            scopes: approval.scopes,
-            expires_at: wall_deadline(self.absolute_lifetime),
-            idle_expires_at: wall_deadline(idle),
-        };
-        self.sessions.insert(
-            digest(&token),
-            Session {
-                view: view.clone(),
-                absolute_deadline: Instant::now() + self.absolute_lifetime,
-                idle_deadline: Instant::now() + idle,
+        let now = Instant::now();
+        let mut session = Session {
+            view: SessionView {
+                id: random_token(),
+                scopes: approval.scopes,
+                expires_at: wall_deadline(self.absolute_lifetime),
+                idle_expires_at: None,
             },
-        );
+            absolute_deadline: now + self.absolute_lifetime,
+            idle_deadline: None,
+        };
+        if let Some(timeout) = self.idle_timeout {
+            session.renew_idle(now, timeout);
+        }
+        let view = session.view.clone();
+        self.sessions.insert(digest(&token), session);
         self.logout(previous_token);
         let _ = approval.claimed.send(view.id.clone());
         Ok(Some((token, view)))
@@ -310,23 +340,22 @@ impl Authority {
             return None;
         }
         let session = self.sessions.get(&digest(token))?;
-        let now = Instant::now();
-        (now < session.absolute_deadline && now < session.idle_deadline)
+        session
+            .is_live(Instant::now())
             .then(|| session.view.clone())
     }
 
     pub fn activity(&mut self, token: &str) -> Result<SessionView, String> {
-        self.session(token)
-            .ok_or("Browser session expired; reconnect through Admin")?;
+        self.ensure_open()?;
+        let now = Instant::now();
         let session = self
             .sessions
             .get_mut(&digest(token))
-            .expect("validated session");
-        let now = Instant::now();
-        let remaining = session.absolute_deadline.saturating_duration_since(now);
-        let idle = self.idle_timeout.min(remaining);
-        session.idle_deadline = now + idle;
-        session.view.idle_expires_at = wall_deadline(idle);
+            .filter(|session| session.is_live(now))
+            .ok_or("Browser session expired; reconnect through Admin")?;
+        if let Some(timeout) = self.idle_timeout {
+            session.renew_idle(now, timeout);
+        }
         Ok(session.view.clone())
     }
 
@@ -413,8 +442,7 @@ impl Authority {
     fn prune(&mut self) {
         let now = Instant::now();
         self.pairings.retain(|_, item| now < item.deadline);
-        self.sessions
-            .retain(|_, item| now < item.absolute_deadline && now < item.idle_deadline);
+        self.sessions.retain(|_, item| item.is_live(now));
     }
 }
 
@@ -445,6 +473,16 @@ mod tests {
             .to_owned()
     }
     fn authority() -> Authority {
+        authority_with(AuthorityPolicy {
+            absolute_lifetime: Duration::from_secs(1),
+            idle_timeout: Some(Duration::from_millis(80)),
+            approval_lifetime: Duration::from_millis(80),
+            pairing_lifetime: Duration::from_millis(80),
+            capacity: 4,
+        })
+        .unwrap()
+    }
+    fn authority_with(policy: AuthorityPolicy) -> Result<Authority, String> {
         Authority::new(
             "installation".to_owned(),
             "epoch".to_owned(),
@@ -454,15 +492,8 @@ mod tests {
                     label: key.to_owned(),
                 })
                 .into(),
-            AuthorityPolicy {
-                absolute_lifetime: Duration::from_secs(1),
-                idle_timeout: Duration::from_millis(80),
-                approval_lifetime: Duration::from_millis(80),
-                pairing_lifetime: Duration::from_millis(80),
-                capacity: 4,
-            },
+            policy,
         )
-        .unwrap()
     }
     fn admitted(authority: &mut Authority, scopes: Vec<String>) -> (String, SessionView) {
         let (proof, challenge, _) = authority.pair(None).unwrap();
@@ -482,6 +513,83 @@ mod tests {
             resource: serde_json::json!({"collection":1}),
             payload_digest: "ab".repeat(32),
         }
+    }
+    #[test]
+    fn default_session_has_only_an_absolute_deadline_even_after_activity() {
+        let mut authority = authority_with(AuthorityPolicy::default()).unwrap();
+        assert_eq!(authority.absolute_lifetime_seconds(), 31_536_000);
+        assert_eq!(authority.idle_timeout_seconds(), 0);
+        assert_eq!(authority.approval_lifetime, Duration::from_secs(30));
+        assert_eq!(authority.pairing_lifetime, Duration::from_secs(300));
+        let (token, view) = admitted(&mut authority, vec![scope("biddingConfigure")]);
+        let stored = &authority.sessions[&digest(&token)];
+        assert!(stored.idle_deadline.is_none());
+        assert!(stored.is_live(Instant::now() + Duration::from_secs(364 * 86_400)));
+        assert!(!stored.is_live(stored.absolute_deadline));
+        let touched = authority.activity(&token).unwrap();
+        assert_eq!(touched.expires_at, view.expires_at);
+        assert_eq!(
+            serde_json::to_value(touched).unwrap().get("idleExpiresAt"),
+            Some(&Value::Null)
+        );
+        let stored = authority.sessions.get_mut(&digest(&token)).unwrap();
+        assert!(stored.idle_deadline.is_none());
+        stored.absolute_deadline = Instant::now();
+        assert!(authority.session(&token).is_none());
+        assert!(authority.activity(&token).is_err());
+        assert!(authority.sessions().is_empty());
+    }
+
+    #[test]
+    fn activity_extends_only_enabled_idle_deadlines_and_never_past_absolute_expiry() {
+        let mut authority = authority_with(AuthorityPolicy {
+            absolute_lifetime: Duration::from_secs(600),
+            idle_timeout: Some(Duration::from_secs(60)),
+            ..Default::default()
+        })
+        .unwrap();
+        let (token, view) = admitted(&mut authority, vec![scope("biddingConfigure")]);
+        let key = digest(&token);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        authority.sessions.get_mut(&key).unwrap().idle_deadline = Some(deadline);
+        assert!(authority.session(&token).is_some());
+        assert_eq!(authority.sessions[&key].idle_deadline, Some(deadline));
+        let touched = authority.activity(&token).unwrap();
+        assert!(authority.sessions[&key].idle_deadline.unwrap() > deadline);
+        assert_eq!(touched.expires_at, view.expires_at);
+        assert!(touched.idle_expires_at.unwrap() < view.expires_at);
+
+        let mut capped = authority_with(AuthorityPolicy {
+            absolute_lifetime: Duration::from_secs(120),
+            idle_timeout: Some(Duration::from_secs(300)),
+            ..Default::default()
+        })
+        .unwrap();
+        let (token, view) = admitted(&mut capped, vec![scope("biddingConfigure")]);
+        assert_eq!(capped.idle_timeout_seconds(), 120);
+        assert_eq!(view.idle_expires_at.as_ref(), Some(&view.expires_at));
+        assert_eq!(
+            capped.activity(&token).unwrap().idle_expires_at,
+            Some(view.expires_at)
+        );
+    }
+
+    #[test]
+    fn explicit_zero_durations_are_invalid() {
+        assert!(
+            authority_with(AuthorityPolicy {
+                idle_timeout: Some(Duration::ZERO),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            authority_with(AuthorityPolicy {
+                absolute_lifetime: Duration::ZERO,
+                ..Default::default()
+            })
+            .is_err()
+        );
     }
     #[test]
     fn only_the_approved_profile_can_consume_the_selected_grant_once() {

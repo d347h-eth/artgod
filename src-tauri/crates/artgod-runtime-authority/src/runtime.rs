@@ -8,7 +8,8 @@ use crate::gateway::{GatewayLoop, GatewayState};
 use crate::server::{certificates, tls_config};
 use crate::session::random_token;
 use crate::{
-    Authority, ClientIdentity, RuntimeBootstrap, RuntimeTls, ServerIdentity, ServiceEndpoint,
+    Authority, AuthorityPolicy, ClientIdentity, RuntimeBootstrap, RuntimeTls, ServerIdentity,
+    ServiceEndpoint,
 };
 use artgod_runtime_identity::{BrowserIdentity, RuntimeIdentity, TlsIdentity};
 use serde_json::Value;
@@ -53,8 +54,26 @@ impl NativeRuntime {
         public_port: u16,
         nats_port: u16,
     ) -> Result<Self, String> {
+        Self::start_with_policy(
+            browser,
+            public_port,
+            nats_port,
+            RuntimeIdentity::DEFAULT_LIFETIME_DAYS,
+            AuthorityPolicy::default(),
+        )
+    }
+
+    /// Desktop settings are frozen for one epoch, including every later admission.
+    pub fn start_with_policy(
+        browser: &BrowserIdentity,
+        public_port: u16,
+        nats_port: u16,
+        identity_days: u64,
+        policy: AuthorityPolicy,
+    ) -> Result<Self, String> {
         let epoch = random_token()[..Self::EPOCH_LENGTH].to_owned();
-        let runtime_identity = RuntimeIdentity::new(&epoch).map_err(|error| error.to_string())?;
+        let runtime_identity = RuntimeIdentity::with_lifetime_days(&epoch, identity_days)
+            .map_err(|error| error.to_string())?;
         let public = TcpListener::bind((Ipv4Addr::LOCALHOST, public_port)).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AddrInUse {
                 "Userland HTTPS port is already in use"
@@ -124,13 +143,7 @@ impl NativeRuntime {
             browser.installation_id().to_owned(),
             epoch.clone(),
             scopes,
-            crate::AuthorityPolicy {
-                absolute_lifetime: Duration::from_secs(number("/lifetimes/absoluteSeconds")),
-                idle_timeout: Duration::from_secs(number("/lifetimes/idleSeconds")),
-                approval_lifetime: Duration::from_secs(number("/lifetimes/approvalSeconds")),
-                pairing_lifetime: Duration::from_secs(number("/lifetimes/pairingSeconds")),
-                capacity: number("/limits/sessions") as usize,
-            },
+            policy,
         )?));
         let peers = Arc::new(RwLock::new(HashMap::new()));
         let backend_client = http_client(&runtime_identity, &gateway_client, &endpoints.backend)?;
@@ -467,7 +480,12 @@ mod tests {
     #[test]
     fn native_https_admission_role_checks_revocation_and_restart() {
         let browser = BrowserIdentity::load_or_create(&directory().join("browser")).unwrap();
-        let native = NativeRuntime::start(&browser, 0, 44222).unwrap();
+        let policy = AuthorityPolicy {
+            absolute_lifetime: Duration::from_secs(2 * 86_400),
+            idle_timeout: Some(Duration::from_secs(600)),
+            ..AuthorityPolicy::default()
+        };
+        let native = NativeRuntime::start_with_policy(&browser, 0, 44222, 14, policy).unwrap();
         let client = browser_client(&browser, native.origin());
         let async_runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -496,10 +514,13 @@ mod tests {
             assert!(!rejected.headers().contains_key("set-cookie"));
             let redeemed = redeem(&proof_cookie).await.unwrap();
             assert_eq!(redeemed.status(), reqwest::StatusCode::OK);
-            let session_cookie = redeemed.headers().get_all("set-cookie").iter().map(|value|value.to_str().unwrap())
-                .find(|value|value.starts_with(text("/cookies/session"))).unwrap().split(';').next().unwrap().to_owned();
+            let header = redeemed.headers().get_all("set-cookie").iter().map(|value|value.to_str().unwrap())
+                .find(|value|value.starts_with(text("/cookies/session"))).unwrap();
+            assert!(header.contains("Max-Age=172800"), "Expected the configured two-day session lifetime");
+            let session_cookie = header.split(';').next().unwrap().to_owned();
             let status: Value = redeemed.json().await.unwrap();
             assert_eq!(status["authenticated"],true);
+            assert!(status["session"]["idleExpiresAt"].is_string());
             assert_eq!(approval.wait().await.unwrap(), status["session"]["id"]);
             let reused = redeem(&proof_cookie).await.unwrap();
             assert_eq!(reused.status(),reqwest::StatusCode::UNAUTHORIZED);
