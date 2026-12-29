@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { resolveMetadataSource } from "@artgod/shared/media/metadata-url-override";
+import { HTTP_RETRYABLE_STATUS } from "@artgod/shared/network/http-fetch-resilience";
 import type { Metrics } from "@artgod/shared/observability/metrics";
 import { logger } from "@artgod/shared/utils";
 import type { MetadataUpdatedToken } from "../../domain/metadata.js";
@@ -131,7 +132,8 @@ async function run(input: PollInput, signal: AbortSignal) {
             signal.throwIfAborted();
             if (!metadata) {
                 failures++;
-                const limited = status === 429;
+                const limited =
+                    status === HTTP_RETRYABLE_STATUS.TooManyRequests;
                 count(
                     limited
                         ? METADATA_POLL_RESULT.RateLimited

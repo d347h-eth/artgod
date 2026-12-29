@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+    HTTP_RETRYABLE_STATUS,
     fetchWithHttpResilience,
     fetchTokenMetadataResponse,
     getHttpFetchRetryDelayMs,
@@ -56,7 +57,11 @@ describe("fetchWithHttpResilience", () => {
         const fetchImpl = vi
             .fn<typeof fetch>()
             .mockRejectedValueOnce(new Error("network unavailable"))
-            .mockResolvedValueOnce(new Response("retry", { status: 503 }))
+            .mockResolvedValueOnce(
+                new Response("retry", {
+                    status: HTTP_RETRYABLE_STATUS.ServiceUnavailable,
+                }),
+            )
             .mockResolvedValueOnce(new Response("ok", { status: 200 }));
 
         const response = await fetchWithHttpResilience({
@@ -74,9 +79,11 @@ describe("fetchWithHttpResilience", () => {
     });
 
     it("throws the final retryable status after attempts are exhausted", async () => {
-        const fetchImpl = vi
-            .fn<typeof fetch>()
-            .mockResolvedValue(new Response("unavailable", { status: 503 }));
+        const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
+            new Response("unavailable", {
+                status: HTTP_RETRYABLE_STATUS.ServiceUnavailable,
+            }),
+        );
 
         await expect(
             fetchWithHttpResilience({

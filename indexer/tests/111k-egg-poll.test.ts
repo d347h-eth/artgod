@@ -10,6 +10,10 @@ import { createMigrationRunner } from "@artgod/shared/migrations";
 import { readCanonicalTokenTraits } from "@artgod/shared/database/canonical-traits";
 import { TOKEN_METADATA_IMAGE_SOURCE_FIELD } from "@artgod/shared/media/token-metadata-image-source";
 import { NFT111K_METADATA as META } from "@artgod/shared/extensions/111k";
+import {
+    HTTP_RETRY_AFTER_HEADER,
+    HTTP_RETRYABLE_STATUS,
+} from "@artgod/shared/network/http-fetch-resilience";
 import { createPrometheusMetrics } from "@artgod/shared/observability/metrics";
 import { COLLECTION_STATUS } from "@artgod/shared/types";
 import { logger } from "@artgod/shared/utils";
@@ -249,7 +253,10 @@ describe("111K direct egg polling", () => {
         const { start, observed, metrics } = await fixture(["1", "2", "3"]);
         const warn = vi.spyOn(logger, "warn");
         observed.mockResolvedValueOnce(
-            new Response("", { status: 429, headers: { "retry-after": "85" } }),
+            new Response("", {
+                status: HTTP_RETRYABLE_STATUS.TooManyRequests,
+                headers: { [HTTP_RETRY_AFTER_HEADER]: "85" },
+            }),
         );
         const before = changes();
         start();
@@ -258,7 +265,7 @@ describe("111K direct egg polling", () => {
         expect(warn).toHaveBeenCalledWith(
             POLL.rateLimited,
             expect.objectContaining({
-                status: 429,
+                status: HTTP_RETRYABLE_STATUS.TooManyRequests,
                 delayMs: 85_000,
                 collectionId,
             }),
@@ -359,7 +366,11 @@ describe("111K direct egg polling", () => {
         const { start, observed } = await fixture(["1", "2", "3", "4"]);
         observed
             .mockRejectedValueOnce(new Error("network unavailable"))
-            .mockResolvedValueOnce(new Response("", { status: 503 }))
+            .mockResolvedValueOnce(
+                new Response("", {
+                    status: HTTP_RETRYABLE_STATUS.ServiceUnavailable,
+                }),
+            )
             .mockResolvedValueOnce(new Response("invalid JSON"));
         const before = changes();
         start();
