@@ -968,6 +968,23 @@ test("runs the resolved WebView shell ACL test in build and release lanes", asyn
     assert.ok(workflow.includes(webviewShellAclTestCommand));
 });
 
+test("build and release require the browser identity tests on macOS", async () => {
+    for (const [file, job] of [
+        ["tauri-build-check.yml", macosPromptContainmentJobName],
+        ["tauri-release.yml", "build"],
+    ]) {
+        const workflow = await readFile(
+            path.join(workflowsDirectory, file),
+            "utf8",
+        );
+        assertRequiredCommandStepExactlyOnce(
+            extractWorkflowJob(workflow, job),
+            "Test browser trust and identity",
+            `cargo test --manifest-path ${DESKTOP_CARGO_PROJECTS.RuntimeIdentity.manifestPath} --locked`,
+        );
+    }
+});
+
 test("Linux build, reproduction and release check the browser trust dependency", async () => {
     const command =
         "cargo test --manifest-path " +

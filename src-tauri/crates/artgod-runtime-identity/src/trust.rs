@@ -11,7 +11,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -33,6 +33,7 @@ pub struct TrustTargetStatus {
     pub label: String,
     pub available: bool,
     pub enrolled: bool,
+    pub certificate_present: bool,
     pub message: Option<String>,
     pub conflicts: Vec<TrustConflict>,
     pub can_replace: bool,
@@ -53,12 +54,13 @@ pub struct TrustConflict {
 #[derive(Default)]
 struct Inspection {
     enrolled: bool,
+    certificate_present: bool,
     conflicts: Vec<TrustConflict>,
 }
 
 impl Inspection {
     fn single_conflict(&self) -> bool {
-        !self.enrolled && self.conflicts.len() == 1
+        !self.certificate_present && !self.enrolled && self.conflicts.len() == 1
     }
 
     fn ensure_clear(&self) -> Result<()> {
@@ -166,6 +168,8 @@ struct Target {
 }
 
 pub struct TrustManager {
+    #[cfg(test)]
+    security_fixture: Option<PathBuf>,
     fingerprint: String,
     expires_at: i64,
     root_path: PathBuf,
@@ -173,7 +177,8 @@ pub struct TrustManager {
     hostname: String,
     certutil: Option<PathBuf>,
     targets: Vec<Target>,
-    removal_only: bool,
+    // Public browser leaf only. A damaged identity allows removal without a leaf.
+    leaf_pem: Option<String>,
 }
 
 /// Held through identity replacement to prevent a concurrent native enrollment
@@ -183,12 +188,20 @@ pub struct TrustRemovalGuard {
 }
 
 impl TrustManager {
+    fn security_tool(&self) -> &Path {
+        #[cfg(test)]
+        if let Some(path) = &self.security_fixture {
+            return path;
+        }
+        Path::new("/usr/bin/security")
+    }
+
     pub fn discover(identity: &BrowserIdentity, paths: TrustPaths) -> Result<Self> {
         Self::discover_summary(
             identity.summary(),
             identity.root_certificate_path(),
             paths,
-            false,
+            Some(identity.leaf_certificate_pem().to_owned()),
         )
     }
 
@@ -196,19 +209,21 @@ impl TrustManager {
     /// stays disabled until native identity replacement has completed.
     pub fn discover_for_removal(directory: &Path, paths: TrustPaths) -> Result<Self> {
         let summary = BrowserIdentity::public_summary(directory)?;
-        Self::discover_summary(summary, directory.join("issuer.pem"), paths, true)
+        Self::discover_summary(summary, directory.join("issuer.pem"), paths, None)
     }
 
     fn discover_summary(
         summary: crate::BrowserIdentitySummary,
         root_path: PathBuf,
         paths: TrustPaths,
-        removal_only: bool,
+        leaf_pem: Option<String>,
     ) -> Result<Self> {
         if !paths.home.is_absolute() {
             return Err(IdentityError::InvalidInput("native home must be absolute"));
         }
         let mut manager = Self {
+            #[cfg(test)]
+            security_fixture: None,
             fingerprint: summary.root_fingerprint.clone(),
             expires_at: summary.root_expires_at,
             root_path,
@@ -216,7 +231,7 @@ impl TrustManager {
             hostname: summary.hostname,
             certutil: paths.certutil,
             targets: Vec::new(),
-            removal_only,
+            leaf_pem,
         };
         if cfg!(target_os = "linux") {
             // Chromium 146+ uses XDG_DATA_HOME unless the legacy NSS directory exists.
@@ -367,10 +382,12 @@ impl TrustManager {
         }
         let status = self.status()?;
         if status.targets.is_empty()
-            || status
-                .targets
-                .iter()
-                .any(|target| !target.available || target.enrolled || !target.conflicts.is_empty())
+            || status.targets.iter().any(|target| {
+                !target.available
+                    || target.enrolled
+                    || target.certificate_present
+                    || !target.conflicts.is_empty()
+            })
         {
             return Err(IdentityError::Trust("Remove this issuer from every listed browser store before replacing the identity; all stores must be readable.".to_owned()));
         }
@@ -413,9 +430,7 @@ impl TrustManager {
             Store::Nss { .. } if !self.certutil.as_ref().is_some_and(|p| p.is_file()) => {
                 Some("NSS certutil is missing. Install the NSS tools package, then refresh.")
             }
-            Store::Keychain(path)
-                if !path.is_file() || !Path::new("/usr/bin/security").is_file() =>
-            {
+            Store::Keychain(path) if !path.is_file() || !self.security_tool().is_file() => {
                 Some("The login Keychain is unavailable. Check Keychain Access, then refresh.")
             }
             _ => None,
@@ -433,8 +448,11 @@ impl TrustManager {
             id: target.id.clone(),
             label: target.label.clone(),
             available: message.is_none()
-                && (inspection.enrolled || inspection.conflicts.is_empty()),
+                && (inspection.certificate_present
+                    || inspection.enrolled
+                    || inspection.conflicts.is_empty()),
             enrolled: inspection.enrolled,
+            certificate_present: inspection.certificate_present,
             message,
             conflicts: inspection.conflicts,
             can_replace,
@@ -442,7 +460,7 @@ impl TrustManager {
     }
 
     fn ensure_installable(&self) -> Result<()> {
-        if self.removal_only {
+        if self.leaf_pem.is_none() {
             return Err(IdentityError::RepairRequired(
                 "damaged identity permits trust removal only; replace it before enrollment",
             ));
@@ -523,7 +541,7 @@ impl TrustManager {
             Store::Keychain(path) => {
                 // No -d: per-user, never the system/admin trust domain. Never sudo.
                 checked(
-                    Path::new("/usr/bin/security"),
+                    self.security_tool(),
                     &[
                         "add-trusted-cert".into(),
                         "-r".into(),
@@ -629,11 +647,13 @@ impl TrustManager {
                 }
             }
             Store::Keychain(path) => {
-                let security = Path::new("/usr/bin/security");
+                let security = self.security_tool();
                 // The old installation's PEM may be gone. Select its exact
                 // SHA-256 in the login Keychain and delete user trust only.
-                if expected == self.fingerprint {
-                    // Also clear user trust when the Keychain copy was already removed.
+                if expected == self.fingerprint && !self.keychain_issuers(path)?.certificate_present
+                {
+                    // Only standalone user trust can remain when the Keychain
+                    // copy was already removed outside ArtGod.
                     checked(
                         security,
                         &[
@@ -641,18 +661,22 @@ impl TrustManager {
                             self.root_path.clone().into_os_string(),
                         ],
                     )?;
-                    if !self.keychain_issuers(path)?.enrolled {
-                        return Ok(());
-                    }
+                    return Ok(());
                 }
-                let mut args = vec!["delete-certificate".into(), "-Z".into(), expected.into()];
-                if expected != self.fingerprint {
-                    args.push("-t".into());
-                }
-                args.push(path.clone().into_os_string());
-                checked(security, &args)?;
+                // Apple's -t handles missing user trust settings while retaining
+                // authorization failures. Never delete by common name.
+                checked(
+                    security,
+                    &[
+                        "delete-certificate".into(),
+                        "-Z".into(),
+                        expected.into(),
+                        "-t".into(),
+                        path.as_os_str().to_owned(),
+                    ],
+                )?;
                 let remaining = self.keychain_issuers(path)?;
-                if (expected == self.fingerprint && remaining.enrolled)
+                if (expected == self.fingerprint && remaining.certificate_present)
                     || remaining
                         .conflicts
                         .iter()
@@ -801,18 +825,31 @@ impl TrustManager {
             }
             Store::Keychain(path) => {
                 let mut result = self.keychain_issuers(path)?;
-                if !result.enrolled {
+                if !result.certificate_present {
                     return Ok(result);
                 }
+                let Some(leaf_pem) = &self.leaf_pem else {
+                    return Ok(result);
+                };
+                // Verify the real server leaf against effective Keychain trust.
+                // Supplying an explicit root would bypass the enrollment check.
+                let directory = self
+                    .root_path
+                    .parent()
+                    .ok_or(IdentityError::InvalidInput("issuer path has no parent"))?;
+                let mut leaf = tempfile::NamedTempFile::new_in(directory)?;
+                leaf.write_all(leaf_pem.as_bytes())?;
                 let output = run(
-                    Path::new("/usr/bin/security"),
+                    self.security_tool(),
                     &[
                         "verify-cert".into(),
                         "-c".into(),
-                        self.root_path.clone().into_os_string(),
+                        leaf.path().as_os_str().to_owned(),
                         "-p".into(),
                         "ssl".into(),
-                        "-n".into(),
+                        "-s".into(),
+                        self.hostname.clone().into(),
+                        "-L".into(),
                         "-q".into(),
                         "-k".into(),
                         path.clone().into_os_string(),
@@ -825,10 +862,12 @@ impl TrustManager {
     }
     fn keychain_issuers(&self, path: &Path) -> Result<Inspection> {
         let output = run(
-            Path::new("/usr/bin/security"),
+            self.security_tool(),
             &[
                 "find-certificate".into(),
                 "-a".into(),
+                "-c".into(),
+                ISSUER_PREFIX.into(),
                 "-p".into(),
                 path.as_os_str().to_owned(),
             ],
@@ -845,7 +884,7 @@ impl TrustManager {
             .map(str::trim)
         {
             if fingerprint(pem).ok().as_deref() == Some(&self.fingerprint) {
-                result.enrolled = true;
+                result.certificate_present = true;
             } else if let Some(other) = self.conflicting_issuer(pem) {
                 result.conflicts.push(other);
             }
@@ -1012,3 +1051,6 @@ fn run(binary: &Path, args: &[OsString]) -> Result<CommandOutput> {
             .map_err(|_| std::io::Error::other("trust output reader failed"))??,
     })
 }
+
+#[cfg(all(test, unix))]
+mod tests;

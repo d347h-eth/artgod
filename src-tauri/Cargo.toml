@@ -48,6 +48,9 @@ toml = "0.8"
 uuid = { version = "1.18.1", features = ["serde", "v4"] }
 zeroize = { version = "1.8", features = ["alloc"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 block-buffer = "=0.10.4"
 tauri = { version = "2.11.6", features = ["test"] }

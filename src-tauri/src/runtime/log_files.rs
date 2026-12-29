@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::Path;
 
 use super::process_registry::runtime_log_process_names;
@@ -6,9 +5,6 @@ use crate::desktop_log::ensure_current_desktop_log_file;
 
 /// Ensures known desktop runtime log files exist for the current UTC day.
 pub(crate) fn ensure_runtime_log_files(logs_dir: &Path) -> Result<(), String> {
-    fs::create_dir_all(logs_dir)
-        .map_err(|error| format!("Failed to create logs dir {}: {error}", logs_dir.display()))?;
-
     for process_name in runtime_log_process_names() {
         ensure_current_desktop_log_file(logs_dir, process_name)
             .map_err(|error| format!("Failed to provision {process_name} runtime log: {error}"))?;

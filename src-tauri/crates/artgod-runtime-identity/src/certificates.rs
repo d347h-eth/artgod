@@ -242,6 +242,9 @@ impl BrowserIdentity {
     pub fn root_certificate_pem(&self) -> &str {
         &self.stored.root_certificate_pem
     }
+    pub(crate) fn leaf_certificate_pem(&self) -> &str {
+        &self.stored.leaf_certificate_pem
+    }
     pub fn root_certificate_path(&self) -> PathBuf {
         self.directory.join(PUBLIC_ROOT_FILE)
     }
@@ -275,6 +278,15 @@ impl BrowserIdentity {
         if now.unix_timestamp() >= self.summary.root_expires_at {
             return Err(IdentityError::RepairRequired(
                 "installation issuer expired; remove its trust and replace the identity in native setup",
+            ));
+        }
+        // A renewed leaf starts later than its original installation issuer.
+        let leaf_der = pem_der(&self.stored.leaf_certificate_pem)?;
+        let (_, leaf) = parse_x509_certificate(&leaf_der)
+            .map_err(|_| IdentityError::RepairRequired("invalid browser certificate"))?;
+        if now.unix_timestamp() < leaf.validity().not_before.timestamp() {
+            return Err(IdentityError::RepairRequired(
+                "system clock predates this browser certificate",
             ));
         }
         if self.summary.leaf_expires_at > (now + Duration::days(RENEW_BEFORE_DAYS)).unix_timestamp()
@@ -381,6 +393,10 @@ impl RuntimeIdentity {
     pub fn expires_at(&self) -> i64 {
         self.expires.unix_timestamp()
     }
+    /// The CA and all service certificates share one epoch validity window.
+    pub fn not_before(&self) -> i64 {
+        certificate_start(self.created).unix_timestamp()
+    }
     pub fn principal(&self, role: &str) -> Result<String> {
         validate_label(role)?;
         Ok(format!("{role}.{}.{}", self.epoch, self.suffix))
@@ -421,6 +437,10 @@ fn validate_label(value: &str) -> Result<()> {
     Ok(())
 }
 
+fn certificate_start(created: OffsetDateTime) -> OffsetDateTime {
+    created - Duration::minutes(CLOCK_SKEW_MINUTES)
+}
+
 fn ca_params(
     label: &str,
     hostname: &str,
@@ -433,7 +453,7 @@ fn ca_params(
     params.distinguished_name.push(DnType::CommonName, label);
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    params.not_before = now - Duration::minutes(CLOCK_SKEW_MINUTES);
+    params.not_before = certificate_start(now);
     params.not_after = expires;
     let mut excluded = vec![
         GeneralSubtree::IpAddress(
@@ -468,7 +488,7 @@ fn issue(
     let mut params = CertificateParams::new(vec![hostname.to_owned()])?;
     params.distinguished_name = DistinguishedName::new();
     params.distinguished_name.push(DnType::CommonName, hostname);
-    params.not_before = now - Duration::minutes(CLOCK_SKEW_MINUTES);
+    params.not_before = certificate_start(now);
     params.not_after = expires;
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     params.extended_key_usages = vec![usage];

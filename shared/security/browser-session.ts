@@ -48,6 +48,8 @@ export type BrowserTrustTarget = {
     label: string;
     available: boolean;
     enrolled: boolean;
+    /** The login Keychain can contain the CA without effective TLS trust. */
+    certificatePresent?: boolean;
     message: string | null;
     conflicts: BrowserTrustConflict[];
     canReplace: boolean;

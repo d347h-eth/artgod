@@ -38,12 +38,22 @@ pub struct RuntimeEndpoints {
 }
 
 impl NativeRuntime {
+    const EPOCH_LENGTH: usize = 32;
+
+    /// Recognize only the canonical process epoch used for private artifacts.
+    pub fn is_epoch(value: &str) -> bool {
+        value.len() == Self::EPOCH_LENGTH
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    }
+
     pub fn start(
         browser: &BrowserIdentity,
         public_port: u16,
         nats_port: u16,
     ) -> Result<Self, String> {
-        let epoch = random_token()[..32].to_owned();
+        let epoch = random_token()[..Self::EPOCH_LENGTH].to_owned();
         let runtime_identity = RuntimeIdentity::new(&epoch).map_err(|error| error.to_string())?;
         let public = TcpListener::bind((Ipv4Addr::LOCALHOST, public_port)).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AddrInUse {
@@ -178,6 +188,9 @@ impl NativeRuntime {
     }
     pub fn expires_at(&self) -> i64 {
         self.runtime_identity.expires_at()
+    }
+    pub fn not_before(&self) -> i64 {
+        self.runtime_identity.not_before()
     }
     pub fn is_accepting(&self) -> bool {
         self.authority

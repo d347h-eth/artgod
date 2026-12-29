@@ -1,7 +1,6 @@
-use artgod_runtime_identity::{
-    BrowserHost, BrowserIdentity, RuntimeIdentity,
-    trust::{TrustManager, TrustPaths},
-};
+#[cfg(target_os = "linux")]
+use artgod_runtime_identity::trust::{TrustManager, TrustPaths};
+use artgod_runtime_identity::{BrowserHost, BrowserIdentity, RuntimeIdentity};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -9,7 +8,9 @@ use std::{
 };
 use x509_parser::{pem::parse_x509_pem, prelude::parse_x509_certificate};
 
+#[cfg(target_os = "linux")]
 mod support;
+#[cfg(target_os = "linux")]
 use support::{test_certutil, test_certutil_command};
 
 fn test_directory() -> PathBuf {
@@ -24,6 +25,24 @@ fn test_directory() -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
     directory
+}
+
+#[test]
+fn renewed_leaf_rejects_a_clock_before_its_start_even_when_the_root_is_valid() {
+    let dir = test_directory();
+    let now = SystemTime::now();
+    let mut identity = BrowserIdentity::load_or_create_at(&dir, now).unwrap();
+    let renewal = now + Duration::from_secs(25 * 86400);
+    assert!(identity.renew_if_due(renewal).unwrap());
+    assert!(
+        !identity
+            .renew_if_due(renewal - Duration::from_secs(30))
+            .unwrap()
+    );
+    assert!(identity.renew_if_due(now).is_err());
+    drop(identity);
+    assert!(BrowserIdentity::load_or_create_at(&dir, now).is_err());
+    BrowserIdentity::load_or_create_at(&dir, renewal).unwrap();
 }
 
 #[test]
@@ -150,6 +169,7 @@ fn private_permissions_and_symlinks_are_rejected() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn isolated_nss_enroll_repair_remove_preserves_unrelated_trust() {
     let base = test_directory();
@@ -214,6 +234,7 @@ fn isolated_nss_enroll_repair_remove_preserves_unrelated_trust() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn public_export_substitution_cannot_enroll_another_issuer() {
     let base = test_directory();
@@ -244,6 +265,7 @@ fn public_export_substitution_cannot_enroll_another_issuer() {
     assert!(!manager.status().unwrap().targets[0].enrolled);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn damaged_identity_allows_only_removal_until_verified_replacement() {
     let base = test_directory();
@@ -289,6 +311,7 @@ fn damaged_identity_allows_only_removal_until_verified_replacement() {
     assert_ne!(replacement.root_fingerprint(), fingerprint);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn enrolled_firefox_profile_remains_discoverable_after_registry_change() {
     let base = test_directory();
@@ -343,6 +366,7 @@ fn enrolled_firefox_profile_remains_discoverable_after_registry_change() {
     manager.assert_removed(identity.root_fingerprint()).unwrap();
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn replacement_guard_prevents_concurrent_reenrollment_of_retired_root() {
     let base = test_directory();
@@ -415,6 +439,7 @@ fn separate_development_identity_has_a_stable_validated_address() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn conflicting_issuer_is_reported_before_install_and_rechecked_after_discovery() {
     let root = test_directory();
@@ -464,6 +489,7 @@ fn conflicting_issuer_is_reported_before_install_and_rechecked_after_discovery()
     other.remove(&target.id, second.root_fingerprint()).unwrap();
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn previous_trust_is_removed_only_from_the_reviewed_store() {
     let root = test_directory();
@@ -544,6 +570,7 @@ fn previous_trust_is_removed_only_from_the_reviewed_store() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn replacement_rechecks_stale_selection_and_preflights_before_removal() {
     let root = test_directory();
@@ -657,6 +684,7 @@ fn replacement_rechecks_stale_selection_and_preflights_before_removal() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn packaged_browsers_use_existing_profile_stores_only() {
     use std::os::unix::fs::symlink;
@@ -738,6 +766,7 @@ fn packaged_browsers_use_existing_profile_stores_only() {
     assert!(!home.join(".local/share/pki/nssdb").exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_snap_refresh_cannot_redirect_a_stale_selection() {
     use std::os::unix::fs::symlink;

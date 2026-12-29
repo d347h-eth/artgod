@@ -93,6 +93,24 @@ struct BotMutationReservation {
 }
 
 impl BotLifecycleCoordinator {
+    /// A cancelled lease only requests shutdown. The controller releases its
+    /// active slot after the bot has exited and its output threads have joined.
+    /// Core status is already starting/restarting, so no new bot can commit.
+    pub(crate) fn prepare_core_start(&self, timeout: std::time::Duration) -> Result<(), String> {
+        self.invalidate_core();
+        let (state, _) = self
+            .inner
+            .changed
+            .wait_timeout_while(self.lock_state()?, timeout, |state| {
+                state.bots.values().any(|slot| slot.active.is_some())
+            })
+            .map_err(|_| "Failed to wait for trading bot shutdown".to_owned())?;
+        if state.bots.values().any(|slot| slot.active.is_some()) {
+            return Err("Trading bot shutdown has not finished. Stop the bot before restarting infrastructure.".to_owned());
+        }
+        Ok(())
+    }
+
     /// Reserves a bot generation before any asynchronous start work begins.
     pub(crate) fn reserve_start(&self, bot_kind: BotKind) -> Result<BotStartReservation, String> {
         let mut state = self.lock_state()?;
@@ -535,6 +553,53 @@ mod tests {
         lifecycle.invalidate_core();
 
         assert!(worker.is_cancelled());
+    }
+
+    #[test]
+    fn restart_waits_for_every_prior_bot_controller_to_finish() {
+        let lifecycle = BotLifecycleCoordinator::default();
+        let mut workers = Vec::new();
+        for kind in [BotKind::Bidding, BotKind::Sniping] {
+            let start = lifecycle.reserve_start(kind).unwrap();
+            lifecycle.commit_start(&start, || Ok(())).unwrap();
+            workers.push((kind, start.worker_lease()));
+        }
+        let other = lifecycle.clone();
+        let (tx, rx) = mpsc::channel();
+        let gate = thread::spawn(move || {
+            tx.send(other.prepare_core_start(Duration::from_secs(3)))
+                .unwrap();
+        });
+        for _ in 0..1000 {
+            if workers.iter().all(|(_, worker)| worker.is_cancelled()) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        for (kind, worker) in workers {
+            assert!(worker.is_cancelled());
+            assert_eq!(
+                rx.recv_timeout(Duration::from_millis(25)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            );
+            lifecycle.finish_controller(kind, worker.generation());
+        }
+        rx.recv_timeout(Duration::from_secs(1)).unwrap().unwrap();
+        gate.join().unwrap();
+    }
+
+    #[test]
+    fn restart_cannot_bypass_unfinished_controller_after_timeout() {
+        let lifecycle = BotLifecycleCoordinator::default();
+        let start = lifecycle.reserve_start(BotKind::Bidding).unwrap();
+        lifecycle.commit_start(&start, || Ok(())).unwrap();
+        let generation = start.generation();
+        drop(start);
+        assert!(lifecycle.prepare_core_start(Duration::ZERO).is_err());
+        lifecycle.finish_controller(BotKind::Bidding, generation + 1);
+        assert!(lifecycle.prepare_core_start(Duration::ZERO).is_err());
+        lifecycle.finish_controller(BotKind::Bidding, generation);
+        lifecycle.prepare_core_start(Duration::ZERO).unwrap();
     }
 
     #[test]

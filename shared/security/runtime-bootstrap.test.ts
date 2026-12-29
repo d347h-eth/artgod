@@ -14,6 +14,30 @@ function frame(value: unknown): Buffer {
 }
 
 describe("native bootstrap channel", () => {
+    it("rejects a close without EOF during a partial bootstrap", async () => {
+        const input = new PassThrough();
+        let closed = 0;
+        const result = readRuntimeBootstrapFrame(input, () => closed++, 250);
+        input.write(frame({ test: true }).subarray(0, 7));
+        input.destroy();
+        await expect(result).rejects.toThrow("before handoff");
+        expect(closed).toBe(1);
+    });
+
+    it("treats a close without EOF as parent death after handoff", async () => {
+        const input = new PassThrough();
+        let closed = 0;
+        const result = readRuntimeBootstrapFrame(input, () => closed++);
+        input.write(frame({ test: true }));
+        await result;
+        const stopped = new Promise<void>((resolve) =>
+            input.once("close", resolve),
+        );
+        input.destroy();
+        await stopped;
+        expect(closed).toBe(1);
+    });
+
     it("assembles fragmented handoff and keeps EOF as a parent lifetime fence", async () => {
         const input = new PassThrough();
         let closed = 0;
@@ -25,7 +49,7 @@ describe("native bootstrap channel", () => {
         expect(await result).toEqual({ version: 1, test: true });
         expect(closed).toBe(0);
         input.end();
-        await new Promise<void>((resolve) => input.once("end", resolve));
+        await new Promise<void>((resolve) => input.once("close", resolve));
         expect(closed).toBe(1);
     });
 
