@@ -36,9 +36,12 @@
 	// Stop invalidates codes and grants even when the Browser tab stays open.
 	$effect(() => {
 		if (!infraRunning && status?.epoch) {
-			actionRevision++;
-			pending = null;
-			feedback = null;
+			// Native trust and identity operations outlive the runtime epoch.
+			if (pending === 'admit' || pending === 'revoke' || pending === 'revokeAll') {
+				actionRevision++;
+				pending = null;
+			}
+			if (feedback?.section === 'connect' || feedback?.section === 'sessions') feedback = null;
 			status.epoch = '';
 			status.sessions = [];
 			challenge = '';
@@ -215,6 +218,7 @@
 					</div>
 					{#each status.trust.targets as target (target.id)}
 						{@const previous = target.conflicts.find((item) => review?.target === target.id && review.previousFingerprint === item.fingerprint)}
+						{@const currentPresent = target.enrolled || target.certificatePresent}
 						<div class="admin-setting-row">
 							<span class="admin-setting-label-cell">browser profile</span>
 							<div class="admin-setting-value">
@@ -232,6 +236,8 @@
 											{/if}
 										</p>
 									{/if}
+								{:else if target.certificatePresent && !target.enrolled}
+									<p class="runtime-warn">Certificate present. Browser trust unconfirmed.</p>
 								{:else}
 									<p class={target.enrolled ? 'runtime-pass' : 'muted'}>
 										{target.enrolled ? 'installed' : 'not installed'}
@@ -263,7 +269,7 @@
 							</div>
 						{:else if target.conflicts.length}
 							<div class="runtime-controls">
-								{#if target.enrolled}
+								{#if currentPresent}
 									{@render removeCurrent(target, fingerprint)}
 								{:else if target.canReplace}
 									<button type="button" class="action-button-positive" disabled={busy}
@@ -289,8 +295,10 @@
 							{/if}
 						{:else}
 							<div class="runtime-controls">
-								{#if target.enrolled}
+								{#if currentPresent}
 									{@render removeCurrent(target, fingerprint)}
+								{/if}
+								{#if target.enrolled}
 									<button type="button" class="action-button-positive" disabled={busy || !target.available || !!target.message}
 										aria-label={`repair ${target.label}`}
 										onclick={() => void action('repairTrust', target.id,
@@ -311,7 +319,7 @@
 						{/if}
 						{@render result(target.id)}
 					{/each}
-					{#if status.trust.targets.length > 0 && status.trust.targets.every((target) => target.available && !target.enrolled && !target.conflicts.length && !target.message)}
+					{#if status.trust.targets.length > 0 && status.trust.targets.every((target) => target.available && !target.enrolled && !target.certificatePresent && !target.conflicts.length && !target.message)}
 						{#if feedback?.section !== 'trust'}
 							<p class="muted">
 								{infraStopped

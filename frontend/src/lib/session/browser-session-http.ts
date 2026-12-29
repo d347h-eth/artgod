@@ -29,7 +29,8 @@ export function createBrowserSessionHttpPort(fetchFn: typeof fetch = fetch): Bro
 		return response.json() as Promise<T>;
 	}
 	return {
-		status: async () => read<BrowserSessionStatus>(await request(RUNTIME_SECURITY.routes.session)),
+		status: async (signal) =>
+			read<BrowserSessionStatus>(await request(RUNTIME_SECURITY.routes.session, undefined, signal)),
 		pair: async () =>
 			read<BrowserPairingChallenge>(await request(RUNTIME_SECURITY.routes.pairing, {})),
 		async redeem(challenge, signal) {
@@ -38,8 +39,10 @@ export function createBrowserSessionHttpPort(fetchFn: typeof fetch = fetch): Bro
 			if (response.status === 401) return undefined;
 			return read<BrowserSessionStatus>(response);
 		},
-		activity: async () =>
-			read<BrowserSessionStatus>(await request(RUNTIME_SECURITY.routes.activity, {})),
+		async activity() {
+			const response = await request(RUNTIME_SECURITY.routes.activity, {});
+			return response.status === 401 ? null : read<BrowserSessionStatus>(response);
+		},
 		async logout() {
 			if (!(await request(RUNTIME_SECURITY.routes.logout, {})).ok)
 				throw new Error('Browser logout failed');

@@ -8,7 +8,9 @@
 	import type { ApiTraitRangeFilter, ApiCollectionBiddingTraitFilterJoinMode } from '$lib/api-types';
 	import { browser } from '$app/env';
 	import { goto } from '$app/navigation';
-	import { onMount, tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
+	import { useCatalogBidding } from '$lib/catalog-bidding';
+	import { useWorkspaceActive } from '$lib/session/browser-session-context';
 	import { DEFAULT_PAGE_LIMIT } from '@artgod/shared/config/pagination';
 	import {
 		DEFAULT_BIDDING_BID_BOOK_LIVE_REFRESH_CONFIG,
@@ -111,6 +113,7 @@
 		collection: ApiCollection | null;
 		media: ApiTokenMediaState;
 		token: ApiTokenDetail | null;
+		biddingAvailable?: boolean;
 		biddingSettings?: ApiBiddingCollectionSettings;
 		priceTiers?: ApiBiddingPriceTier[];
 		trustOpenSeaSignedZoneTraitOffers?: boolean;
@@ -157,8 +160,11 @@
 	);
 	const tokenBiddingDraft = $derived(resolveTokenBiddingDraft());
 
-	onMount(() => {
-		const refresh = startBiddingBidBookLiveRefresh({
+	const workspaceActive = useWorkspaceActive();
+	const bidding = useCatalogBidding(() => data?.biddingAvailable !== false);
+	$effect(() => {
+		if (!workspaceActive() || !bidding.canRead()) return;
+		const refresh = untrack(() => startBiddingBidBookLiveRefresh({
 			refresh: () => refreshTokenBiddingData(),
 			intervalMs: () =>
 				biddingBidBookLivePollIntervalMs(
@@ -168,8 +174,9 @@
 			onNextUpdate: (nextUpdateAtMs) => {
 				tokenBiddingNextUpdateAtMs = nextUpdateAtMs;
 			}
-		});
+		}));
 		return () => {
+			tokenBiddingRefreshRequestId += 1;
 			refresh.stop();
 		};
 	});
@@ -183,10 +190,22 @@
 		tokenDetailMediaPending = false;
 		tokenBiddingJob = data?.tokenBiddingJob ?? null;
 		tokenBiddingBidBook = data?.tokenBiddingBidBook ?? emptyBiddingBidBook();
+		tokenDetailRequestId += 1;
+		tokenBiddingRefreshRequestId += 1;
+	});
+
+	// A reconnect reloads page data. Keep the editor for the same permitted
+	// target, but never carry it to another token or across a loss of access.
+	const biddingTarget = $derived(
+		bidding.canManage() && data?.collection && data.token
+			? JSON.stringify([data.collection.chainId, data.collection.collectionId, data.token.tokenId])
+			: null
+	);
+	$effect(() => {
+		biddingTarget;
 		selectedTokenBidBookBid = null;
 		selectedTokenTraitTarget = null;
 		tokenBiddingPanelOpen = false;
-		tokenDetailRequestId += 1;
 	});
 
 	function collectionHref(): string {
@@ -293,11 +312,11 @@
 	}
 
 	function shouldShowTokenBidBook(): boolean {
-		return !!data?.chain && !!data.collection && !!displayedToken;
+		return bidding.canRead() && !!data?.chain && !!data.collection && !!displayedToken;
 	}
 
 	function shouldShowTokenBiddingAutomation(): boolean {
-		return !IS_PUBLIC_DEPLOYMENT && !!data?.chain && !!data.collection && !!displayedToken;
+		return bidding.canManage() && !!data?.chain && !!data.collection && !!displayedToken;
 	}
 
 	function onTokenBiddingJobChange(nextJob: ApiBiddingJob | null): void {
@@ -698,6 +717,7 @@
 	}
 
 	async function refreshTokenBiddingData(): Promise<void> {
+		if (!workspaceActive() || !bidding.canRead()) return;
 		if (!browser || !data?.chain || !data.collection || !displayedToken) {
 			return;
 		}
@@ -983,7 +1003,7 @@
 				makerBidHref={bidBookMakerHref}
 				onFilterTraitDemandGroup={onBidBookTraitFilter}
 				canSelectBid={canSelectTokenDetailBidBookBid}
-				onSelectBid={IS_PUBLIC_DEPLOYMENT ? null : onBidBookSelectBid}
+				onSelectBid={bidding.canManage() ? onBidBookSelectBid : null}
 				showRowActions={false}
 			/>
 		{/if}

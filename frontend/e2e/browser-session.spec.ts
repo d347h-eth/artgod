@@ -10,6 +10,7 @@ import {
 	BIDDING_AUTOMATION_E2E_COLLECTION_BASE_PATH,
 	BIDDING_E2E_CHAIN,
 	BIDDING_E2E_COLLECTION,
+	BIDDING_E2E_HOLDER_ADDRESS,
 	buildBiddingE2eCollectionDetailData,
 	buildBiddingE2eTokenDetailData,
 	resolveBiddingE2eTokenMedia
@@ -18,6 +19,7 @@ import { LOCAL_STORAGE_KEYS } from '../src/lib/local-storage-keys';
 import { TEST_IDS } from '../src/lib/test-ids';
 import { installBiddingAutomationApiMock } from './helpers/bidding-automation-api';
 import { installBrowserSessionMock } from './helpers/browser-session';
+import { BLOCKSPACE_E2E, buildBlockspaceE2EState } from './blockspace-fixtures';
 
 const { routes, headers, operationOutcomes, operationRecovery } = RUNTIME_SECURITY;
 
@@ -98,10 +100,12 @@ test('retries collection discovery when the session expired after the document l
 	const path = '/' + data.chain.slug + '/' + data.collection.slug;
 	const views = buildCollectionViewsPath(data.chain.slug, data.collection.slug);
 	let active = false;
+	const checked = Promise.withResolvers<void>();
 	await installBiddingAutomationApiMock(page);
-	await page.route(`**${routes.session}`, (route) =>
-		route.fulfill({ json: fixtureBrowserSession(active) })
-	);
+	await page.route(`**${routes.session}`, async (route) => {
+		await checked.promise;
+		await route.fulfill({ json: fixtureBrowserSession(active) });
+	});
 	await page.route(
 		(url) => url.pathname === views,
 		(route) =>
@@ -127,6 +131,13 @@ test('retries collection discovery when the session expired after the document l
 	const connecting = page.getByRole('heading', { name: 'Connect to ArtGod' });
 	const kinds = page.getByRole('group', { name: 'Token kind' });
 	await expect(connecting).toBeVisible();
+	try {
+		// The route loader already observed a 401 before this boundary mounted.
+		await expect(page.getByText('Checking connection…')).toBeVisible();
+	} finally {
+		checked.resolve();
+	}
+	await expect(page.getByRole('button', { name: 'check connection', exact: true })).toBeEnabled();
 	await expect(kinds).toHaveCount(0);
 	active = true;
 	await page.getByRole('button', { name: 'check connection', exact: true }).click();
@@ -137,6 +148,105 @@ test('retries collection discovery when the session expired after the document l
 
 const tokenId = '101';
 const tokenJobPath = `**/${tokenId}/bidding/job`;
+
+test('catalog-only browsers can open a collection, holder and token without bidding requests after load', async ({
+	page
+}, info) => {
+	await installBiddingAutomationApiMock(page);
+	await installBrowserSessionMock(page, [RUNTIME_SECURITY.scopes.catalogRead]);
+	const grid = buildBiddingE2eCollectionDetailData(new URLSearchParams());
+	const detail = buildBiddingE2eTokenDetailData(tokenId, new URLSearchParams());
+	const path = '/' + grid.chain.slug + '/' + grid.collection.slug;
+	await page.route('**/api/runtime/config', (route) =>
+		route.fulfill({
+			json: { bidding: { bidBookLiveRefresh: { normalPollMs: 100, competitivePollMs: 100 } } }
+		})
+	);
+	await page.route(
+		(url) => url.pathname === '/api' + path,
+		(route) =>
+			route.fulfill({
+				json: { ...grid, traits: { facets: grid.facets, selected: [], selectedRanges: [] } }
+			})
+	);
+	await page.route(
+		(url) => url.pathname === '/api' + path + '/' + tokenId,
+		(route) => route.fulfill({ json: detail })
+	);
+	const denied: string[] = [];
+	await page.route('**/api/**/bidding/**', (route) => {
+		const request = route.request();
+		expect(request.method()).toBe('GET');
+		denied.push(new URL(request.url()).pathname);
+		return route.fulfill({ status: 403, json: {} });
+	});
+	await page.clock.install();
+	for (const [label, href] of [
+		['collection', path],
+		['holder', path + '/holders/' + BIDDING_E2E_HOLDER_ADDRESS],
+		['token', path + '/' + tokenId + '?returnPath=%2F%2Felsewhere.invalid']
+	]) {
+		await page.goto(href);
+		if (label === 'token') {
+			await expect(page.getByRole('link', { name: 'back to collection' })).toHaveAttribute(
+				'href',
+				new RegExp('^' + path + '(?:\\?|$)')
+			);
+			await expect(page.getByText('bid-book feed', { exact: true })).toHaveCount(0);
+		} else {
+			await expect(page.getByTestId(TEST_IDS.TokenCard).first()).toBeVisible();
+			await expect(page.getByRole('link', { name: 'offers', exact: true })).toHaveCount(0);
+		}
+		await expect(page.getByTestId(TEST_IDS.TokenCardBiddingToggle)).toHaveCount(0);
+		await expect(page.getByRole('button', { name: /^(bid on|tiers$)/i })).toHaveCount(0);
+		await expect(page.getByTestId(TEST_IDS.BiddingPanel)).toHaveCount(0);
+		const initialReads = denied.length;
+		await page.clock.fastForward(1_000);
+		await page.screenshot({ path: info.outputPath(`catalog-${label}.png`), fullPage: true });
+		expect(denied.length).toBe(initialReads);
+	}
+});
+
+test('rechecks bidding controls when a browser reconnects to an open token', async ({
+	page
+}, info) => {
+	const { catalogRead, biddingRead, biddingConfigure } = RUNTIME_SECURITY.scopes;
+	const grant: string[] = [catalogRead, biddingRead, biddingConfigure];
+	let active = true;
+	for (const path of [routes.session, routes.activity]) {
+		await page.route(`**${path}`, (route) => {
+			const status = fixtureBrowserSession(active);
+			if (status.session) status.session.scopes = grant;
+			return route.fulfill({ json: status });
+		});
+	}
+	await page.clock.install();
+	const { panel } = await openBiddingJob(page);
+	const floor = panel.locator('#bidding-automation-floor');
+	await floor.fill('0.17');
+	const connection = page.getByRole('heading', { name: 'Connect to ArtGod' });
+	async function reconnect() {
+		active = false;
+		await page.clock.fastForward(5_000);
+		await expect(connection).toBeVisible();
+		active = true;
+		await page.getByRole('button', { name: 'check connection', exact: true }).click();
+		await expect(connection).toBeHidden();
+	}
+	await reconnect();
+	await expect(floor).toBeVisible();
+	await expect(floor).toHaveValue('0.17');
+	grant.pop();
+	await reconnect();
+	await expect(page.getByText('bid-book feed', { exact: true })).toBeVisible();
+	await expect(panel).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'bid on token' })).toHaveCount(0);
+	await page.screenshot({ path: info.outputPath('bidding-read.png'), fullPage: true });
+	grant.pop();
+	await reconnect();
+	await expect(page.getByText('bid-book feed', { exact: true })).toHaveCount(0);
+	await expect(panel).toHaveCount(0);
+});
 
 async function openBiddingJob(page: Page) {
 	const data = buildBiddingE2eTokenDetailData(tokenId, new URLSearchParams());
@@ -293,6 +403,31 @@ test('preserves an unconfirmed pause for a safe manual retry', async ({ page }, 
 	await page.screenshot({ path: info.outputPath('job-paused.png'), fullPage: true });
 });
 
+test('allows removal of an untrusted Keychain certificate before replacing the identity', async ({
+	page
+}, info) => {
+	const query = new URLSearchParams({
+		[SESSION_HARNESS.surfaceParameter]: SESSION_HARNESS.adminSurface,
+		[SESSION_HARNESS.trustProfileParameter]: SESSION_HARNESS.partialKeychain
+	});
+	await page.goto(`${SESSION_HARNESS.path}?${query}`);
+	await page.getByRole('button', { name: 'browser', exact: true }).click();
+	const trust = page.getByRole('region', { name: 'Browser trust' });
+	const remove = trust.getByRole('button', { name: 'remove Test browser profile' });
+	const replace = trust.getByRole('button', { name: 'replace certificate identity' });
+	await expect(remove).toBeEnabled();
+	await expect(replace).toHaveCount(0);
+	await expect(trust.getByText('installed', { exact: true })).toHaveCount(0);
+	await expect(
+		trust.getByRole('button', { name: 'install for Test browser profile' })
+	).toBeEnabled();
+	await page.screenshot({ path: info.outputPath('partial-keychain.png') });
+	await remove.click();
+	await expect(remove).toHaveCount(0);
+	await expect(replace).toBeVisible();
+	await page.screenshot({ path: info.outputPath('keychain-removed.png') });
+});
+
 async function openTrustConflict(page: Page, scenario = '') {
 	const query = new URLSearchParams({
 		[SESSION_HARNESS.surfaceParameter]: SESSION_HARNESS.adminSurface,
@@ -365,6 +500,23 @@ test('replaces only the reviewed browser trust after inline confirmation', async
 	await expect(page.getByLabel('Userland launches')).toHaveText('0');
 	await expect(page.getByText(/Browser trust replaced/)).toBeVisible();
 	await page.screenshot({ path: info.outputPath('trust-replaced.png') });
+});
+
+test('keeps a native trust operation pending when infra stops', async ({ page }, info) => {
+	const { trust, replace, name } = await openTrustConflict(page, SESSION_HARNESS.holdInstall);
+	await replace.click();
+	await trust.getByRole('button', { name: 'replace trust', exact: true }).click();
+	const replacing = trust.getByRole('button', { name: /replacing/ });
+	await expect(replacing).toBeDisabled();
+	await page.evaluate(() => window.runtimeRecoveryFixture.stopped());
+	await expect(page.getByText('Start infra to connect a browser.')).toBeVisible();
+	await expect(replacing).toBeDisabled();
+	await expect(page.getByRole('button', { name: 'refresh', exact: true })).toBeDisabled();
+	await page.screenshot({ path: info.outputPath('trust-stopped-pending.png'), fullPage: true });
+	await page.getByRole('button', { name: 'finish test install' }).click();
+	await expect(trust.getByRole('button', { name: `repair ${name}` })).toBeEnabled();
+	await expect(trust.getByText(/Browser trust replaced/)).toBeVisible();
+	await page.screenshot({ path: info.outputPath('trust-stopped-done.png'), fullPage: true });
 });
 
 test('details allow removing the previous trust without installing the current CA', async ({
@@ -623,6 +775,63 @@ test('revoking all while waiting clears the code and ignores late completion', a
 	await expect(page.getByText('All connections and pending approvals revoked.')).toBeVisible();
 	await expect(page.getByRole('alert')).toHaveCount(0);
 	await expect(page.getByLabel('Userland launches')).toHaveText('0');
+});
+
+test('pauses blockspace refresh during pairing and resumes it after approval', async ({
+	page
+}, info) => {
+	let active = true;
+	let reads = 0;
+	await page.route(BLOCKSPACE_E2E.apiPattern, async (route) => {
+		reads++;
+		if (!active) return route.fulfill({ status: 401, json: {} });
+		await route.fulfill({
+			json: await buildBlockspaceE2EState(new URL(route.request().url()).searchParams)
+		});
+	});
+	await page.route(`**${routes.activity}`, (route) => route.fulfill({ status: 401, json: {} }));
+	await page.route(`**${routes.session}`, (route) =>
+		route.fulfill({ json: fixtureBrowserSession(active) })
+	);
+	await page.route(`**${routes.pairing}`, (route) =>
+		route.fulfill({
+			json: {
+				...fixtureBrowserSession(false),
+				challenge: SESSION_HARNESS.challenge,
+				expiresAt: new Date(Date.now() + 300_000).toISOString()
+			}
+		})
+	);
+	let claims = 0;
+	await page.route(`**${routes.redeem}`, (route) => {
+		claims++;
+		return route.fulfill(active ? { json: fixtureBrowserSession(true) } : { status: 204 });
+	});
+	await page.clock.install();
+	await page.goto(BLOCKSPACE_E2E.path);
+	const workspace = page.getByRole('combobox', { name: 'context', exact: true });
+	await expect(workspace).toBeVisible();
+	active = false;
+	await page.keyboard.press('Tab');
+	await expect(workspace).toBeHidden();
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	await page.getByRole('button', { name: 'create connection code' }).click();
+	const code = page.getByLabel('connection code', { exact: true });
+	await expect(code).toHaveValue(SESSION_HARNESS.challenge);
+	const locked = reads;
+	await page.clock.fastForward(6_000);
+	await expect.poll(() => claims).toBeGreaterThan(0);
+	await expect(code).toHaveValue(SESSION_HARNESS.challenge);
+	expect(reads).toBe(locked);
+	await page.screenshot({ path: info.outputPath('reconnect-while-paused.png') });
+	active = true;
+	await page.getByRole('button', { name: 'check connection', exact: true }).click();
+	await expect(workspace).toBeVisible();
+	await expect.poll(() => reads).toBeGreaterThan(locked);
+	const resumed = reads;
+	await page.clock.fastForward(5_000);
+	await expect.poll(() => reads).toBeGreaterThan(resumed);
+	await page.screenshot({ path: info.outputPath('reconnect-resumed.png') });
 });
 
 test('keeps unsaved forms while a revoked browser reconnects', async ({ page }, info) => {

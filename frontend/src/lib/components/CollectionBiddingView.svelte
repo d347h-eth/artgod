@@ -10,7 +10,8 @@
 	import { browser } from '$app/env';
 	import { goto } from '$app/navigation';
 	import { bidScopeSupportsOwnStateFilter } from '@artgod/shared/trading/bid-book-own-state';
-	import { onMount, tick, untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
+	import { useWorkspaceActive } from '$lib/session/browser-session-context';
 	import type {
 		CollectionBiddingBidBookOwnStateFilter,
 		CollectionBiddingBidBookPriceTierFilter,
@@ -353,8 +354,10 @@
 		resolveBidBookTraitDemandGroupPreview(collection?.extensions ?? [])
 	);
 
-	onMount(() => {
-		const refresh = startBiddingBidBookLiveRefresh({
+	const workspaceActive = useWorkspaceActive();
+	$effect(() => {
+		if (!workspaceActive()) return;
+		const refresh = untrack(() => startBiddingBidBookLiveRefresh({
 			refresh: () => refreshCollectionBiddingData(),
 			intervalMs: () =>
 				biddingBidBookLivePollIntervalMs(activeBidBook.state.source, bidBookLiveRefreshConfig),
@@ -362,7 +365,7 @@
 				bidBookNextUpdateAtMs = nextUpdateAtMs;
 				bidBookMetadataNowMs = Date.now();
 			}
-		});
+		}));
 		const metadataTimer = window.setInterval(() => {
 			bidBookMetadataNowMs = Date.now();
 		}, BID_BOOK_RELATIVE_TIME_TICK_MS);

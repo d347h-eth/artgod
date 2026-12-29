@@ -1,3 +1,4 @@
+import { optionalBiddingRead } from '$lib/catalog-bidding';
 import { withTokenGridRecovery } from '$lib/token-grid-load';
 import { publicCollectionScopeForLoad } from '$lib/runtime/public-site-context';
 import { error, redirect } from '@sveltejs/kit';
@@ -75,7 +76,9 @@ const loadPage = async ({ parent, fetch, params, setHeaders, url }: Parameters<P
 	try {
 		const [responseWithHeaders, priceTiersResponse, runtimeConfigResponse] = await Promise.all([
 			getCollectionDetailWithHeaders(fetch, params.chain_ref, params.collection_ref, query),
-			getCollectionBiddingPriceTiers(fetch, params.chain_ref, params.collection_ref),
+			optionalBiddingRead(
+				getCollectionBiddingPriceTiers(fetch, params.chain_ref, params.collection_ref)
+			),
 			getRuntimeConfig(fetch)
 		]);
 		forwardQueryCacheResponseHeaders(setHeaders, responseWithHeaders.headers);
@@ -92,8 +95,9 @@ const loadPage = async ({ parent, fetch, params, setHeaders, url }: Parameters<P
 			requestCursor: query.get('cursor') ?? null,
 			tokenStatus,
 			displayMode,
-			biddingSettings: priceTiersResponse.settings,
-			priceTiers: priceTiersResponse.tiers,
+			biddingAvailable: priceTiersResponse !== null,
+			biddingSettings: priceTiersResponse?.settings ?? defaultBiddingCollectionSettings(),
+			priceTiers: priceTiersResponse?.tiers ?? [],
 			trustOpenSeaSignedZoneTraitOffers:
 				runtimeConfigResponse.bidding.trustOpenSeaSignedZoneTraitOffers,
 			bidBookLiveRefreshConfig: runtimeConfigResponse.bidding.bidBookLiveRefresh,

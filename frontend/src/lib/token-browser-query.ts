@@ -14,7 +14,7 @@ import {
 	normalizeMediaMode,
 	type CollectionMediaPreferenceInput
 } from '$lib/media-mode';
-import { normalizeBasePath, withQuery } from '$lib/route-paths';
+import { normalizeBasePath, sameOriginPath, withQuery } from '$lib/route-paths';
 import {
 	appendNormalizedTraitParams,
 	appendNormalizedTraitRangeParams,
@@ -187,6 +187,17 @@ export function buildTokenDetailHref(params: {
 			: `${normalizeBasePath(params.basePath)}/${encodeURIComponent(params.tokenId)}`,
 		suffix
 	);
+}
+
+// Both token routes receive path and query separately from the token browser.
+export function tokenReturnState({ searchParams, origin }: URL) {
+	const backPath = sameOriginPath(searchParams.get('returnPath'), origin)?.pathname ?? null;
+	const query = searchParams.get('returnQuery')?.trim();
+	const cursor = searchParams.get('returnCursor')?.trim();
+	return {
+		backPath,
+		backQuery: query || (cursor ? new URLSearchParams({ cursor }).toString() : null)
+	};
 }
 
 export function parseDisplayMode(raw: string | null): TokenBrowserDisplayMode {

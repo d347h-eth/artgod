@@ -1,4 +1,5 @@
 import { writable, type Readable } from 'svelte/store';
+import { sameOriginPath } from '$lib/route-paths';
 import { isSessionScope, RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
 import type {
 	BrowserPairingChallenge,
@@ -34,11 +35,12 @@ export type BrowserSessionState = {
 };
 
 export interface BrowserSessionPort {
-	status(): Promise<BrowserSessionStatus>;
+	status(signal: AbortSignal): Promise<BrowserSessionStatus>;
 	pair(): Promise<BrowserPairingChallenge>;
 	/** Pending approval returns null. A consumed or invalid code returns undefined. */
 	redeem(challenge: string, signal: AbortSignal): Promise<BrowserSessionStatus | null | undefined>;
-	activity(): Promise<BrowserSessionStatus>;
+	/** A rejected session is different from a transport failure. */
+	activity(): Promise<BrowserSessionStatus | null>;
 	logout(): Promise<void>;
 }
 
@@ -66,10 +68,12 @@ export function createBrowserSessionController(port: BrowserSessionPort): Browse
 	let revision = 0;
 	let disposed = false;
 	let pendingRefresh: Promise<void> | null = null;
-	let claim: AbortController | null = null;
-	function cancelClaim() {
-		claim?.abort();
-		claim = null;
+	let refreshController: AbortController | null = null;
+	function cancelRefresh() {
+		revision++;
+		refreshController?.abort();
+		refreshController = null;
+		pendingRefresh = null;
 	}
 	function update(patch: Partial<BrowserSessionState>): void {
 		if (disposed) return;
@@ -95,8 +99,8 @@ export function createBrowserSessionController(port: BrowserSessionPort): Browse
 		recovery: string
 	): Promise<void> {
 		if (disposed || current.busy) return;
-		cancelClaim();
-		const started = ++revision;
+		cancelRefresh();
+		const started = revision;
 		update({ busy: true, error: null });
 		try {
 			const result = await work();
@@ -143,16 +147,16 @@ export function createBrowserSessionController(port: BrowserSessionPort): Browse
 			if (disposed || current.busy) return Promise.resolve();
 			if (pendingRefresh) return pendingRefresh;
 			const started = revision;
+			const attempt = new AbortController();
+			refreshController = attempt;
 			pendingRefresh = (async () => {
 				try {
 					const pairing = current.pairing;
 					if (!pairing) {
-						const status = await port.status();
+						const status = await port.status(attempt.signal);
 						if (started === revision) accept(status);
 						return;
 					}
-					const attempt = new AbortController();
-					claim = attempt;
 					// A stale tab must present its original code even when another
 					// tab has replaced their shared pairing cookie.
 					if (Date.parse(pairing.expiresAt) > Date.now()) {
@@ -169,7 +173,7 @@ export function createBrowserSessionController(port: BrowserSessionPort): Browse
 					}
 					// A cookie may already have arrived before a lost response, or
 					// another tab in this profile may have completed admission.
-					const status = await port.status();
+					const status = await port.status(attempt.signal);
 					if (started !== revision) return;
 					accept(status);
 					if (!status.authenticated) {
@@ -183,8 +187,11 @@ export function createBrowserSessionController(port: BrowserSessionPort): Browse
 						});
 					}
 				} finally {
-					claim = null;
-					pendingRefresh = null;
+					// A superseded status read can finish during a new redemption.
+					if (refreshController === attempt) {
+						refreshController = null;
+						pendingRefresh = null;
+					}
 				}
 			})();
 			return pendingRefresh;
@@ -206,11 +213,13 @@ export function createBrowserSessionController(port: BrowserSessionPort): Browse
 			return port
 				.activity()
 				.then((status) => {
-					if (started === revision) accept(status);
+					if (started !== revision || current.phase !== BROWSER_SESSION_PHASE.Active) return;
+					if (!status?.authenticated) this.lock();
+					else accept(status);
 				})
 				.catch(() => {
 					// A failed heartbeat is not evidence that native renewed the session.
-					if (started === revision)
+					if (started === revision && current.phase === BROWSER_SESSION_PHASE.Active)
 						update({
 							phase: BROWSER_SESSION_PHASE.Unavailable,
 							error: 'The connection could not be checked. Retry.'
@@ -227,34 +236,28 @@ export function createBrowserSessionController(port: BrowserSessionPort): Browse
 			);
 		},
 		lock() {
-			cancelClaim();
-			revision += 1;
-			update({ phase: BROWSER_SESSION_PHASE.Locked, pairing: null, busy: false });
+			// A mounted view can finish a rejected request while the user is
+			// already reconnecting. That response belongs to the old session.
+			if (
+				disposed ||
+				current.phase === BROWSER_SESSION_PHASE.Locked ||
+				current.phase === BROWSER_SESSION_PHASE.Unavailable
+			)
+				return;
+			cancelRefresh();
+			update({ phase: BROWSER_SESSION_PHASE.Locked, status: null, error: null, busy: false });
 		},
 		dispose() {
-			cancelClaim();
+			cancelRefresh();
 			disposed = true;
-			revision += 1;
 		}
 	};
 }
 
 /** Reject open redirects, protocol-relative URLs and parser-normalized backslashes. */
 export function safeSessionReturnPath(value: string | null, origin: string): string {
-	if (
-		!value ||
-		!value.startsWith('/') ||
-		value.startsWith('//') ||
-		/[\\\u0000-\u001f]/.test(value)
-	) {
-		return '/';
-	}
-	try {
-		const url = new URL(value, origin);
-		return url.origin === origin && url.pathname !== RUNTIME_SECURITY.browser.connectPath
-			? `${url.pathname}${url.search}`
-			: '/';
-	} catch {
-		return '/';
-	}
+	const url = sameOriginPath(value, origin);
+	return url && url.pathname !== RUNTIME_SECURITY.browser.connectPath
+		? `${url.pathname}${url.search}`
+		: '/';
 }

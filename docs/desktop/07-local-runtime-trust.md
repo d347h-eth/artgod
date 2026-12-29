@@ -124,6 +124,10 @@ runtime. A failed startup also closes the gateway before a retry.
    View collections. Admin warns before granting API access without it.
    Userland shows the granted permissions and offers reconnection in that case.
    Granting another permission never adds View collections implicitly.
+   That grant alone permits collection, token and holder browsing. A denied
+   optional bidding read leaves those pages usable. Bidding controls require
+   the relevant grants on the current session. Locked workspaces keep drafts
+   mounted and suspend live refresh until access returns.
 4. The gateway owns Secure, HttpOnly, host-only, SameSite Strict session cookies.
    It preserves CSRF/operation identity, strips supplied authority headers and
    forwards the actual caller over private mutual TLS.
