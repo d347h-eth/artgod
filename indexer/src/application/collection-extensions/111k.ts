@@ -171,6 +171,7 @@ export const nft111kEggPoll: CollectionMetadataPoll = {
     contract: NFT111K_MAINNET_CONTRACT_ADDRESS,
     trait: { key: NFT111K_METADATA.Type, value: NFT111K_METADATA.Egg },
     minimumSweepMs: 15 * MINUTE_MS,
+    refreshArtifacts: false,
     includes: (id) => normalizeEvmTokenId(id) === id && isArtworkId(BigInt(id)),
     createUriReader(rpc) {
         let base: string | undefined;

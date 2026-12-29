@@ -34,6 +34,9 @@ import { METADATA_PROBE_FAILURE as FAILURE } from "../src/ports/metadata.js";
 import { createMetadataPollFollowups } from "../src/application/metadata/pending-followups.js";
 import { METADATA_REFRESH_REASON } from "../src/domain/domain-jobs.js";
 import { METADATA_PENDING_REASON } from "../src/domain/metadata-pending.js";
+import { METADATA_REFRESH_RUN_STATUS } from "../src/domain/metadata-refresh-followups.js";
+import { METADATA_STATS_DEDUPE_BUCKET_MS } from "../src/application/metadata/stats-recompute.js";
+import { QUEUE_NAMES } from "../src/domain/queues.js";
 import { SqliteCollectionExtensions } from "../src/infra/collection-extensions/sqlite.js";
 import { SqliteImageCachePolicyResolver } from "../src/infra/media/sqlite-image-cache-policy.js";
 import { HttpMetadataFetcher } from "../src/infra/metadata/http-fetcher.js";
@@ -415,6 +418,41 @@ describe("111K direct egg polling", () => {
             url,
         );
         expect(observed).toHaveBeenCalledTimes(14);
+    });
+
+    it("settles hatches directly with one stats job per ten-second window and an image job per hatch", async () => {
+        const { start, observed } = await fixture(["1", "2", "3"]);
+        vi.setSystemTime(
+            2 * METADATA_STATS_DEDUPE_BUCKET_MS - POLL.intervalMs * 2,
+        );
+        observed.mockImplementation(async () => Response.json(artwork));
+        start();
+        await vi.advanceTimersByTimeAsync(POLL.intervalMs * 2);
+        expect(
+            db
+                .prepare(
+                    "SELECT COUNT(*) AS n FROM metadata_refresh_runs WHERE collection_id=? AND status=?",
+                )
+                .get(collectionId, METADATA_REFRESH_RUN_STATUS.Finalized),
+        ).toEqual({ n: 3 });
+        expect(
+            db
+                .prepare(
+                    "SELECT COUNT(*) AS n FROM metadata_refresh_extension_artifact_tasks",
+                )
+                .get(),
+        ).toEqual({ n: 0 });
+        const jobs = (queue: string) =>
+            db
+                .prepare(
+                    "SELECT COUNT(*) AS n FROM queue_outbox WHERE queue_name=?",
+                )
+                .get(queue);
+        expect(jobs(QUEUE_NAMES.CollectionExtensionArtifacts)).toEqual({
+            n: 0,
+        });
+        expect(jobs(QUEUE_NAMES.MetadataStats)).toEqual({ n: 2 });
+        expect(jobs(QUEUE_NAMES.TokenImageCache)).toEqual({ n: 3 });
     });
 
     it("keeps request starts a second apart even when SQLite delays the first check", async () => {

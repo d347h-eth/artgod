@@ -15,6 +15,7 @@ import {
 } from "../src/application/metadata/pending-followups.js";
 import { advanceChainSyncRevision } from "../src/infra/storage/sqlite-chain-revisions.js";
 import { QUEUE_NAMES } from "../src/domain/queues.js";
+import { nft111kEggPoll } from "../src/application/collection-extensions/111k.js";
 import { METADATA_PENDING_REASON } from "../src/domain/metadata-pending.js";
 import { SqliteMetadataRefreshFollowups } from "../src/infra/metadata/sqlite-refresh-followups.js";
 import { SqliteQueueOutbox } from "../src/infra/queue/sqlite-queue-outbox.js";
@@ -792,7 +793,11 @@ describe("local trait catalog lifecycle", () => {
                 snapshot,
                 artwork,
                 (updated) => {
-                    retain(updated, "observation");
+                    retain(
+                        updated,
+                        "observation",
+                        nft111kEggPoll.refreshArtifacts,
+                    );
                     if (fail) throw new Error("failed follow-up");
                 },
             );
@@ -826,10 +831,7 @@ describe("local trait catalog lifecycle", () => {
             block_number: 108,
         });
         expect(jobs().sort()).toEqual(
-            [
-                QUEUE_NAMES.CollectionExtensionArtifacts,
-                QUEUE_NAMES.TokenImageCache,
-            ].sort(),
+            [QUEUE_NAMES.MetadataStats, QUEUE_NAMES.TokenImageCache].sort(),
         );
         drain();
         expect(values(published(), id)).toEqual(driMi);

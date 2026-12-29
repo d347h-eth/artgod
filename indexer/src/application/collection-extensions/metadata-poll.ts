@@ -78,7 +78,11 @@ type PollInput = {
     rpc: Pick<RpcProviderPort, "readContract">;
     fetcher: MetadataProbePort;
     metrics: Metrics;
-    afterWrite(updated: MetadataUpdatedToken, observationId: string): void;
+    afterWrite(
+        updated: MetadataUpdatedToken,
+        observationId: string,
+        refreshArtifacts: boolean,
+    ): void;
 };
 
 /** One serial lane across enabled installs. Nothing is retained until a confirmed transition. */
@@ -259,7 +263,12 @@ async function run(input: PollInput, signal: AbortSignal) {
                     scope,
                     token,
                     metadata,
-                    (result) => input.afterWrite(result, observationId),
+                    (result) =>
+                        input.afterWrite(
+                            result,
+                            observationId,
+                            policy.refreshArtifacts,
+                        ),
                 );
             } catch (error) {
                 // A failed transaction leaves this token eligible for the next sweep.
