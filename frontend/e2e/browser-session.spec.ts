@@ -403,6 +403,111 @@ test('preserves an unconfirmed pause for a safe manual retry', async ({ page }, 
 	await page.screenshot({ path: info.outputPath('job-paused.png'), fullPage: true });
 });
 
+test('first launch can install trust before starting and copy the workspace address', async ({ page }, info) => {
+	await page.setViewportSize({ width: 768, height: 1024 });
+	const query = new URLSearchParams({
+		[SESSION_HARNESS.surfaceParameter]: SESSION_HARNESS.adminSurface,
+		[SESSION_HARNESS.trustProfileParameter]: SESSION_HARNESS.firstLaunch
+	});
+	await page.goto(`${SESSION_HARNESS.path}?${query}`);
+	const launch = page.getByLabel('Admin launch sequence');
+	const browser = launch.getByRole('button', { name: 'browser', exact: true });
+	const warning = launch.getByRole('button', { name: 'Warning details' });
+	const enter = launch.getByRole('button', { name: 'enter the userland', exact: true });
+	await expect(launch.locator('button')).toHaveText([
+		'browser', 'start infra with defaults', /enter the userland\s*↗/, 'config', 'stop infra', 'shutdown'
+	]);
+	await expect(page.getByRole('navigation', { name: 'Admin sections' }).getByRole('button'))
+		.toHaveText(['runtime', 'wallets', 'bots']);
+	await expect(enter).toBeDisabled();
+	for (const width of [480, 650, 768]) {
+		await page.setViewportSize({ width, height: 1024 });
+		expect(await launch.locator('button').evaluateAll((buttons) =>
+			buttons.every((button) => button.scrollWidth <= button.clientWidth + 1)
+		)).toBe(true);
+		await page.screenshot({ path: info.outputPath(`setup-defaults-${width}.png`) });
+	}
+	await warning.focus();
+	await expect(warning.getByRole('tooltip')).toContainText('Install browser trust');
+	await page.screenshot({ path: info.outputPath('setup-first-launch.png') });
+	await browser.click();
+	const trust = page.getByRole('region', { name: 'Browser trust' });
+	await expect(trust.getByText(/Close the browser/)).toBeVisible();
+	const copy = trust.getByRole('button', { name: 'copy address' });
+	await page.evaluate(() => {
+		Object.defineProperty(navigator, 'clipboard', {
+			configurable: true,
+			value: { writeText: async (value: string) => { document.body.dataset.copied = value; } }
+		});
+	});
+	await copy.click();
+	await expect(page.locator('body')).toHaveAttribute('data-copied', SESSION_HARNESS.origin);
+	await expect(trust.getByText('Address copied.')).toBeVisible();
+	await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { value: undefined }); });
+	await copy.click();
+	await expect(trust.getByText('Select and copy the address manually.')).toBeVisible();
+	await page.screenshot({ path: info.outputPath('setup-copy-fallback.png') });
+	await trust.getByRole('button', { name: 'install for Test browser profile' }).click();
+	await expect(trust.getByText(/Browser trust installed\. Start infra/)).toBeVisible();
+	await expect(warning).toHaveCount(0);
+	await expect(enter).toBeDisabled();
+	await page.screenshot({ path: info.outputPath('setup-installed-stopped.png') });
+	await launch.getByRole('button', { name: 'start infra with defaults' }).click();
+	await page.waitForFunction(() => window.runtimeRecoveryFixture.calls.includes('start'));
+	await page.evaluate(() => window.runtimeRecoveryFixture.running());
+	await enter.click();
+	await expect(page.getByLabel('Userland launches')).toHaveText('1');
+});
+
+test('Enter guides an untrusted profile to Browser, then follows install and removal', async ({ page }, info) => {
+	await page.goto(`${SESSION_HARNESS.path}?${SESSION_HARNESS.surfaceParameter}=${SESSION_HARNESS.adminSurface}`);
+	const enter = page.getByRole('button', { name: 'enter the userland', exact: true });
+	const trust = page.getByRole('region', { name: 'Browser trust' });
+	const launches = page.getByLabel('Userland launches');
+	await enter.click();
+	await expect(launches).toHaveText('0');
+	await expect(trust.getByText(/Install browser trust before opening Userland/)).toBeVisible();
+	await page.screenshot({ path: info.outputPath('setup-before-entry.png') });
+	await trust.getByRole('button', { name: 'install for Test browser profile' }).click();
+	await expect(trust.getByText(/Browser trust installed\. Reopen/)).toBeVisible();
+	await expect(launches).toHaveText('0');
+	await enter.click();
+	await expect(launches).toHaveText('1');
+	await trust.getByRole('button', { name: 'remove Test browser profile' }).click();
+	await page.getByRole('button', { name: 'runtime', exact: true }).click();
+	await enter.click();
+	await expect(trust).toBeVisible();
+	await expect(launches).toHaveText('1');
+});
+
+test('Enter notices trust removed outside the open Browser panel', async ({ page }) => {
+	const query = new URLSearchParams({
+		[SESSION_HARNESS.surfaceParameter]: SESSION_HARNESS.adminSurface,
+		[SESSION_HARNESS.trustProfileParameter]: SESSION_HARNESS.externalRemoval
+	});
+	await page.goto(`${SESSION_HARNESS.path}?${query}`);
+	await page.getByRole('button', { name: 'browser', exact: true }).click();
+	await expect(page.getByText('installed', { exact: true })).toBeVisible();
+	await page.getByRole('button', { name: 'remove trust externally' }).click();
+	await page.getByRole('button', { name: 'enter the userland', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'install for Test browser profile' })).toBeVisible();
+	await expect(page.getByLabel('Userland launches')).toHaveText('0');
+});
+
+test('a failed trust check warns and leaves entry available for recovery', async ({ page }) => {
+	const query = new URLSearchParams({
+		[SESSION_HARNESS.surfaceParameter]: SESSION_HARNESS.adminSurface,
+		[SESSION_HARNESS.trustProfileParameter]: SESSION_HARNESS.inspectionFailure
+	});
+	await page.goto(`${SESSION_HARNESS.path}?${query}`);
+	const warning = page.getByRole('button', { name: 'Warning details' });
+	await warning.focus();
+	await expect(warning.getByRole('tooltip')).toContainText('could not be checked');
+	await page.getByRole('button', { name: 'enter the userland', exact: true }).click();
+	await expect(page.getByLabel('Userland launches')).toHaveText('0');
+	await expect(page.getByRole('button', { name: 'install for Test browser profile' })).toBeVisible();
+});
+
 test('allows removal of an untrusted Keychain certificate before replacing the identity', async ({
 	page
 }, info) => {
@@ -580,7 +685,7 @@ test('an interrupted replacement refreshes trust and offers install for the same
 	await trust.getByRole('button', { name: 'replace trust', exact: true }).click();
 	await expect(trust.getByRole('alert')).toContainText('select install');
 	await expect(replace).toHaveCount(0);
-	await expect(page.getByLabel('Status calls')).toHaveText('2');
+	await expect(page.getByLabel('Status calls')).toHaveText('3');
 	const retry = trust.getByRole('button', { name: `install for ${name}` });
 	await retry.scrollIntoViewIfNeeded();
 	await page.screenshot({ path: info.outputPath('trust-retry.png') });
@@ -634,7 +739,7 @@ test('reviews exact trust identity, permissions and admission duration', async (
 	await expect(page.getByText('idle timeout', { exact: true })).toHaveCount(0);
 	await expect(page.getByText('Browser connected.', { exact: true })).toBeVisible();
 	await expect(page.getByLabel('Userland launches')).toHaveText('0');
-	await expect(page.getByLabel('Status calls')).toHaveText('1');
+	await expect(page.getByLabel('Status calls')).toHaveText('2');
 	await expect(page.getByLabel('connection code', { exact: true })).toHaveValue('');
 	await page
 		.getByRole('button', { name: 'revoke connection', exact: true })
@@ -711,7 +816,7 @@ test('requires a completed explicit Stop before certificate replacement', async 
 	).toHaveLength(1);
 	await page.screenshot({ path: info.outputPath('replacement-complete.png') });
 	await page.getByRole('button', { name: 'refresh', exact: true }).click();
-	await expect(page.getByLabel('Status calls')).toHaveText('3');
+	await expect(page.getByLabel('Status calls')).toHaveText('4');
 	await expect(page.getByText(SESSION_HARNESS.origin, { exact: true })).toBeVisible();
 	await expect(
 		page.getByRole('button', { name: 'install for Test browser profile' })
@@ -755,7 +860,7 @@ test('keeps browser approval progress and recovery beside the action', async ({ 
 	});
 	await page.goto(`${SESSION_HARNESS.path}?${query}`);
 	const nav = page.getByRole('navigation', { name: 'Admin sections' });
-	await nav.getByRole('button', { name: 'browser' }).click();
+	await page.getByRole('button', { name: 'browser', exact: true }).click();
 	const tabTops = await nav
 		.getByRole('button')
 		.evaluateAll((tabs) => tabs.map((tab) => tab.getBoundingClientRect().top));
@@ -782,7 +887,7 @@ test('keeps browser approval progress and recovery beside the action', async ({ 
 	await expect(connect).toBeDisabled();
 	await expect(code).toHaveValue('');
 	await expect(code).toBeEnabled();
-	await expect(page.getByLabel('Status calls')).toHaveText('1');
+	await expect(page.getByLabel('Status calls')).toHaveText('2');
 	await connect.scrollIntoViewIfNeeded();
 	await page.screenshot({ path: info.outputPath('admission-failed.png') });
 });

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { getAdminRuntimeStore } from '$lib/admin/runtime/store';
+	import ExternalActionLabel from '$lib/admin/components/ExternalActionLabel.svelte';
 	import { canStopRuntime } from '$lib/admin/control-flow/admin-action-flow';
 	import { RUNTIME_STATUS_STATES } from '$lib/runtime/lifecycle/ports';
 	import { runtimeFailureMessage } from '$lib/runtime/lifecycle/core/startup-presentation';
@@ -93,6 +94,9 @@
 	});
 
 	const lifecycle = $derived($runtimeState.lifecycle);
+	const showStandaloneStop = $derived(
+		!embedded && canStopRuntime($runtimeState.status, $runtimeState.busyAction)
+	);
 	const startupSurfacePolicy = $derived(resolveStartupSurfacePolicy(lifecycle.phase));
 	const lifecycleEvents = $derived(lifecycle.events);
 	const tokenizedLifecycleEvents = $derived.by(() =>
@@ -110,8 +114,8 @@
 				return 'Stopping Runtime';
 			case 'fatal':
 				return 'Runtime Failed';
-			default:
-				return 'Runtime Lifecycle';
+			case 'ready':
+				return null;
 		}
 	});
 	const lifecycleElapsedText = $derived.by(() => formatElapsed(nowMs - lifecycle.startedAtMs));
@@ -389,20 +393,26 @@
 		{/if}
 
 		{#if activeTab === 'lifecycle'}
-			<div class="runtime-tab-panel runtime-tab-panel-lifecycle" role="tabpanel" aria-label="Lifecycle">
+			<div class="runtime-tab-panel runtime-tab-panel-lifecycle" role="tabpanel" aria-label={embedded ? 'Runtime' : 'Lifecycle'}>
 				<section class="desktop-lifecycle-terminal runtime-tab-section">
 					<header class="desktop-lifecycle-topbar">
-						<div class="desktop-lifecycle-title-row">
+						{#if lifecycleHeaderTitle}
 							<h2>{lifecycleHeaderTitle}</h2>
+						{/if}
+						<div class="desktop-lifecycle-title-row">
+							<div class="runtime-controls">
+								<p class="desktop-lifecycle-current-action">{lifecycle.currentAction}</p>
+								{#if showStandaloneStop}
+									<button type="button" onclick={() => void adminRuntimeStore.stop()}>stop infra</button>
+								{/if}
+								{#if embedded || showStandaloneStop || lifecycle.phase === 'fatal'}
+									<button type="button" onclick={() => void adminRuntimeStore.openLogsPath()}>
+										<ExternalActionLabel label={embedded ? 'logs' : 'open logs'} />
+									</button>
+								{/if}
+							</div>
 							<p class="desktop-lifecycle-elapsed mono">elapsed {lifecycleElapsedText}</p>
 						</div>
-						<p class="desktop-lifecycle-current-action">{lifecycle.currentAction}</p>
-						{#if !embedded && canStopRuntime($runtimeState.status, $runtimeState.busyAction)}
-							<div class="desktop-lifecycle-actions">
-								<button type="button" onclick={() => void adminRuntimeStore.stop()}>stop infra</button>
-								<button type="button" onclick={() => void adminRuntimeStore.openLogsPath()}>open logs</button>
-							</div>
-						{/if}
 						{#if lifecycle.phase === 'fatal'}
 							<div class="desktop-lifecycle-actions">
 								<button
@@ -417,14 +427,7 @@
 									onclick={() => void adminRuntimeStore.openConfigPath()}
 									disabled={$runtimeState.busyAction !== null}
 								>
-									open config
-								</button>
-								<button
-									type="button"
-									onclick={() => void adminRuntimeStore.openLogsPath()}
-									disabled={$runtimeState.busyAction !== null}
-								>
-									open logs
+									<ExternalActionLabel label="open config" />
 								</button>
 							</div>
 						{/if}
@@ -603,14 +606,14 @@
 							onclick={() => void adminRuntimeStore.openConfigPath()}
 							disabled={$runtimeState.busyAction !== null}
 						>
-							open config
+							<ExternalActionLabel label="open config" />
 						</button>
 						<button
 							type="button"
 							onclick={() => void adminRuntimeStore.openLogsPath()}
 							disabled={$runtimeState.busyAction !== null}
 						>
-							open logs
+							<ExternalActionLabel label="open logs" />
 						</button>
 					</div>
 				</section>

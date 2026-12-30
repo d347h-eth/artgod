@@ -40,6 +40,8 @@ replacement. The supervisor excludes Start and Restart during that operation.
 Native credentials never enter Admin JS.
 
 **Enter the Userland** is the only Admin action that launches a browser.
+It opens **Browser** inside Admin if no enrolled profile is confirmed.
+**Copy address** copies the public workspace origin for another profile.
 The two system tray shortcuts remain separate. A profile can also open the
 workspace address directly. **Connect browser** approves the code displayed
 in that profile. No browser launch, return URL or fragment is involved.

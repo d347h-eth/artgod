@@ -15,6 +15,11 @@
 	const hold = page.url.searchParams.get(SESSION_HARNESS.admissionParameter) === SESSION_HARNESS.heldAdmission;
 	const approval = Promise.withResolvers<boolean>();
 	const trustScenario = page.url.searchParams.get(SESSION_HARNESS.trustProfileParameter);
+	const firstLaunch = trustScenario === SESSION_HARNESS.firstLaunch;
+	if (firstLaunch || trustScenario === SESSION_HARNESS.inspectionFailure || trustScenario === SESSION_HARNESS.externalRemoval) {
+		native.trust.targets = native.trust.targets.slice(0, 1);
+		native.trust.targets[0].enrolled = trustScenario === SESSION_HARNESS.externalRemoval;
+	}
 	const install = Promise.withResolvers<void>();
 	function store(id: string) {
 		const target = native.trust.targets.find((item) => item.id === id);
@@ -33,24 +38,33 @@
 	}
 	let statusCalls = $state(0);
 	const fixture = createRuntimeRecoveryFixture();
+	if (firstLaunch) {
+		const getConfig = fixture.configPort.getConfig;
+		fixture.configPort.getConfig = async () => ({ ...await getConfig(), configured: false });
+	}
 	onMount(() => { window.runtimeRecoveryFixture = fixture; });
 	let launches = $state(0);
 	const openUserland = fixture.store.openUserlandUi;
 	fixture.store.openUserlandUi = async () => { launches++; await openUserland(); };
-	fixture.running();
+	if (!firstLaunch) fixture.running();
 	let lastAction = $state('');
 	let draft = $state('');
 	function sessionStatus() {
 		if (fixture.status().state === RUNTIME_STATUS_STATES.stopped) {
 			native.epoch = '';
 			native.sessions = [];
+		} else if (fixture.status().state === RUNTIME_STATUS_STATES.running) {
+			native.epoch = SESSION_HARNESS.epoch;
 		}
 		return structuredClone(native);
 	}
 	const adminPort: AdminSessionPort = {
 		status: async () => {
 			statusCalls++;
-			if (customPolicy) native.runtimeError = statusCalls === 2 ? SESSION_HARNESS.renewalWarning : null;
+			if (trustScenario === SESSION_HARNESS.inspectionFailure && statusCalls === 1)
+				throw new Error('Trust check failed');
+			// The header and the Browser page each read status before the first manual refresh.
+			if (customPolicy) native.runtimeError = statusCalls === 3 ? SESSION_HARNESS.renewalWarning : null;
 			return sessionStatus();
 		},
 		admit: async (input) => {
@@ -102,6 +116,9 @@
 	<output hidden aria-label="Harness invocation">{lastAction}</output>
 	<output hidden aria-label="Userland launches">{launches}</output>
 	<output hidden aria-label="Status calls">{statusCalls}</output>
+	{#if trustScenario === SESSION_HARNESS.externalRemoval}
+		<button type="button" onclick={() => native.trust.targets[0].enrolled = false}>remove trust externally</button>
+	{/if}
 	{#if trustScenario === SESSION_HARNESS.holdInstall}
 		<button type="button" onclick={() => install.resolve()}>finish test install</button>
 	{/if}

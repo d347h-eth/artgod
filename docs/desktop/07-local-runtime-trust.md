@@ -49,6 +49,13 @@ selected store. The server certificate is limited to the exact workspace
 hostname. Trust lets that browser verify HTTPS. Connecting the browser
 separately grants application permissions.
 
+Admin checks trust when it opens. The **Browser** warning flags missing trust,
+conflicting certificates or a failed check. Starting infrastructure works
+independently. Once the runtime is ready, **Enter the Userland** takes you to
+**Browser** if no profile has confirmed trust. Enrollment in any one profile
+allows the default-browser shortcut. ArtGod cannot tell which profile the OS
+will open. Use **Copy address** to open the workspace in a different profile.
+
 The standard identity lives in `security/userland` in the application data
 directory. Normal desktop development shares it with the installed app.
 Multiple copies of the executable do not indicate multiple identities. There
@@ -92,7 +99,7 @@ reconnect. Removing an AppImage alone leaves the browser trust entry intact.
    choose the login Keychain entry and accept the system prompt if shown.
 2. Select **Install**, confirm installed status, then start infrastructure.
    **Enter the Userland** opens the default browser. To use another browser
-   or profile, open the workspace address shown in Admin there. Stop on any
+   or profile, select **Copy address** in Admin and paste it there. Stop on any
    certificate warning. Create a connection code and leave that tab open.
    In Admin, verify the code against the one in that tab, review permissions
    and choose **Connect browser**. The tab should connect in place, with no

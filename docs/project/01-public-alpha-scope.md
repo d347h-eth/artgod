@@ -72,8 +72,9 @@ Core release characteristics:
   path, SQLite, and Sharp from the mounted DMG on both architectures; see
   `docs/desktop/01-tauri-build-and-runtime.md`. Windows release packaging
   remains deferred.
-- Desktop Admin UI includes header launch, logs, stop, and shutdown actions plus
-  system, wallets, and bots surfaces behind the native Tauri shell.
+- Desktop Admin offers browser setup, launch, configuration, stop and shutdown
+  in the header. The Runtime tab includes the logs folder shortcut alongside
+  runtime status. Wallets and Bots have separate tabs.
 - Desktop wallet custody is implemented with Rust-owned Ethereum keystore
   storage, native secret prompts, and one-shot stdin secret handoff into
   wallet-bound trading runtimes.
