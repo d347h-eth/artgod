@@ -22,7 +22,13 @@ sequenceDiagram
     T->>R: runtime_auto_start
     alt settings.json missing or autostart infra disabled
         R-->>A: status=stopped
-        A->>A: Show config -> start infra -> userland actions
+        A->>A: Show Browser → Start infra → Enter the Userland
+        opt Set up browser trust
+            U->>A: Choose a browser profile and install trust
+            A->>T: userland_enroll_trust
+            T->>R: Enroll the installation CA for that profile
+            R-->>A: Updated browser trust
+        end
         U->>A: Boot defaults or saved settings
         A->>T: Save/render config, then runtime_start
         T->>R: runtime_start

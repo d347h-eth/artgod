@@ -13,14 +13,17 @@
 	import AdminSectionFrame from '../components/AdminSectionFrame.svelte';
 	import { formatDuration } from '../duration';
 	import type { AdminSessionPort } from './ports';
-	import { createTauriAdminSessionPort } from './tauri-admin-session-port';
+	import { browserSetup, INSTALL_TRUST_MESSAGE } from '../control-flow/admin-action-flow';
 
-	let { port = createTauriAdminSessionPort(), infraRunning, infraStopped }: {
-		port?: AdminSessionPort;
+	let { port, readBrowserStatus, trust = $bindable(), infraRunning, infraStopped }: {
+		port: AdminSessionPort;
+		readBrowserStatus: () => Promise<NativeBrowserSessionStatus | null>;
+		trust: BrowserTrustStatus | null | undefined;
 		infraRunning: boolean;
 		infraStopped: boolean;
 	} = $props();
 	let status = $state<NativeBrowserSessionStatus | null>(null);
+	let copied = $state<boolean | null>(null);
 	let challenge = $state('');
 	let scopes = $state<string[]>([]);
 	let pending = $state<keyof AdminSessionPort | null>(null);
@@ -31,6 +34,11 @@
 	let feedback = $state<{ section: string; message: string; failed: boolean } | null>(null);
 	const validChallenge = $derived(/^[a-f0-9]{64}$/.test(challenge.trim()));
 	const busy = $derived(pending !== null);
+	const installationConfirmed = $derived(
+		feedback && !feedback.failed && trust?.targets.some((target) =>
+			target.id === feedback?.section && target.enrolled
+		)
+	);
 
 	onMount(() => { void refresh(); });
 
@@ -51,9 +59,20 @@
 
 	function applyStatus(next: NativeBrowserSessionStatus) {
 		if (status?.epoch !== next.epoch) challenge = '';
+		if (status?.origin !== next.origin) copied = null;
 		const available = next.availableScopes.map((scope) => scope.id);
 		scopes = status ? scopes.filter((scope) => available.includes(scope)) : available;
 		status = next;
+		trust = next.trust;
+	}
+
+	async function copyAddress(origin: string) {
+		try {
+			await navigator.clipboard.writeText(origin);
+			if (status?.origin === origin) copied = true;
+		} catch {
+			if (status?.origin === origin) copied = false;
+		}
 	}
 
 	// Revoke all can interrupt pending approval. Ignore the earlier result
@@ -61,7 +80,7 @@
 	async function action(
 		name: keyof AdminSessionPort,
 		section: string,
-		work: () => Promise<NativeBrowserSessionStatus | BrowserTrustStatus | BrowserSession[]>,
+		work: () => Promise<NativeBrowserSessionStatus | BrowserTrustStatus | BrowserSession[] | null>,
 		success: string,
 		recovery: string,
 		id?: string
@@ -72,20 +91,25 @@
 		const revision = ++actionRevision;
 		pending = name;
 		targetId = id;
+		copied = null;
 		feedback = null;
 		try {
 			const next = await work();
 			if (revision !== actionRevision) return;
+			if (!next) {
+				feedback = { section, message: recovery, failed: true };
+				return;
+			}
 			if (Array.isArray(next)) {
 				if (status) status.sessions = next;
 			} else if ('trust' in next) applyStatus(next);
-			else if (status) status.trust = next;
+			else trust = next;
 			if (name === 'admit' || name === 'revokeAll') challenge = '';
 			if (success) feedback = { section, message: success, failed: false };
 		} catch {
 			if (name === 'resolveTrustConflict' && review && revision === actionRevision) {
 				const requested = review;
-				const fresh = await port.status().catch(() => null);
+				const fresh = await readBrowserStatus();
 				if (revision !== actionRevision) return;
 				if (fresh) applyStatus(fresh);
 				else status = null;
@@ -112,11 +136,11 @@
 	}
 
 	function reviewTrust(target: BrowserTrustTarget, previous: BrowserTrustConflict, installCurrent: boolean) {
-		if (!status || busy) return;
+		if (!trust || busy) return;
 		feedback = null;
 		review = {
 			target: target.id,
-			expectedFingerprint: status.trust.fingerprint,
+			expectedFingerprint: trust.fingerprint,
 			previousFingerprint: previous.fingerprint,
 			installCurrent
 		};
@@ -126,13 +150,13 @@
 		if (!review || busy) return;
 		const input = { ...review };
 		return action('resolveTrustConflict', input.target, () => port.resolveTrustConflict(input),
-			input.installCurrent ? 'Browser trust replaced. Restart the browser.' : 'Previous trust removed.',
+			input.installCurrent ? 'Browser trust replaced.' : 'Previous trust removed.',
 			'Trust change could not be confirmed. Close the browser, refresh and check the certificates.',
 			input.target);
 	}
 
 	function refresh() {
-		return action('status', 'status', () => port.status(), '',
+		return action('status', 'status', readBrowserStatus, '',
 			'Browser settings could not be loaded. Refresh to retry.');
 	}
 
@@ -185,6 +209,9 @@
 	{#if feedback?.section === section}
 		<p class={feedback.failed ? 'runtime-error' : 'runtime-pass'} role={feedback.failed ? 'alert' : 'status'}>
 			{feedback.message}
+			{#if installationConfirmed}
+				{infraStopped ? 'Start infra, then reopen the browser.' : 'Reopen the browser to continue.'}
+			{/if}
 		</p>
 	{/if}
 {/snippet}
@@ -199,15 +226,27 @@
 					</button>
 				</div>
 				{@render result('status')}
+				{#if trust === null && !busy && feedback?.section !== 'status'}
+					<p class="runtime-error" role="alert">Browser trust could not be checked. Refresh to retry.</p>
+				{/if}
 				{#if status?.runtimeError}<p class="runtime-error" role="alert">{status.runtimeError}</p>{/if}
 			</section>
-			{#if status}
-				{@const fingerprint = status.trust.fingerprint}
+			{#if status && trust}
+				{@const fingerprint = trust.fingerprint}
+				{@const origin = status.origin}
 				<section class="runtime-section admin-config-group" aria-label="Browser trust">
 					<h3>browser trust</h3>
 					<div class="admin-setting-row">
 						<span class="admin-setting-label-cell">workspace address</span>
-						<span class="admin-setting-value">{status.origin}</span>
+						<div class="runtime-controls">
+							<span class="admin-setting-value">{origin}</span>
+							<button type="button" class="action-button-neutral" onclick={() => void copyAddress(origin)}>copy address</button>
+							{#if copied !== null}
+								<span class={copied ? 'runtime-pass' : 'runtime-error'} role="status">
+									{copied ? 'Address copied.' : 'Select and copy the address manually.'}
+								</span>
+							{/if}
+						</div>
 					</div>
 					<div class="admin-setting-row">
 						<span class="admin-setting-label-cell">CA certificate fingerprint</span>
@@ -215,9 +254,17 @@
 					</div>
 					<div class="admin-setting-row">
 						<span class="admin-setting-label-cell">CA certificate expires</span>
-						<span class="admin-setting-value">{new Date(status.trust.expiresAt * 1000).toLocaleString()}</span>
+						<span class="admin-setting-value">{new Date(trust.expiresAt * 1000).toLocaleString()}</span>
 					</div>
-					{#each status.trust.targets as target (target.id)}
+					{#if !trust.targets.length && !status.runtimeError}
+						<p class="runtime-warn" role="status">No browser profiles found. Open your browser once, close it, then refresh.</p>
+					{:else if trust.targets.some((target) => !target.enrolled)}
+						{#if infraRunning && !browserSetup(trust).installed}
+							<p class="runtime-warn" role="status">{INSTALL_TRUST_MESSAGE}</p>
+						{/if}
+						<p class="muted">Close the browser, then install trust for the profile you use with ArtGod.</p>
+					{/if}
+					{#each trust.targets as target (target.id)}
 						{@const previous = target.conflicts.find((item) => review?.target === target.id && review.previousFingerprint === item.fingerprint)}
 						{@const currentPresent = target.enrolled || target.certificatePresent}
 						<div class="admin-setting-row">
@@ -257,7 +304,7 @@
 							</p>
 							{@render certificateDetails('previous', previous.fingerprint, previous.expiresAt)}
 							{#if review.installCurrent}
-								{@render certificateDetails('current', fingerprint, status.trust.expiresAt)}
+								{@render certificateDetails('current', fingerprint, trust.expiresAt)}
 							{/if}
 							<div class="runtime-controls">
 								<button type="button" class="action-button-negative" disabled={busy}
@@ -284,7 +331,7 @@
 								</button>
 							</div>
 							{#if details === target.id}
-								{@render certificateDetails('current', fingerprint, status.trust.expiresAt)}
+								{@render certificateDetails('current', fingerprint, trust.expiresAt)}
 								{#each target.conflicts as other (other.fingerprint)}
 									{@render certificateDetails('previous', other.fingerprint, other.expiresAt)}
 									<div class="runtime-controls">
@@ -320,7 +367,7 @@
 						{/if}
 						{@render result(target.id)}
 					{/each}
-					{#if status.trust.targets.length > 0 && status.trust.targets.every((target) => target.available && !target.enrolled && !target.certificatePresent && !target.conflicts.length && !target.message)}
+					{#if trust.targets.length > 0 && trust.targets.every((target) => target.available && !target.enrolled && !target.certificatePresent && !target.conflicts.length && !target.message)}
 						{#if feedback?.section !== 'trust'}
 							<p class="muted">
 								{infraStopped
@@ -341,7 +388,7 @@
 				</section>
 
 				{#if !infraRunning || !status.epoch}
-					{#if feedback?.section !== 'trust'}
+					{#if feedback?.section !== 'trust' && !installationConfirmed}
 						<p class="runtime-warn" role="status">
 							{infraRunning ? 'Refresh to connect a browser.' : infraStopped ? 'Start infra to connect a browser.' : 'Waiting for infra status…'}
 						</p>

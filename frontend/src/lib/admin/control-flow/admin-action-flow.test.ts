@@ -5,8 +5,10 @@ import { SETTINGS_VALIDATION_RULE } from '@artgod/shared/config/generated-settin
 import {
 	ADMIN_ACTION_FLOW_LABELS,
 	ADMIN_FLOW_STATES,
+	browserSetup,
 	resolveAdminActionFlow
 } from './admin-action-flow';
+import { fixtureNativeSession } from '$lib/e2e/browser-session-fixtures';
 import type { AdminConfigState } from '$lib/admin/configuration/ports';
 import type { LifecyclePhase } from '$lib/runtime/lifecycle/core/types';
 import type { RuntimeStatus } from '$lib/runtime/lifecycle/ports';
@@ -87,6 +89,33 @@ function flow(input: {
 		rpcAutoSourcingFailed: input.rpcAutoSourcingFailed ?? false
 	});
 }
+
+describe('browser setup', () => {
+	it('requires an enrolled profile even if the certificate is present', () => {
+		const { trust } = fixtureNativeSession();
+		trust.targets[0].certificatePresent = true;
+		expect(browserSetup(trust).installed).toBe(false);
+		expect(browserSetup(trust).warning).toContain('Install browser trust');
+		trust.targets[0].enrolled = true;
+		expect(browserSetup(trust)).toEqual({ installed: true, warning: null });
+	});
+
+	it('keeps entry available with a trusted profile while flagging another profile', () => {
+		const { trust } = fixtureNativeSession(true);
+		expect(browserSetup(trust).installed).toBe(true);
+		expect(browserSetup(trust).warning).toContain('conflicting');
+		trust.targets[0].message = 'Unavailable';
+		expect(browserSetup(trust).warning).toContain('refresh');
+		expect(browserSetup(trust).installed).toBe(true);
+	});
+
+	it('treats a failed check or an empty profile list as unconfirmed', () => {
+		const { trust } = fixtureNativeSession();
+		expect(browserSetup(null).installed).toBe(false);
+		expect(browserSetup(null).warning).toContain('refresh');
+		expect(browserSetup({ ...trust, targets: [] }).installed).toBe(false);
+	});
+});
 
 describe('resolveAdminActionFlow', () => {
 	it('boots with defaults when settings are missing', () => {

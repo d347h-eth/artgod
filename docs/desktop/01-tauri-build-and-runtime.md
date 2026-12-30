@@ -203,9 +203,9 @@ contract rather than combining independently distributed package trees with
    deferred; there is no immediate supervisor auto-start in `setup`.
 2. System tray is initialized with native actions: `open ArtGod in browser`,
    `open admin UI`, and `shutdown`.
-3. Admin UI runs in the native Tauri window and exposes the privileged desktop
-   control plane: `config`, `system`, `wallets`, `browser`, `bots`, and header
-   logs/open/stop/shutdown actions.
+3. Admin runs in the native Tauri window. Its header offers browser setup,
+   startup, Userland entry, configuration, stop and shutdown. The Runtime,
+   Wallets and Bots tabs expose the other desktop controls.
 4. Userland runs in a regular browser tab. Native serves the installation’s
    HTTPS origin and proxies requests to the private backend.
 5. Frontend boot lifecycle orchestrator initializes, waits for Tauri bridge
@@ -956,7 +956,9 @@ Startup trigger:
 1. Rust app setup initializes commands and logs startup, but does **not** auto-start supervisor work in `setup()`.
 2. Frontend lifecycle orchestrator (`runtime/lifecycle/orchestrator.ts`) waits for Tauri bridge and invokes `runtime_auto_start`.
 3. `runtime_auto_start` calls `RuntimeManager::auto_start`, which checks Admin configuration state.
-4. If no settings exist, or if `autostart infra` is disabled, runtime remains cleanly `stopped` and the Admin header action sequence guides `config` -> `start infra` -> `enter the userland`.
+4. If no settings exist or `autostart infra` is disabled, the runtime stays
+   stopped. Admin offers **Browser → Start infra → Enter the Userland**.
+   The first start offers defaults. Browser trust is independent of startup.
 5. If `autostart infra` is enabled, Rust loads saved settings, validates the launch environment, refreshes the private `.env` copy and starts the supervisor thread.
 
 Each start rotates the private service identities, invalidates earlier sessions
@@ -1077,7 +1079,7 @@ thread. Live repair and recovery scheduling are outside this lifecycle.
 Frontend readiness behavior:
 
 - admin shell is shown immediately on app mount (native WebView), with no tab active by default
-- system tab exposes the lifecycle stream while the header action sequence remains the primary launch path
+- the Runtime tab shows the lifecycle stream and opens the logs folder
 - lifecycle reaches `ready` only after lifecycle orchestrator backend readiness probe succeeds, not merely when runtime status becomes `running`
 - admin UI does not execute userland collection/token route loads
 - Userland uses `backend-api.ts` for same-origin `/api/*` requests through the native gateway
@@ -1095,7 +1097,11 @@ Frontend readiness behavior:
   while Start and Userland remain gated
 - both embedded Admin and the standalone lifecycle drawer expose cancellation;
   failure offers `retry start` after cleanup
-- Admin’s **Enter the Userland** and the tray browser shortcuts open the native HTTPS origin in the system browser. **Connect browser** authorizes the profile already displaying the code in place. The gateway obtains static assets from the private backend
+- **Enter the Userland** directs users without confirmed browser trust to
+  **Browser**. With trust installed it opens the workspace in the default
+  browser. The tray shortcuts still open the native HTTPS origin directly.
+  **Connect browser** authorizes the profile already displaying the code in
+  place. The gateway obtains static assets from the private backend
 
 ## Process Start Details
 
@@ -1353,20 +1359,18 @@ Desktop UI is split into:
 
 Admin UI mounts a dedicated shell in root layout (`frontend/src/routes/+layout.svelte`):
 
-- shell tabs: `system`, `wallets`, `bots`
-- header action sequence: `config` -> `start infra` -> `enter the userland`
-- secondary header actions: `logs`, `stop infra`, `shutdown`
+- **Browser → Start infra → Enter the Userland** in the first header row
+- **Config**, **Stop infra** and **Shutdown** in the second row
+- **Runtime**, **Wallets** and **Bots** tabs
 - Admin configuration controls: edit manifest-backed runtime settings grouped by topic, render `.env`, and toggle `autostart infra`
 - live runtime state (`runtime-state-changed` event)
-- logs folder opener: opens the app-data logs directory in the native file browser
+- **Logs ↗** beside the runtime state opens the app-data logs directory in the file manager
 - wallet metadata controls: import / export / remove
 - bot controls: list / assign wallet / start / stop
 
-Admin lifecycle UX is embedded in the `system` tab:
-
-- available from the `system` tab while lifecycle phase is not `ready`
-- shows lifecycle events as single-line rows with bracket tokens (`[level] [code]`) for copy-friendly logs
-- remains in admin UI after startup as historical lifecycle stream
+The Runtime tab shows lifecycle events as single-line rows with bracket
+tokens (`[level] [code]`) during startup and retains that history afterward.
+The ↗ symbol marks actions that open a browser or file manager.
 
 Tauri commands used by desktop frontend runtime UI/state:
 
