@@ -396,7 +396,7 @@
 			<div class="runtime-tab-panel runtime-tab-panel-lifecycle" role="tabpanel" aria-label={embedded ? 'Runtime' : 'Lifecycle'}>
 				<section class="desktop-lifecycle-terminal runtime-tab-section">
 					<header class="desktop-lifecycle-topbar">
-						{#if lifecycleHeaderTitle}
+						{#if showHeader && lifecycleHeaderTitle}
 							<h2>{lifecycleHeaderTitle}</h2>
 						{/if}
 						<div class="desktop-lifecycle-title-row">

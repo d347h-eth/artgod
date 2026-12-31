@@ -217,7 +217,7 @@
 {/snippet}
 
 {#snippet certificateDetails(label: string, fingerprint: string, expiresAt: number)}
-	<div class="admin-setting-row">
+	<div class="admin-setting-row group-start">
 		<span class="admin-setting-label-cell">{label} CA fingerprint</span>
 		<span class="admin-setting-value">{fingerprint}</span>
 	</div>
@@ -289,7 +289,7 @@
 					{#each trust.targets as target (target.id)}
 						{@const previous = target.conflicts.find((item) => review?.target === target.id && review.previousFingerprint === item.fingerprint)}
 						{@const currentPresent = target.enrolled || target.certificatePresent}
-						<div class="admin-setting-row">
+						<div class="admin-setting-row group-start">
 							<span class="admin-setting-label-cell">browser profile</span>
 							<div class="admin-setting-value">
 								{target.label}
@@ -391,7 +391,7 @@
 					{/each}
 					{#if trust.targets.length > 0 && trust.targets.every((target) => target.available && !target.enrolled && !target.certificatePresent && !target.conflicts.length && !target.message)}
 						{#if feedback?.section !== 'trust'}
-							<p class="muted">
+							<p class="muted group-start">
 								{infraStopped
 									? 'Replacement creates a new CA certificate. Install browser trust again afterward.'
 									: 'Stop infra before replacing the certificate identity.'}
@@ -431,7 +431,7 @@
 						{:else if challenge.trim() && !validChallenge}
 							<p class="runtime-error" role="alert">Paste the complete connection code from your browser.</p>
 						{/if}
-						<div class="runtime-kv-grid" role="group" aria-label="Browser permissions">
+						<div class="runtime-kv-grid group-start" role="group" aria-label="Browser permissions">
 							{#each status.availableScopes as scope (scope.id)}
 								<label class="admin-setting-row">
 									<span class="admin-setting-label-cell">{scope.label}</span>
@@ -447,23 +447,25 @@
 						<p class="muted">{status.idleTimeoutSeconds
 							? `Expires after ${lifetime}, or ${formatDuration(status.idleTimeoutSeconds)} without interaction.`
 							: `Expires after ${lifetime}. Idle timeout disabled.`}</p>
-						{#if pending === 'admit'}
-							<p class="muted" role="status">Waiting for the original tab. Keep it open.</p>
-						{/if}
-						{@render result('connect')}
-						<div class="runtime-controls">
-							<button type="button" class="action-button-positive" disabled={busy || !validChallenge || !scopes.length}
-								aria-busy={pending === 'admit'} onclick={() => void admit()}>
-								{@render actionLabel('admit', 'connect browser', 'connecting')}
-							</button>
+						<div class="admin-setting-list group-start">
+							{#if pending === 'admit'}
+								<p class="muted" role="status">Waiting for the original tab. Keep it open.</p>
+							{/if}
+							{@render result('connect')}
+							<div class="runtime-controls">
+								<button type="button" class="action-button-positive" disabled={busy || !validChallenge || !scopes.length}
+									aria-busy={pending === 'admit'} onclick={() => void admit()}>
+									{@render actionLabel('admit', 'connect browser', 'connecting')}
+								</button>
+							</div>
 						</div>
 					</section>
 
 					<section class="runtime-section admin-config-group" aria-label="Connected browsers">
 						<h3>connected browsers</h3>
 						{#if status.sessions.length === 0 && pending !== 'admit'}<p class="muted">No browsers connected.</p>{/if}
-						{#each status.sessions as session (session.id)}
-							<article class="runtime-kv-grid">
+						{#each status.sessions as session, index (session.id)}
+							<article class="runtime-kv-grid" class:group-start={index > 0}>
 								<div><span class="runtime-k">session ID</span><span class="runtime-v mono">{session.id}</span></div>
 								<div><span class="runtime-k">permissions</span><span class="runtime-v">{session.scopes.map(scopeLabel).join(', ')}</span></div>
 								<div><span class="runtime-k">expires</span><span class="runtime-v">{new Date(session.expiresAt).toLocaleString()}</span></div>
@@ -479,7 +481,7 @@
 								</button>
 							</div>
 						{/each}
-						<p class="muted">Revoking access stops new commands. Running bots and accepted work continue.</p>
+						<p class="muted group-start">Revoking access stops new commands. Running bots and accepted work continue.</p>
 						<div class="runtime-controls">
 							<button type="button" class="action-button-negative" disabled={busy && pending !== 'admit'}
 								onclick={() => void action('revokeAll', 'sessions', () => browserTrust.mutate(() => port.revokeAll()),
@@ -494,3 +496,18 @@
 		</div>
 	</div>
 </AdminSectionFrame>
+
+<style>
+	.admin-panel-inlay {
+		row-gap: 1.35rem;
+		padding-bottom: 1rem;
+	}
+
+	.runtime-section.admin-config-group {
+		row-gap: 0.72rem;
+	}
+
+	.group-start {
+		margin-block-start: var(--panel-content-padding);
+	}
+</style>
