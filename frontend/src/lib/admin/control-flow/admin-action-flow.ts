@@ -8,7 +8,7 @@ import type { LifecyclePhase } from '$lib/runtime/lifecycle/core/types';
 import { RUNTIME_STATUS_STATES, type RuntimeStatus } from '$lib/runtime/lifecycle/ports';
 import { RUNTIME_BUSY_ACTIONS } from '$lib/runtime/lifecycle/ports';
 import { RPC_ENDPOINT_LIST_ENV_KEY } from '@artgod/shared/config/rpc-endpoints';
-import type { BrowserTrustStatus } from '@artgod/shared/security/browser-session';
+import type { BrowserTrustStatus, BrowserTrustTarget } from '@artgod/shared/security/browser-session';
 
 export const ADMIN_ACTION_FLOW_LABELS = {
 	browser: 'browser',
@@ -20,19 +20,26 @@ export const ADMIN_ACTION_FLOW_LABELS = {
 
 export const INSTALL_TRUST_MESSAGE = 'Install browser trust before opening Userland.';
 
-// The OS chooses the default browser. Native enrollment is known per profile.
-export function browserSetup(trust: BrowserTrustStatus | null) {
+export function canInstallTrust(profile: BrowserTrustTarget) {
+	return profile.available && !profile.enrolled && !profile.message && !profile.conflicts.length;
+}
+
+// Native identity and renewal warnings are independent of enrollment in a profile.
+export function browserSetup(trust: BrowserTrustStatus | null, runtimeError?: string | null) {
 	const profiles = trust?.targets ?? [];
 	const installed = profiles.some((profile) => profile.enrolled);
+	const offerInstall = !installed && profiles.some(canInstallTrust);
 	let warning: string | null = null;
-	if (!trust || profiles.some((profile) => profile.message)) {
+	if (runtimeError) {
+		warning = runtimeError;
+	} else if (!trust || profiles.some((profile) => profile.message)) {
 		warning = 'Browser trust could not be checked. Open Browser and refresh.';
 	} else if (profiles.some((profile) => profile.conflicts.length)) {
 		warning = 'Review conflicting certificates in Browser.';
 	} else if (!installed) {
 		warning = INSTALL_TRUST_MESSAGE;
 	}
-	return { installed, warning };
+	return { installed, warning, offerInstall };
 }
 
 export const ADMIN_FLOW_STATES = {

@@ -403,17 +403,25 @@ test('preserves an unconfirmed pause for a safe manual retry', async ({ page }, 
 	await page.screenshot({ path: info.outputPath('job-paused.png'), fullPage: true });
 });
 
-test('first launch can install trust before starting and copy the workspace address', async ({ page }, info) => {
-	await page.setViewportSize({ width: 768, height: 1024 });
+async function openAdmin(page: Page, scenario: string) {
 	const query = new URLSearchParams({
 		[SESSION_HARNESS.surfaceParameter]: SESSION_HARNESS.adminSurface,
-		[SESSION_HARNESS.trustProfileParameter]: SESSION_HARNESS.firstLaunch
+		[SESSION_HARNESS.trustProfileParameter]: scenario
 	});
 	await page.goto(`${SESSION_HARNESS.path}?${query}`);
+	return {
+		browser: page.getByRole('button', { name: 'browser', exact: true }),
+		enter: page.getByRole('button', { name: 'enter the userland', exact: true }),
+		warning: page.getByRole('button', { name: 'Warning details' }),
+		trust: page.getByRole('region', { name: 'Browser trust' }),
+		launches: page.getByLabel('Userland launches')
+	};
+}
+
+test('first launch can install trust before starting and copy the workspace address', async ({ page }, info) => {
+	await page.setViewportSize({ width: 768, height: 1024 });
+	const { browser, enter, warning, trust } = await openAdmin(page, SESSION_HARNESS.firstLaunch);
 	const launch = page.getByLabel('Admin launch sequence');
-	const browser = launch.getByRole('button', { name: 'browser', exact: true });
-	const warning = launch.getByRole('button', { name: 'Warning details' });
-	const enter = launch.getByRole('button', { name: 'enter the userland', exact: true });
 	await expect(launch.locator('button')).toHaveText([
 		'browser', 'start infra with defaults', /enter the userland\s*↗/, 'config', 'stop infra', 'shutdown'
 	]);
@@ -431,7 +439,6 @@ test('first launch can install trust before starting and copy the workspace addr
 	await expect(warning.getByRole('tooltip')).toContainText('Install browser trust');
 	await page.screenshot({ path: info.outputPath('setup-first-launch.png') });
 	await browser.click();
-	const trust = page.getByRole('region', { name: 'Browser trust' });
 	await expect(trust.getByText(/Close the browser/)).toBeVisible();
 	const copy = trust.getByRole('button', { name: 'copy address' });
 	await page.evaluate(() => {
@@ -459,6 +466,22 @@ test('first launch can install trust before starting and copy the workspace addr
 	await expect(page.getByLabel('Userland launches')).toHaveText('1');
 });
 
+test('installing during startup keeps confirmation and shows the connection form when ready', async ({ page }, info) => {
+	const { browser, trust } = await openAdmin(page, SESSION_HARNESS.firstLaunch);
+	await page.getByRole('button', { name: 'start infra with defaults' }).click();
+	await page.waitForFunction(() => window.runtimeRecoveryFixture.calls.includes('start'));
+	await browser.click();
+	await trust.getByRole('button', { name: 'install for Test browser profile' }).click();
+	const confirmation = trust.getByText(/Browser trust installed/);
+	await expect(confirmation).toBeVisible();
+	await expect(confirmation).not.toContainText(/reopen|start infra/i);
+	await page.screenshot({ path: info.outputPath('installed-while-starting.png') });
+	await page.evaluate(() => window.runtimeRecoveryFixture.running());
+	await expect(page.getByLabel('connection code', { exact: true })).toBeEnabled();
+	await expect(confirmation).toContainText('Reopen the browser');
+	await page.screenshot({ path: info.outputPath('installed-after-start.png') });
+});
+
 test('Enter guides an untrusted profile to Browser, then follows install and removal', async ({ page }, info) => {
 	await page.goto(`${SESSION_HARNESS.path}?${SESSION_HARNESS.surfaceParameter}=${SESSION_HARNESS.adminSurface}`);
 	const enter = page.getByRole('button', { name: 'enter the userland', exact: true });
@@ -480,18 +503,78 @@ test('Enter guides an untrusted profile to Browser, then follows install and rem
 	await expect(launches).toHaveText('1');
 });
 
-test('Enter notices trust removed outside the open Browser panel', async ({ page }) => {
-	const query = new URLSearchParams({
-		[SESSION_HARNESS.surfaceParameter]: SESSION_HARNESS.adminSurface,
-		[SESSION_HARNESS.trustProfileParameter]: SESSION_HARNESS.externalRemoval
-	});
-	await page.goto(`${SESSION_HARNESS.path}?${query}`);
-	await page.getByRole('button', { name: 'browser', exact: true }).click();
+test('Enter rechecks external removal and installation on the open Browser panel', async ({ page }) => {
+	const { browser, enter, launches } = await openAdmin(page, SESSION_HARNESS.externalRemoval);
+	await browser.click();
 	await expect(page.getByText('installed', { exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'remove trust externally' }).click();
-	await page.getByRole('button', { name: 'enter the userland', exact: true }).click();
+	await enter.click();
 	await expect(page.getByRole('button', { name: 'install for Test browser profile' })).toBeVisible();
-	await expect(page.getByLabel('Userland launches')).toHaveText('0');
+	await expect(launches).toHaveText('0');
+	await page.getByRole('button', { name: 'install trust externally' }).click();
+	await enter.click();
+	await expect(launches).toHaveText('1');
+});
+
+test('Enter waits for the initial trust check without redirecting a trusted user', async ({ page }, info) => {
+	const { enter, launches, trust } = await openAdmin(page, SESSION_HARNESS.heldStartup);
+	await enter.click();
+	await expect(page.getByRole('button', { name: /checking trust/i })).toBeDisabled();
+	await expect(launches).toHaveText('0');
+	await expect(page.getByLabel('Status calls')).toHaveText('1');
+	await page.screenshot({ path: info.outputPath('entry-check.png') });
+	await page.getByRole('button', { name: 'finish trust check' }).click();
+	await expect(launches).toHaveText('1');
+	await expect(trust).toHaveCount(0);
+});
+
+test('a late entry check cannot restore removed trust or open Userland', async ({ page }) => {
+	const { browser, enter, launches, trust } = await openAdmin(page, SESSION_HARNESS.heldRemoval);
+	await browser.click();
+	const remove = trust.getByRole('button', { name: 'remove Test browser profile' });
+	await expect(remove).toBeEnabled();
+	await enter.click();
+	await expect(page.getByRole('button', { name: /checking trust/i })).toBeDisabled();
+	await remove.click();
+	await page.getByRole('button', { name: 'finish trust removal' }).click();
+	const install = trust.getByRole('button', { name: 'install for Test browser profile' });
+	await expect(install).toBeEnabled();
+	await page.getByRole('button', { name: 'finish trust check' }).click();
+	await expect(enter).toBeEnabled();
+	await expect(install).toBeEnabled();
+	await expect(launches).toHaveText('0');
+});
+
+test('Enter stays disabled throughout a native trust removal, including after switching tabs', async ({ page }) => {
+	const { browser, enter, trust } = await openAdmin(page, SESSION_HARNESS.heldRemoval);
+	await browser.click();
+	await trust.getByRole('button', { name: 'remove Test browser profile' }).click();
+	await expect(enter).toBeDisabled();
+	await page.getByRole('button', { name: 'runtime', exact: true }).click();
+	await expect(enter).toBeDisabled();
+	await page.getByRole('button', { name: 'finish trust removal' }).click();
+	await expect(enter).toBeEnabled();
+});
+
+test('native inspection failure with empty profiles is distinct from missing trust', async ({ page }, info) => {
+	const { warning, enter, launches } = await openAdmin(page, SESSION_HARNESS.managerFailure);
+	await warning.focus();
+	await expect(warning.getByRole('tooltip')).toBeVisible();
+	await expect(warning.getByRole('tooltip')).not.toContainText('Install browser trust');
+	await warning.press('Escape');
+	await enter.click();
+	await expect(page.getByRole('alert')).toHaveText(SESSION_HARNESS.managerError);
+	await expect(launches).toHaveText('0');
+	await page.screenshot({ path: info.outputPath('manager-failure.png') });
+});
+
+test('profiles needing repair or conflict resolution do not prompt installation', async ({ page }, info) => {
+	const { browser, trust } = await openAdmin(page, SESSION_HARNESS.unavailable);
+	await browser.click();
+	await expect(trust.getByRole('button', { name: 'install for Test browser profile' })).toBeDisabled();
+	await expect(trust.getByRole('button', { name: /replace trust for/ })).toBeEnabled();
+	await expect(trust.getByText(/Close the browser, then install/)).toHaveCount(0);
+	await page.screenshot({ path: info.outputPath('unavailable-stores.png') });
 });
 
 test('a failed trust check warns and leaves entry available for recovery', async ({ page }) => {
@@ -503,9 +586,13 @@ test('a failed trust check warns and leaves entry available for recovery', async
 	const warning = page.getByRole('button', { name: 'Warning details' });
 	await warning.focus();
 	await expect(warning.getByRole('tooltip')).toContainText('could not be checked');
-	await page.getByRole('button', { name: 'enter the userland', exact: true }).click();
+	const enter = page.getByRole('button', { name: 'enter the userland', exact: true });
+	await enter.click();
+	await expect(page.getByRole('alert')).toContainText('Browser settings could not be loaded');
+	await enter.click();
 	await expect(page.getByLabel('Userland launches')).toHaveText('0');
 	await expect(page.getByRole('button', { name: 'install for Test browser profile' })).toBeVisible();
+	await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
 test('allows removal of an untrusted Keychain certificate before replacing the identity', async ({
@@ -534,13 +621,8 @@ test('allows removal of an untrusted Keychain certificate before replacing the i
 });
 
 async function openTrustConflict(page: Page, scenario = '') {
-	const query = new URLSearchParams({
-		[SESSION_HARNESS.surfaceParameter]: SESSION_HARNESS.adminSurface,
-		[SESSION_HARNESS.trustProfileParameter]: scenario
-	});
-	await page.goto(`${SESSION_HARNESS.path}?${query}`);
-	await page.getByRole('button', { name: 'browser', exact: true }).click();
-	const trust = page.getByRole('region', { name: 'Browser trust' });
+	const { browser, trust } = await openAdmin(page, scenario);
+	await browser.click();
 	const name = SESSION_HARNESS.conflictLabel;
 	const replace = trust.getByRole('button', { name: `replace trust for ${name}` });
 	const details = trust.getByRole('button', { name: `trust details for ${name}` });
@@ -563,6 +645,7 @@ test('replaces only the reviewed browser trust after inline confirmation', async
 		trust.getByRole('button', { name: 'install for Test browser profile' })
 	).toBeEnabled();
 	await expect(trust.getByRole('button', { name: 'remove Chromium (Flatpak)' })).toBeEnabled();
+	await expect(trust.getByText(/Close the browser, then install/)).toHaveCount(0);
 	for (const width of [768, 480]) {
 		await page.setViewportSize({ width, height: 1024 });
 		await replace.scrollIntoViewIfNeeded();
@@ -622,6 +705,30 @@ test('keeps a native trust operation pending when infra stops', async ({ page },
 	await expect(trust.getByRole('button', { name: `repair ${name}` })).toBeEnabled();
 	await expect(trust.getByText(/Browser trust replaced/)).toBeVisible();
 	await page.screenshot({ path: info.outputPath('trust-stopped-done.png'), fullPage: true });
+});
+
+test('a running transition waits for trust replacement and refreshes the epoch once', async ({ page }) => {
+	const { trust, replace } = await openTrustConflict(page, SESSION_HARNESS.holdInstall);
+	await replace.click();
+	await trust.getByRole('button', { name: 'replace trust', exact: true }).click();
+	await page.evaluate(() => window.runtimeRecoveryFixture.stopped());
+	await expect(page.getByText('Start infra to connect a browser.')).toBeVisible();
+	await page.evaluate(() => window.runtimeRecoveryFixture.running());
+	await expect(page.getByRole('button', { name: /replacing/ })).toBeDisabled();
+	await expect(page.getByLabel('Status calls')).toHaveText('2');
+	await page.getByRole('button', { name: 'finish test install' }).click();
+	await expect(page.getByLabel('connection code', { exact: true })).toBeEnabled();
+	await expect(trust.getByText(/Browser trust replaced\. Reopen/)).toBeVisible();
+	await expect(page.getByLabel('Status calls')).toHaveText('3');
+});
+
+test('removing only the previous trust preserves current enrollment without reopening instructions', async ({ page }) => {
+	const { trust, details, name } = await openTrustConflict(page, SESSION_HARNESS.currentAndPrevious);
+	await details.click();
+	await trust.getByRole('button', { name: /remove previous trust for/ }).click();
+	await trust.getByRole('button', { name: 'remove previous trust', exact: true }).click();
+	await expect(trust.getByRole('button', { name: `repair ${name}` })).toBeEnabled();
+	await expect(trust.getByText('Previous trust removed.', { exact: true })).toBeVisible();
 });
 
 test('details allow removing the previous trust without installing the current CA', async ({
@@ -777,13 +884,21 @@ test('reviews a custom browser lifetime and keeps revocation available during ce
 	await card.scrollIntoViewIfNeeded();
 	await page.screenshot({ path: info.outputPath('custom-lifetime.png'), fullPage: true });
 	const refresh = page.getByRole('button', { name: 'refresh', exact: true });
+	const warning = page.getByRole('button', { name: 'Warning details' });
+	await expect(warning).toHaveCount(0);
 	await refresh.click();
 	await expect(page.getByRole('alert')).toHaveText(SESSION_HARNESS.renewalWarning);
+	await expect(warning).toBeVisible();
 	await page.screenshot({ path: info.outputPath('renewal-warning.png'), fullPage: true });
+	await page.getByRole('button', { name: 'enter the userland', exact: true }).click();
+	await expect(page.getByLabel('Userland launches')).toHaveText('1');
+	await expect(warning).toBeVisible();
 	await page.getByRole('button', { name: 'revoke connection', exact: true }).click();
 	await expect(page.getByText('No browsers connected.')).toBeVisible();
+	await expect(warning).toHaveCount(0);
 	await refresh.click();
 	await expect(page.getByRole('alert')).toHaveCount(0);
+	await expect(warning).toHaveCount(0);
 });
 
 test('requires a completed explicit Stop before certificate replacement', async ({

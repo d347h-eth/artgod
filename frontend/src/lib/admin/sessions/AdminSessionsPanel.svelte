@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import type {
 		BrowserSession,
 		BrowserTrustConflict,
@@ -13,15 +13,17 @@
 	import AdminSectionFrame from '../components/AdminSectionFrame.svelte';
 	import { formatDuration } from '../duration';
 	import type { AdminSessionPort } from './ports';
-	import { browserSetup, INSTALL_TRUST_MESSAGE } from '../control-flow/admin-action-flow';
+	import { browserSetup, canInstallTrust, INSTALL_TRUST_MESSAGE } from '../control-flow/admin-action-flow';
+	import { installsTrust, type AdminBrowserTrust } from './admin-browser-trust';
 
-	let { port, readBrowserStatus, trust = $bindable(), infraRunning, infraStopped }: {
+	let { port, browserTrust, infraRunning, infraStopped }: {
 		port: AdminSessionPort;
-		readBrowserStatus: () => Promise<NativeBrowserSessionStatus | null>;
-		trust: BrowserTrustStatus | null | undefined;
+		browserTrust: AdminBrowserTrust;
 		infraRunning: boolean;
 		infraStopped: boolean;
 	} = $props();
+	const trust = $derived($browserTrust.status?.trust);
+	const runtimeError = $derived($browserTrust.status?.runtimeError);
 	let status = $state<NativeBrowserSessionStatus | null>(null);
 	let copied = $state<boolean | null>(null);
 	let challenge = $state('');
@@ -31,16 +33,36 @@
 	let targetId = $state<string>();
 	let details = $state<string>();
 	let review = $state<BrowserTrustResolution>();
-	let feedback = $state<{ section: string; message: string; failed: boolean } | null>(null);
+	let feedback = $state<{ section: string; message: string; failed: boolean; installed?: boolean } | null>(null);
 	const validChallenge = $derived(/^[a-f0-9]{64}$/.test(challenge.trim()));
 	const busy = $derived(pending !== null);
 	const installationConfirmed = $derived(
-		feedback && !feedback.failed && trust?.targets.some((target) =>
+		feedback?.installed && trust?.targets.some((target) =>
 			target.id === feedback?.section && target.enrolled
 		)
 	);
 
 	onMount(() => { void refresh(); });
+
+	// Enter may recover a failed panel inspection without a manual refresh.
+	$effect(() => {
+		const next = $browserTrust.status;
+		if (!next || busy) return;
+		if (!status) applyStatus(next);
+		if (feedback?.section === 'status') feedback = null;
+	});
+
+	// If startup finishes during a trust operation, wait for its result. Try once
+	// per transition and leave manual refresh available if the epoch is still absent.
+	let awaitingStart = $state(false);
+	$effect(() => {
+		if (!infraRunning) {
+			awaitingStart = true;
+		} else if (awaitingStart && !busy) {
+			awaitingStart = false;
+			if (!status?.epoch) untrack(() => void refresh(true));
+		}
+	});
 
 	// Stop invalidates codes and grants even when the Browser tab stays open.
 	$effect(() => {
@@ -63,7 +85,6 @@
 		const available = next.availableScopes.map((scope) => scope.id);
 		scopes = status ? scopes.filter((scope) => available.includes(scope)) : available;
 		status = next;
-		trust = next.trust;
 	}
 
 	async function copyAddress(origin: string) {
@@ -80,36 +101,37 @@
 	async function action(
 		name: keyof AdminSessionPort,
 		section: string,
-		work: () => Promise<NativeBrowserSessionStatus | BrowserTrustStatus | BrowserSession[] | null>,
+		work: () => Promise<NativeBrowserSessionStatus | BrowserTrustStatus | BrowserSession[] | null | undefined>,
 		success: string,
 		recovery: string,
-		id?: string
+		id?: string,
+		keepFeedback = false
 	) {
 		if (busy && !(pending === 'admit' && name === 'revokeAll')) return;
+		const installed = installsTrust(name, review?.installCurrent);
 		if (name !== 'resolveTrustConflict') review = undefined;
 		details = undefined;
 		const revision = ++actionRevision;
 		pending = name;
 		targetId = id;
 		copied = null;
-		feedback = null;
+		if (!keepFeedback || feedback?.section === 'status') feedback = null;
 		try {
 			const next = await work();
-			if (revision !== actionRevision) return;
+			if (revision !== actionRevision || next === undefined) return;
 			if (!next) {
-				feedback = { section, message: recovery, failed: true };
+				if (!feedback) feedback = { section, message: recovery, failed: true };
 				return;
 			}
 			if (Array.isArray(next)) {
 				if (status) status.sessions = next;
 			} else if ('trust' in next) applyStatus(next);
-			else trust = next;
 			if (name === 'admit' || name === 'revokeAll') challenge = '';
-			if (success) feedback = { section, message: success, failed: false };
+			if (success) feedback = { section, message: success, failed: false, installed };
 		} catch {
 			if (name === 'resolveTrustConflict' && review && revision === actionRevision) {
 				const requested = review;
-				const fresh = await readBrowserStatus();
+				const fresh = await browserTrust.read();
 				if (revision !== actionRevision) return;
 				if (fresh) applyStatus(fresh);
 				else status = null;
@@ -149,15 +171,15 @@
 	function confirmTrust() {
 		if (!review || busy) return;
 		const input = { ...review };
-		return action('resolveTrustConflict', input.target, () => port.resolveTrustConflict(input),
+		return action('resolveTrustConflict', input.target, () => browserTrust.mutate(() => port.resolveTrustConflict(input)),
 			input.installCurrent ? 'Browser trust replaced.' : 'Previous trust removed.',
 			'Trust change could not be confirmed. Close the browser, refresh and check the certificates.',
 			input.target);
 	}
 
-	function refresh() {
-		return action('status', 'status', readBrowserStatus, '',
-			'Browser settings could not be loaded. Refresh to retry.');
+	function refresh(keepFeedback = false) {
+		return action('status', 'status', browserTrust.read, '',
+			'Browser settings could not be loaded. Refresh to retry.', undefined, keepFeedback);
 	}
 
 	function admit() {
@@ -188,7 +210,7 @@
 	<button type="button" class="action-button-negative" disabled={busy || !target.available}
 		aria-label={`remove ${target.label}`}
 		onclick={() => void action('removeTrust', target.id,
-			() => port.removeTrust(target.id, fingerprint),
+			() => browserTrust.mutate(() => port.removeTrust(target.id, fingerprint)),
 			'Browser trust removed.', 'Trust removal failed. Refresh and retry.', target.id)}>
 		{@render actionLabel('removeTrust', target.conflicts.length ? 'remove current trust' : 'remove', 'removing', target.id)}
 	</button>
@@ -209,7 +231,7 @@
 	{#if feedback?.section === section}
 		<p class={feedback.failed ? 'runtime-error' : 'runtime-pass'} role={feedback.failed ? 'alert' : 'status'}>
 			{feedback.message}
-			{#if installationConfirmed}
+			{#if installationConfirmed && (infraStopped || (infraRunning && status?.epoch))}
 				{infraStopped ? 'Start infra, then reopen the browser.' : 'Reopen the browser to continue.'}
 			{/if}
 		</p>
@@ -226,10 +248,10 @@
 					</button>
 				</div>
 				{@render result('status')}
-				{#if trust === null && !busy && feedback?.section !== 'status'}
+				{#if $browserTrust.status === null && !busy && feedback?.section !== 'status'}
 					<p class="runtime-error" role="alert">Browser trust could not be checked. Refresh to retry.</p>
 				{/if}
-				{#if status?.runtimeError}<p class="runtime-error" role="alert">{status.runtimeError}</p>{/if}
+				{#if runtimeError}<p class="runtime-error" role="alert">{runtimeError}</p>{/if}
 			</section>
 			{#if status && trust}
 				{@const fingerprint = trust.fingerprint}
@@ -256,10 +278,10 @@
 						<span class="admin-setting-label-cell">CA certificate expires</span>
 						<span class="admin-setting-value">{new Date(trust.expiresAt * 1000).toLocaleString()}</span>
 					</div>
-					{#if !trust.targets.length && !status.runtimeError}
+					{#if !trust.targets.length && !runtimeError}
 						<p class="runtime-warn" role="status">No browser profiles found. Open your browser once, close it, then refresh.</p>
-					{:else if trust.targets.some((target) => !target.enrolled)}
-						{#if infraRunning && !browserSetup(trust).installed}
+					{:else if browserSetup(trust, runtimeError).offerInstall}
+						{#if infraRunning && !runtimeError}
 							<p class="runtime-warn" role="status">{INSTALL_TRUST_MESSAGE}</p>
 						{/if}
 						<p class="muted">Close the browser, then install trust for the profile you use with ArtGod.</p>
@@ -350,15 +372,15 @@
 									<button type="button" class="action-button-positive" disabled={busy || !target.available || !!target.message}
 										aria-label={`repair ${target.label}`}
 										onclick={() => void action('repairTrust', target.id,
-											() => port.repairTrust(target.id, fingerprint),
+											() => browserTrust.mutate(() => port.repairTrust(target.id, fingerprint)),
 											'Browser trust repaired.', 'Trust repair failed. Refresh and retry.', target.id)}>
 										{@render actionLabel('repairTrust', 'repair', 'repairing', target.id)}
 									</button>
 								{:else}
-									<button type="button" class="action-button-positive" disabled={busy || !target.available}
+									<button type="button" class="action-button-positive" disabled={busy || !canInstallTrust(target)}
 										aria-label={`install for ${target.label}`}
 										onclick={() => void action('enrollTrust', target.id,
-											() => port.enrollTrust(target.id, fingerprint),
+											() => browserTrust.mutate(() => port.enrollTrust(target.id, fingerprint)),
 											'Browser trust installed.', 'Trust installation failed. Refresh, check the browser profile and retry.', target.id)}>
 										{@render actionLabel('enrollTrust', 'install', 'installing', target.id)}
 									</button>
@@ -377,7 +399,7 @@
 						{/if}
 						<div class="runtime-controls">
 							<button type="button" class="action-button-negative" disabled={busy || !infraStopped}
-								onclick={() => void action('replaceIdentity', 'trust', () => port.replaceIdentity(fingerprint),
+								onclick={() => void action('replaceIdentity', 'trust', () => browserTrust.mutate(() => port.replaceIdentity(fingerprint)),
 									'New certificate created. Install browser trust, then start infra.',
 									'Replacement failed. Refresh, check that infra is stopped and remove any remaining trust entries.')}>
 								{@render actionLabel('replaceIdentity', 'replace certificate identity', 'replacing certificate')}
@@ -388,7 +410,7 @@
 				</section>
 
 				{#if !infraRunning || !status.epoch}
-					{#if feedback?.section !== 'trust' && !installationConfirmed}
+					{#if infraRunning || (feedback?.section !== 'trust' && !(installationConfirmed && infraStopped))}
 						<p class="runtime-warn" role="status">
 							{infraRunning ? 'Refresh to connect a browser.' : infraStopped ? 'Start infra to connect a browser.' : 'Waiting for infra status…'}
 						</p>
@@ -451,7 +473,7 @@
 							</article>
 							<div class="runtime-controls">
 								<button type="button" class="action-button-negative" disabled={busy}
-									onclick={() => void action('revoke', 'sessions', () => port.revoke(session.id),
+									onclick={() => void action('revoke', 'sessions', () => browserTrust.mutate(() => port.revoke(session.id)),
 										'Connection revoked.', 'Revocation could not be confirmed. Retry.', session.id)}>
 									{@render actionLabel('revoke', 'revoke connection', 'revoking', session.id)}
 								</button>
@@ -460,7 +482,7 @@
 						<p class="muted">Revoking access stops new commands. Running bots and accepted work continue.</p>
 						<div class="runtime-controls">
 							<button type="button" class="action-button-negative" disabled={busy && pending !== 'admit'}
-								onclick={() => void action('revokeAll', 'sessions', () => port.revokeAll(),
+								onclick={() => void action('revokeAll', 'sessions', () => browserTrust.mutate(() => port.revokeAll()),
 									'All connections and pending approvals revoked.', 'Revocation could not be confirmed. Retry.')}>
 								{@render actionLabel('revokeAll', 'revoke all connections', 'revoking all')}
 							</button>

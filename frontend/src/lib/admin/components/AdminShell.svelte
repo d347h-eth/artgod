@@ -20,7 +20,7 @@
 	import AdminSessionsPanel from '$lib/admin/sessions/AdminSessionsPanel.svelte';
 	import type { AdminSessionPort } from '$lib/admin/sessions/ports';
 	import { createTauriAdminSessionPort } from '$lib/admin/sessions/tauri-admin-session-port';
-	import type { BrowserTrustStatus, NativeBrowserSessionStatus } from '@artgod/shared/security/browser-session';
+	import { createAdminBrowserTrust } from '$lib/admin/sessions/admin-browser-trust';
 	import InfoTooltip from '$lib/components/InfoTooltip.svelte';
 	import { RUNTIME_BUSY_ACTIONS, getAdminRuntimeStore, provideAdminRuntimeStore } from '$lib/admin/runtime/store';
 	import { APP_VERSION_WITH_COMMIT } from '$lib/runtime/app-version';
@@ -58,10 +58,10 @@
 		'Set the OpenSea API key to enable market data and bidding bot features.';
 
 	let activeTab = $state<AdminShellTab | null>(null);
-	let trust = $state<BrowserTrustStatus | null>();
+	const browserTrust = createAdminBrowserTrust(untrack(() => sessionPort));
 	let checkingEntry = $state(false);
-	let pendingStatus: Promise<NativeBrowserSessionStatus | null> | undefined;
-	const setup = $derived(trust === undefined ? null : browserSetup(trust));
+	const setup = $derived($browserTrust.status === undefined
+		? null : browserSetup($browserTrust.status?.trust ?? null, $browserTrust.status?.runtimeError));
 	let config = $state<AdminConfigState | null>(null);
 	let configLoading = $state(true);
 	let configBusyAction = $state<string | null>(null);
@@ -91,6 +91,7 @@
 	const openSeaApiKeyMissing = $derived(
 		config !== null && (config.values[OPENSEA_API_KEY_ENV] ?? '').trim().length === 0
 	);
+	const entryDisabled = $derived(actionFlow.userland.disabled || checkingEntry || $browserTrust.mutating);
 	const stopInfraDisabled = $derived(actionFlow.stop.disabled);
 	const shutdownDisabled = $derived($runtimeState.busyAction === RUNTIME_BUSY_ACTIONS.stop);
 	const infraRunning = $derived(
@@ -103,26 +104,11 @@
 	onMount(() => {
 		void loadConfig();
 		void adminRuntimeStore.init();
-		void readBrowserStatus();
+		void browserTrust.read();
 		return () => {
 			adminRuntimeStore.dispose();
 		};
 	});
-
-	// Opening Browser during startup shares the in-flight native profile inspection.
-	function readBrowserStatus() {
-		pendingStatus ??= sessionPort.status()
-			.then((next) => {
-				trust = next.trust;
-				return next;
-			})
-			.catch(() => {
-				trust = null;
-				return null;
-			})
-			.finally(() => { pendingStatus = undefined; });
-		return pendingStatus;
-	}
 
 	async function loadConfig(): Promise<void> {
 		configLoading = true;
@@ -257,16 +243,16 @@
 	}
 
 	async function handleEnterUserland(): Promise<void> {
-		if (actionFlow.userland.disabled || checkingEntry) return;
-		if (!setup?.installed) {
+		if (entryDisabled) return;
+		if (setup && !setup.installed && activeTab !== 'browser') {
 			openBrowser();
 			return;
 		}
 		// Trust can be removed outside Admin. Check again before handing the URL to the OS.
 		checkingEntry = true;
 		try {
-			await readBrowserStatus();
-			if (actionFlow.userland.disabled) return;
+			const checked = await browserTrust.read();
+			if (checked === undefined || actionFlow.userland.disabled || $browserTrust.mutating) return;
 			if (!setup?.installed) openBrowser();
 			else await adminRuntimeStore.openUserlandUi();
 		} finally {
@@ -388,7 +374,7 @@
 					class="admin-flow-action admin-flow-primary-userland"
 					onclick={handleEnterUserland}
 					aria-busy={checkingEntry}
-					disabled={actionFlow.userland.disabled || checkingEntry}
+					disabled={entryDisabled}
 				>
 					{#if checkingEntry}
 						checking trust…
@@ -490,8 +476,7 @@
 				{:else if activeTab === 'browser'}
 					<AdminSessionsPanel
 						port={sessionPort}
-						{readBrowserStatus}
-						bind:trust
+						{browserTrust}
 						{infraRunning}
 						infraStopped={$runtimeState.initialized && $runtimeState.busyAction === null &&
 							$runtimeState.status?.state === RUNTIME_STATUS_STATES.stopped}
