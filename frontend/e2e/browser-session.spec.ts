@@ -649,6 +649,12 @@ test('replaces only the reviewed browser trust after inline confirmation', async
 	for (const width of [768, 480]) {
 		await page.setViewportSize({ width, height: 1024 });
 		await replace.scrollIntoViewIfNeeded();
+		// Each action row should read as part of the profile above it.
+		const profiles = await trust.getByText('browser profile', { exact: true }).evaluateAll((labels) =>
+			labels.map((label) => label.closest('.admin-setting-row')!.getBoundingClientRect())
+		);
+		const actions = await replace.evaluate((button) => button.closest('.runtime-controls')!.getBoundingClientRect());
+		expect(profiles[2].top - actions.bottom).toBeGreaterThan(actions.top - profiles[1].bottom);
 		await page.screenshot({ path: info.outputPath(`trust-profiles-${width}.png`) });
 		await replace.click();
 		await expect(old).toBeVisible();
@@ -915,7 +921,7 @@ test('requires a completed explicit Stop before certificate replacement', async 
 	await expect(page.getByLabel('Harness invocation')).toBeEmpty();
 	await page.screenshot({ path: info.outputPath('replacement-running.png') });
 	await page.getByRole('button', { name: 'stop infra', exact: true }).click();
-	await expect(page.getByRole('heading', { name: 'Stopping Runtime' })).toBeVisible();
+	await expect(page.locator('.desktop-lifecycle-current-action')).toHaveText('Shutting down local runtime processes...');
 	await browser.click();
 	await expect(replace).toBeDisabled();
 	await page.evaluate(() => window.runtimeRecoveryFixture.finishStop());
