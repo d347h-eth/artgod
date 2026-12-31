@@ -6,29 +6,51 @@
 	import { createRuntimeRecoveryFixture } from '$lib/e2e/runtime-recovery-fixture';
 	import type { AdminSessionPort } from '$lib/admin/sessions/ports';
 	import { fixtureBrowserSession, fixtureNativeSession, SESSION_HARNESS } from '$lib/e2e/browser-session-fixtures';
-	const native = fixtureNativeSession(page.url.searchParams.has(SESSION_HARNESS.trustProfileParameter));
+	const trustScenario = page.url.searchParams.get(SESSION_HARNESS.trustProfileParameter);
+	const native = fixtureNativeSession(trustScenario !== null);
+	const primary = native.trust.targets[0];
 	const customPolicy = page.url.searchParams.get(SESSION_HARNESS.sessionPolicyParameter) === SESSION_HARNESS.customPolicy;
 	if (customPolicy) {
+		primary.enrolled = true;
 		native.absoluteLifetimeSeconds = 86400;
 		native.idleTimeoutSeconds = 90 * 60;
 	}
 	const hold = page.url.searchParams.get(SESSION_HARNESS.admissionParameter) === SESSION_HARNESS.heldAdmission;
 	const approval = Promise.withResolvers<boolean>();
-	const trustScenario = page.url.searchParams.get(SESSION_HARNESS.trustProfileParameter);
 	const firstLaunch = trustScenario === SESSION_HARNESS.firstLaunch;
-	if (firstLaunch || trustScenario === SESSION_HARNESS.inspectionFailure || trustScenario === SESSION_HARNESS.externalRemoval) {
-		native.trust.targets = native.trust.targets.slice(0, 1);
-		native.trust.targets[0].enrolled = trustScenario === SESSION_HARNESS.externalRemoval;
+	const heldStartup = trustScenario === SESSION_HARNESS.heldStartup;
+	const heldRemoval = trustScenario === SESSION_HARNESS.heldRemoval;
+	if (firstLaunch || trustScenario === SESSION_HARNESS.inspectionFailure) {
+		native.trust.targets = [primary];
+	}
+	if (heldStartup || heldRemoval || trustScenario === SESSION_HARNESS.externalRemoval) {
+		native.trust.targets = [primary];
+		primary.enrolled = true;
+	}
+	if (trustScenario === SESSION_HARNESS.managerFailure) {
+		native.trust.targets = [];
+		native.runtimeError = SESSION_HARNESS.managerError;
+	}
+	if (trustScenario === SESSION_HARNESS.unavailable) {
+		primary.available = false;
+		primary.message = 'NSS certutil is missing.';
+		native.trust.targets = [primary, store(SESSION_HARNESS.conflictTarget)];
 	}
 	const install = Promise.withResolvers<void>();
+	const inspection = Promise.withResolvers<void>();
+	const removal = Promise.withResolvers<void>();
 	function store(id: string) {
 		const target = native.trust.targets.find((item) => item.id === id);
 		if (!target) throw new Error('Unknown fixture profile');
 		return target;
 	}
 	if (trustScenario === SESSION_HARNESS.partialKeychain) {
-		const target = native.trust.targets[0];
-		target.certificatePresent = true;
+		primary.certificatePresent = true;
+		native.trust.targets = [primary];
+	}
+	if (trustScenario === SESSION_HARNESS.currentAndPrevious) {
+		const target = store(SESSION_HARNESS.conflictTarget);
+		target.enrolled = target.available = true;
 		native.trust.targets = [target];
 	}
 	if (trustScenario === SESSION_HARNESS.multipleIssuers) {
@@ -50,10 +72,10 @@
 	let lastAction = $state('');
 	let draft = $state('');
 	function sessionStatus() {
-		if (fixture.status().state === RUNTIME_STATUS_STATES.stopped) {
+		if (fixture.status().state !== RUNTIME_STATUS_STATES.running) {
 			native.epoch = '';
 			native.sessions = [];
-		} else if (fixture.status().state === RUNTIME_STATUS_STATES.running) {
+		} else {
 			native.epoch = SESSION_HARNESS.epoch;
 		}
 		return structuredClone(native);
@@ -61,11 +83,14 @@
 	const adminPort: AdminSessionPort = {
 		status: async () => {
 			statusCalls++;
-			if (trustScenario === SESSION_HARNESS.inspectionFailure && statusCalls === 1)
+			if (trustScenario === SESSION_HARNESS.inspectionFailure && statusCalls <= 2)
 				throw new Error('Trust check failed');
 			// The header and the Browser page each read status before the first manual refresh.
-			if (customPolicy) native.runtimeError = statusCalls === 3 ? SESSION_HARNESS.renewalWarning : null;
-			return sessionStatus();
+			if (customPolicy) native.runtimeError = statusCalls === 3 || statusCalls === 4 ? SESSION_HARNESS.renewalWarning : null;
+			// Capture the original enrollment before delaying delivery to Admin.
+			const result = sessionStatus();
+			if (heldStartup || (heldRemoval && statusCalls === 3)) await inspection.promise;
+			return result;
 		},
 		admit: async (input) => {
 			lastAction = JSON.stringify(input);
@@ -73,7 +98,11 @@
 			native.sessions = [{ ...fixtureBrowserSession(true, native).session!, scopes: input.scopes }];
 			return structuredClone(native.sessions);
 		},
-		revoke: async () => { native.sessions = []; return sessionStatus(); },
+		revoke: async () => {
+			native.sessions = [];
+			native.runtimeError = null;
+			return sessionStatus();
+		},
 		revokeAll: async () => { native.sessions = []; return sessionStatus(); },
 		enrollTrust: async (target, expectedFingerprint) => {
 			lastAction = JSON.stringify({ target, expectedFingerprint });
@@ -82,6 +111,7 @@
 		},
 		repairTrust: async () => structuredClone(native.trust),
 		removeTrust: async (target) => {
+			if (heldRemoval) await removal.promise;
 			store(target).enrolled = false;
 			store(target).certificatePresent = false;
 			return structuredClone(native.trust);
@@ -98,7 +128,7 @@
 			target.canReplace = target.conflicts.length === 1;
 			if (input.installCurrent && trustScenario === SESSION_HARNESS.interruptedInstall)
 				throw new Error('Fixture installation failed after removal');
-			target.enrolled = input.installCurrent;
+			if (input.installCurrent) target.enrolled = true;
 			return structuredClone(native.trust);
 		},
 		replaceIdentity: async (fingerprint) => {
@@ -116,8 +146,15 @@
 	<output hidden aria-label="Harness invocation">{lastAction}</output>
 	<output hidden aria-label="Userland launches">{launches}</output>
 	<output hidden aria-label="Status calls">{statusCalls}</output>
+	{#if heldStartup || heldRemoval}
+		<button type="button" onclick={() => inspection.resolve()}>finish trust check</button>
+	{/if}
+	{#if heldRemoval}
+		<button type="button" onclick={() => removal.resolve()}>finish trust removal</button>
+	{/if}
 	{#if trustScenario === SESSION_HARNESS.externalRemoval}
-		<button type="button" onclick={() => native.trust.targets[0].enrolled = false}>remove trust externally</button>
+		<button type="button" onclick={() => primary.enrolled = false}>remove trust externally</button>
+		<button type="button" onclick={() => primary.enrolled = true}>install trust externally</button>
 	{/if}
 	{#if trustScenario === SESSION_HARNESS.holdInstall}
 		<button type="button" onclick={() => install.resolve()}>finish test install</button>
