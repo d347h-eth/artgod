@@ -46,6 +46,8 @@ const COLLECTION: CollectionListItem = {
     address: "0x1111111111111111111111111111111111111111",
     standard: "erc721",
     status: "live",
+    openseaSlug: "terraforms",
+    openseaReadyAt: "2026-01-01T00:00:00Z",
     deploymentBlock: 1,
     bootstrapAnchorBlock: null,
     createdAt: "2026-01-01T00:00:00Z",
@@ -892,7 +894,6 @@ function bidBook(bids: ReturnType<typeof bidBookRow>[]) {
             lastError: null,
         },
         biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Inactive,
-        biddingAuthorization: null,
         ownMakerAddress: null,
         bids,
     };

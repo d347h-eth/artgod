@@ -8,6 +8,13 @@ import {
 import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
 import { flushPendingLogReports } from "@artgod/shared/observability/log-reporting";
 import { InspectBootstrapSampleUseCase } from "./application/use-cases/bootstrap/inspect-bootstrap-sample.js";
+import {
+    ACCEPTED_MUTATION_UNIT,
+    readAcceptedResult,
+} from "./infra/security/sqlite-accepted-operation.js";
+import { CommandTargetResolver } from "./application/security/command-targets.js";
+import { InstalledCommandExecutor } from "./application/security/installed-command-executor.js";
+import { startBackendCommandPublisher } from "./infra/queue/backend-command-publisher.js";
 import { pathToFileURL } from "node:url";
 import type { FastifyInstance } from "fastify";
 import { db, setDbPath } from "@artgod/shared/database";
@@ -95,7 +102,6 @@ import { GetRuntimeHealthUseCase } from "./application/use-cases/health/get-runt
 import { ResolveOwnerRefUseCase } from "./application/use-cases/owners/resolve-owner-ref.js";
 import { ListCollectionBiddingBidBookUseCase } from "./application/use-cases/trading/list-collection-bidding-bid-book.js";
 import { ListCollectionBiddingPriceTiersUseCase } from "./application/use-cases/trading/list-collection-bidding-price-tiers.js";
-import { ListBiddingJobCeilingPrefillsUseCase } from "./application/use-cases/trading/list-bidding-job-ceiling-prefills.js";
 import { GetTokenBiddingJobUseCase } from "./application/use-cases/trading/get-token-bidding-job.js";
 import { GetTokenBiddingBidBookUseCase } from "./application/use-cases/trading/get-token-bidding-bid-book.js";
 import { BiddingJobTargetLookupUseCase } from "./application/use-cases/trading/bidding-job-target-lookup.js";
@@ -121,7 +127,7 @@ import {
     createNoopBackendHttpObservability,
     type BackendHttpObservability,
 } from "./http/common/observability.js";
-import { NatsBootstrapCommandQueue } from "./infra/bootstrap/nats-bootstrap-command-queue.js";
+import { SqliteBootstrapCommandQueue } from "./infra/bootstrap/sqlite-bootstrap-command-queue.js";
 import { MemoryQueryCache } from "./infra/cache/memory.js";
 import { SqliteBootstrapRunsRepository } from "./infra/bootstrap/sqlite-bootstrap-runs.js";
 import { OpenSeaCollectionSlugProbeAdapter } from "./infra/bootstrap/opensea-collection-slug-probe.js";
@@ -144,15 +150,14 @@ import {
     SqliteRuntimeHealthAdapter,
 } from "./infra/runtime-health/sqlite-runtime-health.js";
 import { ViemBackendRpcClient } from "./infra/rpc/viem-backend-rpc.js";
-import { NatsTokenImageCacheCommandQueue } from "./infra/media/nats-token-image-cache-command-queue.js";
+import { SqliteTokenImageCacheCommandQueue } from "./infra/media/sqlite-token-image-cache-command-queue.js";
 import { SqliteTokenImageCacheMaintenance } from "./infra/media/sqlite-token-image-cache-maintenance.js";
-import { NatsSyncBackfillCommandQueue } from "./infra/sync-backfill/nats-sync-backfill-command-queue.js";
-import { NatsOpenSeaCommandQueue } from "./infra/offchain/nats-opensea-command-queue.js";
+import { SqliteSyncBackfillCommandQueue } from "./infra/sync-backfill/sqlite-sync-backfill-command-queue.js";
+import { SqliteOpenSeaCommandQueue } from "./infra/offchain/sqlite-opensea-command-queue.js";
 import { SqlitePublicBlockspaceCoverage } from "./infra/sync-backfill/sqlite-public-blockspace-coverage.js";
 import { SqliteSyncBackfillRepository } from "./infra/sync-backfill/sqlite-sync-backfill-repository.js";
 import { NatsTradingJobCommandSignalPublisher } from "./infra/trading/nats-trading-job-command-signals.js";
 import { SqliteBiddingBidBookRepository } from "./infra/trading/sqlite-bidding-bid-book-repository.js";
-import { SqliteBiddingJobCeilingPrefillsRead } from "./infra/trading/sqlite-bidding-job-ceiling-prefills-read.js";
 import { SqliteBiddingJobsRepository } from "./infra/trading/sqlite-bidding-jobs-repository.js";
 import { SqliteBiddingPriceTiersRepository } from "./infra/trading/sqlite-bidding-price-tiers-repository.js";
 import {
@@ -160,12 +165,20 @@ import {
     type QueryCachePort,
 } from "./ports/query-cache.js";
 import { initBackendMetrics } from "./observability/metrics.js";
+import {
+    initializeRuntimeSecurity,
+    getRuntimeBootstrap,
+    releaseRuntimeParentChannel,
+} from "@artgod/shared/security/runtime-bootstrap";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
 export async function startBackendServer(
     config: BackendConfig,
 ): Promise<FastifyInstance> {
+    // Authenticate startup before migrations or any local-state access.
+    const bootstrap = getRuntimeBootstrap();
     setDbPath(config.dbPath);
     const migrationRunner = createMigrationRunner();
     await migrationRunner.runMigrations();
@@ -189,8 +202,10 @@ export async function startBackendServer(
         deploymentMode: config.deployment.mode,
     });
 
+    let app: FastifyInstance | undefined;
+    let commands: ReturnType<typeof startBackendCommandPublisher> | undefined;
     try {
-        const app = createBackendApp(config, {
+        app = createBackendApp(config, {
             apm: runtimeApm.apm,
             metrics: runtimeMetrics.metrics,
             deploymentMode: config.deployment.mode,
@@ -198,13 +213,19 @@ export async function startBackendServer(
         let stopStorageHealth: (() => void) | undefined;
         app.addHook("onClose", async () => {
             stopStorageHealth?.();
+            await commands?.stop();
             flushPendingLogReports();
             await runtimeMetrics.stop();
             await runtimeApm.stop();
         });
+        commands = startBackendCommandPublisher(config);
         await app.listen({
-            port: config.port,
-            host: config.host,
+            port: bootstrap
+                ? Number(new URL(bootstrap.backend.url).port)
+                : config.port,
+            host: bootstrap
+                ? new URL(bootstrap.backend.url).hostname
+                : config.host,
         });
         stopStorageHealth = startSqliteHealthSampling(
             db.raw.name,
@@ -212,9 +233,13 @@ export async function startBackendServer(
         );
         return app;
     } catch (error) {
-        flushPendingLogReports();
-        await runtimeMetrics.stop();
-        await runtimeApm.stop();
+        if (app) await app.close();
+        else {
+            await commands?.stop();
+            flushPendingLogReports();
+            await runtimeMetrics.stop();
+            await runtimeApm.stop();
+        }
         throw error;
     }
 }
@@ -272,8 +297,6 @@ export function createBackendApp(
         backendRpcClient,
     );
     const biddingJobsRepository = new SqliteBiddingJobsRepository();
-    const biddingJobCeilingPrefillsRead =
-        new SqliteBiddingJobCeilingPrefillsRead();
     const biddingBidBookRepository = new SqliteBiddingBidBookRepository(
         backendObservability.apm,
         {
@@ -287,11 +310,7 @@ export function createBackendApp(
     const syncBackfillRepository = new SqliteSyncBackfillRepository(
         backendObservability.apm,
     );
-    const syncBackfillCommandQueue = new NatsSyncBackfillCommandQueue(
-        config.natsUrl,
-        config.natsStreamPrefix,
-        backendObservability.apm,
-    );
+    const syncBackfillCommandQueue = new SqliteSyncBackfillCommandQueue();
     const collectionPurgeRepository = new SqliteCollectionPurgeRepository();
     const openSeaCollectionSyncRepository =
         new SqliteOpenSeaCollectionSyncRepository();
@@ -303,18 +322,9 @@ export function createBackendApp(
             config.natsStreamPrefix,
         );
     const bootstrapRunsRepository = new SqliteBootstrapRunsRepository();
-    const bootstrapCommandQueue = new NatsBootstrapCommandQueue(
-        config.natsUrl,
-        config.natsStreamPrefix,
-    );
-    const openSeaCommandQueue = new NatsOpenSeaCommandQueue(
-        config.natsUrl,
-        config.natsStreamPrefix,
-    );
-    const tokenImageCacheCommandQueue = new NatsTokenImageCacheCommandQueue(
-        config.natsUrl,
-        config.natsStreamPrefix,
-    );
+    const bootstrapCommandQueue = new SqliteBootstrapCommandQueue();
+    const openSeaCommandQueue = new SqliteOpenSeaCommandQueue();
+    const tokenImageCacheCommandQueue = new SqliteTokenImageCacheCommandQueue();
     const tokenImageCacheMaintenance = new SqliteTokenImageCacheMaintenance(
         config.mediaCache.tokenImagesDir,
     );
@@ -334,6 +344,10 @@ export function createBackendApp(
     const openSeaCollectionSlugProbe = config.openseaApi
         ? new OpenSeaCollectionSlugProbeAdapter(
               new OpenSeaContractLookupClient(config.openseaApi),
+              Math.min(
+                  config.httpFetch.requestTimeoutMs,
+                  RUNTIME_SECURITY.limits.upstreamHeaderTimeoutSeconds * 1000,
+              ),
           )
         : null;
     const openSeaCollectionIdentityVerifier = openSeaCollectionSlugProbe
@@ -347,6 +361,7 @@ export function createBackendApp(
         builtInCollectionExtensionResolver,
         extensionAwareCollectionCustomization,
         bootstrapCommandQueue,
+        ACCEPTED_MUTATION_UNIT,
     );
     const startPreparedCollectionBootstrapUseCase =
         new StartPreparedCollectionBootstrapUseCase(
@@ -357,6 +372,7 @@ export function createBackendApp(
             builtInCollectionExtensionResolver,
             extensionAwareCollectionCustomization,
             bootstrapCommandQueue,
+            ACCEPTED_MUTATION_UNIT,
         );
     const probeCollectionContractUseCase = new ProbeCollectionContractUseCase(
         config.defaultChainId,
@@ -406,6 +422,7 @@ export function createBackendApp(
             chainsReadModel,
             bootstrapRunsRepository,
             bootstrapCommandQueue,
+            ACCEPTED_MUTATION_UNIT,
         );
     const applyBootstrapRunStepActionUseCase =
         new ApplyBootstrapRunStepActionUseCase(
@@ -413,6 +430,7 @@ export function createBackendApp(
             chainsReadModel,
             bootstrapRunsRepository,
             bootstrapCommandQueue,
+            ACCEPTED_MUTATION_UNIT,
         );
     const getDefaultChainUseCase = new GetDefaultChainUseCase(
         config.defaultChainId,
@@ -452,6 +470,7 @@ export function createBackendApp(
         syncBackfillRepository,
         syncBackfillCommandQueue,
         backendObservability.apm,
+        ACCEPTED_MUTATION_UNIT,
     );
     const purgeCollectionUseCase = new PurgeCollectionUseCase(
         config.defaultChainId,
@@ -459,6 +478,7 @@ export function createBackendApp(
         collectionsReadModel,
         collectionPurgeRepository,
         tokenImageCacheMaintenance,
+        ACCEPTED_MUTATION_UNIT,
     );
     const startOpenSeaCollectionSyncUseCase =
         new StartOpenSeaCollectionSyncUseCase(
@@ -468,6 +488,7 @@ export function createBackendApp(
             openSeaCollectionSyncRepository,
             openSeaCommandQueue,
             openSeaCollectionIdentityVerifier,
+            ACCEPTED_MUTATION_UNIT,
         );
     const updateOpenSeaStreamIngestionUseCase =
         new UpdateOpenSeaStreamIngestionUseCase(
@@ -617,7 +638,7 @@ export function createBackendApp(
             extensionAwareCollectionCustomization,
             {
                 deleteCollectionImageCache: (input) =>
-                    tokenImageCacheMaintenance.deleteCollectionImageCache(
+                    tokenImageCacheMaintenance.enqueueCollectionImageCacheDeletion(
                         input,
                     ),
                 publishCollectionImageCacheRefresh: (input) =>
@@ -625,6 +646,7 @@ export function createBackendApp(
                         input,
                     ),
             },
+            ACCEPTED_MUTATION_UNIT,
         );
     const listCollectionBiddingBidBookUseCase =
         new ListCollectionBiddingBidBookUseCase(
@@ -643,12 +665,6 @@ export function createBackendApp(
             extensionAwareCollectionsReadModel,
             biddingPriceTiersRepository,
             collectionSettingsRepository,
-        );
-    const listBiddingJobCeilingPrefillsUseCase =
-        new ListBiddingJobCeilingPrefillsUseCase(
-            config.defaultChainId,
-            chainsReadModel,
-            biddingJobCeilingPrefillsRead,
         );
     const nativeTokenRead = new SqliteNativeTokenRead(
         extensionAwareCollectionsReadModel,
@@ -678,6 +694,7 @@ export function createBackendApp(
         biddingJobsRepository,
         biddingPriceTiersRepository,
         tradingJobCommandSignalPublisher,
+        ACCEPTED_MUTATION_UNIT,
     );
     const upsertTraitBiddingJobUseCase = new UpsertTraitBiddingJobUseCase(
         config.defaultChainId,
@@ -687,6 +704,7 @@ export function createBackendApp(
         biddingJobsRepository,
         biddingPriceTiersRepository,
         tradingJobCommandSignalPublisher,
+        ACCEPTED_MUTATION_UNIT,
     );
     const upsertBatchTokenBiddingJobsUseCase =
         new UpsertBatchTokenBiddingJobsUseCase(
@@ -697,6 +715,7 @@ export function createBackendApp(
             biddingJobsRepository,
             biddingPriceTiersRepository,
             tradingJobCommandSignalPublisher,
+            ACCEPTED_MUTATION_UNIT,
         );
     const lookupBatchTokenBiddingJobsUseCase =
         new LookupBatchTokenBiddingJobsUseCase(
@@ -714,6 +733,7 @@ export function createBackendApp(
             biddingJobsRepository,
             biddingPriceTiersRepository,
             tradingJobCommandSignalPublisher,
+            ACCEPTED_MUTATION_UNIT,
         );
     const upsertCollectionBiddingPriceTierUseCase =
         new UpsertCollectionBiddingPriceTierUseCase(
@@ -745,6 +765,7 @@ export function createBackendApp(
             biddingJobsRepository,
             biddingPriceTiersRepository,
             tradingJobCommandSignalPublisher,
+            ACCEPTED_MUTATION_UNIT,
         );
     const archiveTokenBiddingJobUseCase = new ArchiveTokenBiddingJobUseCase(
         config.defaultChainId,
@@ -752,6 +773,7 @@ export function createBackendApp(
         nativeTokenRead,
         biddingJobsRepository,
         tradingJobCommandSignalPublisher,
+        ACCEPTED_MUTATION_UNIT,
     );
     const archiveBiddingJobUseCase = new ArchiveBiddingJobUseCase(
         config.defaultChainId,
@@ -759,6 +781,7 @@ export function createBackendApp(
         extensionAwareCollectionsReadModel,
         biddingJobsRepository,
         tradingJobCommandSignalPublisher,
+        ACCEPTED_MUTATION_UNIT,
     );
     const archiveCollectionBiddingPriceTierUseCase =
         new ArchiveCollectionBiddingPriceTierUseCase(
@@ -791,7 +814,9 @@ export function createBackendApp(
             biddingJobsRepository,
             collectionsReadModel,
             tradingJobCommandSignalPublisher,
+            ACCEPTED_MUTATION_UNIT,
         );
+    const installedRuntime = getRuntimeBootstrap();
     const app = createApiApp(
         createBootstrapRunUseCase,
         startPreparedCollectionBootstrapUseCase,
@@ -829,7 +854,6 @@ export function createBackendApp(
         updateCollectionCustomizationUseCase,
         listCollectionBiddingBidBookUseCase,
         listCollectionBiddingPriceTiersUseCase,
-        listBiddingJobCeilingPrefillsUseCase,
         getTokenBiddingJobUseCase,
         getTokenBiddingBidBookUseCase,
         biddingJobTargetLookupUseCase,
@@ -868,6 +892,17 @@ export function createBackendApp(
                   collectionsReadModel,
               )
             : null,
+        installedRuntime
+            ? new InstalledCommandExecutor(
+                  new CommandTargetResolver(
+                      config.defaultChainId,
+                      chainsReadModel,
+                      biddingJobsRepository,
+                  ),
+                  readAcceptedResult,
+                  ACCEPTED_MUTATION_UNIT,
+              )
+            : undefined,
     );
     collectionDetail.lifecycle?.start();
     app.addHook("preClose", async () => {
@@ -1084,13 +1119,16 @@ function createPublicCollectionDetailCacheInput(scope: {
 }
 
 async function main() {
+    await initializeRuntimeSecurity(RUNTIME_SECURITY.roles.backend);
     const config = loadBackendConfig(process.env);
     const app = await startBackendServer(config);
+    const address = app.server.address();
 
     logger.info(RUNTIME_READY_MESSAGE.BackendApi, {
         component: "BackendApi",
         action: "startup",
-        port: config.port,
+        port:
+            address && typeof address === "object" ? address.port : config.port,
         defaultChainId: config.defaultChainId,
     });
 
@@ -1099,7 +1137,17 @@ async function main() {
             component: "BackendApi",
             action: "shutdown",
         });
-        void app.close();
+        void app
+            .close()
+            .finally(releaseRuntimeParentChannel)
+            .catch((error) => {
+                logger.error("Backend API shutdown failed", {
+                    component: "BackendApi",
+                    action: "shutdown",
+                    error: String(error),
+                });
+                process.exitCode = 1;
+            });
     };
 
     process.on("SIGINT", shutdown);

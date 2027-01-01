@@ -1,6 +1,11 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import { resolveAdminActionFlow } from '$lib/admin/control-flow/admin-action-flow';
+	import {
+		ADMIN_ACTION_FLOW_LABELS,
+		browserSetup,
+		resolveAdminActionFlow
+	} from '$lib/admin/control-flow/admin-action-flow';
+	import ExternalActionLabel from './ExternalActionLabel.svelte';
 	import AdminConfigurationPanel from '$lib/admin/configuration/AdminConfigurationPanel.svelte';
 	import { createTauriAdminConfigPort } from '$lib/admin/configuration/adapters/tauri-admin-config-port';
 	import type {
@@ -12,10 +17,13 @@
 	import AdminRuntimePanel from '$lib/admin/runtime/AdminRuntimePanel.svelte';
 	import AdminBotsPanel from '$lib/admin/bots/AdminBotsPanel.svelte';
 	import AdminWalletsPanel from '$lib/admin/wallets/AdminWalletsPanel.svelte';
+	import AdminSessionsPanel from '$lib/admin/sessions/AdminSessionsPanel.svelte';
+	import type { AdminSessionPort } from '$lib/admin/sessions/ports';
+	import { createTauriAdminSessionPort } from '$lib/admin/sessions/tauri-admin-session-port';
+	import { createAdminBrowserTrust } from '$lib/admin/sessions/admin-browser-trust';
 	import InfoTooltip from '$lib/components/InfoTooltip.svelte';
 	import { RUNTIME_BUSY_ACTIONS, getAdminRuntimeStore, provideAdminRuntimeStore } from '$lib/admin/runtime/store';
 	import { APP_VERSION_WITH_COMMIT } from '$lib/runtime/app-version';
-	import type { AdminConsoleTab } from '$lib/runtime/lifecycle-ui-policy';
 	import { RUNTIME_STATUS_STATES } from '$lib/runtime/lifecycle/ports';
 	import {
 		RPC_AUTO_SOURCING_TRACKING_POLICY_ENV_KEY,
@@ -25,9 +33,14 @@
 	import { OPENSEA_API_KEY_ENV } from '@artgod/shared/config/opensea-integration';
 	import { RPC_ENDPOINT_LIST_ENV_KEY } from '@artgod/shared/config/rpc-endpoints';
 
-	type AdminShellTab = 'config' | 'system' | 'wallets' | 'bots';
+	type AdminShellTab = 'config' | 'runtime' | 'wallets' | 'bots' | 'browser';
 
-	let { runtimeStore = getAdminRuntimeStore(), configPort = createTauriAdminConfigPort() }: {
+	let {
+		runtimeStore = getAdminRuntimeStore(),
+		configPort = createTauriAdminConfigPort(),
+		sessionPort = createTauriAdminSessionPort()
+	}: {
+		sessionPort?: AdminSessionPort;
 		runtimeStore?: import('$lib/runtime/desktop-runtime-store').DesktopRuntimeStore;
 		configPort?: import('$lib/admin/configuration/ports').AdminConfigPort;
 	} = $props();
@@ -45,6 +58,10 @@
 		'Set the OpenSea API key to enable market data and bidding bot features.';
 
 	let activeTab = $state<AdminShellTab | null>(null);
+	const browserTrust = createAdminBrowserTrust(untrack(() => sessionPort));
+	let checkingEntry = $state(false);
+	const setup = $derived($browserTrust.status === undefined
+		? null : browserSetup($browserTrust.status?.trust ?? null, $browserTrust.status?.runtimeError));
 	let config = $state<AdminConfigState | null>(null);
 	let configLoading = $state(true);
 	let configBusyAction = $state<string | null>(null);
@@ -54,7 +71,7 @@
 	let startupAutoStartRequested = false;
 
 	const tabs: Array<{ id: AdminShellTab; label: string }> = [
-		{ id: 'system', label: 'system' },
+		{ id: 'runtime', label: 'runtime' },
 		{ id: 'wallets', label: 'wallets' },
 		{ id: 'bots', label: 'bots' }
 	];
@@ -74,9 +91,10 @@
 	const openSeaApiKeyMissing = $derived(
 		config !== null && (config.values[OPENSEA_API_KEY_ENV] ?? '').trim().length === 0
 	);
+	const entryDisabled = $derived(actionFlow.userland.disabled || checkingEntry || $browserTrust.mutating);
 	const stopInfraDisabled = $derived(actionFlow.stop.disabled);
 	const shutdownDisabled = $derived($runtimeState.busyAction === RUNTIME_BUSY_ACTIONS.stop);
-	const configRestartNoticeVisible = $derived(
+	const infraRunning = $derived(
 		$runtimeState.status?.state === RUNTIME_STATUS_STATES.running
 	);
 	const hasHeaderMessages = $derived(
@@ -86,19 +104,11 @@
 	onMount(() => {
 		void loadConfig();
 		void adminRuntimeStore.init();
+		void browserTrust.read();
 		return () => {
 			adminRuntimeStore.dispose();
 		};
 	});
-
-	function resolveRuntimeTab(tab: AdminShellTab | null): AdminConsoleTab | null {
-		if (tab === 'system') {
-			return 'lifecycle';
-		}
-		return null;
-	}
-
-	const activeRuntimeTab = $derived(resolveRuntimeTab(activeTab));
 
 	async function loadConfig(): Promise<void> {
 		configLoading = true;
@@ -160,7 +170,7 @@
 				return;
 			}
 		}
-		activeTab = 'system';
+		activeTab = 'runtime';
 		await adminRuntimeStore.start();
 	}
 
@@ -211,7 +221,7 @@
 	}
 
 	async function autoStartSystem(): Promise<void> {
-		activeTab = 'system';
+		activeTab = 'runtime';
 		const benchmarkedConfiguredList = await sanityCheckConfiguredRpcEndpointList();
 		if (!benchmarkedConfiguredList) {
 			return;
@@ -227,22 +237,34 @@
 		activeTab = 'config';
 	}
 
-	function handleEnterUserland(): void {
-		if (actionFlow.userland.disabled) {
-			return;
-		}
-		void adminRuntimeStore.openUserlandUi();
+	function openBrowser(): void {
+		configNotice = null;
+		activeTab = 'browser';
 	}
 
-	function handleOpenLogs(): void {
-		void adminRuntimeStore.openLogsPath();
+	async function handleEnterUserland(): Promise<void> {
+		if (entryDisabled) return;
+		if (setup && !setup.installed && activeTab !== 'browser') {
+			openBrowser();
+			return;
+		}
+		// Trust can be removed outside Admin. Check again before handing the URL to the OS.
+		checkingEntry = true;
+		try {
+			const checked = await browserTrust.read();
+			if (checked === undefined || actionFlow.userland.disabled || $browserTrust.mutating) return;
+			if (!setup?.installed) openBrowser();
+			else await adminRuntimeStore.openUserlandUi();
+		} finally {
+			checkingEntry = false;
+		}
 	}
 
 	function handleStopInfra(): void {
 		if (stopInfraDisabled) {
 			return;
 		}
-		activeTab = 'system';
+		activeTab = 'runtime';
 		void adminRuntimeStore.stop();
 	}
 
@@ -312,26 +334,22 @@
 				<p class="admin-shell-eyebrow">{APP_VERSION_WITH_COMMIT}</p>
 			</div>
 			<div class="admin-flow-action-grid" aria-label="Admin launch sequence">
-				<span class="admin-flow-action-shell admin-flow-primary-config">
+				<span class="admin-flow-action-shell admin-flow-primary-browser">
 					<button
 						type="button"
 						class="admin-flow-action"
-						class:admin-flow-action-selected={activeTab === 'config'}
-						class:admin-flow-action-has-warning={openSeaApiKeyMissing}
-						onclick={openConfiguration}
-						disabled={actionFlow.configure.disabled}
+						class:admin-flow-action-selected={activeTab === 'browser'}
+						class:admin-flow-action-has-warning={!!setup?.warning}
+						onclick={openBrowser}
+						disabled={activeTab === 'browser'}
 					>
-						{actionFlow.configure.label}
+						{ADMIN_ACTION_FLOW_LABELS.browser}
 					</button>
-					{#if openSeaApiKeyMissing}
-						<InfoTooltip
-							text={MISSING_OPENSEA_API_KEY_WARNING}
-							tone="warning"
-							className="admin-flow-warning-tooltip"
-						/>
+					{#if setup?.warning}
+						<InfoTooltip text={setup.warning} tone="warning" className="admin-flow-warning-tooltip" />
 					{/if}
 				</span>
-				<span class="admin-flow-arrow admin-flow-arrow-config" aria-hidden="true">⇨</span>
+				<span class="admin-flow-arrow admin-flow-arrow-browser" aria-hidden="true">⇨</span>
 				<span class="admin-flow-action-shell admin-flow-primary-boot">
 					<button
 						type="button"
@@ -355,17 +373,34 @@
 					type="button"
 					class="admin-flow-action admin-flow-primary-userland"
 					onclick={handleEnterUserland}
-					disabled={actionFlow.userland.disabled}
+					aria-busy={checkingEntry}
+					disabled={entryDisabled}
 				>
-					{actionFlow.userland.label}
+					{#if checkingEntry}
+						checking trust…
+					{:else}
+						<ExternalActionLabel label={actionFlow.userland.label} />
+					{/if}
 				</button>
-				<button
-					type="button"
-					class="admin-flow-action admin-flow-secondary-logs"
-					onclick={handleOpenLogs}
-				>
-					logs
-				</button>
+				<span class="admin-flow-action-shell admin-flow-secondary-config">
+					<button
+						type="button"
+						class="admin-flow-action"
+						class:admin-flow-action-selected={activeTab === 'config'}
+						class:admin-flow-action-has-warning={openSeaApiKeyMissing}
+						onclick={openConfiguration}
+						disabled={actionFlow.configure.disabled}
+					>
+						{actionFlow.configure.label}
+					</button>
+					{#if openSeaApiKeyMissing}
+						<InfoTooltip
+							text={MISSING_OPENSEA_API_KEY_WARNING}
+							tone="warning"
+							className="admin-flow-warning-tooltip"
+						/>
+					{/if}
+				</span>
 				<button
 					type="button"
 					class="admin-flow-action admin-flow-secondary-stop"
@@ -416,9 +451,9 @@
 
 		{#if activeTab !== null}
 			<section class="admin-shell-surface">
-				{#if activeRuntimeTab !== null}
+				{#if activeTab === 'runtime'}
 					<AdminRuntimePanel
-						tab={activeRuntimeTab}
+						tab="lifecycle"
 						appConfig={config}
 						appConfigLoading={configLoading}
 					/>
@@ -430,7 +465,7 @@
 						errorMessage={configError}
 						onSave={saveConfig}
 						onBenchmarkRpcEndpoints={benchmarkRpcEndpoints}
-						infraRunning={configRestartNoticeVisible}
+						{infraRunning}
 						onClose={() => {
 							activeTab = null;
 							configNotice = null;
@@ -438,8 +473,16 @@
 					/>
 				{:else if activeTab === 'wallets'}
 					<AdminWalletsPanel />
+				{:else if activeTab === 'browser'}
+					<AdminSessionsPanel
+						port={sessionPort}
+						{browserTrust}
+						{infraRunning}
+						infraStopped={$runtimeState.initialized && $runtimeState.busyAction === null &&
+							$runtimeState.status?.state === RUNTIME_STATUS_STATES.stopped}
+					/>
 				{:else}
-					<AdminBotsPanel {config} {configLoading} />
+					<AdminBotsPanel {config} {configLoading} {infraRunning} />
 				{/if}
 			</section>
 		{/if}
@@ -516,7 +559,7 @@
 	}
 
 	.admin-flow-action-grid button {
-		white-space: nowrap;
+		text-wrap: balance;
 	}
 
 	.admin-flow-action-shell {
@@ -537,12 +580,12 @@
 		width: 100%;
 	}
 
-	.admin-flow-primary-config {
+	.admin-flow-primary-browser {
 		grid-column: 1;
 		grid-row: 1;
 	}
 
-	.admin-flow-arrow-config {
+	.admin-flow-arrow-browser {
 		grid-column: 2;
 		grid-row: 1;
 	}
@@ -562,7 +605,7 @@
 		grid-row: 1;
 	}
 
-	.admin-flow-secondary-logs {
+	.admin-flow-secondary-config {
 		grid-column: 1;
 		grid-row: 2;
 	}
@@ -628,7 +671,8 @@
 
 	.admin-shell-tabs {
 		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
+		grid-auto-flow: column;
+		grid-auto-columns: minmax(0, 1fr);
 		align-items: stretch;
 		width: 100%;
 	}
@@ -669,14 +713,13 @@
 
 		.admin-flow-action-grid button {
 			min-width: 0;
-			white-space: normal;
 		}
 
 		.admin-flow-arrow {
 			display: none;
 		}
 
-		.admin-flow-primary-config {
+		.admin-flow-primary-browser {
 			grid-column: 1;
 			grid-row: 1;
 		}
@@ -688,7 +731,7 @@
 			grid-column: 1;
 			grid-row: 3;
 		}
-		.admin-flow-secondary-logs {
+		.admin-flow-secondary-config {
 			grid-column: 2;
 			grid-row: 1;
 		}

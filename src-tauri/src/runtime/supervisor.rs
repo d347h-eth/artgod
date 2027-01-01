@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -8,31 +8,32 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use artgod_sensitive_process::{ChildProcessContainment, prepare_process_containment};
+use artgod_sensitive_process::{
+    ChildProcessContainment, prepare_process_containment, protected_node_arguments,
+};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use zeroize::Zeroizing;
 
 use super::app_config::load_app_config_state;
 use super::bot_lifecycle::{BotLifecycleCoordinator, BotStartReservation, BotWorkerLifecycleLease};
-use super::env_keys::{NATS_STREAM_PREFIX_ENV_KEY, NODE_OPTIONS_ENV_KEY, NODE_PATH_ENV_KEY};
-use super::http_routes::runtime_api_routes;
+use super::env_keys::NATS_STREAM_PREFIX_ENV_KEY;
+#[cfg(test)]
+use super::env_keys::{NODE_OPTIONS_ENV_KEY, NODE_PATH_ENV_KEY};
 use super::nats_store::{
-    PREPARE_STORE_ARG, PREPARE_STORE_PROCESS_NAME, acquire_runtime_store_lock,
+    PREPARE_STORE_GUARD_ARG, PREPARE_STORE_PROCESS_NAME, acquire_runtime_store_lock,
 };
 use super::recovery::{
     RecoveryFailure, RecoveryFailureReason, RecoveryOutcome, RecoveryTask, RecoveryTaskId,
     StartupActivity, StartupPhase, execute_recovery_process_until, wait_for_recovery_service,
 };
 use crate::desktop_log::{append_child_process_log_line, append_desktop_supervisor_log};
-use crate::runtime::bidding_mandate::BiddingMandate;
+use crate::runtime::bidding_start_policy::BiddingStartPolicy;
 use crate::runtime::bot_runtime::{
     BOT_RUNTIME_SPECS, BotCriticalDependencyStatus, BotRuntimeSnapshot, BotRuntimeState,
     bot_runtime_spec,
 };
-use crate::runtime::config::{
-    BotRuntimeLaunchConfig, DESKTOP_IPV4_LOOPBACK_HOST, DesktopRuntimeConfig,
-};
+use crate::runtime::config::{BotRuntimeLaunchConfig, DesktopRuntimeConfig};
 use crate::runtime::process_registry::{
     BACKEND_ARTIFACT, BACKEND_PROCESS_NAME, INDEXER_WORKERS, NATS_JOB_STREAM_MAINTENANCE_ARTIFACT,
     NATS_JOB_STREAM_MAINTENANCE_PROCESS_NAME, NATS_PROCESS_NAME, SQLITE_COMPACTION_PROCESS_NAME,
@@ -41,14 +42,6 @@ use crate::runtime::process_registry::{
 };
 use crate::wallet::domain::BotKind;
 
-/// Enables JetStream for the embedded NATS server.
-const NATS_JETSTREAM_ENABLE_ARG: &str = "-js";
-/// NATS client-listener bind flag used by the embedded runtime supervisor.
-const NATS_CLIENT_BIND_ARG: &str = "--addr";
-/// NATS server port flag used by the embedded runtime supervisor.
-const NATS_PORT_ARG: &str = "-p";
-/// NATS server storage flag that keeps JetStream data inside app-data.
-const NATS_STORE_DIR_ARG: &str = "--store_dir";
 const STARTUP_PORT_TIMEOUT: Duration = Duration::from_secs(30);
 const STARTUP_RUNTIME_HEALTH_TIMEOUT: Duration = Duration::from_secs(30);
 // Both serial backend waits plus an allowance for spawning the enabled workers.
@@ -74,7 +67,7 @@ const SQLITE_COMPACTION_TASK: RecoveryTask = RecoveryTask {
     artifact: SQLITE_MARKET_DATA_MAINTENANCE_ARTIFACT,
     budget: SQLITE_MAINTENANCE_TASK.budget,
 };
-const SQLITE_COMPACTION_ARG: &str = "--compact-only";
+pub(crate) const SQLITE_COMPACTION_ARG: &str = "--compact-only";
 static NEXT_STARTUP_OPERATION_ID: AtomicU64 = AtomicU64::new(1);
 const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const PROCESS_STOP_GRACE_PERIOD: Duration = Duration::from_secs(30);
@@ -92,8 +85,6 @@ const RUNTIME_LIFECYCLE_LOCK_ERROR: &str = "Failed to lock runtime lifecycle sta
 const BOT_START_SIGNAL_TIMEOUT: Duration = Duration::from_secs(30);
 // A recipient that does not consume the secret frame must not block Stop or core shutdown.
 const BOT_SECRET_HANDOFF_TIMEOUT: Duration = Duration::from_secs(10);
-/// Prevents a signal from opening Node's inspector inside a key-bearing process.
-const KEY_BEARING_NODE_DISABLE_SIGUSR1_ARG: &str = "--disable-sigusr1";
 // Once bootstrapping started, long warmup is allowed as long as the bot keeps reporting progress.
 const BOT_BOOTSTRAP_STALL_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -117,6 +108,32 @@ impl RuntimeStatus {
     fn permits_auto_start(&self) -> bool {
         self.state == "stopped" && self.recovery_failure.is_none()
     }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendReadiness {
+    pub operation_id: u64,
+    pub ready: bool,
+}
+
+fn checked_readiness(
+    before: &RuntimeStatus,
+    after: &RuntimeStatus,
+    same_epoch: bool,
+    ready: bool,
+) -> Result<BackendReadiness, String> {
+    if before.state != "running"
+        || after.state != "running"
+        || before.operation_id != after.operation_id
+        || !same_epoch
+    {
+        return Err("Local runtime changed during its readiness check".to_owned());
+    }
+    Ok(BackendReadiness {
+        operation_id: before.operation_id,
+        ready,
+    })
 }
 
 #[derive(Clone, Serialize)]
@@ -153,12 +170,13 @@ struct BotRuntimeController {
 struct ManagedBotRuntimeStatus {
     state: BotRuntimeState,
     last_error: Option<String>,
-    bidding_mandate: Option<BiddingMandate>,
+    bidding_start_policy: Option<BiddingStartPolicy>,
     lifecycle_generation: Option<u64>,
 }
 
 #[derive(Clone)]
 pub struct RuntimeManager {
+    pub userland: super::userland::UserlandManager,
     status: Arc<Mutex<RuntimeStatus>>,
     controller: Arc<Mutex<Option<RuntimeController>>>,
     lifecycle_gate: Arc<Mutex<()>>,
@@ -171,6 +189,7 @@ pub struct RuntimeManager {
 impl RuntimeManager {
     pub fn new() -> Self {
         Self {
+            userland: super::userland::UserlandManager::default(),
             status: Arc::new(Mutex::new(RuntimeStatus {
                 operation_id: 0,
                 revision: 0,
@@ -278,6 +297,9 @@ impl RuntimeManager {
     fn stop_locked(&self, app: AppHandle) -> Result<RuntimeStatus, String> {
         // Invalidate prompt/decrypt work before waiting for every bot generation to stop.
         self.bot_lifecycle.invalidate_core();
+        if let Ok(security) = self.userland.current() {
+            security.close_admission();
+        }
         self.stop_all_bots(&app)?;
 
         let controller = {
@@ -296,6 +318,7 @@ impl RuntimeManager {
             let _ = controller.stop_tx.send(());
             let _ = controller.join_handle.join();
         }
+        self.userland.stop();
 
         self.update_status(&app, |status| {
             status.state = "stopped".to_owned();
@@ -305,6 +328,25 @@ impl RuntimeManager {
         });
 
         self.status()
+    }
+
+    /// Keep Start and Restart out of the trust check and certificate write.
+    /// Replacement never requests shutdown, even if Admin has stale status.
+    pub fn replace_userland_identity(
+        &self,
+        app: &AppHandle,
+        expected_fingerprint: &str,
+    ) -> Result<super::UserlandStatus, String> {
+        let _guard = self.lock_stopped_lifecycle()?;
+        self.userland.replace_identity(app, expected_fingerprint)
+    }
+
+    fn lock_stopped_lifecycle(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+        let guard = self.lock_lifecycle()?;
+        if self.status()?.state != "stopped" {
+            return Err(super::userland::STOP_BEFORE_REPLACEMENT.to_owned());
+        }
+        Ok(guard)
     }
 
     /// Restarts the supervised core runtime through the standard stop/start sequence.
@@ -319,6 +361,24 @@ impl RuntimeManager {
             .lock()
             .map(|status| status.clone())
             .map_err(|_| "Failed to lock runtime status".to_owned())
+    }
+
+    /// Admin readiness stays on the native control plane. It grants no browser
+    /// admission and accepts only the current backend certificate and nonce.
+    pub fn probe_backend_readiness(&self) -> Result<BackendReadiness, String> {
+        let before = self.status()?;
+        if before.state != "running" {
+            return Err("Local runtime is not running".to_owned());
+        }
+        let security = self.userland.current()?;
+        let ready = security.probe_backend()?;
+        let current = self.userland.current()?;
+        checked_readiness(
+            &before,
+            &self.status()?,
+            Arc::ptr_eq(&security, &current) && current.is_accepting(),
+            ready,
+        )
     }
 
     pub fn endpoints(&self) -> Result<RuntimeEndpoints, String> {
@@ -403,6 +463,7 @@ impl RuntimeManager {
         let status_ref = Arc::clone(&self.status);
         let core_running_since_ref = Arc::clone(&self.core_running_since);
         let bot_lifecycle = self.bot_lifecycle.clone();
+        let userland = self.userland.clone();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let app_handle = app.clone();
         let join_handle = thread::spawn(move || {
@@ -412,6 +473,7 @@ impl RuntimeManager {
                 status_ref,
                 core_running_since_ref,
                 bot_lifecycle,
+                userland,
                 stop_rx,
             );
         });
@@ -454,14 +516,14 @@ impl RuntimeManager {
             status.state = state;
             status.last_error = last_error;
             if !bot_runtime_state_is_active(state) {
-                status.bidding_mandate = None;
+                status.bidding_start_policy = None;
                 status.lifecycle_generation = None;
             }
         }
         self.emit_bot_runtime_state_changed(app, bot_kind)
     }
 
-    /// Atomically reserves one bot generation before native authorization work begins.
+    /// Atomically reserves one bot generation before native wallet review begins.
     pub(crate) fn begin_bot_unlock(
         &self,
         app: &AppHandle,
@@ -479,7 +541,7 @@ impl RuntimeManager {
             // The lifecycle coordinator is authoritative; overwrite any stale visible state.
             status.state = BotRuntimeState::AwaitingUnlock;
             status.last_error = None;
-            status.bidding_mandate = None;
+            status.bidding_start_policy = None;
             status.lifecycle_generation = Some(reservation.generation());
             Ok(())
         })?;
@@ -490,7 +552,7 @@ impl RuntimeManager {
                     .or_insert_with(default_managed_bot_runtime_status);
                 status.state = BotRuntimeState::Error;
                 status.last_error = Some(error.clone());
-                status.bidding_mandate = None;
+                status.bidding_start_policy = None;
                 status.lifecycle_generation = None;
             }
             return Err(error);
@@ -529,7 +591,7 @@ impl RuntimeManager {
             if bot_runtime_state_is_active(state) {
                 status.lifecycle_generation = Some(reservation.generation());
             } else {
-                status.bidding_mandate = None;
+                status.bidding_start_policy = None;
                 status.lifecycle_generation = None;
             }
             Ok(())
@@ -538,25 +600,25 @@ impl RuntimeManager {
     }
 
     /// Records the native authority only for the generation that will receive it.
-    pub(crate) fn set_reserved_bot_bidding_mandate(
+    pub(crate) fn set_reserved_bot_bidding_start_policy(
         &self,
         app: &AppHandle,
         reservation: &BotStartReservation,
-        bidding_mandate: Option<BiddingMandate>,
+        bidding_start_policy: Option<BiddingStartPolicy>,
     ) -> Result<(), String> {
-        self.set_reserved_bot_bidding_mandate_state(reservation, bidding_mandate)?;
+        self.set_reserved_bot_bidding_start_policy_state(reservation, bidding_start_policy)?;
         self.emit_bot_runtime_state_changed(app, reservation.bot_kind())
     }
 
     // Publishes authority only while the reservation still owns the pending generation.
-    fn set_reserved_bot_bidding_mandate_state(
+    fn set_reserved_bot_bidding_start_policy_state(
         &self,
         reservation: &BotStartReservation,
-        bidding_mandate: Option<BiddingMandate>,
+        bidding_start_policy: Option<BiddingStartPolicy>,
     ) -> Result<(), String> {
         let bot_kind = reservation.bot_kind();
-        if bot_kind != BotKind::Bidding && bidding_mandate.is_some() {
-            return Err("Only the bidding bot may hold a bidding mandate.".to_owned());
+        if bot_kind != BotKind::Bidding && bidding_start_policy.is_some() {
+            return Err("Only the bidding bot may hold bidding wallet settings.".to_owned());
         }
         self.bot_lifecycle.with_current_start(reservation, || {
             let mut statuses = self
@@ -566,7 +628,7 @@ impl RuntimeManager {
             let status = statuses
                 .entry(bot_kind)
                 .or_insert_with(default_managed_bot_runtime_status);
-            status.bidding_mandate = bidding_mandate;
+            status.bidding_start_policy = bidding_start_policy;
             Ok(())
         })
     }
@@ -775,10 +837,11 @@ impl RuntimeManager {
 
 fn run_supervisor_loop(
     app: AppHandle,
-    config: DesktopRuntimeConfig,
+    mut config: DesktopRuntimeConfig,
     status_ref: Arc<Mutex<RuntimeStatus>>,
     core_running_since_ref: Arc<Mutex<Option<Instant>>>,
     bot_lifecycle: BotLifecycleCoordinator,
+    userland: super::userland::UserlandManager,
     stop_rx: Receiver<()>,
 ) {
     let mut restart_count: u32 = 0;
@@ -796,8 +859,36 @@ fn run_supervisor_loop(
     );
 
     loop {
-        // Every core startup/restart is a new generation for wallet-bound bot starts.
-        bot_lifecycle.invalidate_core();
+        // Bound the wait independently from backoff, allowing time for forced
+        // termination and output drain after the normal graceful stop.
+        if let Err(error) = bot_lifecycle.prepare_core_start(PROCESS_STOP_GRACE_PERIOD * 2) {
+            emit_supervisor_log(&app, &config.logs_dir, SUPERVISOR_LOG_LEVEL_ERROR, &error);
+            update_status(&status_ref, &app, |status| {
+                status.state = "stopped".to_owned();
+                status.last_error = Some(error);
+                status.running_processes.clear();
+            });
+            break;
+        }
+        // Epoch rotation invalidates browser sessions and every private service
+        // credential before any child of this composition is launched.
+        config.runtime_security.take();
+        match userland.restart(&app, &config) {
+            Ok(security) => {
+                update_status(&status_ref, &app, |status| {
+                    status.backend_http_base_url = security.origin().to_owned();
+                    status.nats_url = security.endpoints().nats.url;
+                });
+                config.runtime_security = Some(security);
+            }
+            Err(error) => {
+                update_status(&status_ref, &app, |status| {
+                    status.state = "stopped".to_owned();
+                    status.last_error = Some(error);
+                });
+                break;
+            }
+        }
         update_status(&status_ref, &app, |status| {
             if restart_count > 0 {
                 status.operation_id = NEXT_STARTUP_OPERATION_ID.fetch_add(1, Ordering::Relaxed);
@@ -818,14 +909,18 @@ fn run_supervisor_loop(
         });
         set_core_running_since(&core_running_since_ref, None);
 
-        let mut processes = match spawn_runtime_processes(
+        let startup = spawn_runtime_processes(
             &app,
             &config,
             &status_ref,
             &stop_rx,
             &stop_signal,
             &mut store_lease,
-        ) {
+        );
+        if startup.is_err() {
+            userland.stop();
+        }
+        let mut processes = match startup {
             Ok(processes) => processes,
             Err(SpawnRuntimeError::Cancelled) => {
                 emit_supervisor_log(
@@ -931,7 +1026,12 @@ fn run_supervisor_loop(
             "Runtime processes are running",
         );
 
-        let monitor_outcome = monitor_processes(&mut processes, &stop_rx, &stop_signal);
+        let monitor_outcome = monitor_processes(
+            &mut processes,
+            &stop_rx,
+            &stop_signal,
+            config.runtime_security.as_ref(),
+        );
         // Cancel native prompts immediately when a running core generation ends.
         bot_lifecycle.invalidate_core();
         match monitor_outcome {
@@ -943,6 +1043,7 @@ fn run_supervisor_loop(
                     "Stop requested; shutting down all runtime processes",
                 );
                 stop_all_processes(&app, &config.logs_dir, &mut processes);
+                userland.stop();
                 update_status(&status_ref, &app, |status| {
                     status.state = "stopped".to_owned();
                     status.running_processes.clear();
@@ -962,6 +1063,7 @@ fn run_supervisor_loop(
                     ));
                 });
                 stop_all_processes(&app, &config.logs_dir, &mut processes);
+                userland.stop();
                 restart_count = restart_count.saturating_add(1);
                 update_status(&status_ref, &app, |status_ref| {
                     status_ref.state = "restarting".to_owned();
@@ -1006,6 +1108,7 @@ fn run_supervisor_loop(
                     ));
                 });
                 stop_all_processes(&app, &config.logs_dir, &mut processes);
+                userland.stop();
                 restart_count = restart_count.saturating_add(1);
                 update_status(&status_ref, &app, |status_ref| {
                     status_ref.state = "restarting".to_owned();
@@ -1087,7 +1190,7 @@ fn build_bot_runtime_snapshot_from_spec(
         process_name: spec.process_name.to_owned(),
         state: status.state,
         last_error: status.last_error,
-        bidding_mandate: status.bidding_mandate,
+        bidding_start_policy: status.bidding_start_policy,
         critical_dependencies: spec
             .critical_processes
             .iter()
@@ -1580,7 +1683,7 @@ fn apply_generation_bot_runtime_state(
     if bot_runtime_state_is_active(state) {
         status.lifecycle_generation = Some(generation);
     } else {
-        status.bidding_mandate = None;
+        status.bidding_start_policy = None;
         status.lifecycle_generation = None;
     }
     true
@@ -1595,7 +1698,7 @@ fn default_managed_bot_runtime_status() -> ManagedBotRuntimeStatus {
     ManagedBotRuntimeStatus {
         state: BotRuntimeState::Disabled,
         last_error: None,
-        bidding_mandate: None,
+        bidding_start_policy: None,
         lifecycle_generation: None,
     }
 }
@@ -1613,7 +1716,6 @@ fn bot_runtime_state_is_active(state: BotRuntimeState) -> bool {
 struct SpawnedBotProcess {
     process: ManagedProcess,
     stdin: Option<ChildStdin>,
-    _containment: ChildProcessContainment,
     lifecycle_rx: Receiver<Result<BotLifecyclePayload, String>>,
 }
 
@@ -1732,32 +1834,23 @@ fn spawn_trading_bot_process(
 
     Ok(SpawnedBotProcess {
         process: ManagedProcess {
+            _parent_liveness: None,
+            containment: Some(containment),
             name: spec.process_name.to_owned(),
             child,
             output_threads,
-            cleanup: None,
+            nats_config: None,
         },
         stdin: parent_liveness,
-        _containment: containment,
         lifecycle_rx,
     })
 }
 
 fn build_trading_bot_process_args(config: &BotRuntimeLaunchConfig) -> Vec<String> {
-    vec![
-        KEY_BEARING_NODE_DISABLE_SIGUSR1_ARG.to_owned(),
-        config.artifact_path.to_string_lossy().into_owned(),
-    ]
-}
-
-/// Replaces ambient parent variables with the frozen ArtGod bot environment.
-fn configure_key_bearing_node_environment(
-    command: &mut Command,
-    process_env: &HashMap<String, String>,
-) {
-    // Prevent launcher-controlled Node and dynamic-loader settings from running before key intake.
-    command.env_clear();
-    command.envs(process_env);
+    protected_node_arguments(&config.artifact_path)
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
 }
 
 fn spawn_contained_trading_bot_child(
@@ -1772,7 +1865,7 @@ fn spawn_contained_trading_bot_child(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    configure_key_bearing_node_environment(&mut command, &config.process_env);
+    super::child_environment::configure(&mut command, spec.process_name, &config.process_env);
 
     let prepared_containment = prepare_process_containment(&mut command).map_err(|error| {
         format!(
@@ -1957,7 +2050,7 @@ fn terminate_bot_during_secret_handoff(child: &mut Child) -> Result<(), String> 
     match child.try_wait() {
         Ok(Some(_)) => {}
         Ok(None) | Err(_) => {
-            if let Err(kill_error) = child.kill() {
+            if let Err(kill_error) = force_stop_child(child) {
                 let exited_after_race = child.try_wait().is_ok_and(|status| status.is_some());
                 if !exited_after_race {
                     return Err(format!(
@@ -2316,6 +2409,12 @@ fn spawn_runtime_processes(
     if stop_requested(stop_rx, stop_signal) {
         return Err(SpawnRuntimeError::Cancelled);
     }
+    let security = config
+        .runtime_security
+        .as_ref()
+        .ok_or_else(|| recovery_step_error(task, "Native NATS identity is missing".to_owned()))?;
+    super::nats_security::remove_stale_credentials(&config.nats_store_dir, security.epoch())
+        .map_err(|error| recovery_step_error(task, error))?;
     if Instant::now() >= deadline {
         recovery_outcome_result(task, RecoveryOutcome::TimedOut)?;
     }
@@ -2327,11 +2426,15 @@ fn spawn_runtime_processes(
         SUPERVISOR_LOG_LEVEL_INFO,
         "Waiting for NATS port binding",
     );
-    let listener = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, config.nats_port));
     let outcome = wait_for_recovery_service(
         &mut processes.last_mut().expect("NATS was just spawned").child,
         deadline,
-        || TcpStream::connect_timeout(&listener, STARTUP_WAIT_POLL_INTERVAL).is_ok(),
+        || {
+            config
+                .runtime_security
+                .as_ref()
+                .is_some_and(|runtime| runtime.probe_nats().unwrap_or(false))
+        },
         || stop_requested(stop_rx, stop_signal),
         STARTUP_WAIT_POLL_INTERVAL,
     );
@@ -2469,13 +2572,14 @@ fn spawn_runtime_processes(
         app,
         &config.logs_dir,
         "info",
-        "Waiting for backend API port binding",
+        "Waiting for authenticated backend runtime health before starting workers",
     );
-    if let Err(error) = wait_for_port(
-        DESKTOP_IPV4_LOOPBACK_HOST,
-        config.backend_port,
-        STARTUP_PORT_TIMEOUT,
-        "Backend API",
+    // Backend health depends on DB and NATS, not workers. Require the owned
+    // TLS identity, epoch and nonce before starting normal DB producers.
+    if let Err(error) = wait_for_backend_runtime_health(
+        config,
+        STARTUP_RUNTIME_HEALTH_TIMEOUT
+            .min(services_deadline.saturating_duration_since(Instant::now())),
         stop_rx,
         stop_signal,
     ) {
@@ -2526,7 +2630,7 @@ fn spawn_runtime_processes(
         "Waiting for backend semantic runtime health",
     );
     if let Err(error) = wait_for_backend_runtime_health(
-        config.backend_port,
+        config,
         STARTUP_RUNTIME_HEALTH_TIMEOUT
             .min(services_deadline.saturating_duration_since(Instant::now())),
         stop_rx,
@@ -2550,7 +2654,8 @@ fn spawn_runtime_processes(
 fn is_opensea_worker(process_name: &str) -> bool {
     matches!(
         process_name,
-        "indexer-opensea-stream-worker" | "indexer-opensea-bootstrap-worker"
+        super::runtime_roles::INDEXER_OPEN_SEA_STREAM
+            | super::runtime_roles::INDEXER_OPEN_SEA_BOOTSTRAP
     )
 }
 
@@ -2593,28 +2698,32 @@ fn spawn_nats_process(
     app: &AppHandle,
     config: &DesktopRuntimeConfig,
 ) -> Result<ManagedProcess, String> {
-    let args = build_nats_process_args(config);
-    spawn_process(
+    let executable =
+        std::env::current_exe().map_err(|error| format!("Cannot locate NATS guard: {error}"))?;
+    let files = super::nats_security::write_config(config)?;
+    let args = build_nats_process_args(&config.nats_bin, &files.path());
+    match spawn_process(
         app,
         config,
         ProcessSpec {
             name: NATS_PROCESS_NAME.to_owned(),
-            command: config.nats_bin.to_string_lossy().into_owned(),
+            command: executable.to_string_lossy().into_owned(),
             args,
-            cleanup: None,
         },
-    )
+    ) {
+        Ok(mut process) => {
+            process.nats_config = Some(files);
+            Ok(process)
+        }
+        Err(error) => Err(files.startup_failed(error)),
+    }
 }
 
-fn build_nats_process_args(config: &DesktopRuntimeConfig) -> Vec<String> {
+fn build_nats_process_args(binary: &std::path::Path, config_path: &std::path::Path) -> Vec<String> {
     vec![
-        NATS_JETSTREAM_ENABLE_ARG.to_owned(),
-        NATS_CLIENT_BIND_ARG.to_owned(),
-        config.nats_host.clone(),
-        NATS_PORT_ARG.to_owned(),
-        config.nats_port.to_string(),
-        NATS_STORE_DIR_ARG.to_owned(),
-        config.nats_store_dir.to_string_lossy().into_owned(),
+        super::nats_guard::NATS_GUARD_ARG.to_owned(),
+        binary.to_string_lossy().into_owned(),
+        config_path.to_string_lossy().into_owned(),
     ]
 }
 
@@ -2642,17 +2751,54 @@ fn spawn_node_process_with_args(
         ));
     }
 
-    let mut args = vec![artifact_path.to_string_lossy().into_owned()];
-    args.extend(extra_args.iter().map(|arg| (*arg).to_owned()));
     spawn_process(
         app,
         config,
-        ProcessSpec {
-            name: process_name.to_owned(),
-            command: config.node_bin.to_string_lossy().into_owned(),
-            args,
-            cleanup: None,
-        },
+        build_node_process_spec(config, process_name, &artifact_path, extra_args)?,
+    )
+}
+
+fn build_node_process_spec(
+    config: &DesktopRuntimeConfig,
+    process_name: &str,
+    artifact_path: &Path,
+    extra_args: &[&str],
+) -> Result<ProcessSpec, String> {
+    let (command, mut args) = if is_sqlite_recovery_process(process_name) {
+        // The native guard owns its argv, and applies the same protected Node
+        // policy when it starts the inner child after bootstrap admission.
+        (
+            std::env::current_exe()
+                .map_err(|error| format!("Cannot locate SQLite lifetime guard: {error}"))?
+                .to_string_lossy()
+                .into_owned(),
+            vec![
+                super::maintenance_guard::SQLITE_GUARD_ARG.to_owned(),
+                config.node_bin.to_string_lossy().into_owned(),
+                artifact_path.to_string_lossy().into_owned(),
+            ],
+        )
+    } else {
+        (
+            config.node_bin.to_string_lossy().into_owned(),
+            protected_node_arguments(artifact_path)
+                .into_iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect(),
+        )
+    };
+    args.extend(extra_args.iter().map(|arg| (*arg).to_owned()));
+    Ok(ProcessSpec {
+        name: process_name.to_owned(),
+        command,
+        args,
+    })
+}
+
+fn is_sqlite_recovery_process(name: &str) -> bool {
+    matches!(
+        name,
+        SQLITE_MARKET_DATA_MAINTENANCE_PROCESS_NAME | SQLITE_COMPACTION_PROCESS_NAME
     )
 }
 
@@ -2673,12 +2819,11 @@ fn spawn_nats_store_preparation(
             name: PREPARE_STORE_PROCESS_NAME.to_owned(),
             command: executable.to_string_lossy().into_owned(),
             args: vec![
-                PREPARE_STORE_ARG.to_owned(),
+                PREPARE_STORE_GUARD_ARG.to_owned(),
                 config.nats_store_dir.to_string_lossy().into_owned(),
                 prefix.clone(),
                 format!("{}:{}", config.nats_host, config.nats_port),
             ],
-            cleanup: None,
         },
     )
 }
@@ -2711,7 +2856,7 @@ fn run_startup_recovery_step(
         STARTUP_WAIT_POLL_INTERVAL,
         |process, outcome| {
             if *outcome == RecoveryOutcome::Completed {
-                join_process_output_threads(process);
+                release_containment_and_join_output(process);
             } else {
                 publish_recovery_cleanup(status_ref, app, task);
                 stop_all_processes(app, &config.logs_dir, std::slice::from_mut(process));
@@ -2775,9 +2920,56 @@ fn publish_recovery_cleanup(
     });
 }
 
-fn join_process_output_threads(process: &mut ManagedProcess) {
+fn release_containment_and_join_output(process: &mut ManagedProcess) {
+    // On Windows, closing the job terminates any remaining grandchildren.
+    // They inherit the guard's log pipes and could otherwise block joins
+    // indefinitely. NATS credentials stay in place through this drain.
+    drop(process.containment.take());
     for thread in process.output_threads.drain(..) {
         let _ = thread.join();
+    }
+}
+
+fn prepare_runtime_containment(
+    command: &mut Command,
+    process_name: &str,
+) -> std::io::Result<artgod_sensitive_process::PreparedProcessContainment> {
+    // Only the outer native guard creates a group. NATS or SQLite must
+    // inherit it so a stuck guard cannot strand its child on forced stop.
+    #[cfg(unix)]
+    if matches!(process_name, NATS_PROCESS_NAME | PREPARE_STORE_PROCESS_NAME)
+        || is_sqlite_recovery_process(process_name)
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = process_name;
+    prepare_process_containment(command)
+}
+
+fn force_stop_child(child: &mut Child) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        // The unreaped child owns its PID, so the negative destination can
+        // never refer to an unrelated group after PID reuse.
+        if child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        let pid = child.id() as libc::pid_t;
+        if pid > 1 && unsafe { libc::getpgid(pid) } == pid {
+            return send_unix_signal(-pid, libc::SIGKILL);
+        }
+    }
+    child.kill()
+}
+
+#[cfg(unix)]
+fn send_unix_signal(target: libc::pid_t, signal: libc::c_int) -> std::io::Result<()> {
+    if unsafe { libc::kill(target, signal) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
 }
 
@@ -2785,31 +2977,15 @@ struct ProcessSpec {
     name: String,
     command: String,
     args: Vec<String>,
-    cleanup: Option<ProcessCleanupSpec>,
-}
-
-struct ProcessCleanupSpec {
-    command: String,
-    args: Vec<String>,
 }
 
 struct ManagedProcess {
+    _parent_liveness: Option<ChildStdin>,
+    containment: Option<ChildProcessContainment>,
     name: String,
     child: Child,
     output_threads: Vec<JoinHandle<()>>,
-    cleanup: Option<ProcessCleanupSpec>,
-}
-
-fn configure_runtime_process_environment(
-    command: &mut Command,
-    process_env: &HashMap<String, String>,
-) {
-    command.envs(process_env);
-    // `yarn dev:desktop` supplies PnP loaders for build tools. Packaged children
-    // resolve their own staged node_modules; inheriting those loaders breaks
-    // lazy imports such as Sharp even though the staged native packages work.
-    command.env_remove(NODE_OPTIONS_ENV_KEY);
-    command.env_remove(NODE_PATH_ENV_KEY);
+    nats_config: Option<super::nats_security::NatsConfig>,
 }
 
 fn spawn_process(
@@ -2832,11 +3008,13 @@ fn spawn_process(
     command
         .args(&spec.args)
         .current_dir(&config.runtime_dir)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-
-    configure_runtime_process_environment(&mut command, &config.process_env);
-
+    super::child_environment::configure(&mut command, &spec.name, &config.process_env);
+    let security_contract = artgod_runtime_authority::contract();
+    let prepared = prepare_runtime_containment(&mut command, &spec.name)
+        .map_err(|error| format!("Failed to prepare runtime containment: {error}"))?;
     let mut child = command.spawn().map_err(|error| {
         let message = format!(
             "Failed to spawn process {} via {} {}: {error}",
@@ -2847,6 +3025,53 @@ fn spawn_process(
         emit_supervisor_log(app, &config.logs_dir, "error", &message);
         message
     })?;
+    let containment = prepared.attach(&mut child).map_err(|error| {
+        let _ = child.kill();
+        let _ = child.wait();
+        format!("Failed to attach runtime containment: {error}")
+    })?;
+    let mut parent_liveness = child.stdin.take();
+    let initial_input = if spec.command == config.node_bin.to_string_lossy()
+        || is_sqlite_recovery_process(&spec.name)
+    {
+        let bootstrap = config
+            .runtime_security
+            .as_ref()
+            .ok_or("Native runtime identity is missing")?
+            .bootstrap(&spec.name)?;
+        let payload = Zeroizing::new(
+            serde_json::to_vec(&bootstrap).map_err(|_| "Runtime bootstrap serialization failed")?,
+        );
+        if payload.len()
+            > security_contract["bootstrap"]["maxFrameBytes"]
+                .as_u64()
+                .expect("bootstrap limit") as usize
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Runtime bootstrap exceeded its size limit".to_owned());
+        }
+        // Reuse bounded, cancellable write mechanics. The parent retains this
+        // writer after intake so EOF fences a child after native process death.
+        let mut frame = Zeroizing::new(Vec::with_capacity(payload.len() + 4));
+        frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&payload);
+        Some(frame)
+    } else if matches!(
+        spec.name.as_str(),
+        NATS_PROCESS_NAME | PREPARE_STORE_PROCESS_NAME
+    ) {
+        // Attaching the guard above must precede any grandchild spawn. Windows
+        // does not retroactively enroll descendants created before Job assignment.
+        Some(Zeroizing::new(
+            artgod_sensitive_process::PARENT_BOUND_CHILD_START_MARKER.to_vec(),
+        ))
+    } else {
+        None
+    };
+    if let Some(input) = initial_input {
+        deliver_runtime_start_input(&mut child, &mut parent_liveness, input)?;
+    }
     emit_supervisor_log(
         app,
         &config.logs_dir,
@@ -2875,11 +3100,45 @@ fn spawn_process(
     }
 
     Ok(ManagedProcess {
+        _parent_liveness: parent_liveness,
+        containment: Some(containment),
         name: spec.name,
         child,
         output_threads,
-        cleanup: spec.cleanup,
+        nats_config: None,
     })
+}
+
+fn deliver_runtime_start_input(
+    child: &mut Child,
+    parent_liveness: &mut Option<ChildStdin>,
+    input: Zeroizing<Vec<u8>>,
+) -> Result<(), String> {
+    let handoff = match start_bot_secret_handoff(parent_liveness.take(), input) {
+        Ok(handoff) => handoff,
+        Err(error) => {
+            return Err(join_handoff_errors(
+                error,
+                terminate_bot_during_secret_handoff(child).err(),
+            ));
+        }
+    };
+    match handoff.result_rx.recv_timeout(BOT_SECRET_HANDOFF_TIMEOUT) {
+        Ok(Ok(stdin)) => {
+            *parent_liveness = Some(stdin);
+            if let Err(error) = join_bot_secret_handoff(handoff) {
+                return Err(join_handoff_errors(
+                    error,
+                    terminate_bot_during_secret_handoff(child).err(),
+                ));
+            }
+            Ok(())
+        }
+        _ => Err(join_handoff_errors(
+            "Native runtime start intake failed".to_owned(),
+            abort_bot_secret_handoff(child, handoff).err(),
+        )),
+    }
 }
 
 fn render_command_line(command: &str, args: &[String]) -> String {
@@ -2955,6 +3214,7 @@ fn monitor_processes(
     processes: &mut [ManagedProcess],
     stop_rx: &Receiver<()>,
     stop_signal: &AtomicBool,
+    security: Option<&Arc<artgod_runtime_authority::NativeRuntime>>,
 ) -> MonitorOutcome {
     loop {
         match stop_rx.recv_timeout(MONITOR_POLL_INTERVAL) {
@@ -2969,6 +3229,10 @@ fn monitor_processes(
             Err(RecvTimeoutError::Timeout) => {}
         }
 
+        if !security.is_some_and(|security| security.is_accepting()) {
+            return MonitorOutcome::ProcessFailure { process: SUPERVISOR_PROCESS_NAME.to_owned(),
+                error: "Native runtime identity needs renewal; restarting the authenticated composition".to_owned() };
+        }
         for process in processes.iter_mut() {
             match process.child.try_wait() {
                 Ok(Some(status)) => {
@@ -3014,17 +3278,11 @@ fn stop_all_processes(
         );
     }
     for process in processes.iter_mut() {
-        for thread in process.output_threads.drain(..) {
-            let _ = thread.join();
-        }
-    }
-    for process in processes.iter_mut() {
-        if let Some(cleanup) = process.cleanup.as_ref() {
-            let _ = Command::new(&cleanup.command)
-                .args(&cleanup.args)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+        release_containment_and_join_output(process);
+        if let Some(files) = process.nats_config.take()
+            && let Err(error) = files.retire(&mut process.child)
+        {
+            emit_supervisor_log(app, logs_dir, SUPERVISOR_LOG_LEVEL_WARN, &error);
         }
     }
 }
@@ -3069,28 +3327,14 @@ fn request_process_stop(
             SUPERVISOR_LOG_LEVEL_INFO,
             &format!("Sending SIGTERM to process {process_name} (pid={pid})"),
         );
-        match Command::new("kill")
-            .arg("-TERM")
-            .arg(pid.to_string())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-        {
-            Ok(status) if status.success() => {}
-            Ok(status) => emit_supervisor_log(
-                app,
-                logs_dir,
-                SUPERVISOR_LOG_LEVEL_WARN,
-                &format!(
-                    "SIGTERM command for process {process_name} exited with {status} (pid={pid})"
-                ),
-            ),
-            Err(error) => emit_supervisor_log(
+        // Signal just the guard first. It normally stops and reaps its own child.
+        if let Err(error) = send_unix_signal(pid as libc::pid_t, libc::SIGTERM) {
+            emit_supervisor_log(
                 app,
                 logs_dir,
                 SUPERVISOR_LOG_LEVEL_WARN,
                 &format!("Failed to send SIGTERM to process {process_name}: {error} (pid={pid})"),
-            ),
+            );
         }
     }
 
@@ -3164,7 +3408,7 @@ fn wait_for_process_exit_or_kill(
                     grace_period.as_secs()
                 ),
             );
-            match child.kill() {
+            match force_stop_child(child) {
                 Ok(()) => match child.wait() {
                     Ok(status) => emit_supervisor_log(
                         app,
@@ -3198,48 +3442,8 @@ fn wait_for_process_exit_or_kill(
     }
 }
 
-fn wait_for_port(
-    host: &str,
-    port: u16,
-    timeout: Duration,
-    label: &str,
-    stop_rx: &Receiver<()>,
-    stop_signal: &AtomicBool,
-) -> Result<(), StartupWaitError> {
-    let deadline = Instant::now() + timeout;
-    let lookup = format!("{host}:{port}");
-
-    loop {
-        if stop_requested(stop_rx, stop_signal) {
-            return Err(StartupWaitError::Cancelled);
-        }
-        let addresses = match lookup.to_socket_addrs() {
-            Ok(values) => values.collect::<Vec<_>>(),
-            Err(_) => Vec::new(),
-        };
-        if addresses
-            .iter()
-            .any(|address| TcpStream::connect_timeout(address, Duration::from_millis(200)).is_ok())
-        {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(StartupWaitError::Failed(format!(
-                "{label} did not bind {host}:{port} within {}s",
-                timeout.as_secs()
-            )));
-        }
-        thread::sleep(STARTUP_WAIT_POLL_INTERVAL);
-    }
-}
-
-#[derive(Deserialize)]
-struct BackendRuntimeHealthResponse {
-    ok: bool,
-}
-
 fn wait_for_backend_runtime_health(
-    backend_port: u16,
+    config: &DesktopRuntimeConfig,
     timeout: Duration,
     stop_rx: &Receiver<()>,
     stop_signal: &AtomicBool,
@@ -3252,7 +3456,12 @@ fn wait_for_backend_runtime_health(
             return Err(StartupWaitError::Cancelled);
         }
 
-        match probe_backend_runtime_health(backend_port) {
+        match config
+            .runtime_security
+            .as_ref()
+            .ok_or_else(|| "Native runtime identity is missing".to_owned())
+            .and_then(|runtime| runtime.probe_backend())
+        {
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(error) => {
@@ -3273,44 +3482,6 @@ fn wait_for_backend_runtime_health(
 
         thread::sleep(STARTUP_WAIT_POLL_INTERVAL);
     }
-}
-
-fn probe_backend_runtime_health(backend_port: u16) -> Result<bool, String> {
-    let addr = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, backend_port));
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(250))
-        .map_err(|error| format!("connect failed: {error}"))?;
-    stream
-        .set_read_timeout(Some(Duration::from_millis(500)))
-        .map_err(|error| format!("set read timeout failed: {error}"))?;
-    stream
-        .set_write_timeout(Some(Duration::from_millis(500)))
-        .map_err(|error| format!("set write timeout failed: {error}"))?;
-
-    let request = format!(
-        "GET {} HTTP/1.1\r\nHost: {DESKTOP_IPV4_LOOPBACK_HOST}:{backend_port}\r\nConnection: close\r\n\r\n",
-        runtime_api_routes().health
-    );
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|error| format!("request write failed: {error}"))?;
-
-    let mut raw_response = String::new();
-    stream
-        .read_to_string(&mut raw_response)
-        .map_err(|error| format!("response read failed: {error}"))?;
-
-    let mut parts = raw_response.splitn(2, "\r\n\r\n");
-    let headers = parts.next().unwrap_or_default();
-    let body = parts.next().unwrap_or_default();
-
-    let status_line = headers.lines().next().unwrap_or_default();
-    if !status_line.contains(" 200 ") {
-        return Ok(false);
-    }
-
-    let payload: BackendRuntimeHealthResponse = serde_json::from_str(body)
-        .map_err(|error| format!("invalid runtime health response: {error}"))?;
-    Ok(payload.ok)
 }
 
 fn update_status<F>(status_ref: &Arc<Mutex<RuntimeStatus>>, app: &AppHandle, update: F)
@@ -3335,6 +3506,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::runtime::config::DESKTOP_IPV4_LOOPBACK_HOST;
     use std::collections::HashMap;
     use std::fs;
     #[cfg(unix)]
@@ -3345,6 +3517,8 @@ mod tests {
     use serde::Deserialize;
     #[cfg(unix)]
     use tempfile::tempdir;
+
+    use artgod_sensitive_process::NODE_DISABLE_SIGNAL_INSPECTOR_ARG;
 
     use super::*;
 
@@ -3375,6 +3549,21 @@ mod tests {
     }
 
     #[test]
+    fn certificate_replacement_requires_stopped_infra_and_excludes_start() {
+        let manager = RuntimeManager::new();
+        for state in ["starting", "running", "restarting", "stopping"] {
+            manager.status.lock().unwrap().state = state.to_owned();
+            assert!(manager.lock_stopped_lifecycle().is_err());
+            assert_eq!(manager.status().unwrap().state, state);
+        }
+        manager.status.lock().unwrap().state = "stopped".to_owned();
+        let guard = manager.lock_stopped_lifecycle().unwrap();
+        assert!(manager.lifecycle_gate.try_lock().is_err());
+        drop(guard);
+        assert!(manager.lifecycle_gate.try_lock().is_ok());
+    }
+
+    #[test]
     fn auto_start_handshake_cannot_renew_active_or_failed_recovery() {
         let mut status = RuntimeManager::new().status().unwrap();
         assert!(status.permits_auto_start());
@@ -3386,6 +3575,30 @@ mod tests {
             reason: RecoveryFailureReason::TimedOut,
         });
         assert!(!status.permits_auto_start());
+    }
+
+    #[test]
+    fn admin_readiness_rejects_stop_restart_and_epoch_changes() {
+        let mut before = RuntimeManager::new().status().unwrap();
+        before.state = "running".to_owned();
+        before.operation_id = 7;
+        assert!(
+            checked_readiness(&before, &before, true, true)
+                .unwrap()
+                .ready
+        );
+        assert!(
+            !checked_readiness(&before, &before, true, false)
+                .unwrap()
+                .ready
+        );
+        assert!(checked_readiness(&before, &before, false, true).is_err());
+        let mut after = before.clone();
+        after.state = "stopping".to_owned();
+        assert!(checked_readiness(&before, &after, true, true).is_err());
+        after.state = "running".to_owned();
+        after.operation_id += 1;
+        assert!(checked_readiness(&before, &after, true, true).is_err());
     }
 
     #[test]
@@ -3415,7 +3628,9 @@ mod tests {
         }));
     }
     #[cfg(unix)]
-    use crate::runtime::bot_runtime::{SNIPING_BOT_SPEC, build_trading_secret_envelope};
+    use crate::runtime::bot_runtime::{
+        SNIPING_BOT_SPEC, build_trading_secret_envelope_with_runtime,
+    };
     use crate::runtime::config::{
         DesktopRuntimeCapabilities, DesktopWalletConfig, NATS_STORAGE_DIR_NAME, RuntimeCapability,
     };
@@ -3459,12 +3674,6 @@ mod tests {
     #[cfg(unix)]
     const UNIX_EXECUTABLE_PERMISSION_MASK: u32 = 0o111;
     #[cfg(unix)]
-    const UNIX_KILL_COMMAND: &str = "kill";
-    #[cfg(unix)]
-    const UNIX_SIGTERM_ARG: &str = "-TERM";
-    #[cfg(unix)]
-    const UNIX_PROCESS_PROBE_ARG: &str = "-0";
-    #[cfg(unix)]
     const PRODUCTION_CONTAINMENT_START_TIMEOUT: Duration = Duration::from_secs(15);
     #[cfg(unix)]
     const PRODUCTION_CONTAINMENT_EXIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -3479,13 +3688,13 @@ mod tests {
     struct TradingSecretEnvelopeFixture {
         wallet_id: String,
         address: String,
-        bidding_mandate: BiddingMandate,
+        bidding_start_policy: BiddingStartPolicy,
         private_key_hex: String,
     }
 
     fn load_fixture() -> TradingSecretEnvelopeFixture {
         let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../trading/src/runtime/fixtures/secret-envelope-v4.json");
+            .join("../trading/src/runtime/fixtures/secret-envelope-v5.json");
         let raw = fs::read_to_string(&fixture_path).expect("fixture file should load");
         serde_json::from_str(&raw).expect("fixture json should parse")
     }
@@ -3494,6 +3703,8 @@ mod tests {
         let app_data_dir = PathBuf::from("/app-data");
 
         DesktopRuntimeConfig {
+            runtime_security: None,
+            runtime_lifetimes: Default::default(),
             env_file_path: PathBuf::from("config/.env"),
             node_bin: PathBuf::from("/runtime/node/node"),
             nats_bin: PathBuf::from("/runtime/nats/nats-server"),
@@ -3511,10 +3722,8 @@ mod tests {
                     "ARTGOD_DB_PATH".to_owned(),
                     "/runtime/artgod.sqlite".to_owned(),
                 ),
-                ("NODE_ENV".to_owned(), "production".to_owned()),
+                ("CHAIN_ID".to_owned(), "1".to_owned()),
             ]),
-            http_fetch_resilience:
-                crate::runtime::http_fetch_resilience::HttpFetchResilienceConfig::test_fixture(),
             logs_dir: PathBuf::from("/runtime/logs"),
             capabilities: DesktopRuntimeCapabilities {
                 opensea: RuntimeCapability {
@@ -3554,8 +3763,8 @@ mod tests {
             .reserve_start(BotKind::Bidding)
             .expect("first bidding start should reserve");
         let stale_generation = reservation.generation();
-        let mut current_mandate = load_fixture().bidding_mandate;
-        current_mandate.start_policy.weth_allowance_cap_wei = "600000000000000000".to_owned();
+        let mut current_limits = load_fixture().bidding_start_policy;
+        current_limits.weth_allowance_cap_wei = "600000000000000000".to_owned();
         let current_generation = stale_generation + 1;
 
         {
@@ -3565,18 +3774,18 @@ mod tests {
                 ManagedBotRuntimeStatus {
                     state: BotRuntimeState::Running,
                     last_error: None,
-                    bidding_mandate: Some(current_mandate.clone()),
+                    bidding_start_policy: Some(current_limits.clone()),
                     lifecycle_generation: Some(current_generation),
                 },
             );
         }
 
         runtime.bot_lifecycle.invalidate_core();
-        let mut stale_mandate = current_mandate.clone();
-        stale_mandate.start_policy.weth_allowance_cap_wei = "700000000000000000".to_owned();
+        let mut stale_limits = current_limits.clone();
+        stale_limits.weth_allowance_cap_wei = "700000000000000000".to_owned();
         assert!(
             runtime
-                .set_reserved_bot_bidding_mandate_state(&reservation, Some(stale_mandate))
+                .set_reserved_bot_bidding_start_policy_state(&reservation, Some(stale_limits))
                 .is_err()
         );
 
@@ -3590,13 +3799,14 @@ mod tests {
         ));
         assert_eq!(status.state, BotRuntimeState::Running);
         assert_eq!(status.lifecycle_generation, Some(current_generation));
-        assert_eq!(status.bidding_mandate.as_ref(), Some(&current_mandate));
+        assert_eq!(status.bidding_start_policy.as_ref(), Some(&current_limits));
     }
 
     #[test]
-    fn nats_launch_binds_numeric_ipv4_loopback_and_uses_configured_store_root() {
+    fn nats_launch_uses_native_generated_tls_configuration() {
         let config = build_test_runtime_config();
-        let args = build_nats_process_args(&config);
+        let path = config.runtime_dir.join("security/nats.conf");
+        let args = build_nats_process_args(&config.nats_bin, &path);
 
         assert_eq!(config.nats_host, DESKTOP_IPV4_LOOPBACK_HOST);
         assert_eq!(
@@ -3606,15 +3816,111 @@ mod tests {
         assert_eq!(
             args,
             vec![
-                NATS_JETSTREAM_ENABLE_ARG.to_owned(),
-                NATS_CLIENT_BIND_ARG.to_owned(),
-                DESKTOP_IPV4_LOOPBACK_HOST.to_owned(),
-                NATS_PORT_ARG.to_owned(),
-                config.nats_port.to_string(),
-                NATS_STORE_DIR_ARG.to_owned(),
-                config.nats_store_dir.to_string_lossy().into_owned(),
+                super::super::nats_guard::NATS_GUARD_ARG.to_owned(),
+                config.nats_bin.to_string_lossy().into_owned(),
+                path.to_string_lossy().into_owned()
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn guard_force_stop_terminates_the_private_group_before_draining_output() {
+        use std::os::unix::process::CommandExt;
+        // Both group members are direct fixture children so a failing assertion
+        // can still close their input pipes and reap them, even without init.
+        for role in [
+            NATS_PROCESS_NAME,
+            PREPARE_STORE_PROCESS_NAME,
+            SQLITE_MARKET_DATA_MAINTENANCE_PROCESS_NAME,
+            SQLITE_COMPACTION_PROCESS_NAME,
+        ] {
+            let mut command = Command::new("cat");
+            command.stdin(Stdio::piped()).stdout(Stdio::null());
+            let prepared = prepare_runtime_containment(&mut command, role).unwrap();
+            let mut leader = command.spawn().unwrap();
+            let containment = prepared.attach(&mut leader).unwrap();
+            let pid = leader.id() as libc::pid_t;
+            let private_group = unsafe { libc::getpgid(pid) } == pid;
+            if !private_group {
+                leader.wait().unwrap();
+                panic!("{role} must start in its own group");
+            }
+            let mut worker = command.process_group(pid).spawn().unwrap();
+            force_stop_child(&mut leader).unwrap();
+            let status = leader.wait().unwrap();
+            assert!(!status.success());
+            // Keep worker stdin open so EOF cannot mask a missed group signal.
+            let lease = worker.stdin.take().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while worker.try_wait().unwrap().is_none() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            drop(lease);
+            let worker_status = worker.wait().unwrap();
+            assert!(!worker_status.success(), "{role} left its worker running");
+            let mut process = ManagedProcess {
+                _parent_liveness: None,
+                containment: Some(containment),
+                name: role.to_owned(),
+                child: leader,
+                output_threads: Vec::new(),
+                nats_config: None,
+            };
+            release_containment_and_join_output(&mut process);
+            assert!(process.containment.is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nats_credentials_retire_only_with_their_own_guard() {
+        use crate::runtime::nats_security::write_config;
+        use artgod_runtime_identity::BrowserIdentity;
+
+        let root = tempdir().unwrap();
+        let security = root.path().join("security");
+        let identity = security.join("userland");
+        let browser = BrowserIdentity::load_or_create(&identity).unwrap();
+        let previous = security.join("runtime-previous");
+        fs::create_dir(&previous).unwrap();
+        let mut config = build_test_runtime_config();
+        config.nats_store_dir = root.path().join(NATS_STORAGE_DIR_NAME);
+        fs::create_dir(&config.nats_store_dir).unwrap();
+        let runtime = artgod_runtime_authority::NativeRuntime::start(&browser, 0, 0).unwrap();
+        config.runtime_security = Some(Arc::new(runtime));
+
+        // Missing prefix fails after the key and certificates have been written.
+        assert!(write_config(&config).is_err());
+        assert_eq!(fs::read_dir(&security).unwrap().count(), 2);
+        config
+            .process_env
+            .insert(NATS_STREAM_PREFIX_ENV_KEY.to_owned(), "fixture".to_owned());
+        let files = write_config(&config).unwrap();
+        let path = files.path();
+        let directory = path.parent().unwrap();
+        assert_eq!(fs::read_dir(directory).unwrap().count(), 4);
+        assert_eq!(
+            fs::metadata(directory).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        assert!(write_config(&config).is_err());
+        assert!(path.is_file());
+
+        // A pipe-bound fixture stays alive until wait closes its standard input.
+        let mut guard = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        assert!(files.retire(&mut guard).is_err());
+        assert!(path.is_file());
+        assert!(guard.wait().unwrap().success());
+        files.retire(&mut guard).unwrap();
+        assert!(!directory.exists());
+        assert!(previous.is_dir() && config.nats_store_dir.is_dir());
+        assert!(browser.root_certificate_path().is_file());
+
+        let failed = write_config(&config).unwrap();
+        let error = "Guard failed to spawn".to_owned();
+        assert_eq!(failed.startup_failed(error.clone()), error);
+        assert!(!directory.exists());
     }
 
     #[test]
@@ -3637,24 +3943,79 @@ mod tests {
     }
 
     #[test]
-    fn trading_bot_node_args_disable_signal_started_inspection_exactly_once() {
-        let config = build_test_bot_launch_config();
-        let args = build_trading_bot_process_args(&config);
-        let artifact_arg = config.artifact_path.to_string_lossy().into_owned();
+    fn every_core_node_role_disables_signal_started_inspection_before_its_artifact() {
+        let config = build_test_runtime_config();
+        let services = [
+            (BACKEND_PROCESS_NAME, BACKEND_ARTIFACT),
+            (
+                NATS_JOB_STREAM_MAINTENANCE_PROCESS_NAME,
+                NATS_JOB_STREAM_MAINTENANCE_ARTIFACT,
+            ),
+        ];
+        for (name, artifact) in services.into_iter().chain(INDEXER_WORKERS.iter().copied()) {
+            let artifact = config.runtime_dir.join(artifact);
+            let spec = build_node_process_spec(&config, name, &artifact, &[]).unwrap();
+            assert_eq!(spec.name, name);
+            assert_eq!(spec.command, config.node_bin.to_string_lossy());
+            assert_eq!(
+                spec.args,
+                [
+                    NODE_DISABLE_SIGNAL_INSPECTOR_ARG.to_owned(),
+                    artifact.to_string_lossy().into_owned(),
+                ],
+                "unprotected Node launch for {name}"
+            );
+        }
+    }
 
-        assert_eq!(
-            args,
-            vec![
-                KEY_BEARING_NODE_DISABLE_SIGUSR1_ARG.to_owned(),
-                artifact_arg,
-            ]
-        );
-        assert_eq!(
-            args.iter()
-                .filter(|arg| arg.as_str() == KEY_BEARING_NODE_DISABLE_SIGUSR1_ARG)
-                .count(),
-            1
-        );
+    #[test]
+    fn sqlite_roles_keep_the_native_guard_protocol_before_protected_inner_node_start() {
+        let config = build_test_runtime_config();
+        for (name, flags) in [
+            (SQLITE_MARKET_DATA_MAINTENANCE_PROCESS_NAME, &[][..]),
+            (SQLITE_COMPACTION_PROCESS_NAME, &[SQLITE_COMPACTION_ARG][..]),
+        ] {
+            let artifact = config
+                .runtime_dir
+                .join(SQLITE_MARKET_DATA_MAINTENANCE_ARTIFACT);
+            let spec = build_node_process_spec(&config, name, &artifact, flags).unwrap();
+            assert_eq!(
+                spec.command,
+                std::env::current_exe().unwrap().to_string_lossy()
+            );
+            let mut expected = vec![
+                super::super::maintenance_guard::SQLITE_GUARD_ARG.to_owned(),
+                config.node_bin.to_string_lossy().into_owned(),
+                artifact.to_string_lossy().into_owned(),
+            ];
+            expected.extend(flags.iter().map(|arg| (*arg).to_owned()));
+            assert_eq!(
+                spec.args, expected,
+                "invalid native guard launch for {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn trading_bot_node_args_disable_signal_started_inspection_exactly_once() {
+        for spec in BOT_RUNTIME_SPECS {
+            let mut config = build_test_bot_launch_config();
+            config.spec = *spec;
+            config.artifact_path = config.runtime_dir.join(spec.artifact_relative_path);
+            let args = build_trading_bot_process_args(&config);
+            let artifact_arg = config.artifact_path.to_string_lossy().into_owned();
+
+            assert_eq!(
+                args,
+                vec![NODE_DISABLE_SIGNAL_INSPECTOR_ARG.to_owned(), artifact_arg,]
+            );
+            assert_eq!(
+                args.iter()
+                    .filter(|arg| arg.as_str() == NODE_DISABLE_SIGNAL_INSPECTOR_ARG)
+                    .count(),
+                1
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -3710,7 +4071,7 @@ mod tests {
         let mut graceful_bot = spawn_production_test_bot(&workspace_root);
         let graceful_ready = wait_for_production_bot_ready(&graceful_bot);
         assert_eq!(graceful_ready.bot_kind, BotKind::Sniping);
-        send_unix_signal(graceful_bot.child.id(), UNIX_SIGTERM_ARG);
+        send_unix_signal(graceful_bot.child.id() as libc::pid_t, libc::SIGTERM).unwrap();
         let graceful_status =
             wait_for_child_exit(&mut graceful_bot.child, PRODUCTION_CONTAINMENT_EXIT_TIMEOUT);
         assert!(
@@ -3959,17 +4320,33 @@ mod tests {
 
     #[cfg(unix)]
     fn production_test_secret_envelope() -> Vec<u8> {
-        let mut private_key_bytes = [0_u8; 32];
-        private_key_bytes[31] = 1;
+        let mut private_key_bytes = Zeroizing::new(vec![0_u8; WalletPrivateKey::BYTE_LENGTH]);
+        private_key_bytes[WalletPrivateKey::BYTE_LENGTH - 1] = 1;
+        let private_key = WalletPrivateKey::from_bytes(private_key_bytes)
+            .expect("production test private key has canonical length");
         let wallet_id = WalletId::parse(PRODUCTION_CONTAINMENT_TEST_WALLET_ID)
             .expect("production test wallet id is valid");
-        build_trading_secret_envelope(
+        // The sealed bot validates the native identity before reporting ready.
+        // This fixture needs no broker or trust enrollment. Remove its temporary
+        // identity before the supervisor harness can be deliberately killed.
+        let directory = tempdir().expect("isolated identity directory");
+        let browser = artgod_runtime_identity::BrowserIdentity::load_or_create(
+            &directory.path().join("browser"),
+        )
+        .expect("isolated browser identity");
+        let runtime = artgod_runtime_authority::NativeRuntime::start(&browser, 0, 0)
+            .expect("isolated native authority");
+        let bootstrap = runtime
+            .bootstrap(SNIPING_BOT_SPEC.process_name)
+            .expect("sniping role bootstrap");
+        build_trading_secret_envelope_with_runtime(
             &wallet_id,
             "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf",
             BotKind::Sniping,
             PRODUCTION_CONTAINMENT_TEST_CHAIN_ID,
             None,
-            &WalletPrivateKey::from_bytes(Zeroizing::new(private_key_bytes.to_vec())).unwrap(),
+            &private_key,
+            Some(&bootstrap),
         )
         .expect("production test secret envelope is valid")
     }
@@ -4129,18 +4506,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn send_unix_signal(pid: u32, signal: &str) {
-        let status = Command::new(UNIX_KILL_COMMAND)
-            .args([signal, pid.to_string().as_str()])
-            .status()
-            .expect("Unix signal command starts");
-        assert!(
-            status.success(),
-            "failed to send signal {signal} to production bot {pid}: {status}"
-        );
-    }
-
-    #[cfg(unix)]
     fn wait_for_child_exit(child: &mut Child, timeout: Duration) -> ExitStatus {
         let deadline = Instant::now() + timeout;
         loop {
@@ -4168,12 +4533,81 @@ mod tests {
 
     #[cfg(unix)]
     fn unix_process_is_alive(pid: u32) -> bool {
-        Command::new(UNIX_KILL_COMMAND)
-            .args([UNIX_PROCESS_PROBE_ARG, pid.to_string().as_str()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        send_unix_signal(pid as libc::pid_t, 0).is_ok()
+    }
+
+    #[test]
+    fn runtime_environment_frozen_child_maps_cannot_supply_loaders_or_disable_tls() {
+        let bootstrap = artgod_runtime_authority::contract();
+        let mode = bootstrap["env"]["runtimeMode"].as_str().unwrap();
+        let blocked = [
+            NODE_OPTIONS_ENV_KEY,
+            NODE_PATH_ENV_KEY,
+            "LD_PRELOAD",
+            "LD_AUDIT",
+            "LD_LIBRARY_PATH",
+            "Ld_PreLoad",
+            "DYLD_INSERT_LIBRARIES",
+            "DYLD_LIBRARY_PATH",
+            "NODE_EXTRA_CA_CERTS",
+            "NODE_TLS_REJECT_UNAUTHORIZED",
+            "Node_Options",
+            "OPENSSL_CONF",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "ARTGOD_ENV_FILE",
+        ];
+        let mut env: HashMap<_, _> = blocked
+            .iter()
+            .map(|key| (key.to_string(), "fixture".to_owned()))
+            .collect();
+        env.insert(
+            mode.to_owned(),
+            bootstrap["modes"]["development"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        );
+        for name in [
+            BACKEND_PROCESS_NAME,
+            SQLITE_MARKET_DATA_MAINTENANCE_PROCESS_NAME,
+            SQLITE_COMPACTION_PROCESS_NAME,
+            crate::runtime::bot_runtime::BIDDING_BOT_SPEC.process_name,
+        ] {
+            let mut command = Command::new("not-executed");
+            command.env("AMBIENT", "fixture");
+            crate::runtime::child_environment::configure(&mut command, name, &env);
+            let actual = command.get_envs().collect::<HashMap<_, _>>();
+            for key in blocked.into_iter().chain(["AMBIENT"]) {
+                assert!(
+                    !actual.contains_key(std::ffi::OsStr::new(key)),
+                    "{key} in {name}"
+                );
+            }
+            assert_eq!(
+                actual[std::ffi::OsStr::new(mode)],
+                Some(std::ffi::OsStr::new(
+                    bootstrap["modes"]["installed"].as_str().unwrap()
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_environment_native_guards_do_not_receive_application_secrets() {
+        use crate::runtime::{BIDDING_OPEN_SEA_SECRET_KEYS, RPC_ENDPOINT_LIST_ENV_KEY};
+        let env = HashMap::from([
+            (
+                BIDDING_OPEN_SEA_SECRET_KEYS[0].to_owned(),
+                "fixture".to_owned(),
+            ),
+            (RPC_ENDPOINT_LIST_ENV_KEY.to_owned(), "fixture".to_owned()),
+        ]);
+        for role in [NATS_PROCESS_NAME, PREPARE_STORE_PROCESS_NAME] {
+            let mut command = Command::new("not-executed");
+            crate::runtime::child_environment::configure(&mut command, role, &env);
+            assert_eq!(command.get_envs().count(), 0, "{role}");
+        }
     }
 
     #[test]
@@ -4182,7 +4616,11 @@ mod tests {
         let mut command = Command::new(&config.node_bin);
         command.env(NODE_OPTIONS_ENV_KEY, "--require=artgod-env-injection.cjs");
 
-        configure_key_bearing_node_environment(&mut command, &config.process_env);
+        crate::runtime::child_environment::configure(
+            &mut command,
+            crate::runtime::bot_runtime::BIDDING_BOT_SPEC.process_name,
+            &config.process_env,
+        );
 
         let explicit_env = command
             .get_envs()
@@ -4197,7 +4635,13 @@ mod tests {
             })
             .collect::<HashMap<_, _>>();
 
-        assert_eq!(explicit_env, config.process_env);
+        let mut expected = config.process_env;
+        let contract = artgod_runtime_authority::contract();
+        expected.insert(
+            contract["env"]["runtimeMode"].as_str().unwrap().to_owned(),
+            contract["modes"]["installed"].as_str().unwrap().to_owned(),
+        );
+        assert_eq!(explicit_env, expected);
         assert!(!explicit_env.contains_key(NODE_OPTIONS_ENV_KEY));
     }
 
@@ -4210,10 +4654,14 @@ mod tests {
         );
         let mut command = Command::new(&config.node_bin);
         command.env(NODE_PATH_ENV_KEY, "/build-only/node_modules");
-        configure_runtime_process_environment(&mut command, &config.process_env);
+        crate::runtime::child_environment::configure(
+            &mut command,
+            BACKEND_PROCESS_NAME,
+            &config.process_env,
+        );
         let explicit_env = command.get_envs().collect::<HashMap<_, _>>();
         for key in [NODE_OPTIONS_ENV_KEY, NODE_PATH_ENV_KEY] {
-            assert_eq!(explicit_env.get(std::ffi::OsStr::new(key)), Some(&None));
+            assert!(!explicit_env.contains_key(std::ffi::OsStr::new(key)));
         }
         for (key, value) in &config.process_env {
             if key != NODE_OPTIONS_ENV_KEY {
@@ -4255,7 +4703,11 @@ mod tests {
         assert!(
             String::from_utf8_lossy(&before.stderr).contains("artgod-missing-build-loader.cjs")
         );
-        configure_runtime_process_environment(&mut command, &HashMap::new());
+        crate::runtime::child_environment::configure(
+            &mut command,
+            BACKEND_PROCESS_NAME,
+            &HashMap::new(),
+        );
         let after = command.output().expect("sanitized staged Node must start");
         assert!(
             after.status.success(),

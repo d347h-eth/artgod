@@ -1,3 +1,4 @@
+import { COLLECTION_TOKEN_SCOPE_KIND } from "@artgod/shared/collections/token-scope";
 import type {
     TradingBiddingJobPolicyDeferral,
     TradingBiddingJobRuntimeBidPosition,
@@ -67,20 +68,24 @@ export interface BidderJob {
     network: "eth";
     collectionId: number;
     collectionAddress: string;
+    tokenScopeKind: (typeof COLLECTION_TOKEN_SCOPE_KIND)[keyof typeof COLLECTION_TOKEN_SCOPE_KIND];
     collectionSlug: string;
     target: BidderTarget;
     config: BidderConfig;
     state: BidderState;
 }
 
-// Identifies targets whose exact trait criteria are enforced by OpenSea SignedZone rather than the maker signature.
+// A collection-wide criteria root covers the entire contract. Narrower
+// collections rely on OpenSea SignedZone just like trait offers do.
 export function bidderTargetRequiresOpenSeaSignedZoneTrust(
     target: BidderTarget,
+    tokenScopeKind: BidderJob["tokenScopeKind"],
 ): boolean {
     return (
         target.type === BIDDER_TARGET_TYPE.CompetitiveTrait ||
         (target.type === BIDDER_TARGET_TYPE.Collection &&
-            (target.traits?.length ?? 0) > 0)
+            (tokenScopeKind !== COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens ||
+                (target.traits?.length ?? 0) > 0))
     );
 }
 

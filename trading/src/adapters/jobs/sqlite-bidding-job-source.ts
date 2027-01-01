@@ -1,3 +1,11 @@
+import {
+    isBiddingQuantity,
+    isBiddingWeiAmount,
+} from "@artgod/shared/config/bidding";
+import {
+    isOpenSeaBiddingCollectionReady,
+    isReservedOpenSeaCollectionAddress,
+} from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import { db } from "@artgod/shared/database";
 import {
     BIDDING_COMPETITION_PRESET_SQL,
@@ -22,108 +30,143 @@ import {
     type TraitSelector,
     type TraitTarget,
 } from "../../domain/market/strategy/job.js";
-import { BiddingMandate } from "../../domain/bidding-mandate.js";
+import {
+    BIDDING_LOG_COMPONENT,
+    createBiddingComponentLogger,
+} from "../../utils/bidding-log.js";
 
-type BiddingJobRow = BiddingCompetitionPresetRow & {
+const log = createBiddingComponentLogger(
+    BIDDING_LOG_COMPONENT.SqliteBiddingJobSource,
+);
+
+type EnabledRevisionRow = {
     job_id: string;
-    collection_id: number;
-    collection_slug: string;
-    collection_opensea_slug: string | null;
-    collection_address: string;
-    status: TradingJobStatus;
     revision: number;
-    target_kind:
-        | keyof typeof TRADING_JOB_TARGET_KIND
-        | (typeof TRADING_JOB_TARGET_KIND)[keyof typeof TRADING_JOB_TARGET_KIND];
-    token_id: string | null;
-    floor_wei: string;
-    ceiling_wei: string;
-    delta_wei: string;
-    quantity: number | null;
-    target_traits_json: string | null;
-    competitor_traits_json: string | null;
-    current_price_wei: string | null;
-    runtime_job_revision: number | null;
-    active_order_id: string | null;
-    active_protocol_address: string | null;
-    active_order_placed_at: string | null;
-    active_order_verified_at: string | null;
-    active_expiration_time_ms: number | null;
-    policy_deferral_reason: string | null;
-    policy_deferral_until: string | null;
-    policy_deferral_blocked_price_wei: string | null;
-    runtime_updated_at: string | null;
+    collection_status: string;
+    collection_opensea_slug: string | null;
+    opensea_ready_at: string | null;
+    collection_address: string;
 };
 
-export class SqliteBiddingJobSource implements BiddingJobSource {
-    private readonly chainId: number;
-    private readonly selectEnabledJobs: BetterSqlite3NamedStatement<{
-        botKind: typeof TRADING_BOT_KIND.Bidding;
-        chainId: number;
-        status: typeof TRADING_JOB_STATUS.Enabled;
-    }>;
-    private readonly selectJobById: BetterSqlite3NamedStatement<{
-        botKind: typeof TRADING_BOT_KIND.Bidding;
-        chainId: number;
-        jobId: string;
-    }>;
+function collectionAllowsPlacement(row: EnabledRevisionRow): boolean {
+    return (
+        isOpenSeaBiddingCollectionReady({
+            status: row.collection_status,
+            openseaSlug: row.collection_opensea_slug,
+            openseaReadyAt: row.opensea_ready_at,
+        }) && !isReservedOpenSeaCollectionAddress(row.collection_address)
+    );
+}
 
-    constructor(private readonly biddingMandate: BiddingMandate) {
-        this.chainId = biddingMandate.chainId;
+type BiddingJobRow = BiddingCompetitionPresetRow &
+    EnabledRevisionRow & {
+        collection_id: number;
+        collection_slug: string;
+        token_scope_kind: BidderJob["tokenScopeKind"];
+        status: TradingJobStatus;
+        target_kind:
+            | keyof typeof TRADING_JOB_TARGET_KIND
+            | (typeof TRADING_JOB_TARGET_KIND)[keyof typeof TRADING_JOB_TARGET_KIND];
+        token_id: string | null;
+        floor_wei: string;
+        ceiling_wei: string;
+        delta_wei: string;
+        quantity: number | null;
+        target_traits_json: string | null;
+        competitor_traits_json: string | null;
+        current_price_wei: string | null;
+        runtime_job_revision: number | null;
+        active_order_id: string | null;
+        active_protocol_address: string | null;
+        active_order_placed_at: string | null;
+        active_order_verified_at: string | null;
+        active_expiration_time_ms: number | null;
+        policy_deferral_reason: string | null;
+        policy_deferral_until: string | null;
+        policy_deferral_blocked_price_wei: string | null;
+        runtime_updated_at: string | null;
+    };
+
+type JobLookup = { botKind: typeof TRADING_BOT_KIND.Bidding; chainId: number };
+type EnabledLookup = JobLookup & { status: typeof TRADING_JOB_STATUS.Enabled };
+
+export class SqliteBiddingJobSource implements BiddingJobSource {
+    private readonly selectEnabledJobs: BetterSqlite3NamedStatement<EnabledLookup>;
+    private readonly selectJobById: BetterSqlite3NamedStatement<
+        JobLookup & { jobId: string }
+    >;
+    private readonly selectRevisions: BetterSqlite3NamedStatement<EnabledLookup>;
+    private readonly selectRevision: BetterSqlite3NamedStatement<
+        EnabledLookup & { jobId: string }
+    >;
+    private readonly enabled: EnabledLookup;
+
+    constructor(private readonly chainId: number) {
+        this.enabled = {
+            botKind: TRADING_BOT_KIND.Bidding,
+            chainId,
+            status: TRADING_JOB_STATUS.Enabled,
+        };
+        // Schedule pruning and the last check before placement need no trait,
+        // competition or runtime data. Every spec edit advances the revision.
+        const revisionFields =
+            "SELECT j.job_id, j.revision, c.status AS collection_status, c.opensea_slug AS collection_opensea_slug, c.opensea_ready_at, c.address AS collection_address ";
+        const jobs =
+            "FROM trading_jobs j " +
+            "JOIN trading_bidding_job_specs s ON s.job_id = j.job_id " +
+            "JOIN collections c ON c.collection_id = j.collection_id AND c.chain_id = j.chain_id ";
+        const where = "WHERE j.bot_kind = @botKind AND j.chain_id = @chainId ";
+        const enabled = where + "AND j.status = @status ";
+        const jobId = "AND j.job_id = @jobId";
+        this.selectRevisions = db.prepare<EnabledLookup>(
+            revisionFields + jobs + enabled,
+        );
+        this.selectRevision = db.prepare<EnabledLookup & { jobId: string }>(
+            revisionFields + jobs + enabled + jobId,
+        );
+
         const selectFields =
-            "SELECT j.job_id, j.status, j.revision, c.collection_id, c.slug AS collection_slug, c.opensea_slug AS collection_opensea_slug, c.address AS collection_address, " +
+            revisionFields +
+            ", j.status, c.collection_id, c.slug AS collection_slug, c.token_scope_kind, " +
             "j.target_kind, j.token_id, s.floor_wei, s.ceiling_wei, s.delta_wei, s.quantity, s.target_traits_json, s.competitor_traits_json, " +
             BIDDING_COMPETITION_PRESET_SQL.fields +
             "r.current_price_wei, r.job_revision AS runtime_job_revision, r.active_order_id, r.active_protocol_address, r.active_order_placed_at, r.active_order_verified_at, r.active_expiration_time_ms, r.policy_deferral_reason, r.policy_deferral_until, r.policy_deferral_blocked_price_wei, r.updated_at AS runtime_updated_at " +
-            "FROM trading_jobs j " +
-            "JOIN trading_bidding_job_specs s ON s.job_id = j.job_id " +
+            jobs +
             BIDDING_COMPETITION_PRESET_SQL.joins +
-            "JOIN collections c ON c.collection_id = j.collection_id " +
             "LEFT JOIN trading_bidding_job_runtime_state r ON r.job_id = j.job_id ";
 
-        this.selectEnabledJobs = db.prepare<{
-            botKind: typeof TRADING_BOT_KIND.Bidding;
-            chainId: number;
-            status: typeof TRADING_JOB_STATUS.Enabled;
-        }>(
-            selectFields +
-                "WHERE j.bot_kind = @botKind AND j.chain_id = @chainId AND j.status = @status " +
-                "ORDER BY j.job_id ASC",
-        ) as BetterSqlite3NamedStatement<{
-            botKind: typeof TRADING_BOT_KIND.Bidding;
-            chainId: number;
-            status: typeof TRADING_JOB_STATUS.Enabled;
-        }>;
+        this.selectEnabledJobs = db.prepare<EnabledLookup>(
+            selectFields + enabled + "ORDER BY j.job_id ASC",
+        );
+        this.selectJobById = db.prepare<JobLookup & { jobId: string }>(
+            selectFields + where + jobId,
+        );
+    }
 
-        this.selectJobById = db.prepare<{
-            botKind: typeof TRADING_BOT_KIND.Bidding;
-            chainId: number;
-            jobId: string;
-        }>(
-            selectFields +
-                "WHERE j.bot_kind = @botKind AND j.chain_id = @chainId AND j.job_id = @jobId " +
-                "LIMIT 1",
-        ) as BetterSqlite3NamedStatement<{
-            botKind: typeof TRADING_BOT_KIND.Bidding;
-            chainId: number;
-            jobId: string;
-        }>;
+    getEnabledRevision(jobId: string): number | null {
+        const row = this.selectRevision.get({ ...this.enabled, jobId }) as
+            | EnabledRevisionRow
+            | undefined;
+        return row && collectionAllowsPlacement(row) ? row.revision : null;
+    }
+
+    getEnabledRevisions(): Map<string, number> {
+        const revisions = new Map<string, number>();
+        for (const value of this.selectRevisions.iterate(this.enabled)) {
+            const row = value as EnabledRevisionRow;
+            if (collectionAllowsPlacement(row))
+                revisions.set(row.job_id, row.revision);
+        }
+        return revisions;
     }
 
     async loadEnabledJobs(): Promise<BidderJob[]> {
-        const rows = this.selectEnabledJobs.iterate({
-            botKind: TRADING_BOT_KIND.Bidding,
-            chainId: this.chainId,
-            status: TRADING_JOB_STATUS.Enabled,
-        });
-
-        // Exclude unauthorized identities before decoding their specs or admitting any market work.
+        const rows = this.selectEnabledJobs.iterate(this.enabled);
+        // A missing marketplace identity prevents placement but must not hide tracked cancellations.
         const jobs: BidderJob[] = [];
         for (const value of rows) {
-            const row = value as BiddingJobRow;
-            if (this.isCollectionAuthorized(row)) {
-                jobs.push(this.mapJobRow(row, true));
-            }
+            const job = this.mapForPlacement(value as BiddingJobRow);
+            if (job) jobs.push(job);
         }
         return jobs;
     }
@@ -144,24 +187,52 @@ export class SqliteBiddingJobSource implements BiddingJobSource {
             chainId: this.chainId,
             jobId,
         }) as BiddingJobRow | undefined;
-        return row?.status === TRADING_JOB_STATUS.Enabled &&
-            this.isCollectionAuthorized(row)
-            ? this.mapJobRow(row, true)
+        return row?.status === TRADING_JOB_STATUS.Enabled
+            ? this.mapForPlacement(row)
             : null;
     }
 
-    private isCollectionAuthorized(row: BiddingJobRow): boolean {
-        return this.biddingMandate.authorizesCollection({
-            collectionId: row.collection_id,
-            collectionAddress: row.collection_address,
-            collectionSlug: row.collection_opensea_slug,
-        });
+    private mapForPlacement(row: BiddingJobRow): BidderJob | null {
+        // A previously accepted job may no longer be safe to schedule. The
+        // cancellation read must still expose its order ID and placing revision.
+        if (!collectionAllowsPlacement(row)) {
+            log.warn(
+                "collectionNotEligible",
+                "Skipped bidding job without an eligible live OpenSea collection",
+                {
+                    jobId: row.job_id,
+                    collectionStatus: row.collection_status,
+                    openSeaReadyAt: row.opensea_ready_at,
+                    reservedAddress: isReservedOpenSeaCollectionAddress(
+                        row.collection_address,
+                    ),
+                },
+            );
+            return null;
+        }
+        const pricing = this.parsePricing(row);
+        if (
+            !isBiddingWeiAmount(pricing.floor) ||
+            !isBiddingWeiAmount(pricing.ceiling) ||
+            !isBiddingWeiAmount(pricing.delta) ||
+            pricing.floor > pricing.ceiling ||
+            (row.target_kind !== TRADING_JOB_TARGET_KIND.Token &&
+                !isBiddingQuantity(row.quantity))
+        ) {
+            log.warn(
+                "invalidBiddingLimits",
+                "Skipped bidding job with out-of-range pricing or quantity",
+                { jobId: row.job_id },
+            );
+            return null;
+        }
+        return this.mapJobRow(row, true, pricing);
     }
 
     private mapJobRecord(row: BiddingJobRow): BiddingJobSourceRecord {
         return {
             // Cancellation must still resolve tracked orders when marketplace identity is unavailable.
-            job: this.mapJobRow(row, false),
+            job: this.mapJobRow(row, false, this.parsePricing(row)),
             status: row.status,
             revision: row.revision,
             activeOrderJobRevision: row.active_order_id
@@ -170,34 +241,24 @@ export class SqliteBiddingJobSource implements BiddingJobSource {
         };
     }
 
-    private mapJobRow(row: BiddingJobRow, forBidding: boolean): BidderJob {
-        const floor = this.parseWei(row.floor_wei, "floor_wei", row.job_id);
-        const ceiling = this.parseWei(
-            row.ceiling_wei,
-            "ceiling_wei",
-            row.job_id,
-        );
-        const delta = this.parseWei(row.delta_wei, "delta_wei", row.job_id);
-        if (floor < 0n || ceiling < 0n) {
-            throw new Error(
-                `Invalid persisted bidding config: floor and ceiling must be >= 0 for jobId=${row.job_id}`,
-            );
-        }
-        if (delta <= 0n) {
-            throw new Error(
-                `Invalid persisted bidding config: delta must be > 0 for jobId=${row.job_id}`,
-            );
-        }
-        if (floor > ceiling) {
-            throw new Error(
-                `Invalid persisted bidding config: floor must be <= ceiling for jobId=${row.job_id}`,
-            );
-        }
+    private parsePricing(row: BiddingJobRow): BidderJob["config"] {
+        return {
+            floor: this.parseWei(row.floor_wei, "floor_wei", row.job_id),
+            ceiling: this.parseWei(row.ceiling_wei, "ceiling_wei", row.job_id),
+            delta: this.parseWei(row.delta_wei, "delta_wei", row.job_id),
+        };
+    }
 
+    private mapJobRow(
+        row: BiddingJobRow,
+        forBidding: boolean,
+        pricing: BidderJob["config"],
+    ): BidderJob {
         return {
             id: this.parseNonEmptyString(row.job_id, "job_id"),
             revision: row.revision,
             network: "eth",
+            tokenScopeKind: row.token_scope_kind,
             collectionId: this.parseCollectionId(row.collection_id, row.job_id),
             collectionAddress: this.parseAddress(
                 row.collection_address,
@@ -217,9 +278,7 @@ export class SqliteBiddingJobSource implements BiddingJobSource {
                   )),
             target: this.mapTarget(row),
             config: {
-                floor,
-                ceiling,
-                delta,
+                ...pricing,
                 ...(row.target_kind === TRADING_JOB_TARGET_KIND.Collection
                     ? {
                           extraCompetitionTraits:
@@ -400,6 +459,8 @@ export class SqliteBiddingJobSource implements BiddingJobSource {
         return this.parseWei(value, field, jobId);
     }
 
+    // Only cancellation can reach this mapping with an older, oversized
+    // quantity. Placement requires the stricter shared bound above.
     private parseQuantity(value: number | null, jobId: string): number {
         if (value === null || !Number.isInteger(value) || value <= 0) {
             throw new Error(

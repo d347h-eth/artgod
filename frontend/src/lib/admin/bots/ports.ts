@@ -54,51 +54,6 @@ export type AdminBotCriticalDependency = {
 	healthy: boolean;
 };
 
-export type AdminBiddingTokenScopeSummary = {
-	label: string;
-	items: Array<{ label: string; value: string }>;
-};
-
-export type AdminBiddingChainIdentity = {
-	chainId: number;
-	name: string;
-};
-
-// Identity fields shared by catalog candidates and active authorizations.
-export type AdminBiddingCollectionIdentity = {
-	collectionId: number;
-	artgodSlug: string;
-	contractAddress: string;
-	openseaSlug: string;
-	tokenScope: AdminBiddingTokenScopeSummary;
-};
-
-// Catalog-only collection data used to initialize an authorization request.
-export type AdminBiddingCollectionCandidate = AdminBiddingCollectionIdentity & {
-	chainId: number;
-	jobCeilingPrefillEth: string;
-};
-
-export type AdminBiddingCollectionCatalog = {
-	chain: AdminBiddingChainIdentity;
-	maxOfferQuantity: number;
-	collections: AdminBiddingCollectionCandidate[];
-};
-
-export type AdminBiddingCollectionMandateDraft = {
-	collectionId: number;
-	maxUnitBidEth: string;
-};
-
-export type AdminBiddingMandateDraft = {
-	collections: AdminBiddingCollectionMandateDraft[];
-};
-
-export type AdminBiddingCollectionMandate = AdminBiddingCollectionIdentity & {
-	maxUnitBidWei: string;
-	maxQuantity: number;
-};
-
 export type AdminBiddingWethApprovalPolicy = {
 	minPriorityFeePerGasWei: string;
 	maxFeePerGasWei: string;
@@ -113,12 +68,6 @@ export type AdminBiddingStartPolicy = {
 	onchainCancelMaxGasFeeWei: string;
 };
 
-export type AdminBiddingMandate = {
-	chainId: number;
-	startPolicy: AdminBiddingStartPolicy;
-	collections: AdminBiddingCollectionMandate[];
-};
-
 export type AdminBotRecord = {
 	botKind: AdminBotKind;
 	processName: string;
@@ -127,19 +76,15 @@ export type AdminBotRecord = {
 	disabledReason: string | null;
 	criticalDependencies: AdminBotCriticalDependency[];
 	assignedWallet: AdminBotAssignedWallet | null;
-	biddingMandate: AdminBiddingMandate | null;
+	biddingStartPolicy: AdminBiddingStartPolicy | null;
 };
 
 export type AdminBotStateListener = () => void;
 
 export interface AdminBotPort {
 	listBots(): Promise<AdminBotRecord[]>;
-	loadBiddingCollectionCatalog(): Promise<AdminBiddingCollectionCatalog>;
 	assignWallet(botKind: AdminBotKind, walletId: string | null): Promise<AdminBotRecord>;
-	startBot(
-		botKind: AdminBotKind,
-		biddingMandate: AdminBiddingMandateDraft | null
-	): Promise<AdminBotRecord>;
+	startBot(botKind: AdminBotKind): Promise<AdminBotRecord>;
 	stopBot(botKind: AdminBotKind): Promise<AdminBotRecord>;
 	onStateChanged(listener: AdminBotStateListener): Promise<() => void>;
 }

@@ -2,6 +2,7 @@ import { wakeAfterCommit } from "../../application/queue-outbox/wake.js";
 import { db } from "@artgod/shared/database";
 import type { JobEnvelope, QueuePublication } from "../../domain/jobs.js";
 import {
+    assertQueueOutboxPublicationQueue,
     QUEUE_OUTBOX_STATUS,
     QUEUE_OUTBOX_RETRY_POLICY,
     type QueueOutboxRetryPolicy,
@@ -165,6 +166,7 @@ export class SqliteQueueOutbox {
         blockHash: string | null;
     }): number {
         const { job } = input;
+        assertQueueOutboxPublicationQueue(job.queue, job.workClass);
         this.insertJobStmt.run({
             queueName: job.queue,
             jobId: job.jobId,

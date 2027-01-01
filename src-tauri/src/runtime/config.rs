@@ -2,25 +2,29 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
 
 use super::app_config::{ensure_desktop_config_paths, load_or_materialize_process_env};
 use super::bot_runtime::BotRuntimeSpec;
 use super::env_keys::{
-    BACKEND_HOST_ENV_KEY, COMMON_MEDIA_CACHE_DIR_ENV_KEY, NATS_URL_ENV_KEY,
-    RPC_ENDPOINT_LIST_ENV_KEY, TRADING_METRICS_HOST_ENV_KEY,
+    BACKEND_HOST_ENV_KEY, BACKEND_PORT_ENV_KEY, BROWSER_SESSION_IDLE_TIMEOUT_MINUTES,
+    BROWSER_SESSION_LIFETIME_DAYS, COMMON_MEDIA_CACHE_DIR_ENV_KEY, DESKTOP_AUTO_START_ENV_KEY,
+    NATS_URL_ENV_KEY, OPENSEA_API_KEY_ENV_KEY, RPC_ENDPOINT_LIST_ENV_KEY,
+    RUNTIME_IDENTITY_LIFETIME_DAYS, TRADING_METRICS_HOST_ENV_KEY, USERLAND_UI_DIST_DIR_ENV_KEY,
 };
-use super::http_fetch_resilience::HttpFetchResilienceConfig;
 #[cfg(target_os = "linux")]
 use super::resource_contract::LINUX_SHARED_DATA_DIR_NAME;
 use super::resource_contract::{
     BUNDLED_RUNTIME_DIR_NAME, MACOS_BUNDLE_RESOURCES_DIR_NAME, NATS_BINARY_RELATIVE_PATH,
-    NODE_BINARY_RELATIVE_PATH, TAURI_BUNDLED_RESOURCES_DIR_NAME,
+    NODE_BINARY_RELATIVE_PATH, TAURI_BUNDLED_RESOURCES_DIR_NAME, USERLAND_RUNTIME_RELATIVE_PATH,
 };
 use super::runtime_integrity::verify_wallet_recipient_runtime;
 
 pub struct DesktopRuntimeConfig {
+    pub(crate) runtime_security: Option<std::sync::Arc<artgod_runtime_authority::NativeRuntime>>,
+    pub(super) runtime_lifetimes: RuntimeLifetimes,
     pub env_file_path: PathBuf,
     pub node_bin: PathBuf,
     pub nats_bin: PathBuf,
@@ -34,11 +38,26 @@ pub struct DesktopRuntimeConfig {
     pub auto_start: bool,
     pub restart_backoff_ms: u64,
     pub process_env: HashMap<String, String>,
-    pub(crate) http_fetch_resilience: HttpFetchResilienceConfig,
     pub logs_dir: PathBuf,
     pub capabilities: DesktopRuntimeCapabilities,
     #[allow(dead_code)]
     pub wallet: DesktopWalletConfig,
+}
+
+/// Frozen when infrastructure starts. Browser TLS leaf renewal is independent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct RuntimeLifetimes {
+    pub(super) identity_days: u64,
+    pub(super) absolute_lifetime: Duration,
+    pub(super) idle_timeout: Option<Duration>,
+}
+
+#[cfg(test)]
+impl Default for RuntimeLifetimes {
+    fn default() -> Self {
+        let manifest = super::app_config_manifest::load_app_config_manifest().unwrap();
+        runtime_lifetimes(&manifest.defaults).unwrap()
+    }
 }
 
 /// Immutable executable/config snapshot used from native unlock through bot spawn.
@@ -106,7 +125,6 @@ impl DesktopRuntimeConfig {
         let Some(process_env) = load_or_materialize_process_env(app)? else {
             return Err("Desktop configuration has not been saved yet.".to_owned());
         };
-        let http_fetch_resilience = HttpFetchResilienceConfig::from_process_env(&process_env)?;
 
         let runtime_dir = resolve_runtime_resources_dir(app)?;
         #[cfg(feature = "desktop-local-observability")]
@@ -126,9 +144,10 @@ impl DesktopRuntimeConfig {
             get_required(&process_env, BACKEND_HOST_ENV_KEY)?,
             BACKEND_HOST_ENV_KEY,
         )?;
-        let backend_port = parse_port(get_required(&process_env, "BACKEND_PORT")?)?;
+        let backend_port = userland_port(&process_env)?;
+        let runtime_lifetimes = runtime_lifetimes(&process_env)?;
         let chain_id = parse_u64(get_required(&process_env, "CHAIN_ID")?)?;
-        let auto_start = parse_bool(get_required(&process_env, "DESKTOP_AUTO_START")?)?;
+        let auto_start = parse_bool(get_required(&process_env, DESKTOP_AUTO_START_ENV_KEY)?)?;
         let restart_backoff_ms =
             parse_u64(get_required(&process_env, "DESKTOP_RESTART_BACKOFF_MS")?)?;
         let wallet = build_wallet_config(&app_data_dir, &process_env)?;
@@ -141,7 +160,8 @@ impl DesktopRuntimeConfig {
         get_required(&process_env, RPC_ENDPOINT_LIST_ENV_KEY)?;
         get_required(&process_env, "WETH_ADDRESS")?;
         get_required(&process_env, "SEAPORT_CONDUIT_CONTROLLER")?;
-        get_required(&process_env, "USERLAND_UI_DIST_DIR")?;
+        let userland_ui_dist_dir =
+            resolve_userland_dir(&runtime_dir, USERLAND_RUNTIME_RELATIVE_PATH)?;
 
         let db_path =
             resolve_from_base_dir(&app_data_dir, get_required(&process_env, "ARTGOD_DB_PATH")?);
@@ -167,21 +187,7 @@ impl DesktopRuntimeConfig {
                 )
             })?;
         }
-        let userland_ui_dist_dir = resolve_from_base_dir(
-            &runtime_dir,
-            get_required(&process_env, "USERLAND_UI_DIST_DIR")?,
-        );
-        if !userland_ui_dist_dir.exists() {
-            return Err(format!(
-                "USERLAND_UI_DIST_DIR does not exist: {}",
-                userland_ui_dist_dir.display()
-            ));
-        }
-        let mut merged_env = process_env.clone();
-        merged_env.insert(
-            "ARTGOD_ENV_FILE".to_owned(),
-            env_file_path.to_string_lossy().into_owned(),
-        );
+        let mut merged_env = process_env;
         merged_env.insert(
             "ARTGOD_WORKSPACE_ROOT".to_owned(),
             runtime_dir.to_string_lossy().into_owned(),
@@ -197,15 +203,17 @@ impl DesktopRuntimeConfig {
             );
         }
         merged_env.insert(
-            "USERLAND_UI_DIST_DIR".to_owned(),
+            USERLAND_UI_DIST_DIR_ENV_KEY.to_owned(),
             userland_ui_dist_dir.to_string_lossy().into_owned(),
         );
         merged_env.insert(BACKEND_HOST_ENV_KEY.to_owned(), backend_host);
-        merged_env.insert("BACKEND_PORT".to_owned(), backend_port.to_string());
+        merged_env.insert(BACKEND_PORT_ENV_KEY.to_owned(), backend_port.to_string());
         merged_env.insert(NATS_URL_ENV_KEY.to_owned(), nats_url.clone());
         enforce_desktop_metrics_loopback(&mut merged_env);
 
         Ok(Self {
+            runtime_security: None,
+            runtime_lifetimes,
             env_file_path,
             node_bin,
             nats_bin,
@@ -219,7 +227,6 @@ impl DesktopRuntimeConfig {
             auto_start,
             restart_backoff_ms,
             process_env: merged_env,
-            http_fetch_resilience,
             logs_dir: local_paths.logs_dir,
             capabilities,
             wallet,
@@ -227,7 +234,10 @@ impl DesktopRuntimeConfig {
     }
 
     pub fn backend_http_base_url(&self) -> String {
-        format!("http://{DESKTOP_IPV4_LOOPBACK_HOST}:{}", self.backend_port)
+        self.runtime_security
+            .as_ref()
+            .map(|runtime| runtime.origin().to_owned())
+            .unwrap_or_default()
     }
 
     pub fn nats_url(&self) -> String {
@@ -340,7 +350,7 @@ fn resolve_opensea_capability(
         }
     };
     let api_key = process_env
-        .get("OPENSEA_API_KEY")
+        .get(OPENSEA_API_KEY_ENV_KEY)
         .map(String::as_str)
         .unwrap_or("")
         .trim();
@@ -372,7 +382,7 @@ fn resolve_opensea_capability(
         enabled: false,
         mode,
         reason: Some(reason.to_owned()),
-        missing_keys: vec!["OPENSEA_API_KEY".to_owned()],
+        missing_keys: vec![OPENSEA_API_KEY_ENV_KEY.to_owned()],
     })
 }
 
@@ -403,6 +413,36 @@ fn get_required<'a>(values: &'a HashMap<String, String>, key: &str) -> Result<&'
         return Err(format!("Desktop config key is empty but required: {key}"));
     }
     Ok(trimmed)
+}
+
+pub(super) fn userland_port(values: &HashMap<String, String>) -> Result<u16, String> {
+    parse_port(get_required(values, BACKEND_PORT_ENV_KEY)?)
+}
+
+pub(super) fn runtime_lifetimes(
+    values: &HashMap<String, String>,
+) -> Result<RuntimeLifetimes, String> {
+    let max_days = artgod_runtime_authority::contract()["limits"]["desktopLifetimeDays"]
+        .as_u64()
+        .ok_or("Missing desktop lifetime limit")?;
+    let integer = |key: &str, min: u64, max: u64| {
+        let text = get_required(values, key)?;
+        text.parse::<u64>()
+            .ok()
+            .filter(|n| n.to_string() == text && (min..=max).contains(n))
+            .ok_or_else(|| format!("{key} must be a whole number from {min} to {max}."))
+    };
+    let identity_days = integer(RUNTIME_IDENTITY_LIFETIME_DAYS, 1, max_days)?;
+    let days = integer(BROWSER_SESSION_LIFETIME_DAYS, 1, max_days)?;
+    let idle_minutes = integer(BROWSER_SESSION_IDLE_TIMEOUT_MINUTES, 0, max_days * 24 * 60)?;
+    let absolute_lifetime = Duration::from_secs(days * 86_400);
+    let idle_timeout =
+        (idle_minutes != 0).then(|| Duration::from_secs(idle_minutes * 60).min(absolute_lifetime));
+    Ok(RuntimeLifetimes {
+        identity_days,
+        absolute_lifetime,
+        idle_timeout,
+    })
 }
 
 fn parse_port(raw: &str) -> Result<u16, String> {
@@ -600,29 +640,58 @@ fn resolve_bundled_runtime_file(
     relative_path: &str,
     label: &str,
 ) -> Result<PathBuf, String> {
+    let (path, metadata) = resolve_bundled_runtime_path(runtime_dir, relative_path, label)?;
+    if !metadata.is_file() {
+        return Err(format!("{label} is not a file: {}", path.display()));
+    }
+    Ok(path)
+}
+
+fn resolve_userland_dir(runtime_dir: &Path, relative_path: &str) -> Result<PathBuf, String> {
+    let (path, metadata) =
+        resolve_bundled_runtime_path(runtime_dir, relative_path, "Bundled Userland")?;
+    if !metadata.is_dir() {
+        return Err(format!(
+            "Bundled Userland is not a directory: {}",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
+/// The runtime root is canonical. Check each component, including an
+/// intermediate symlink that happens to point to another bundled asset.
+fn resolve_bundled_runtime_path(
+    runtime_dir: &Path,
+    relative_path: &str,
+    label: &str,
+) -> Result<(PathBuf, fs::Metadata), String> {
     let relative_path = Path::new(relative_path);
-    if relative_path.is_absolute()
-        || relative_path
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_)))
+    if relative_path
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_)))
     {
         return Err(format!(
             "{label} path must be a normalized bundled-resource path: {}",
             relative_path.display()
         ));
     }
-    let candidate = runtime_dir.join(relative_path);
-    let metadata = fs::symlink_metadata(&candidate)
-        .map_err(|error| format!("{label} is unavailable at {}: {error}", candidate.display()))?;
-    if metadata.file_type().is_symlink() {
-        return Err(format!(
-            "{label} must not be a symbolic link: {}",
-            candidate.display()
-        ));
+    let mut candidate = runtime_dir.to_path_buf();
+    let mut metadata = None;
+    for part in relative_path.components() {
+        candidate.push(part);
+        let current = fs::symlink_metadata(&candidate).map_err(|error| {
+            format!("{label} is unavailable at {}: {error}", candidate.display())
+        })?;
+        if current.file_type().is_symlink() {
+            return Err(format!(
+                "{label} must not use a symbolic link: {}",
+                candidate.display()
+            ));
+        }
+        metadata = Some(current);
     }
-    if !metadata.is_file() {
-        return Err(format!("{label} is not a file: {}", candidate.display()));
-    }
+    let metadata = metadata.ok_or_else(|| format!("{label} requires a bundled resource path"))?;
     let canonical = fs::canonicalize(&candidate).map_err(|error| {
         format!(
             "Failed to canonicalize {label} {}: {error}",
@@ -635,13 +704,78 @@ fn resolve_bundled_runtime_file(
             canonical.display()
         ));
     }
-    Ok(canonical)
+    Ok((canonical, metadata))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::runtime::bot_runtime::BIDDING_BOT_SPEC;
+
+    #[test]
+    fn desktop_lifetime_settings_resolve_custom_values_and_cap_idle_at_session_expiry() {
+        let mut values = super::super::app_config_manifest::load_app_config_manifest()
+            .unwrap()
+            .defaults;
+        assert_eq!(
+            runtime_lifetimes(&values).unwrap(),
+            RuntimeLifetimes {
+                identity_days: 365,
+                absolute_lifetime: Duration::from_secs(31_536_000),
+                idle_timeout: None,
+            }
+        );
+        values.insert(RUNTIME_IDENTITY_LIFETIME_DAYS.into(), "3650".into());
+        values.insert(BROWSER_SESSION_LIFETIME_DAYS.into(), " 1 ".into());
+        values.insert(BROWSER_SESSION_IDLE_TIMEOUT_MINUTES.into(), "30".into());
+        assert_eq!(
+            runtime_lifetimes(&values).unwrap(),
+            RuntimeLifetimes {
+                identity_days: 3650,
+                absolute_lifetime: Duration::from_secs(86_400),
+                idle_timeout: Some(Duration::from_secs(1_800)),
+            }
+        );
+        values.insert(
+            BROWSER_SESSION_IDLE_TIMEOUT_MINUTES.into(),
+            "5256000".into(),
+        );
+        assert_eq!(
+            runtime_lifetimes(&values).unwrap().idle_timeout,
+            Some(Duration::from_secs(86_400))
+        );
+    }
+
+    #[test]
+    fn desktop_lifetime_settings_reject_invalid_saved_values_on_launch() {
+        let defaults = super::super::app_config_manifest::load_app_config_manifest()
+            .unwrap()
+            .defaults;
+        for (key, out_of_range) in [
+            (RUNTIME_IDENTITY_LIFETIME_DAYS, "3651"),
+            (BROWSER_SESSION_LIFETIME_DAYS, "3651"),
+            (BROWSER_SESSION_IDLE_TIMEOUT_MINUTES, "5256001"),
+        ] {
+            let mut values = defaults.clone();
+            values.remove(key);
+            assert!(runtime_lifetimes(&values).unwrap_err().contains(key));
+            for bad in [
+                "",
+                " ",
+                "-1",
+                "+1",
+                "01",
+                "1e2",
+                "0.5",
+                "0x10",
+                "18446744073709551616",
+                out_of_range,
+            ] {
+                values.insert(key.into(), bad.into());
+                assert!(runtime_lifetimes(&values).unwrap_err().contains(key));
+            }
+        }
+    }
 
     fn write_runtime_file(runtime_dir: &Path, relative_path: &str) -> PathBuf {
         let path = runtime_dir.join(relative_path);
@@ -658,6 +792,8 @@ mod tests {
         let app_data_dir = runtime_dir.join("app-data");
 
         DesktopRuntimeConfig {
+            runtime_security: None,
+            runtime_lifetimes: RuntimeLifetimes::default(),
             env_file_path: app_data_dir.join("config/.env"),
             node_bin,
             nats_bin,
@@ -674,7 +810,6 @@ mod tests {
                 COMMON_MEDIA_CACHE_DIR_ENV_KEY.to_owned(),
                 app_data_dir.join("media").to_string_lossy().into_owned(),
             )]),
-            http_fetch_resilience: HttpFetchResilienceConfig::test_fixture(),
             logs_dir: app_data_dir.join("logs"),
             capabilities: build_runtime_capabilities(&HashMap::new())
                 .expect("test capabilities should resolve"),
@@ -683,6 +818,46 @@ mod tests {
                 index_path: app_data_dir.join("wallets/index.json"),
                 bot_unlock_stabilization_delay_ms: 5_000,
             },
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn userland_dist_rejects_a_symlink_even_when_it_resolves_inside_runtime() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fs::canonicalize(temp.path()).unwrap();
+        fs::create_dir_all(runtime.join("other/userland")).unwrap();
+        std::os::unix::fs::symlink("other", runtime.join("frontend")).unwrap();
+        assert!(resolve_userland_dir(&runtime, USERLAND_RUNTIME_RELATIVE_PATH).is_err());
+    }
+
+    #[test]
+    fn userland_dist_rejects_unbundled_paths_and_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let runtime = root.join("runtime");
+        let userland = USERLAND_RUNTIME_RELATIVE_PATH;
+        let bundled = runtime.join(userland);
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(&bundled).unwrap();
+        assert_eq!(resolve_userland_dir(&runtime, userland).unwrap(), bundled);
+        assert!(resolve_userland_dir(&runtime, outside.to_str().unwrap()).is_err());
+        assert!(resolve_userland_dir(&runtime, "../outside").is_err());
+        fs::remove_dir(&bundled).unwrap();
+        fs::write(&bundled, b"file").unwrap();
+        assert!(resolve_userland_dir(&runtime, userland).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            fs::remove_file(&bundled).unwrap();
+            symlink(&outside, &bundled).unwrap();
+            assert!(resolve_userland_dir(&runtime, userland).is_err());
+            fs::remove_file(&bundled).unwrap();
+            fs::remove_dir(runtime.join("frontend")).unwrap();
+            fs::create_dir(outside.join("userland")).unwrap();
+            symlink(&outside, runtime.join("frontend")).unwrap();
+            assert!(resolve_userland_dir(&runtime, userland).is_err());
         }
     }
 
@@ -714,7 +889,10 @@ mod tests {
             capabilities.opensea.reason.as_deref(),
             Some("OpenSea integration disabled because OPENSEA_API_KEY is not configured")
         );
-        assert_eq!(capabilities.opensea.missing_keys, vec!["OPENSEA_API_KEY"]);
+        assert_eq!(
+            capabilities.opensea.missing_keys,
+            vec![OPENSEA_API_KEY_ENV_KEY]
+        );
     }
 
     #[test]
@@ -733,7 +911,7 @@ mod tests {
     #[test]
     fn opensea_auto_with_api_key_is_enabled() {
         let capabilities = build_runtime_capabilities(&HashMap::from([(
-            "OPENSEA_API_KEY".to_owned(),
+            OPENSEA_API_KEY_ENV_KEY.to_owned(),
             "test-opensea-api-key".to_owned(),
         )]))
         .expect("capabilities should resolve");

@@ -9,6 +9,7 @@ import {
 	type CollectionViewStatus
 } from '@artgod/shared/types/trait-catalog';
 import { TRAIT_FILTER_DISPLAY_KIND } from '@artgod/shared/types';
+import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
 
 test('opens the full collection and preserves the selected block when drafting an artwork bid', async ({
 	page
@@ -68,9 +69,15 @@ test('opens the full collection and preserves the selected block when drafting a
 		(route) => route.fulfill({ json: { chain: fixture.chain, collection, customization: null } })
 	);
 	await page.route('**/trait-catalog/rebuilds?*', (route) => {
+		const { headers, operationOutcomes } = RUNTIME_SECURITY;
+		expect(route.request().headers()[headers.operationId]).toBeTruthy();
 		if (interruptStart) {
 			interruptStart = false;
-			return route.fulfill({ status: 503, json: { message: 'fixture unavailable' } });
+			return route.fulfill({
+				status: 503,
+				headers: { [headers.operationOutcome]: operationOutcomes.rejected },
+				json: { message: 'fixture unavailable' }
+			});
 		}
 		expect(new URL(route.request().url()).searchParams.get(TRAIT_CATALOG_QUERY.View)).toBe(
 			block.id
@@ -86,7 +93,10 @@ test('opens the full collection and preserves the selected block when drafting a
 			total: 2,
 			error: null
 		};
-		return route.fulfill({ json: { rebuild: latestRun } });
+		return route.fulfill({
+			headers: { [headers.operationOutcome]: operationOutcomes.committed },
+			json: { rebuild: latestRun }
+		});
 	});
 	await page.route('**/trait-catalog/rebuilds/9', (route) => {
 		if (interruptProgress) {
@@ -192,6 +202,8 @@ test('opens the full collection and preserves the selected block when drafting a
 			{ type: background.key, value: background.value }
 		])
 	);
+	if (process.env.ARTGOD_E2E_BUILT_USERLAND === '1')
+		await expect(page.getByText('revision 1 · applied')).toBeVisible();
 	await page.screenshot({ path: testInfo.outputPath('drimi-draft.png') });
 	await page.locator('#bidding-automation-floor').fill('0.31');
 	await page.locator('#bidding-automation-ceiling').fill('0.41');

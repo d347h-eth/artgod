@@ -18,6 +18,7 @@ import {
     packageKey,
     parseCommonArgs,
     readCargoLockPackages,
+    readSparseIndexPackageMetadata,
     resolveProjectPath,
 } from "./cargo-age-gate-utils.mjs";
 
@@ -53,6 +54,7 @@ export async function checkCargoDependencyAge({
         ? [args]
         : Object.values(DESKTOP_CARGO_PROJECTS);
     const packagesByKey = new Map();
+    const lockfilesByKey = new Map();
     // Read every required root before network access; missing lockfiles fail admission.
     for (const project of projects) {
         const lockfilePath = resolveProjectPath(rootDir, project.lockfilePath);
@@ -62,9 +64,12 @@ export async function checkCargoDependencyAge({
             const key = packageKey(entry);
             const existing = packagesByKey.get(key);
             if (existing && existing.checksum !== entry.checksum) {
-                throw new Error(`Conflicting Cargo.lock checksums for ${key}`);
+                throw new Error(
+                    `Conflicting Cargo.lock checksums for ${key}: ${lockfilesByKey.get(key)} and ${project.lockfilePath}.`,
+                );
             }
             packagesByKey.set(key, entry);
+            lockfilesByKey.set(key, project.lockfilePath);
         }
     }
     const packages = filterPackagesBySelectors(
@@ -96,12 +101,19 @@ export async function checkCargoDependencyAge({
         async (packageEntry) => {
             let versions;
             try {
-                versions = await getCachedVersions(
-                    versionCache,
-                    packageEntry.name,
-                    requiredVersionsByName.get(packageEntry.name),
-                    fetchVersions,
-                );
+                versions = args.sparseIndexPath
+                    ? [
+                          await readSparseIndexPackageMetadata(
+                              resolveProjectPath(rootDir, args.sparseIndexPath),
+                              packageEntry,
+                          ),
+                      ]
+                    : await getCachedVersions(
+                          versionCache,
+                          packageEntry.name,
+                          requiredVersionsByName.get(packageEntry.name),
+                          fetchVersions,
+                      );
             } catch (error) {
                 report(packageEntry, {
                     type: CARGO_AGE_GATE_RESULT_TYPE.Error,
@@ -201,6 +213,7 @@ async function main() {
     try {
         const args = parseCommonArgs(process.argv.slice(2), {
             defaultProject: null,
+            allowSparseIndex: true,
         });
         if (args.help) {
             printUsage();
@@ -221,6 +234,10 @@ async function main() {
         console.log(
             `Cargo age gate passed: ${result.packageCount} crates.io package version(s) across ${result.projectCount} lockfile(s) checked with a ${result.minimumAgeDays}d minimum age.`,
         );
+        if (args.sparseIndexPath)
+            console.log(
+                "Source: operator-selected Cargo sparse-index cache; every locked checksum verified. Publication metadata provenance is inherited from that cache. Advisory and yank status were not refreshed.",
+            );
         if (result.allowlisted.length > 0) {
             console.log(
                 `Allowlisted fresh versions: ${result.allowlisted.length}`,
@@ -261,6 +278,7 @@ Options:
   --config <path>          Policy file. Default: ${DEFAULT_CARGO_AGE_GATE_CONFIG_RELATIVE_PATH}
   --lockfile <path>        Limit admission to one independent Cargo root.
   --manifest-path <path>   Select one root; its adjacent lockfile is required.
+  --sparse-index <path>    Verify locked checksums and publication dates from an existing official Cargo sparse-index cache.
   --min-age-days <days>    Override configured minimum age.
   --package <name[@ver]>   Limit to one package; repeatable.
   -h, --help               Show this help.

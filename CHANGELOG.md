@@ -7,6 +7,25 @@ Earlier releases are available in
 
 ## Unreleased
 
+## 0.2.0-alpha - 2027-01-01
+
+### Release summary
+
+- Stronger protection against unauthorized access across the desktop app.
+- Your local workspace now uses HTTPS and requires browser approval in
+  **Admin → Browser**.
+
+### Security
+
+- ArtGod's local services verify each other's identities and encrypt the data
+  they exchange.
+- Each service has tighter limits on the commands it can send and the
+  credentials it receives.
+
+### Changed
+
+- Manage bidding jobs in Userland without approving each collection in Admin.
+
 ## 0.1.4-alpha - 2026-12-29
 
 ### Release summary

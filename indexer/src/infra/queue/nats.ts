@@ -1,5 +1,4 @@
 import {
-    DEAD_LETTER_ARCHIVE_KIND,
     DEAD_LETTER_KIND,
     retainsOrderbookFailure,
     type DeadLetterPayload,
@@ -8,16 +7,16 @@ import { ORDERBOOK_POLICY } from "../../domain/orderbook.js";
 import { createHash } from "node:crypto";
 import { retainFailure } from "./sqlite-failure-reports.js";
 import { registerPublicationWake } from "../../application/queue-outbox/wake.js";
+import { resolveNatsConnectionOptions } from "@artgod/shared/security/nats-runtime";
+import { subscribeNatsPushConsumer } from "@artgod/shared/queue/nats-push-consumer";
+import { runtimeSecurityRequired } from "@artgod/shared/security/runtime-bootstrap";
 import {
     connect,
-    consumerOpts,
-    createInbox,
+    ErrorCode,
+    DeliverPolicy,
     JSONCodec,
-    nanos,
     RetentionPolicy,
     StorageType,
-    type ConsumerInfo,
-    type ConsumerUpdateConfig,
     type JetStreamClient,
     type JsMsg,
     type JetStreamManager,
@@ -29,23 +28,29 @@ import {
     resolveNatsJobStreamName,
     resolveNatsJobStreamSubjectFilter,
     resolveNatsJobSubject,
+    resolveNatsOutboxWakeSubject,
 } from "@artgod/shared/queue/nats-job-stream";
 import { QUEUE_NAMES, type QueueName } from "../../domain/queues.js";
 import {
     decodeSyncWorkClass,
     type SyncWorkClass,
 } from "@artgod/shared/types/sync-work-class";
-import type { JobEnvelope, QueuePublication } from "../../domain/jobs.js";
+import {
+    assertJobEnvelope,
+    type JobEnvelope,
+    type QueuePublication,
+} from "../../domain/jobs.js";
 import { logger } from "@artgod/shared/utils";
 import {
     UNSUPPORTED_JOB_POLICY,
     UNSUPPORTED_JOB_LOG,
 } from "../../domain/unsupported-job.js";
-import type {
-    QueueMessage,
-    QueueReplayBoundary,
-    QueuePort,
-    SubscribeOptions,
+import {
+    QueuePublicationRejected,
+    type QueueMessage,
+    type QueueReplayBoundary,
+    type QueuePort,
+    type SubscribeOptions,
 } from "../../ports/queue.js";
 
 export type NatsQueueConfig = {
@@ -54,37 +59,6 @@ export type NatsQueueConfig = {
     /** SQLite market loops can start before this process attaches its broker consumers. */
     waitOnFirstConnect?: boolean;
 };
-
-type DesiredConsumerConfig = {
-    maxAckPending?: number;
-    ackWaitMs?: number;
-};
-
-type ConsumerConfigSnapshot = Pick<
-    ConsumerInfo["config"],
-    "max_ack_pending" | "ack_wait"
->;
-
-// Computes mutable durable consumer settings that drifted from runtime config.
-export function resolveNatsConsumerConfigUpdate(
-    existing: ConsumerConfigSnapshot,
-    desired: DesiredConsumerConfig,
-): Partial<ConsumerUpdateConfig> {
-    const update: Partial<ConsumerUpdateConfig> = {};
-    if (
-        desired.maxAckPending !== undefined &&
-        existing.max_ack_pending !== desired.maxAckPending
-    ) {
-        update.max_ack_pending = desired.maxAckPending;
-    }
-    if (desired.ackWaitMs !== undefined) {
-        const ackWaitNanos = nanos(desired.ackWaitMs);
-        if (existing.ack_wait !== ackWaitNanos) {
-            update.ack_wait = ackWaitNanos;
-        }
-    }
-    return update;
-}
 
 export class NatsJetStreamQueue implements QueuePort {
     private readonly streamName: string;
@@ -103,7 +77,7 @@ export class NatsJetStreamQueue implements QueuePort {
 
     static async connect(config: NatsQueueConfig): Promise<NatsJetStreamQueue> {
         const nc = await connect({
-            servers: config.natsUrl,
+            ...resolveNatsConnectionOptions(config.natsUrl),
             ...(config.waitOnFirstConnect && {
                 waitOnFirstConnect: true,
                 maxReconnectAttempts: -1,
@@ -114,7 +88,8 @@ export class NatsJetStreamQueue implements QueuePort {
         const queue = new NatsJetStreamQueue(nc, js, jsm, config);
         await queue.ensureStream();
         queue.unregisterWake = registerPublicationWake(() => {
-            if (!nc.isClosed()) nc.publish(queue.wakeSubject());
+            if (!nc.isClosed())
+                nc.publish(resolveNatsOutboxWakeSubject(config.streamPrefix));
         });
         return queue;
     }
@@ -129,14 +104,29 @@ export class NatsJetStreamQueue implements QueuePort {
             decodeSyncWorkClass(message.workClass),
         );
         const codec = JSONCodec<JobEnvelope<TPayload>>();
-        const published = await this.js.publish(
-            subject,
-            codec.encode(message),
-            {
-                msgID: message.jobId,
-            },
-        );
-        return { streamId: this.streamId, sequence: published.seq };
+        try {
+            const published = await this.js.publish(
+                subject,
+                codec.encode(message),
+                {
+                    msgID: message.jobId,
+                },
+            );
+            return { streamId: this.streamId, sequence: published.seq };
+        } catch (error) {
+            const code = (error as { code?: unknown } | null)?.code;
+            if (
+                code === ErrorCode.MaxPayloadExceeded ||
+                code === ErrorCode.PermissionsViolation ||
+                code === ErrorCode.BadSubject ||
+                code === ErrorCode.BadPayload
+            ) {
+                throw new QueuePublicationRejected(String(error), {
+                    cause: error,
+                });
+            }
+            throw error;
+        }
     }
 
     private retainFailure(
@@ -189,24 +179,19 @@ export class NatsJetStreamQueue implements QueuePort {
     ): Promise<() => Promise<void>> {
         await this.ensureStream();
         const subject = this.subjectForQueue(queue, options.workClass);
-        await this.reconcileConsumerConfig(subject, options);
         const codec = JSONCodec<JobEnvelope<TPayload>>();
-        const opts = consumerOpts();
-
-        opts.durable(options.consumerName);
-        opts.manualAck();
-        opts.ackExplicit();
-        opts.deliverTo(createInbox());
-        opts.filterSubject(subject);
-        opts.deliverAll();
-        if (options.maxInFlight !== undefined) {
-            opts.maxAckPending(options.maxInFlight);
-        }
-        if (options.ackWaitMs !== undefined) {
-            opts.ackWait(options.ackWaitMs);
-        }
-
-        const sub = await this.js.subscribe(subject, opts);
+        const sub = await subscribeNatsPushConsumer(
+            this.js,
+            this.jsm.consumers,
+            {
+                stream: this.streamName,
+                consumerName: options.consumerName,
+                subject,
+                deliverPolicy: DeliverPolicy.All,
+                maxAckPending: options.maxInFlight,
+                ackWaitMs: options.ackWaitMs,
+            },
+        );
         const archiveFailures =
             retainsOrderbookFailure(queue) ||
             queue === QUEUE_NAMES.OrdersUpdateById;
@@ -226,31 +211,7 @@ export class NatsJetStreamQueue implements QueuePort {
                             throw new Error(
                                 "Queue work class differs from its subject",
                             );
-                        if (
-                            !data ||
-                            typeof data !== "object" ||
-                            typeof data.jobId !== "string" ||
-                            !data.jobId ||
-                            typeof data.kind !== "string" ||
-                            !data.kind ||
-                            data.queue !== queue ||
-                            !Number.isSafeInteger(data.chainId) ||
-                            (data.chainId <= 0 &&
-                                !(
-                                    data.chainId === 0 &&
-                                    data.kind === DEAD_LETTER_ARCHIVE_KIND &&
-                                    queue === QUEUE_NAMES.DeadLetter
-                                )) ||
-                            !Number.isSafeInteger(data.scheduledAt) ||
-                            data.scheduledAt < 0
-                        )
-                            throw new Error("Invalid queue envelope");
-                        if (
-                            data.attempt != null &&
-                            (!Number.isSafeInteger(data.attempt) ||
-                                data.attempt < 0)
-                        )
-                            throw new Error("Invalid queue attempt");
+                        assertJobEnvelope(data, queue);
                         data.attempt = Math.max(
                             data.attempt ?? 0,
                             // The SDK's legacy redeliveryCount is also one-based.
@@ -371,11 +332,9 @@ export class NatsJetStreamQueue implements QueuePort {
         };
     }
 
-    private wakeSubject() {
-        return `artgod.outbox-wake.${this.config.streamPrefix}`;
-    }
     onPublicationWake(wake: () => void) {
-        const sub = this.nc.subscribe(this.wakeSubject(), {
+        const subject = resolveNatsOutboxWakeSubject(this.config.streamPrefix);
+        const sub = this.nc.subscribe(subject, {
             callback: (error) => {
                 if (!error) wake();
             },
@@ -459,12 +418,21 @@ export class NatsJetStreamQueue implements QueuePort {
         if (existing) {
             this.streamId = `${existing.config.name}:${existing.created}`;
             if (existing.config.max_age !== NATS_JOB_STREAM_MAX_AGE_NANOS) {
+                if (runtimeSecurityRequired())
+                    throw new Error(
+                        "Jobs stream requires native startup maintenance",
+                    );
                 await this.jsm.streams.update(this.streamName, {
                     max_age: NATS_JOB_STREAM_MAX_AGE_NANOS,
                 });
             }
             return;
         }
+
+        if (runtimeSecurityRequired())
+            throw new Error(
+                "Jobs stream must be provisioned before worker startup",
+            );
 
         const created = await this.jsm.streams.add({
             name: this.streamName,
@@ -488,60 +456,6 @@ export class NatsJetStreamQueue implements QueuePort {
             workClass,
         );
     }
-
-    private async reconcileConsumerConfig(
-        subject: string,
-        options: SubscribeOptions,
-    ): Promise<void> {
-        let info: ConsumerInfo;
-        try {
-            info = await this.jsm.consumers.info(
-                this.streamName,
-                options.consumerName,
-            );
-        } catch (error) {
-            if (isConsumerNotFound(error)) return;
-            throw error;
-        }
-
-        assertConsumerSubjectMatches(info, subject, options.consumerName);
-        const update = resolveNatsConsumerConfigUpdate(info.config, {
-            maxAckPending: options.maxInFlight,
-            ackWaitMs: options.ackWaitMs,
-        });
-        if (Object.keys(update).length === 0) return;
-
-        await this.jsm.consumers.update(
-            this.streamName,
-            options.consumerName,
-            update,
-        );
-    }
-}
-
-function assertConsumerSubjectMatches(
-    info: ConsumerInfo,
-    subject: string,
-    consumerName: string,
-): void {
-    const filterSubject = info.config.filter_subject;
-    if (filterSubject && filterSubject !== subject) {
-        throw new Error(
-            `Durable consumer ${consumerName} filters ${filterSubject}, expected ${subject}`,
-        );
-    }
-
-    const filterSubjects = info.config.filter_subjects;
-    if (filterSubjects && !filterSubjects.includes(subject)) {
-        throw new Error(
-            `Durable consumer ${consumerName} does not filter ${subject}`,
-        );
-    }
-}
-
-function isConsumerNotFound(error: unknown): boolean {
-    const code = (error as { code?: string | number } | undefined)?.code;
-    return code === "404" || code === 404;
 }
 
 function isStreamNotFound(error: unknown): boolean {

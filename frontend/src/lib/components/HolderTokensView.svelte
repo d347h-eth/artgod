@@ -5,7 +5,9 @@
 	import type { BiddingCompetitionPresetInventory } from '$lib/bidding-competition-presets';
 	import BiddingCompetitionPresetPanel from './BiddingCompetitionPresetPanel.svelte';
 	import { goto } from '$app/navigation';
-	import { onMount } from 'svelte';
+	import { untrack } from 'svelte';
+	import { useCatalogBidding } from '$lib/catalog-bidding';
+	import { useWorkspaceActive } from '$lib/session/browser-session-context';
 	import {
 		DEFAULT_BIDDING_BID_BOOK_LIVE_REFRESH_CONFIG,
 		DEFAULT_BIDDING_TRUST_OPENSEA_SIGNED_ZONE_TRAIT_OFFERS,
@@ -86,6 +88,7 @@
 		owner,
 		requestCursor,
 		displayMode,
+		biddingAvailable = true,
 		biddingSettings,
 		priceTiers = [],
 		trustOpenSeaSignedZoneTraitOffers =
@@ -106,6 +109,7 @@
 		owner: string;
 		requestCursor: string | null;
 		displayMode: 'grid' | 'table';
+		biddingAvailable?: boolean;
 		biddingSettings: ApiBiddingCollectionSettings;
 		priceTiers?: ApiBiddingPriceTier[];
 		trustOpenSeaSignedZoneTraitOffers?: boolean;
@@ -113,6 +117,9 @@
 		blockExplorer?: BlockExplorerConfig;
 	} = $props();
 
+	const workspaceActive = useWorkspaceActive();
+	const bidding = useCatalogBidding(() => biddingAvailable);
+	const canManageBidding = $derived(bidding.canManage());
 	const gridRefresh = $derived(readTokenGridRefresh(media));
 	const activeTraits = $derived(gridRefresh?.traits ?? selectedTraits);
 	const activeRanges = $derived(gridRefresh?.ranges ?? selectedTraitRanges);
@@ -173,8 +180,9 @@
 		visibleBiddableBrowserTokenIds = visibleBiddableTokenIds(tokens);
 	});
 
-	onMount(() => {
-		const refresh = tokenPanelBidBook.start(panelBidBookContext, () => bidBookLiveRefreshConfig);
+	$effect(() => {
+		if (!workspaceActive() || !canManageBidding) return;
+		const refresh = untrack(() => tokenPanelBidBook.start(panelBidBookContext, () => bidBookLiveRefreshConfig));
 		return () => refresh.stop();
 	});
 
@@ -220,7 +228,7 @@
 			activityEventFeeds: collection?.activityEventFeeds ?? [],
 			collectionExtensions: collection?.extensions ?? [],
 			bidding: {
-				...collectionBiddingNavigationVisibilityForDeployment()
+				showOffers: bidding.canRead() && collectionBiddingNavigationVisibilityForDeployment().showOffers
 			}
 		});
 	}
@@ -355,7 +363,7 @@
 			chain,
 			collection,
 			draft: selectedBiddingDraft,
-			open: biddingAutomationPanelOpen
+			open: workspaceActive() && canManageBidding && biddingAutomationPanelOpen
 		};
 	}
 </script>
@@ -412,7 +420,7 @@
 				onSelectedFiltersChange={applyTraitFilters}
 			/>
 		</div>
-		{#if !IS_PUBLIC_DEPLOYMENT && biddingSelectionControlPolicy.renderRow}
+		{#if canManageBidding && biddingSelectionControlPolicy.renderRow}
 			<div class="panel-top-actions-row">
 				<BiddingSelectionControls
 					summary={biddingSelectionSummary}
@@ -435,7 +443,7 @@
 	{/if}
 	{/snippet}
 
-	{#if !IS_PUBLIC_DEPLOYMENT && collection}
+	{#if canManageBidding && collection}
 		<BiddingCompetitionPresetPanel
 			{chain}
 			{collection}
@@ -446,7 +454,7 @@
 			}}
 		/>
 	{/if}
-	{#if !IS_PUBLIC_DEPLOYMENT && priceTierPanelOpen && collection}
+	{#if canManageBidding && priceTierPanelOpen && collection}
 		<BiddingPriceTierPanel
 			{chain}
 			{collection}
@@ -477,7 +485,7 @@
 		collectionNavigation={collectionNavigation()}
 		tokenStatus={TOKEN_BROWSER_STATUS.ListedThenUnlisted}
 		displayMode={displayMode}
-		selection={!IS_PUBLIC_DEPLOYMENT
+		selection={canManageBidding
 			? {
 					stateKey: biddingSelectionStateKey,
 					state: biddingTokenSelectionState,
@@ -485,9 +493,9 @@
 				}
 			: null}
 		onVisibleBiddableTokenIdsChange={handleVisibleBiddableTokenIdsChange}
-		onToggleTiers={!IS_PUBLIC_DEPLOYMENT ? togglePriceTierPanel : null}
+		onToggleTiers={canManageBidding ? togglePriceTierPanel : null}
 	/>
-	{#if !IS_PUBLIC_DEPLOYMENT && collection}
+	{#if canManageBidding && collection}
 		<BiddingAutomationPanel
 			open={biddingAutomationPanelOpen}
 			{chain}

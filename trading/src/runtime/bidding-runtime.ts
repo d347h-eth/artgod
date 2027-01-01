@@ -1,3 +1,5 @@
+import { NATS_BIDDING_SIGNAL_CONSUMER } from "@artgod/shared/queue/nats-trading-signals";
+import { Mutex } from "async-mutex";
 import { setDbPath } from "@artgod/shared/database";
 import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import { OPEN_SEA_REPOST_COOLDOWN_MS } from "@artgod/shared/trading/open-sea-offer-price";
@@ -52,7 +54,10 @@ import {
 } from "../adapters/opensea/open-sea-policy-wallet.js";
 import { TokenBucketRateLimiter } from "../adapters/support/token-bucket-rate-limiter.js";
 import { SqliteBiddingBotRuntimeState } from "../adapters/runtime/sqlite-bidding-bot-runtime-state.js";
-import { ViemWethAllowanceApprovalService } from "../adapters/wallet/viem-weth-allowance-approval-service.js";
+import {
+    ViemWethAllowanceApprovalService,
+    WETH_ALLOWANCE_RECONCILIATION_STATUS,
+} from "../adapters/wallet/viem-weth-allowance-approval-service.js";
 import { ViemSeaportOrderCancelService } from "../adapters/wallet/viem-seaport-order-cancel-service.js";
 import { ViemMakerWethBalanceService } from "../adapters/wallet/viem-maker-weth-balance-service.js";
 import { Bidder } from "../application/use-cases/bidding/bidder.js";
@@ -92,7 +97,7 @@ import {
     TradingConfig,
 } from "../config/trading-config.js";
 import { MarketEvent, Type } from "../domain/market/event.js";
-import type { BiddingMandate } from "../domain/bidding-mandate.js";
+import type { BiddingStartPolicy } from "../domain/bidding-start-policy.js";
 import {
     BIDDER_TARGET_TYPE,
     BidderJob,
@@ -106,7 +111,7 @@ import { startBiddingCommandReconciliationLoop } from "./bidding-command-reconci
 import { SampleBiddingRuntimeHealth } from "../application/use-cases/bidding/sample-bidding-runtime-health.js";
 import { startBiddingHealthSamplingLoop } from "./bidding-health-sampling-loop.js";
 import { startBiddingFailedCancellationReconciliationLoop } from "./bidding-failed-cancellation-reconciliation-loop.js";
-import { buildMandateApprovalTransactionPolicy } from "./bidding-policy-agreement.js";
+import { buildApprovalTransactionPolicy } from "./bidding-policy-agreement.js";
 import {
     TRADING_RPC_ENDPOINT_ID_PREFIX,
     TRADING_RPC_LOG_COMPONENT,
@@ -135,7 +140,7 @@ type StartBiddingRuntimeParams = {
     walletId: string;
     lifecycle: BiddingRuntimeLifecyclePort;
     metrics: Metrics;
-    biddingMandate: BiddingMandate;
+    biddingStartPolicy: BiddingStartPolicy;
 };
 
 type RegisteredBidStream = {
@@ -429,21 +434,17 @@ export async function startBiddingRuntime(
         address: makerAddress,
     };
     const runtimeState = new SqliteBiddingBotRuntimeState(
-        params.biddingMandate.snapshot(),
+        runtimeStateIdentity,
         params.config.bidding.runtimeHeartbeat.intervalMs,
     );
     // Publish a bootstrapping heartbeat so backend readers can see the bot process is alive but not snapshot-ready.
-    runtimeState.startHeartbeat(
-        runtimeStateIdentity,
-        TRADING_BOT_RUNTIME_STATE.Bootstrapping,
-    );
+    runtimeState.startHeartbeat(TRADING_BOT_RUNTIME_STATE.Bootstrapping);
 
     const biddingJobRuntimeState = new SqliteBiddingJobRuntimeState();
     biddingJobRuntimeState.invalidateEnabledActiveOrderVerification({
         chainId: params.config.chainId,
     });
-    const biddingJobSource = new SqliteBiddingJobSource(params.biddingMandate);
-    // The immutable boot mandate limits every startup and command admission to authorized collections.
+    const biddingJobSource = new SqliteBiddingJobSource(params.config.chainId);
     log.info("loadJobs", "Loading bidding jobs from SQLite", {
         dbPath: params.config.dbPath,
         chainId: params.config.chainId,
@@ -495,7 +496,7 @@ export async function startBiddingRuntime(
         openSeaSigningCapability,
         {
             wethAddress: params.config.tokens.wethAddress,
-            biddingMandate: params.biddingMandate,
+            biddingStartPolicy: params.biddingStartPolicy,
         },
     );
     const writeCapableRpcTransport = createWeightedRpcTransport(
@@ -515,9 +516,9 @@ export async function startBiddingRuntime(
         chain: mainnet,
         transport: writeCapableRpcTransport,
     });
-    const approvalTransactionPolicy = buildMandateApprovalTransactionPolicy(
+    const approvalTransactionPolicy = buildApprovalTransactionPolicy(
         params.biddingConfig,
-        params.biddingMandate,
+        params.biddingStartPolicy,
     );
     const wethAllowanceApprovalService = new ViemWethAllowanceApprovalService(
         readOnlyPublicClient,
@@ -525,11 +526,10 @@ export async function startBiddingRuntime(
         params.config.tokens.wethAddress,
         OPENSEA_MAINNET_SECURITY_POLICY.conduitAddress,
         {
-            allowanceWei: params.biddingMandate.startPolicy.wethAllowanceCapWei,
+            allowanceWei: params.biddingStartPolicy.wethAllowanceCapWei,
             transactionPolicy: approvalTransactionPolicy,
             maxTotalGasFeeWei:
-                params.biddingMandate.startPolicy.wethApproval
-                    .maxTotalGasFeeWei,
+                params.biddingStartPolicy.wethApproval.maxTotalGasFeeWei,
         },
     );
 
@@ -547,9 +547,10 @@ export async function startBiddingRuntime(
         phase: BIDDING_RUNTIME_BOOTSTRAP_PHASE.AllowanceApproval,
         completed: 0,
         total: allowanceApprovalTotal,
-        detail: `cap=${formatWeth(params.biddingMandate.startPolicy.wethAllowanceCapWei)}, conduit=${OPENSEA_MAINNET_SECURITY_POLICY.conduitAddress}`,
+        detail: `cap=${formatWeth(params.biddingStartPolicy.wethAllowanceCapWei)}, conduit=${OPENSEA_MAINNET_SECURITY_POLICY.conduitAddress}`,
     });
-    // Reconcile the conduit allowance to the exact operator-configured WETH cap before any signing is possible.
+    // Always reduce excess approval, including revocation. Pending cancellations
+    // must be able to run without gas for a new allowance.
     const allowanceResult = await observeBootstrapAction(
         observability,
         BIDDING_RUNTIME_BOOTSTRAP_PHASE.AllowanceApproval,
@@ -557,6 +558,7 @@ export async function startBiddingRuntime(
             await wethAllowanceApprovalService.ensureAllowance({
                 ownerAddress: makerAddress,
                 dryRun: params.biddingConfig.dryRun,
+                canIncrease: () => false,
                 onProgress: reportAllowanceProgress,
             }),
     );
@@ -655,6 +657,9 @@ export async function startBiddingRuntime(
         },
     );
 
+    // These are the only two paths that can consume the maker's Ethereum
+    // nonce. Offchain cancellations and ordinary scans do not enter this lock.
+    const walletTransactions = new Mutex();
     const seaportOrderCancelService = new ViemSeaportOrderCancelService(
         readOnlyPublicClient,
         allowanceWalletClient,
@@ -662,7 +667,7 @@ export async function startBiddingRuntime(
         {
             transactionPolicy: approvalTransactionPolicy,
             maxTotalGasFeeWei:
-                params.biddingMandate.startPolicy.onchainCancelMaxGasFeeWei,
+                params.biddingStartPolicy.onchainCancelMaxGasFeeWei,
         },
     );
     const biddingService = new OpenSeaBiddingService(biddingSdk, makerAddress, {
@@ -688,8 +693,13 @@ export async function startBiddingRuntime(
         competitiveTraitMaxLookupSelectors:
             params.biddingConfig.competitiveTraitMaxLookupSelectors,
         trustOpenSeaSignedZoneTraitOffers:
-            params.biddingMandate.startPolicy.trustOpenSeaSignedZoneTraitOffers,
-        seaportOrderCancelService,
+            params.biddingStartPolicy.trustOpenSeaSignedZoneTraitOffers,
+        seaportOrderCancelService: {
+            cancelOrder: (request) =>
+                walletTransactions.runExclusive(() =>
+                    seaportOrderCancelService.cancelOrder(request),
+                ),
+        },
         dryRun: params.biddingConfig.dryRun,
     });
     const offerPolicyGate = new OfferPolicyGate();
@@ -702,6 +712,51 @@ export async function startBiddingRuntime(
             ).toISOString(),
         }),
     );
+    const commandRepository = new SqliteBiddingJobCommandRepository();
+    // One increase at most per unlock. Concurrent first offers share the
+    // result, including failures whose broadcast outcome could be unknown.
+    let approval: Promise<boolean> | undefined;
+    const prepareOfferAllowance = async (
+        job: BidderJob,
+        unitPriceWei: bigint,
+    ): Promise<boolean> => {
+        openSeaPolicyWallet.assertOfferEligible(job, unitPriceWei);
+        if (!approval) {
+            if (commandRepository.hasPendingCancellations()) return false;
+            approval = walletTransactions.runExclusive(async () => {
+                try {
+                    const result = await observeBiddingWork(
+                        observability,
+                        BIDDING_WORK_STAGE.AllowanceApproval,
+                        () =>
+                            wethAllowanceApprovalService.ensureAllowance({
+                                ownerAddress: makerAddress,
+                                canIncrease: () =>
+                                    biddingJobSource.getEnabledRevision(
+                                        job.id,
+                                    ) === job.revision &&
+                                    !commandRepository.hasPendingCancellations(),
+                            }),
+                    );
+                    if (
+                        result.status ===
+                        WETH_ALLOWANCE_RECONCILIATION_STATUS.IncreaseDeferred
+                    ) {
+                        // Nothing was sent. Another eligible pass can try later.
+                        approval = undefined;
+                        return false;
+                    }
+                    return true;
+                } catch (error) {
+                    throw new Error(
+                        "WETH approval failed. Check the wallet transaction and restart the bot before bidding.",
+                        { cause: error },
+                    );
+                }
+            });
+        }
+        return approval;
+    };
     const bidder = new Bidder(
         biddingService,
         makerAddress,
@@ -710,6 +765,13 @@ export async function startBiddingRuntime(
             dryRun: params.biddingConfig.dryRun,
             maxConcurrentJobs: params.biddingConfig.maxConcurrentJobs,
             bootstrapConcurrency: params.biddingConfig.bootstrapConcurrency,
+            prepareOfferAllowance:
+                allowanceResult.status ===
+                WETH_ALLOWANCE_RECONCILIATION_STATUS.IncreaseDeferred
+                    ? prepareOfferAllowance
+                    : undefined,
+            getEnabledRevision: (jobId) =>
+                biddingJobSource.getEnabledRevision(jobId),
             offerPolicyGate,
         },
         tokenMetadataRepository,
@@ -718,10 +780,9 @@ export async function startBiddingRuntime(
         observability,
     );
 
-    // Only admitted jobs participate in snapshots, price warmup, stream watches and scans.
-    jobs.forEach((job) => bidder.addJob(job));
+    // Only enabled jobs with a usable OpenSea identity participate in snapshots, price warmup, stream watches and scans.
+    for (const job of jobs) await bidder.addJob(job);
 
-    const commandRepository = new SqliteBiddingJobCommandRepository();
     const healthLoop = params.config.metrics.enabled
         ? startBiddingHealthSamplingLoop(
               new SampleBiddingRuntimeHealth(
@@ -828,14 +889,11 @@ export async function startBiddingRuntime(
         );
         const bidStreams = new Map<string, RegisteredBidStream>();
         let bidStreamSubscriptionsEnabled = false;
-        const pendingBidStreamCollections = new Set<string>();
         const ensureBidStream = (collectionSlug: string): boolean => {
-            if (!bidStreamSubscriptionsEnabled) {
-                pendingBidStreamCollections.add(collectionSlug);
-                return false;
-            }
-
-            if (bidStreams.has(collectionSlug)) {
+            if (
+                !bidStreamSubscriptionsEnabled ||
+                bidStreams.has(collectionSlug)
+            ) {
                 return false;
             }
 
@@ -890,13 +948,7 @@ export async function startBiddingRuntime(
             let added = 0;
             let removed = 0;
 
-            if (!bidStreamSubscriptionsEnabled) {
-                pendingBidStreamCollections.clear();
-                next.forEach((collectionSlug) =>
-                    pendingBidStreamCollections.add(collectionSlug),
-                );
-                return { added, removed };
-            }
+            if (!bidStreamSubscriptionsEnabled) return { added, removed };
 
             const retiredCollections = Array.from(bidStreams.keys()).filter(
                 (collectionSlug) => !next.has(collectionSlug),
@@ -939,18 +991,6 @@ export async function startBiddingRuntime(
 
             return { added, removed };
         };
-        const enableBidStreams = async (
-            collectionSlugs: string[],
-        ): Promise<void> => {
-            bidStreamSubscriptionsEnabled = true;
-            const desiredCollections = new Set(collectionSlugs);
-            pendingBidStreamCollections.forEach((collectionSlug) =>
-                desiredCollections.add(collectionSlug),
-            );
-            pendingBidStreamCollections.clear();
-            await reconcileBidStreams(Array.from(desiredCollections));
-        };
-
         const commandReconciler = new BiddingJobCommandReconciler(
             commandRepository,
             biddingJobSource,
@@ -1087,8 +1127,11 @@ export async function startBiddingRuntime(
             detail: `processed=${startupCommandCount}`,
         });
 
+        // A purge during replay can invalidate a collection prepared earlier.
+        // Use only the current durable set when subscriptions first open.
         const startupEnabledJobs = await biddingJobSource.loadEnabledJobs();
-        await enableBidStreams(
+        bidStreamSubscriptionsEnabled = true;
+        await reconcileBidStreams(
             collectWatchedCollectionSlugs(startupEnabledJobs),
         );
         collectionOfferSnapshotService.reconcileWatchedCollections(
@@ -1141,10 +1184,7 @@ export async function startBiddingRuntime(
             dryRun: params.biddingConfig.dryRun,
         });
         // Switch to running heartbeat only after bootstrap and steady-state loops have started.
-        runtimeState.startHeartbeat(
-            runtimeStateIdentity,
-            TRADING_BOT_RUNTIME_STATE.Running,
-        );
+        runtimeState.startHeartbeat(TRADING_BOT_RUNTIME_STATE.Running);
         observability.observeTimeToReady(Date.now() - runtimeStartedAt);
         observability.setRuntimeState(BIDDING_RUNTIME_METRIC_STATE.Running);
         ready = true;
@@ -1181,7 +1221,6 @@ export async function startBiddingRuntime(
                     // Mark the bot stopped so backend reads fall back to indexed orders immediately.
                     markStopped: () =>
                         runtimeState.markState(
-                            runtimeStateIdentity,
                             TRADING_BOT_RUNTIME_STATE.Stopped,
                         ),
                     setMetricState: (state) =>
@@ -1476,7 +1515,7 @@ async function startBiddingJobCommandSignalListener(
     const listener = new NatsBiddingJobCommandSignalListener({
         natsUrl,
         streamPrefix,
-        consumerName: "trading-bidding-bot-command-signals",
+        consumerName: NATS_BIDDING_SIGNAL_CONSUMER,
     });
     try {
         return await listener.start(async () => {

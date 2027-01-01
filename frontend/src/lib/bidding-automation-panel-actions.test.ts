@@ -114,11 +114,23 @@ describe('bidding automation panel actions', () => {
 				{ selection }
 			);
 			backendApiMocks.upsertBatchTokenBiddingJobs.mockResolvedValueOnce({ jobs: [] });
+			const observedJob =
+				tokenIds.length === 1
+					? testTokenJob({
+							jobId: 'observed',
+							tokenId: tokenIds[0],
+							floorEth: '0.1',
+							ceilingEth: '0.2',
+							deltaEth: '0.01',
+							pricingSource: null
+						})
+					: null;
 			await saveBiddingAutomationDraftJobs({
 				fetchFn: testFetch,
 				chainRef: chain.slug,
 				collectionRef: collection.slug,
 				draft,
+				observedJob,
 				targetTokenId: null,
 				nextStatus: TRADING_JOB_STATUS.Paused,
 				pricing: { floorEth: '0.1', ceilingEth: '0.2', deltaEth: '0.01', priceTierId: null }
@@ -127,7 +139,8 @@ describe('bidding automation panel actions', () => {
 				testFetch,
 				chain.slug,
 				collection.slug,
-				expect.objectContaining({ selection })
+				expect.objectContaining({ selection }),
+				observedJob
 			);
 		}
 	);
@@ -168,7 +181,8 @@ describe('bidding automation panel actions', () => {
 					{ type: 'Biome', value: '42' },
 					{ type: 'Mode', value: 'Terrain' }
 				]
-			}
+			},
+			null
 		);
 		expect(backendApiMocks.upsertTokenBiddingJob).not.toHaveBeenCalled();
 		expect(backendApiMocks.upsertBatchTokenBiddingJobs).not.toHaveBeenCalled();
@@ -216,7 +230,8 @@ describe('bidding automation panel actions', () => {
 			testFetch,
 			'ethereum',
 			'terraforms',
-			{ status: TRADING_JOB_STATUS.Enabled, ...pricing, quantity: 1 }
+			{ status: TRADING_JOB_STATUS.Enabled, ...pricing, quantity: 1 },
+			null
 		);
 		expect(draft?.source).toMatchObject({ bid: { quantity: '3' } });
 	});
@@ -390,7 +405,8 @@ describe('bidding automation panel actions', () => {
 				ceilingEth: '0.2',
 				deltaEth: '0.001',
 				priceTierId: null
-			}
+			},
+			manualJob
 		);
 		expect(backendApiMocks.upsertTokenBiddingJob).toHaveBeenNthCalledWith(
 			2,
@@ -402,8 +418,83 @@ describe('bidding automation panel actions', () => {
 				status: TRADING_JOB_STATUS.Paused,
 				priceTierId: 'tier-1',
 				deltaEth: '0.002'
+			},
+			tierJob
+		);
+	});
+
+	it('keeps a large selection below the pending command cap and waits for every result', async () => {
+		const ids = Array.from({ length: 130 }, (_, i) => String(i));
+		const jobs = ids.map((tokenId) =>
+			testTokenJob({
+				jobId: `job-${tokenId}`,
+				tokenId,
+				floorEth: '0.1',
+				ceilingEth: '0.2',
+				deltaEth: '0.001',
+				pricingSource: null
+			})
+		);
+		for (const job of jobs) backendApiMocks.lookupBiddingJobTarget.mockResolvedValueOnce({ job });
+		let inflight = 0;
+		let peak = 0;
+		backendApiMocks.upsertTokenBiddingJob.mockImplementation(
+			async (_fetch, _chain, _collection, tokenId: string) => {
+				peak = Math.max(peak, ++inflight);
+				await Promise.resolve();
+				inflight--;
+				return { job: { ...jobs[Number(tokenId)], status: TRADING_JOB_STATUS.Paused } };
 			}
 		);
+		const result = await applyBiddingSelectionJobAction({
+			fetchFn: testFetch,
+			chainRef: 'ethereum',
+			collectionRef: 'terraforms',
+			draft: buildBiddingAutomationDraftFromSelection({
+				type: BIDDING_AUTOMATION_SELECTION_SOURCE_TYPE.ExplicitTokens,
+				tokenIds: ids
+			}),
+			action: BIDDING_SELECTION_JOB_ACTION.Pause
+		});
+		expect(result.jobs.map((job) => job.jobId)).toEqual(jobs.map((job) => job.jobId));
+		expect(peak).toBeLessThan(128);
+		expect(inflight).toBe(0);
+	});
+
+	it('reports successful siblings and unsent jobs on a partial selection failure', async () => {
+		const ids = Array.from({ length: 130 }, (_, i) => String(i));
+		const jobs = ids.map((tokenId) =>
+			testTokenJob({
+				jobId: `job-${tokenId}`,
+				tokenId,
+				floorEth: '0.1',
+				ceilingEth: '0.2',
+				deltaEth: '0.001',
+				pricingSource: null
+			})
+		);
+		for (const job of jobs) backendApiMocks.lookupBiddingJobTarget.mockResolvedValueOnce({ job });
+		backendApiMocks.upsertTokenBiddingJob.mockImplementation(
+			async (_fetch, _chain, _collection, tokenId: string) => {
+				if (tokenId === '1') throw new Error('Check job status before retrying.');
+				return { job: { ...jobs[Number(tokenId)], status: TRADING_JOB_STATUS.Paused } };
+			}
+		);
+		const result = await applyBiddingSelectionJobAction({
+			fetchFn: testFetch,
+			chainRef: 'ethereum',
+			collectionRef: 'terraforms',
+			draft: buildBiddingAutomationDraftFromSelection({
+				type: BIDDING_AUTOMATION_SELECTION_SOURCE_TYPE.ExplicitTokens,
+				tokenIds: ids
+			}),
+			action: BIDDING_SELECTION_JOB_ACTION.Pause
+		});
+		expect(result.jobs.length).toBeGreaterThan(1);
+		expect(result.jobs.some((job) => job.jobId === 'job-1')).toBe(false);
+		expect(result.incomplete?.attemptedWithoutConfirmation).toBe(1);
+		expect(result.incomplete?.skipped).toBeGreaterThan(0);
+		expect(result.jobs.length + result.incomplete!.skipped + 1).toBe(ids.length);
 	});
 
 	it('derives selected-job action eligibility from current declared job status', () => {
@@ -497,7 +588,8 @@ describe('bidding automation panel actions', () => {
 				ceilingEth: '0.2',
 				deltaEth: '0.001',
 				priceTierId: null
-			}
+			},
+			enabledJob
 		);
 	});
 
@@ -710,7 +802,9 @@ describe('bidding automation panel actions', () => {
 			testFetch,
 			'ethereum',
 			'terraforms',
-			'job-trait-1'
+			'job-trait-1',
+			job.target,
+			{ jobId: job.jobId, revision: job.revision }
 		);
 		expect(backendApiMocks.upsertTraitBiddingJob).not.toHaveBeenCalled();
 	});

@@ -72,8 +72,9 @@ Core release characteristics:
   path, SQLite, and Sharp from the mounted DMG on both architectures; see
   `docs/desktop/01-tauri-build-and-runtime.md`. Windows release packaging
   remains deferred.
-- Desktop Admin UI includes header launch, logs, stop, and shutdown actions plus
-  system, wallets, and bots surfaces behind the native Tauri shell.
+- Desktop Admin offers browser setup, launch, configuration, stop and shutdown
+  in the header. The Runtime tab includes the logs folder shortcut alongside
+  runtime status. Wallets and Bots have separate tabs.
 - Desktop wallet custody is implemented with Rust-owned Ethereum keystore
   storage, native secret prompts, and one-shot stdin secret handoff into
   wallet-bound trading runtimes.
@@ -127,17 +128,26 @@ Canonical backlog and priorities live in
 Public-alpha bidding assumes a dedicated wallet funded only with the WETH and
 ETH the operator is prepared to expose to alpha automation risk.
 
-- Stopping the bot, process death, or the end of a mandate generation does not
-  cancel already signed OpenSea orders or revoke the onchain conduit allowance.
-  Offchain cancellation remains available for tracked orders outside the
-  placement mandate; cancellation and wallet funding or allowance changes
-  remain deliberate operator actions.
+- A connected Userland session with bidding write access can change jobs and
+  prices while the bot runs. The bot checks each offer against the job being
+  processed and wallet limits. There is no aggregate order budget.
+- Stopping the bot leaves existing OpenSea orders and allowance intact. Pause
+  or archive to request cancellation. A stopped bot processes queued work at
+  its next manual start, even if no jobs are enabled.
 - ArtGod relies on operator-selected RPC endpoints as truthful chain-state
   inputs. Selecting and maintaining truthful endpoints is an operator
   responsibility; the public alpha does not independently verify them.
-- Userland and loopback job mutations are untrusted proposals. The running bot
-  enforces the reviewed price and quantity caps on each offer, but aggregate
-  strategy abuse within an authorized collection is an accepted alpha risk.
+- Installed Userland mutations require a native-admitted browser session and the
+  matching permission. Accepted, versioned Userland jobs own their collection,
+  target, price and quantity policy. The running bot revalidates that policy at
+  final signing and retains native wallet custody, allowance and transaction-fee
+  limits. Same-origin script compromise can use the admitted session; aggregate
+  strategy abuse within its authority remains an accepted alpha risk.
+- Requested policy changes become effective only after signer acknowledgement
+  and older unresolved submissions drain. A lost submission result stays
+  unresolved across restart until finalized chain evidence proves the order
+  filled, cancelled or expired. Revoking a browser stops new interactive
+  admissions; stopping accepted automation is a separate native operation.
 
 The complete custody and threat-model boundary is in
 `docs/desktop/03-wallet-keystore-and-bot-unlock.md`; bidding-specific runtime

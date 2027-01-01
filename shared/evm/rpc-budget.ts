@@ -88,11 +88,18 @@ export const RPC_BUDGET_POLICY = {
 
 type Pending = RpcRequestBudgetInput & {
     id: string;
+    participant?: string;
     expiresAt: number;
     grant: (id: string) => void;
     reject: () => void;
 };
 type Lease = RpcRequestBudgetInput & { expiresAt: number };
+
+// A request ID belongs to the participant authenticated by the transport.
+// Always return the original ID over the wire.
+function permitKey(id: string, participant?: string): string {
+    return JSON.stringify([participant, id]);
+}
 
 /** One process owns this scheduler; transports carry its grants to other workers.
  * Limited gaps retain their smooth reserved allowance under main load. Unlimited
@@ -113,6 +120,7 @@ export class RpcBudgetScheduler {
         private readonly gap: RpcGapAllocation,
         private readonly leaseMs: number,
         private readonly now: () => number = Date.now,
+        private readonly maxPendingPerParticipant: number = RPC_BUDGET_POLICY.MaxPending,
     ) {
         assertRpcGapAllocation(
             gap,
@@ -120,6 +128,11 @@ export class RpcBudgetScheduler {
         );
         if (!Number.isSafeInteger(leaseMs) || leaseMs < 1)
             throw new Error("Invalid RPC attempt lease");
+        if (
+            !Number.isSafeInteger(maxPendingPerParticipant) ||
+            maxPendingPerParticipant < 1
+        )
+            throw new Error("Invalid RPC participant capacity");
         for (const endpoint of endpoints) {
             this.endpoints.set(endpoint.key, {
                 total: new TokenBucketRateLimiter(endpoint.limit, now),
@@ -138,42 +151,51 @@ export class RpcBudgetScheduler {
         }
     }
 
-    acquire(input: RpcRequestBudgetInput & { id: string }): Promise<string> {
+    acquire(
+        input: RpcRequestBudgetInput & { id: string },
+        participant?: string,
+    ): Promise<string> {
+        const key = permitKey(input.id, participant);
+        const waiting = this.prune(participant);
         if (
             this.stopped ||
             this.pending.size >= RPC_BUDGET_POLICY.MaxPending ||
+            waiting >= this.maxPendingPerParticipant ||
             !this.endpoints.has(input.endpointKey) ||
-            this.pending.has(input.id) ||
-            this.leases.has(input.id) ||
+            this.pending.has(key) ||
+            this.leases.has(key) ||
             (input.workClass === SYNC_WORK_CLASS.GapRepair &&
                 this.gap.mode === GAP_FILL_MODE.Disabled)
         )
             return Promise.reject(new RpcBudgetDeferred());
         return new Promise((resolve, reject) => {
-            this.pending.set(input.id, {
+            this.pending.set(key, {
                 ...input,
+                participant,
                 expiresAt: this.now() + RPC_BUDGET_POLICY.WaitMs,
                 grant: resolve,
                 reject: () => reject(new RpcBudgetDeferred()),
             });
-            this.drain();
+            this.grantReady();
         });
     }
 
     /** Cancelling a queued request consumes no rate or concurrency allowance. */
-    cancel(id: string): void {
-        const pending = this.pending.get(id);
+    cancel(id: string, participant?: string): void {
+        const key = permitKey(id, participant);
+        const pending = this.pending.get(key);
         if (pending) {
-            this.pending.delete(id);
+            this.pending.delete(key);
             pending.reject();
         }
-        this.release(id);
+        this.release(id, participant);
     }
 
-    release(id: string): void {
-        const lease = this.leases.get(id);
+    release(id: string, participant?: string): void {
+        const key = permitKey(id, participant);
+        const lease = this.leases.get(key);
         if (lease) {
-            this.leases.delete(id);
+            this.leases.delete(key);
             if (lease.workClass === SYNC_WORK_CLASS.GapRepair)
                 this.gapInFlight--;
         }
@@ -228,20 +250,32 @@ export class RpcBudgetScheduler {
         this.gapInFlight = 0;
     }
 
-    private drain(): void {
-        clearTimeout(this.timer);
-        if (this.stopped) return;
+    private prune(participant?: string): number {
+        const now = this.now();
+        let waiting = 0;
         for (const [id, lease] of this.leases)
-            if (lease.expiresAt <= this.now()) {
+            if (lease.expiresAt <= now) {
                 this.leases.delete(id);
                 if (lease.workClass === SYNC_WORK_CLASS.GapRepair)
                     this.gapInFlight--;
             }
-        for (const [id, pending] of this.pending)
-            if (pending.expiresAt <= this.now()) {
+        for (const [id, pending] of this.pending) {
+            if (pending.expiresAt <= now) {
                 this.pending.delete(id);
                 pending.reject();
-            }
+            } else if (pending.participant === participant) waiting++;
+        }
+        return waiting;
+    }
+
+    private drain(): void {
+        this.prune();
+        this.grantReady();
+    }
+
+    private grantReady(): void {
+        clearTimeout(this.timer);
+        if (this.stopped) return;
         // Limited gaps may claim their reserved tokens. Unlimited gaps have no
         // reservation and yield to waiting main work on every eligible endpoint.
         for (;;) {
@@ -271,8 +305,9 @@ export class RpcBudgetScheduler {
                 this.endpoints.get(next.endpointKey)!.gap?.tryAcquire();
                 this.gapInFlight++;
             }
-            this.pending.delete(next.id);
-            this.leases.set(next.id, {
+            const key = permitKey(next.id, next.participant);
+            this.pending.delete(key);
+            this.leases.set(key, {
                 endpointKey: next.endpointKey,
                 workClass: next.workClass,
                 expiresAt: this.now() + this.leaseMs,

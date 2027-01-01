@@ -1,3 +1,5 @@
+import { tokenReturnState } from '$lib/token-browser-query';
+import { optionalBiddingRead } from '$lib/catalog-bidding';
 import { copyCatalogScope } from '$lib/collection-view';
 import { publicCollectionScopeForLoad } from '$lib/runtime/public-site-context';
 import { error, redirect } from '@sveltejs/kit';
@@ -44,7 +46,7 @@ export const load: PageLoad = async ({ parent, fetch, params, url }) => {
 		);
 	}
 
-	const { backPath, backQuery } = normalizeReturnState(url.searchParams);
+	const { backPath, backQuery } = tokenReturnState(url);
 	const mediaMode = normalizeMediaMode(url.searchParams.get(MEDIA_MODE_QUERY_PARAM));
 	const mediaPreference = normalizeMediaPreferenceValue(
 		url.searchParams.get(MEDIA_PREFERENCE_QUERY_PARAM)
@@ -94,29 +96,41 @@ export const load: PageLoad = async ({ parent, fetch, params, url }) => {
 					url.searchParams
 				)
 			),
-			getTokenBiddingJob(fetch, params.chain_ref, params.collection_ref, params.token_ref),
-			getTokenBiddingBidBook(
-				fetch,
-				params.chain_ref,
-				params.collection_ref,
-				params.token_ref,
-				copyCatalogScope(new URLSearchParams(), url.searchParams)
+			optionalBiddingRead(
+				getTokenBiddingJob(fetch, params.chain_ref, params.collection_ref, params.token_ref)
 			),
-			getCollectionBiddingPriceTiers(fetch, params.chain_ref, params.collection_ref),
+			optionalBiddingRead(
+				getTokenBiddingBidBook(
+					fetch,
+					params.chain_ref,
+					params.collection_ref,
+					params.token_ref,
+					copyCatalogScope(new URLSearchParams(), url.searchParams)
+				)
+			),
+			optionalBiddingRead(
+				getCollectionBiddingPriceTiers(fetch, params.chain_ref, params.collection_ref)
+			),
 			getRuntimeConfig(fetch)
 		]);
+		const biddingAvailable = !!(biddingJobResponse && biddingBidBookResponse && priceTiersResponse);
 		return {
 			chain: response.chain,
 			collection: response.collection,
 			media: response.media,
 			token: response.token,
-			biddingSettings: priceTiersResponse.settings,
-			priceTiers: priceTiersResponse.tiers,
+			biddingAvailable,
+			biddingSettings: biddingAvailable
+				? priceTiersResponse.settings
+				: defaultBiddingCollectionSettings(),
+			priceTiers: biddingAvailable ? priceTiersResponse.tiers : [],
 			trustOpenSeaSignedZoneTraitOffers:
 				runtimeConfigResponse.bidding.trustOpenSeaSignedZoneTraitOffers,
 			traitFilterPresentation: response.traitFilterPresentation,
-			tokenBiddingJob: biddingJobResponse.job,
-			tokenBiddingBidBook: biddingBidBookResponse.bidBook,
+			tokenBiddingJob: biddingAvailable ? biddingJobResponse.job : null,
+			tokenBiddingBidBook: biddingAvailable
+				? biddingBidBookResponse.bidBook
+				: emptyBiddingBidBook(),
 			bidBookLiveRefreshConfig: runtimeConfigResponse.bidding.bidBookLiveRefresh,
 			showMuted: parseShowMutedBidBook(url.searchParams),
 			backPath,
@@ -126,37 +140,6 @@ export const load: PageLoad = async ({ parent, fetch, params, url }) => {
 		toKitError(cause);
 	}
 };
-
-function normalizeReturnState(searchParams: URLSearchParams): {
-	backPath: string | null;
-	backQuery: string | null;
-} {
-	const rawPath = searchParams.get('returnPath');
-	const backPath = rawPath && rawPath.startsWith('/') ? rawPath : null;
-
-	const rawQuery = searchParams.get('returnQuery');
-	if (rawQuery && rawQuery.trim()) {
-		return {
-			backPath,
-			backQuery: rawQuery.trim()
-		};
-	}
-
-	const rawCursor = searchParams.get('returnCursor');
-	if (!rawCursor || !rawCursor.trim()) {
-		return {
-			backPath,
-			backQuery: null
-		};
-	}
-
-	const query = new URLSearchParams();
-	query.set('cursor', rawCursor.trim());
-	return {
-		backPath,
-		backQuery: query.toString()
-	};
-}
 
 function toKitError(cause: unknown): never {
 	if (cause instanceof BackendApiError) {

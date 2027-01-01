@@ -4,7 +4,9 @@ mod private_file;
 mod runtime;
 mod wallet;
 
+pub use runtime::run_nats_guard_child;
 pub use runtime::run_preparation_child as run_nats_store_preparation_child;
+pub use runtime::run_sqlite_guard_child;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, OpenOptions};
@@ -31,9 +33,8 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State};
 use wallet::tauri::{
-    BotCommandState, WalletCommandState, bot_assign_wallet, bot_list, bot_list_bidding_collections,
-    bot_start, bot_stop, wallet_export, wallet_get_status, wallet_import, wallet_list,
-    wallet_remove,
+    BotCommandState, WalletCommandState, bot_assign_wallet, bot_list, bot_start, bot_stop,
+    wallet_export, wallet_get_status, wallet_import, wallet_list, wallet_remove,
 };
 
 pub(crate) struct DesktopState {
@@ -105,6 +106,16 @@ fn runtime_shutdown(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn runtime_status(state: State<'_, DesktopState>) -> Result<RuntimeStatus, String> {
     state.runtime.status()
+}
+
+#[tauri::command]
+async fn runtime_probe_backend(
+    state: State<'_, DesktopState>,
+) -> Result<runtime::BackendReadiness, String> {
+    let runtime = state.runtime.clone();
+    tauri::async_runtime::spawn_blocking(move || runtime.probe_backend_readiness())
+        .await
+        .map_err(|_| "Native readiness task stopped".to_owned())?
 }
 
 #[tauri::command]
@@ -189,9 +200,150 @@ fn runtime_open_logs_path(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn runtime_open_userland_ui(app: AppHandle, state: State<'_, DesktopState>) -> Result<(), String> {
-    let url = resolve_userland_ui_url(&app, &state)?;
+fn runtime_open_userland_ui(state: State<'_, DesktopState>) -> Result<(), String> {
+    let url = resolve_userland_ui_url(&state)?;
     open_url(&url)
+}
+
+#[tauri::command]
+async fn userland_get_status(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<runtime::UserlandStatus, String> {
+    let manager = state.runtime.userland.clone();
+    tauri::async_runtime::spawn_blocking(move || manager.status(&app))
+        .await
+        .map_err(|_| "Native session task stopped")?
+}
+
+#[tauri::command]
+async fn userland_admit_session(
+    state: State<'_, DesktopState>,
+    input: artgod_runtime_authority::AdmissionInput,
+) -> Result<Vec<artgod_runtime_authority::SessionView>, String> {
+    state.runtime.userland.admit(input).await
+}
+
+#[tauri::command]
+async fn userland_revoke_session(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    session_id: String,
+) -> Result<runtime::UserlandStatus, String> {
+    let manager = state.runtime.userland.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager.revoke(&session_id)?;
+        manager.status(&app)
+    })
+    .await
+    .map_err(|_| "Native session task stopped")?
+}
+
+#[tauri::command]
+async fn userland_revoke_all_sessions(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<runtime::UserlandStatus, String> {
+    let manager = state.runtime.userland.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager.revoke_all()?;
+        manager.status(&app)
+    })
+    .await
+    .map_err(|_| "Native session task stopped")?
+}
+
+#[tauri::command]
+async fn userland_enroll_trust(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    target: String,
+    expected_fingerprint: String,
+) -> Result<artgod_runtime_identity::trust::TrustStatus, String> {
+    let manager = state.runtime.userland.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager
+            .trust_manager(&app)?
+            .enroll(&target, &expected_fingerprint)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "Native trust task stopped")?
+}
+
+#[tauri::command]
+async fn userland_repair_trust(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    target: String,
+    expected_fingerprint: String,
+) -> Result<artgod_runtime_identity::trust::TrustStatus, String> {
+    let manager = state.runtime.userland.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager
+            .trust_manager(&app)?
+            .repair(&target, &expected_fingerprint)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "Native trust task stopped")?
+}
+
+#[tauri::command]
+async fn userland_resolve_trust_conflict(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    target: String,
+    expected_fingerprint: String,
+    previous_fingerprint: String,
+    install_current: bool,
+) -> Result<artgod_runtime_identity::trust::TrustStatus, String> {
+    let manager = state.runtime.userland.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager
+            .trust_manager(&app)?
+            .resolve_conflict(
+                &target,
+                &expected_fingerprint,
+                &previous_fingerprint,
+                install_current,
+            )
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "Native trust task stopped")?
+}
+
+#[tauri::command]
+async fn userland_replace_identity(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    expected_fingerprint: String,
+) -> Result<runtime::UserlandStatus, String> {
+    let runtime = state.runtime.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        runtime.replace_userland_identity(&app, &expected_fingerprint)
+    })
+    .await
+    .map_err(|_| "Native identity task stopped")?
+}
+
+#[tauri::command]
+async fn userland_remove_trust(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    target: String,
+    expected_fingerprint: String,
+) -> Result<artgod_runtime_identity::trust::TrustStatus, String> {
+    let manager = state.runtime.userland.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager
+            .trust_manager(&app)?
+            .remove(&target, &expected_fingerprint)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "Native trust task stopped")?
 }
 
 #[tauri::command]
@@ -288,7 +440,7 @@ fn runtime_preflight(app: AppHandle, state: State<'_, DesktopState>) -> RuntimeP
         &config.nats_bin,
     );
     push_env_check(&mut checks, &config, "ARTGOD_DB_PATH");
-    push_env_check(&mut checks, &config, "USERLAND_UI_DIST_DIR");
+    push_env_check(&mut checks, &config, runtime::USERLAND_UI_DIST_DIR_ENV_KEY);
     push_env_check(&mut checks, &config, RPC_ENDPOINT_LIST_ENV_KEY);
     push_env_check(&mut checks, &config, "RPC_RATE_LIMIT_REQUESTS_PER_SECOND");
     push_env_check(&mut checks, &config, "RPC_RATE_LIMIT_BURST");
@@ -299,7 +451,10 @@ fn runtime_preflight(app: AppHandle, state: State<'_, DesktopState>) -> RuntimeP
         config.capabilities.opensea.enabled,
         config.capabilities.opensea.reason.as_deref(),
     );
-    if let Some(userland_dist) = config.process_env.get("USERLAND_UI_DIST_DIR") {
+    if let Some(userland_dist) = config
+        .process_env
+        .get(runtime::USERLAND_UI_DIST_DIR_ENV_KEY)
+    {
         push_exists_check(
             &mut checks,
             "userlandUiDistDir",
@@ -494,6 +649,7 @@ pub fn run() {
             runtime_shutdown,
             runtime_restart,
             runtime_status,
+            runtime_probe_backend,
             runtime_get_endpoints,
             runtime_log_lifecycle,
             runtime_get_config_path,
@@ -502,6 +658,15 @@ pub fn run() {
             runtime_open_logs_path,
             runtime_open_userland_ui,
             runtime_get_logs_tail,
+            userland_get_status,
+            userland_admit_session,
+            userland_revoke_session,
+            userland_revoke_all_sessions,
+            userland_enroll_trust,
+            userland_repair_trust,
+            userland_remove_trust,
+            userland_resolve_trust_conflict,
+            userland_replace_identity,
             runtime_list_log_processes,
             runtime_preflight,
             app_config_get,
@@ -514,7 +679,6 @@ pub fn run() {
             wallet_export,
             wallet_remove,
             bot_list,
-            bot_list_bidding_collections,
             bot_assign_wallet,
             bot_start,
             bot_stop
@@ -644,7 +808,7 @@ fn show_admin_window(app_handle: &AppHandle) {
 
 fn open_userland_ui(app_handle: &AppHandle) {
     let state = app_handle.state::<DesktopState>();
-    match resolve_userland_ui_url(app_handle, &state) {
+    match resolve_userland_ui_url(&state) {
         Ok(url) => {
             if let Err(error) = open_url(&url) {
                 append_desktop_log(
@@ -662,16 +826,11 @@ fn open_userland_ui(app_handle: &AppHandle) {
     }
 }
 
-fn resolve_userland_ui_url(app: &AppHandle, state: &DesktopState) -> Result<String, String> {
-    if let Ok(endpoints) = state.runtime.endpoints() {
-        let url = endpoints.backend_http_base_url.trim();
-        if !url.is_empty() {
-            return Ok(url.to_owned());
-        }
+fn resolve_userland_ui_url(state: &DesktopState) -> Result<String, String> {
+    if state.runtime.status()?.state != "running" {
+        return Err("Start infra before opening Userland".to_owned());
     }
-
-    let config = DesktopRuntimeConfig::load_or_create(app)?;
-    Ok(config.backend_http_base_url())
+    Ok(state.runtime.userland.current()?.origin().to_owned())
 }
 
 fn resolve_logs_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
@@ -894,6 +1053,59 @@ fn push_port_check(
     }
 }
 
+// Host browsers and file managers need the user's desktop session but cannot
+// safely load libraries and GTK modules supplied by the AppImage WebView.
+fn xdg_open(
+    target: impl AsRef<std::ffi::OsStr>,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Command {
+    let mut command = Command::new("xdg-open");
+    command.arg(target);
+    for key in ["LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"] {
+        command.env_remove(key);
+    }
+    let app_dir = env("APPDIR").filter(|dir| Path::new(dir).is_absolute());
+    if app_dir.is_some() || env("APPIMAGE").is_some() {
+        for key in [
+            "APPDIR",
+            "APPIMAGE",
+            "GTK_DATA_PREFIX",
+            "GTK_EXE_PREFIX",
+            "GTK_PATH",
+            "GTK_IM_MODULE_FILE",
+            "GTK_THEME",
+            "GDK_BACKEND",
+            "GDK_PIXBUF_MODULE_FILE",
+            "GSETTINGS_SCHEMA_DIR",
+            "GIO_EXTRA_MODULES",
+            "QT_PLUGIN_PATH",
+        ] {
+            command.env_remove(key);
+        }
+    }
+    // AppRun prepends package directories. Preserve host entries, including
+    // XDG application registrations such as Flatpak and Snap launchers.
+    if let Some(dir) = app_dir {
+        for name in [
+            "PATH",
+            "XDG_DATA_DIRS",
+            "PYTHONPATH",
+            "GST_PLUGIN_SYSTEM_PATH",
+            "GST_PLUGIN_SYSTEM_PATH_1_0",
+        ] {
+            if let Some(value) = env(name) {
+                let paths = std::env::split_paths(&value)
+                    .filter(|p| !p.as_os_str().is_empty() && !p.starts_with(&dir));
+                match std::env::join_paths(paths) {
+                    Ok(value) if !value.is_empty() => command.env(name, value),
+                    _ => command.env_remove(name),
+                };
+            }
+        }
+    }
+    command
+}
+
 fn open_path(path: &Path) -> Result<(), String> {
     let mut command = if cfg!(target_os = "windows") {
         let mut command = Command::new("explorer");
@@ -904,9 +1116,7 @@ fn open_path(path: &Path) -> Result<(), String> {
         command.arg(path);
         command
     } else {
-        let mut command = Command::new("xdg-open");
-        command.arg(path);
-        command
+        xdg_open(path, |key| std::env::var_os(key))
     };
 
     command
@@ -925,9 +1135,7 @@ fn open_url(url: &str) -> Result<(), String> {
         command.arg(url);
         command
     } else {
-        let mut command = Command::new("xdg-open");
-        command.arg(url);
-        command
+        xdg_open(url, |key| std::env::var_os(key))
     };
 
     command
@@ -940,6 +1148,66 @@ fn open_url(url: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xdg_open_keeps_the_host_desktop_and_drops_apprun_paths() {
+        use std::ffi::OsStr;
+        for target in [
+            OsStr::new("https://artgod.localhost:42710"),
+            Path::new("/data/my logs").as_os_str(),
+        ] {
+            let command = xdg_open(target, |key| match key {
+                "APPDIR" => Some("/tmp/bundle".into()),
+                "PATH" => Some("/tmp/bundle/usr/bin:/tmp/bundle-extra:/usr/bin".into()),
+                "XDG_DATA_DIRS" => Some("/tmp/bundle/usr/share/:/usr/share:/opt/store".into()),
+                _ => None,
+            });
+            assert_eq!(command.get_program(), "xdg-open");
+            assert_eq!(command.get_args().collect::<Vec<_>>(), [target]);
+            let edits = command.get_envs().collect::<BTreeMap<_, _>>();
+            for name in [
+                "LD_PRELOAD",
+                "LD_AUDIT",
+                "LD_LIBRARY_PATH",
+                "GTK_PATH",
+                "GDK_BACKEND",
+                "GIO_EXTRA_MODULES",
+                "GSETTINGS_SCHEMA_DIR",
+                "GDK_PIXBUF_MODULE_FILE",
+                "QT_PLUGIN_PATH",
+            ] {
+                assert_eq!(edits.get(OsStr::new(name)), Some(&None), "{name}");
+            }
+            assert_eq!(
+                edits[OsStr::new("PATH")],
+                Some(OsStr::new("/tmp/bundle-extra:/usr/bin"))
+            );
+            assert_eq!(
+                edits[OsStr::new("XDG_DATA_DIRS")],
+                Some(OsStr::new("/usr/share:/opt/store"))
+            );
+            for key in [
+                "DISPLAY",
+                "WAYLAND_DISPLAY",
+                "DBUS_SESSION_BUS_ADDRESS",
+                "HOME",
+            ] {
+                assert!(!edits.contains_key(OsStr::new(key)));
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xdg_open_outside_appimage_preserves_host_toolkit_settings() {
+        let command = xdg_open("https://artgod.localhost", |_| None);
+        let edits = command.get_envs().collect::<BTreeMap<_, _>>();
+        assert_eq!(edits.len(), 3);
+        for name in ["LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"] {
+            assert_eq!(edits[std::ffi::OsStr::new(name)], None);
+        }
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum ShutdownStep {

@@ -17,6 +17,7 @@ flowchart LR
 
     subgraph Composition[Operator-run composition]
         Supervisor[Rust desktop supervisor<br/>desktop only]
+        Gateway[Native HTTPS gateway and authority<br/>desktop only]
         Compose[Docker Compose<br/>hosted only]
         Backend[Backend HTTP adapters<br/>and use cases]
         Cache[Backend query cache]
@@ -41,6 +42,7 @@ flowchart LR
 
     Admin -->|Tauri commands| Supervisor
     Supervisor -->|desktop starts and monitors| NATS
+    Supervisor --> Gateway
     Supervisor --> Backend
     Supervisor --> Scheduler
     Supervisor --> Bootstrap
@@ -60,7 +62,8 @@ flowchart LR
     Compose --> Extensions
     Compose --> Recovery
 
-    LocalUI -->|same-origin HTTP| Backend
+    LocalUI -->|same-origin HTTPS| Gateway
+    Gateway <-->|mutual TLS| Backend
     HostedUI -->|read-only backend contract| Backend
     Backend -->|read models and transactions| DB
     Backend <--> Cache

@@ -15,6 +15,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+    assertDebianTrustDependency,
     compareRuntimeTrees,
     listLinuxBundleFiles,
     verifyLinuxBundledRuntime,
@@ -25,7 +26,67 @@ import {
     verifyWalletRecipientIntegritySnapshot,
 } from "./wallet-recipient-integrity-snapshot.mjs";
 
+import browserTrustInputs from "../../config/linux-browser-trust.json" with { type: "json" };
+import {
+    APPIMAGE_NSS_DIRECTORY,
+    validateBrowserTrustInputs,
+} from "./linux-browser-trust.mjs";
+
 const productName = "ArtGod";
+
+test("NSS admission rejects unreviewed packages, version splits and young snapshots", () => {
+    const valid = validateBrowserTrustInputs();
+    assert.equal(valid.inputs.length, 3);
+    assert.equal(valid.indexes.length, 2);
+    const boundary = new Date(
+        Date.parse(valid.release.publishedAt) + 30 * 86400000,
+    );
+    validateBrowserTrustInputs(browserTrustInputs, boundary);
+    assert.throws(
+        () =>
+            validateBrowserTrustInputs(
+                browserTrustInputs,
+                new Date(boundary.getTime() - 1),
+            ),
+        /30-day age gate/,
+    );
+    for (const change of [
+        (m) => m.packages.pop(),
+        (m) => (m.indexes.main.sha256 = ""),
+        (m) => (m.releaseSha256 = "null"),
+        (m) => (m.packages[0].fileName = "../libnspr4.deb"),
+        (m) => (m.packages[1].sha256 = ""),
+        (m) => (m.packages[2].package = "other"),
+        (m) => (m.minimumAgeDays = 29),
+        (m) => (m.packages[2] = m.packages[1]),
+        (m) => {
+            const p = m.packages[2];
+            p.version = "2:3.99-1";
+            p.fileName = "libnss3-tools_3.99-1_amd64.deb";
+        },
+    ]) {
+        const manifest = structuredClone(browserTrustInputs);
+        change(manifest);
+        assert.throws(() => validateBrowserTrustInputs(manifest));
+    }
+});
+
+test("Debian installs certutil as a required package", async () => {
+    const config = JSON.parse(
+        await readFile(
+            new URL("../../src-tauri/tauri.linux.conf.json", import.meta.url),
+            "utf8",
+        ),
+    );
+    assertDebianTrustDependency(config.bundle.linux.deb.depends.join(", "));
+    assertDebianTrustDependency("libnss3-tools (>= 2:3), libgtk-3-0");
+    for (const invalid of [
+        "libnss3",
+        "libnss3-tools-extra",
+        "libnss3-tools | other",
+    ])
+        assert.throws(() => assertDebianTrustDependency(invalid));
+});
 
 test("artifact discovery retains partial package files and excludes links and build trees", async () => {
     const temporaryRoot = fileURLToPath(new URL("../../tmp/", import.meta.url));
@@ -131,8 +192,13 @@ test("extracts both Linux formats and verifies their format-specific runtime pat
         const { expectedRoot, appImagePath, debPath, ...verificationInputs } =
             fixture;
         const commands = [];
-
+        let probed = false;
         await verifyLinuxBundledRuntime({
+            stagedTrustRoot: expectedRoot,
+            probeTrust: async (directory) => {
+                assert.ok(directory.endsWith(APPIMAGE_NSS_DIRECTORY));
+                probed = true;
+            },
             ...verificationInputs,
             stagedRuntimeRoot: expectedRoot,
             productName,
@@ -144,6 +210,11 @@ test("extracts both Linux formats and verifies their format-specific runtime pat
                     return "4096\n";
                 }
                 if (command === "unsquashfs") {
+                    await cp(
+                        expectedRoot,
+                        path.join(cwd, "squashfs-root", APPIMAGE_NSS_DIRECTORY),
+                        { recursive: true },
+                    );
                     assert.deepEqual(args, [
                         "-no-progress",
                         "-no-xattrs",
@@ -169,6 +240,10 @@ test("extracts both Linux formats and verifies their format-specific runtime pat
                     return;
                 }
                 assert.equal(command, "dpkg-deb");
+                if (args[0] === "--field") {
+                    assert.deepEqual(args, ["--field", debPath, "Depends"]);
+                    return "libwebkit2gtk-4.1-0, libnss3-tools";
+                }
                 assert.deepEqual(args.slice(0, 2), ["--extract", debPath]);
                 await cp(
                     expectedRoot,
@@ -185,7 +260,8 @@ test("extracts both Linux formats and verifies their format-specific runtime pat
             },
         });
 
-        assert.equal(commands.length, 3);
+        assert.equal(commands.length, 4);
+        assert.ok(probed);
     });
 });
 

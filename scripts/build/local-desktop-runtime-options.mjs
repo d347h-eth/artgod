@@ -1,4 +1,5 @@
 import { NATIVE_RUNTIME_EXTERNAL_PACKAGES } from "./native-runtime-dependencies.mjs";
+import { INSTALLED_RUNTIME_EXPORT_CONDITION } from "./runtime-build-profile.mjs";
 
 // Shared only by the local builder and its exporter smoke harness.
 export function localRuntimeBuildOptions(rootDir) {
@@ -10,6 +11,7 @@ export function localRuntimeBuildOptions(rootDir) {
         // Preserve lazy chunks for the full local and deploy runtime graph.
         splitting: true,
         platform: "node",
+        conditions: [INSTALLED_RUNTIME_EXPORT_CONDITION, "module"],
         target: "node24",
         chunkNames: "chunks/[name]-[hash]",
         sourcemap: false,

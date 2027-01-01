@@ -6,13 +6,14 @@
 	"scripts": {
 		"dev": "vite dev --host 127.0.0.1 --port 42701 --strictPort",
 		"dev:e2e:bidding": "vite dev --host 127.0.0.1 --port 42702 --strictPort",
-		"dev:e2e:bidding-authorization": "vite dev --host 127.0.0.1 --port 42706 --strictPort",
+		"dev:e2e:bidding-wallet": "vite dev --host 127.0.0.1 --port 42706 --strictPort",
 		"dev:e2e:bidding:public": "PUBLIC_APP_DEPLOYMENT_MODE=public_single_collection PUBLIC_APP_CHAIN_REF=ethereum PUBLIC_APP_COLLECTION_REF=e2e-bidding vite dev --host 127.0.0.1 --port 42703 --strictPort",
 		"dev:e2e:terraforms-hypercastle": "vite dev --host 127.0.0.1 --port 42704 --strictPort",
 		"dev:e2e:bootstrap": "vite dev --host 127.0.0.1 --port 42705 --strictPort",
 		"build": "yarn prepare && vite build",
 		"preview": "vite preview",
 		"prepare": "svelte-kit sync",
+		"docs:operator-guide:screenshots": "yarn prepare && playwright test -c playwright.operator-guide.config.ts",
 		"check": "yarn prepare && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "yarn prepare && svelte-check --tsconfig ./tsconfig.json --watch",
 		"format": "prettier --write .",
@@ -34,7 +35,7 @@
 		"test:bidding:automation:headed": "yarn prepare && playwright test -c playwright.bidding-automation.config.ts e2e/bidding-automation.spec.ts --headed",
 		"test:terraforms:media": "yarn prepare && playwright test -c playwright.bidding-automation.config.ts e2e/terraforms-media.spec.ts",
 		"test:bidding:automation:public": "yarn prepare && playwright test -c playwright.bidding-automation-public.config.ts e2e/bidding-automation-public.spec.ts",
-		"test:bidding:authorization": "yarn prepare && playwright test -c playwright.bidding-authorization.config.ts e2e/bidding-authorization.spec.ts",
+		"test:bidding:wallet": "yarn prepare && playwright test -c playwright.bidding-wallet.config.ts e2e/bidding-wallet.spec.ts",
 		"test:bootstrap:probe": "yarn prepare && playwright test -c playwright.bootstrap-probe.config.ts e2e/bootstrap-probe.spec.ts",
 		"test:terraforms:hypercastle": "yarn prepare && playwright test -c playwright.terraforms-hypercastle.config.ts e2e/terraforms-hypercastle.spec.ts",
 		"test:runtime:recovery": "yarn prepare && playwright test -c playwright.runtime-recovery.config.ts e2e/runtime-recovery.spec.ts",
@@ -43,7 +44,8 @@
 		"test:prices:history": "yarn prepare && playwright test -c playwright.runtime-recovery.config.ts e2e/price-history.spec.ts",
 		"dev:e2e:runtime-recovery": "vite dev --host 127.0.0.1 --port 42707 --strictPort",
 		"dev:e2e:config-observability": "node e2e/start-config-observability-server.mjs",
-		"test:config:observability": "yarn prepare && playwright test -c playwright.config-observability.config.ts e2e/config-observability.spec.ts"
+		"test:config:observability": "yarn prepare && playwright test -c playwright.config-observability.config.ts e2e/config-observability.spec.ts",
+		"test:security:browser-ui": "yarn prepare && playwright test -c playwright.browser-session.config.ts"
 	},
 	"dependencies": {
 		"@artgod/shared": "workspace:*",

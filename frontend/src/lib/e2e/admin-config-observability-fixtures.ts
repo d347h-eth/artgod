@@ -35,6 +35,9 @@ const generatedRpcGroup = requireGeneratedConfigGroup([
 	SETTINGS_KEY.RPC_HTTP_MAX_RESPONSE_BODY_SIZE_BYTES
 ]);
 const generatedIndexerGroup = requireGeneratedConfigGroup([SETTINGS_KEY.GAP_FILL_MODE]);
+const generatedDesktopGroup = requireGeneratedConfigGroup([
+	SETTINGS_KEY.DESKTOP_RUNTIME_IDENTITY_LIFETIME_DAYS
+]);
 
 // Uses the native manifest's groups for observability and optional RPC settings journeys.
 export function createAdminConfigObservabilityFixture(
@@ -42,6 +45,7 @@ export function createAdminConfigObservabilityFixture(
 	rpcSettings = false
 ): AdminConfigState {
 	const groups = [
+		generatedDesktopGroup,
 		...(localDesktop ? localSchema.groups : []),
 		...(rpcSettings ? [generatedRpcGroup, generatedIndexerGroup] : []),
 		generatedObservabilityGroup

@@ -3,20 +3,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { strict as assert } from "node:assert";
 import { beforeEach, describe, it } from "vitest";
+import { maxUint256 } from "viem";
+import { MAX_BIDDING_QUANTITY } from "@artgod/shared/config/bidding";
 import { db, setDbPath } from "@artgod/shared/database";
-import { EMBEDDED_COLLECTION_EXTENSION_SCOPE_KIND } from "@artgod/shared/extensions";
+import { COLLECTION_TOKEN_SCOPE_KIND } from "@artgod/shared/collections/token-scope";
+import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import { createMigrationRunner } from "@artgod/shared/migrations";
-import { EVM_PENDING_NONCE_POLICY } from "@artgod/shared/evm/transactions";
 import {
     COLLECTION_STANDARD,
     COLLECTION_STATUS,
+    OPENSEA_COLLECTION_STATUS,
     TRADING_BOT_KIND,
     TRADING_JOB_STATUS,
     TRADING_JOB_TARGET_KIND,
 } from "@artgod/shared/types";
 import { SqliteBiddingJobSource } from "./sqlite-bidding-job-source.js";
 import { BIDDER_TARGET_TYPE } from "../../domain/market/strategy/job.js";
-import { BiddingMandate } from "../../domain/bidding-mandate.js";
 import { MarketEvent, Scope, Type } from "../../domain/market/event.js";
 import { Bidder } from "../../application/use-cases/bidding/bidder.js";
 import {
@@ -55,8 +57,8 @@ function seedCollection(params: {
             openseaSlug: string | null;
         }>(
             "INSERT INTO collections " +
-                "(chain_id, slug, address, standard, status, token_scope_kind, opensea_slug) " +
-                "VALUES (@chainId, @slug, @address, @standard, @status, @tokenScopeKind, @openseaSlug)",
+                "(chain_id, slug, address, standard, status, token_scope_kind, opensea_slug, opensea_ready_at) " +
+                "VALUES (@chainId, @slug, @address, @standard, @status, @tokenScopeKind, @openseaSlug, CURRENT_TIMESTAMP)",
         )
         .run({
             chainId: 1,
@@ -64,8 +66,7 @@ function seedCollection(params: {
             address: params.address,
             standard: COLLECTION_STANDARD.Erc721,
             status: COLLECTION_STATUS.Live,
-            tokenScopeKind:
-                EMBEDDED_COLLECTION_EXTENSION_SCOPE_KIND.AllContractTokens,
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             openseaSlug: params.openseaSlug,
         });
 
@@ -129,45 +130,6 @@ function seedJob(params: {
     });
 }
 
-function createMandate(collectionIds: number[]): BiddingMandate {
-    return BiddingMandate.parse(
-        {
-            chainId: 1,
-            startPolicy: {
-                wethAllowanceCapWei: "1000000000000000000",
-                trustOpenSeaSignedZoneTraitOffers: true,
-                wethApproval: {
-                    minPriorityFeePerGasWei: "1",
-                    maxFeePerGasWei: "10",
-                    maxTotalGasFeeWei: "1000",
-                    pendingNoncePolicy: EVM_PENDING_NONCE_POLICY.Fail,
-                },
-                onchainCancelMaxGasFeeWei: "1000",
-            },
-            collections: collectionIds.map((collectionId) => {
-                const row = db
-                    .prepare(
-                        "SELECT slug, address, opensea_slug FROM collections WHERE collection_id = ?",
-                    )
-                    .get(collectionId) as {
-                    slug: string;
-                    address: string;
-                    opensea_slug: string;
-                };
-                return {
-                    collectionId,
-                    artgodSlug: row.slug,
-                    contractAddress: row.address,
-                    openseaSlug: row.opensea_slug,
-                    maxUnitBidWei: "1000000000000000000",
-                    maxQuantity: 2,
-                };
-            }),
-        },
-        1,
-    );
-}
-
 describe("SqliteBiddingJobSource", () => {
     let marketCollectionId = 0;
     let grailsCollectionId = 0;
@@ -187,6 +149,175 @@ describe("SqliteBiddingJobSource", () => {
             address: "0x2222222222222222222222222222222222222222",
             openseaSlug: GRAILS_MARKET_SLUG,
         });
+    });
+
+    function seedCollectionJob() {
+        seedJob({
+            jobId: "scoped",
+            collectionId: marketCollectionId,
+            status: TRADING_JOB_STATUS.Enabled,
+            targetKind: TRADING_JOB_TARGET_KIND.Collection,
+            tokenId: null,
+            quantity: 2,
+        });
+        db.prepare(
+            "INSERT INTO trading_bidding_job_runtime_state (job_id, job_revision, active_order_id) VALUES (?, 1, ?)",
+        ).run("scoped", "tracked");
+        return new SqliteBiddingJobSource(1);
+    }
+
+    async function assertCancellationOnly(source: SqliteBiddingJobSource) {
+        assert.deepEqual(await source.loadEnabledJobs(), []);
+        assert.equal(await source.loadEnabledJobById("scoped"), null);
+        assert.equal(
+            (await source.loadJobById("scoped"))?.job.state.activeOrderId,
+            "tracked",
+        );
+    }
+
+    it("checks the current enabled revision on every lookup and loses purged jobs immediately", () => {
+        const source = seedCollectionJob();
+        const check = (expected: number | null) => {
+            assert.equal(source.getEnabledRevision("scoped"), expected);
+            assert.deepEqual(
+                source.getEnabledRevisions(),
+                new Map(expected === null ? [] : [["scoped", expected]]),
+            );
+        };
+        check(1);
+        const other = new SqliteBiddingJobSource(2);
+        assert.equal(other.getEnabledRevision("scoped"), null);
+        assert.equal(other.getEnabledRevisions().size, 0);
+        const update = db.prepare(
+            "UPDATE trading_jobs SET status = ?, revision = revision + 1 WHERE job_id = ?",
+        );
+        update.run(TRADING_JOB_STATUS.Paused, "scoped");
+        check(null);
+        update.run(TRADING_JOB_STATUS.Enabled, "scoped");
+        check(3);
+        db.prepare("DELETE FROM trading_jobs WHERE job_id = ?").run("scoped");
+        check(null);
+    });
+
+    it("requires a live collection and completed OpenSea setup but allows reconciliation retries", async () => {
+        const source = seedCollectionJob();
+        const update = db.prepare(
+            "UPDATE collections SET status = ?, opensea_status = ?, opensea_ready_at = ? WHERE collection_id = ?",
+        );
+        const ready = "2026-01-01T00:00:00Z";
+        update.run(
+            COLLECTION_STATUS.Bootstrapping,
+            OPENSEA_COLLECTION_STATUS.Ready,
+            ready,
+            marketCollectionId,
+        );
+        await assertCancellationOnly(source);
+        assert.equal(source.getEnabledRevision("scoped"), null);
+        update.run(
+            COLLECTION_STATUS.Live,
+            OPENSEA_COLLECTION_STATUS.Ready,
+            null,
+            marketCollectionId,
+        );
+        await assertCancellationOnly(source);
+        assert.equal(source.getEnabledRevisions().size, 0);
+        update.run(
+            COLLECTION_STATUS.Live,
+            OPENSEA_COLLECTION_STATUS.Retrying,
+            ready,
+            marketCollectionId,
+        );
+        assert.equal((await source.loadEnabledJobById("scoped"))?.id, "scoped");
+        assert.equal(source.getEnabledRevision("scoped"), 1);
+    });
+
+    it("excludes protocol identities from placement while keeping active orders cancellable", async () => {
+        const source = seedCollectionJob();
+        const pins = OPENSEA_MAINNET_SECURITY_POLICY;
+        for (const address of [
+            pins.wethAddress,
+            pins.conduitAddress,
+            pins.seaportAddress,
+            pins.signedZoneAddress,
+            pins.zeroAddress,
+        ]) {
+            db.prepare(
+                "UPDATE collections SET address = ? WHERE collection_id = ?",
+            ).run(address, marketCollectionId);
+            await assertCancellationOnly(source);
+            assert.equal(source.getEnabledRevision("scoped"), null);
+        }
+    });
+
+    it("loads both restricted scopes on startup and command refresh", async () => {
+        const source = seedCollectionJob();
+        for (const kind of [
+            COLLECTION_TOKEN_SCOPE_KIND.TokenRange,
+            COLLECTION_TOKEN_SCOPE_KIND.ExplicitTokenIds,
+        ]) {
+            const range = kind === COLLECTION_TOKEN_SCOPE_KIND.TokenRange;
+            db.prepare(
+                "UPDATE collections SET token_scope_kind = ?, scope_start_token_id = ?, scope_total_supply = ? WHERE collection_id = ?",
+            ).run(
+                kind,
+                range ? "1" : null,
+                range ? 10 : null,
+                marketCollectionId,
+            );
+            assert.equal(
+                (await source.loadEnabledJobs())[0]?.tokenScopeKind,
+                kind,
+            );
+            assert.equal(
+                (await source.loadEnabledJobById("scoped"))?.tokenScopeKind,
+                kind,
+            );
+        }
+    });
+
+    it("never schedules oversized specs and still resolves their tracked cancellations", async () => {
+        const source = seedCollectionJob();
+        const update = db.prepare(
+            "UPDATE trading_bidding_job_specs SET quantity = ?, floor_wei = ?, ceiling_wei = ?, delta_wei = ? WHERE job_id = ?",
+        );
+        const max = maxUint256.toString();
+        const over = (maxUint256 + 1n).toString();
+        for (const values of [
+            [MAX_BIDDING_QUANTITY + 1, "1", "2", "1"],
+            [Number.MAX_SAFE_INTEGER + 1, "1", "2", "1"],
+            [1, "1", over, "1"],
+            [1, over, over, "1"],
+            [1, "1", "2", over],
+        ] as const) {
+            update.run(...values, "scoped");
+            await assertCancellationOnly(source);
+        }
+        update.run(MAX_BIDDING_QUANTITY, "1", max, "1", "scoped");
+        assert.equal(
+            (await source.loadEnabledJobById("scoped"))?.config.ceiling,
+            maxUint256,
+        );
+    });
+
+    it("does not let one invalid quantity abort scheduling unrelated jobs", async () => {
+        const source = seedCollectionJob();
+        seedJob({
+            jobId: "other",
+            collectionId: grailsCollectionId,
+            status: TRADING_JOB_STATUS.Enabled,
+            targetKind: TRADING_JOB_TARGET_KIND.Token,
+            tokenId: "1",
+        });
+        for (const quantity of [null, 0, -1, 1.5]) {
+            db.prepare(
+                "UPDATE trading_bidding_job_specs SET quantity = ? WHERE job_id = ?",
+            ).run(quantity, "scoped");
+            assert.deepEqual(
+                (await source.loadEnabledJobs()).map((job) => job.id),
+                ["other"],
+            );
+            assert.equal(await source.loadEnabledJobById("scoped"), null);
+        }
     });
 
     it("loads enabled bidding jobs from SQLite and maps each target kind into BidderJob", async () => {
@@ -250,9 +381,7 @@ describe("SqliteBiddingJobSource", () => {
         db.prepare(
             "UPDATE trading_bidding_job_specs SET competition_preset_version_id = ? WHERE job_id = ?",
         ).run("source-v1", "job-collection");
-        const source = new SqliteBiddingJobSource(
-            createMandate([marketCollectionId, grailsCollectionId]),
-        );
+        const source = new SqliteBiddingJobSource(1);
         const jobs = await source.loadEnabledJobs();
         const jobsById = new Map(jobs.map((job) => [job.id, job]));
 
@@ -262,6 +391,7 @@ describe("SqliteBiddingJobSource", () => {
             id: "job-token",
             revision: 1,
             network: "eth",
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionId: marketCollectionId,
             collectionAddress: "0x1111111111111111111111111111111111111111",
             collectionSlug: JOB_SOURCE_MARKET_SLUG,
@@ -281,6 +411,7 @@ describe("SqliteBiddingJobSource", () => {
             id: "job-collection",
             revision: 1,
             network: "eth",
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionId: grailsCollectionId,
             collectionAddress: "0x2222222222222222222222222222222222222222",
             collectionSlug: GRAILS_MARKET_SLUG,
@@ -305,6 +436,7 @@ describe("SqliteBiddingJobSource", () => {
             id: "job-competitive",
             revision: 1,
             network: "eth",
+            tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
             collectionId: marketCollectionId,
             collectionAddress: "0x1111111111111111111111111111111111111111",
             collectionSlug: JOB_SOURCE_MARKET_SLUG,
@@ -323,7 +455,7 @@ describe("SqliteBiddingJobSource", () => {
         });
     });
 
-    it("skips an unmandated enabled job without decoding its missing OpenSea identity", async () => {
+    it("keeps a job with missing OpenSea identity available for cancellation only", async () => {
         const collectionId = seedCollection({
             slug: "missing-opensea-identity",
             address: "0x3333333333333333333333333333333333333333",
@@ -337,9 +469,7 @@ describe("SqliteBiddingJobSource", () => {
             tokenId: "1",
         });
 
-        const source = new SqliteBiddingJobSource(
-            createMandate([marketCollectionId]),
-        );
+        const source = new SqliteBiddingJobSource(1);
         assert.deepEqual(await source.loadEnabledJobs(), []);
         assert.equal(
             await source.loadEnabledJobById("job-without-opensea-slug"),
@@ -352,24 +482,24 @@ describe("SqliteBiddingJobSource", () => {
         );
     });
 
-    it("excludes every unauthorized target from startup, warmup, scans and hot refresh", async () => {
+    it("excludes paused targets from startup, warmup, scans and hot refresh", async () => {
         seedJob({
-            jobId: "authorized-token",
+            jobId: "enabled-token",
             collectionId: marketCollectionId,
             status: TRADING_JOB_STATUS.Enabled,
             targetKind: TRADING_JOB_TARGET_KIND.Token,
             tokenId: "1",
         });
         for (const [jobId, targetKind, traits] of [
-            ["unauthorized-token", TRADING_JOB_TARGET_KIND.Token, []],
-            ["unauthorized-collection", TRADING_JOB_TARGET_KIND.Collection, []],
+            ["paused-token", TRADING_JOB_TARGET_KIND.Token, []],
+            ["paused-collection", TRADING_JOB_TARGET_KIND.Collection, []],
             [
-                "unauthorized-traits",
+                "paused-traits",
                 TRADING_JOB_TARGET_KIND.Collection,
                 [{ type: "Biome", value: "Flow" }],
             ],
             [
-                "unauthorized-competitive",
+                "paused-competitive",
                 TRADING_JOB_TARGET_KIND.CompetitiveTrait,
                 [{ type: "Biome", value: "Flow" }],
             ],
@@ -377,7 +507,7 @@ describe("SqliteBiddingJobSource", () => {
             seedJob({
                 jobId,
                 collectionId: grailsCollectionId,
-                status: TRADING_JOB_STATUS.Enabled,
+                status: TRADING_JOB_STATUS.Paused,
                 targetKind,
                 tokenId:
                     targetKind === TRADING_JOB_TARGET_KIND.Token ? "1" : null,
@@ -386,13 +516,11 @@ describe("SqliteBiddingJobSource", () => {
                 competitorTraitsJson: JSON.stringify(traits),
             });
         }
-        const source = new SqliteBiddingJobSource(
-            createMandate([marketCollectionId]),
-        );
+        const source = new SqliteBiddingJobSource(1);
         const jobs = await source.loadEnabledJobs();
         assert.deepEqual(
             jobs.map((job) => job.id),
-            ["authorized-token"],
+            ["enabled-token"],
         );
         assert.deepEqual(collectWatchedCollectionSlugs(jobs), [
             JOB_SOURCE_MARKET_SLUG,
@@ -436,7 +564,7 @@ describe("SqliteBiddingJobSource", () => {
             60_000,
             { dryRun: true },
         );
-        jobs.forEach((job) => bidder.addJob(job));
+        for (const job of jobs) await bidder.addJob(job);
         await bidder.bootstrapCurrentPrices();
         await bidder.scanOnce();
         await bidder.scanOnce();
@@ -454,108 +582,39 @@ describe("SqliteBiddingJobSource", () => {
         );
         event.setTotalPrice(110000000000000000n);
         await bidder.refreshMatchingJobs(event);
-        assert.deepEqual(warmups, ["authorized-token"]);
-        assert.deepEqual(reads, ["authorized-token", "authorized-token"]);
+        assert.deepEqual(warmups, ["enabled-token"]);
+        assert.deepEqual(reads, ["enabled-token", "enabled-token"]);
     });
 
-    it("checks the ArtGod collection id when another collection adopts the reviewed marketplace identity", async () => {
-        const source = new SqliteBiddingJobSource(
-            createMandate([marketCollectionId]),
-        );
-        // Marketplace slugs are unique in SQLite; move this identity to a different ArtGod id.
-        db.prepare(
-            "UPDATE collections SET opensea_slug = NULL WHERE collection_id = ?",
-        ).run(marketCollectionId);
-        db.prepare(
-            "UPDATE collections SET address = ?, opensea_slug = ? WHERE collection_id = ?",
-        ).run(
-            "0x1111111111111111111111111111111111111111",
-            JOB_SOURCE_MARKET_SLUG,
-            grailsCollectionId,
-        );
-        seedJob({
-            jobId: "other-shared-contract-job",
-            collectionId: grailsCollectionId,
-            status: TRADING_JOB_STATUS.Enabled,
-            targetKind: TRADING_JOB_TARGET_KIND.Token,
-            tokenId: "1",
-        });
-        // Malformed unauthorized specs must not delay or fail authorized startup/commands.
-        db.prepare(
-            "UPDATE trading_bidding_job_specs SET floor_wei = ? WHERE job_id = ?",
-        ).run("invalid", "other-shared-contract-job");
+    it("loads a new collection and the latest revision without restarting or rereading a manifest", async () => {
+        const source = new SqliteBiddingJobSource(1);
         assert.deepEqual(await source.loadEnabledJobs(), []);
-        assert.equal(
-            await source.loadEnabledJobById("other-shared-contract-job"),
-            null,
-        );
-    });
-
-    it.each([
-        ["address", "0x3333333333333333333333333333333333333333"],
-        ["opensea_slug", "different-marketplace-identity"],
-        ["opensea_slug", null],
-    ])(
-        "stops admission when the reviewed %s changes to %s",
-        async (field, value) => {
-            seedJob({
-                jobId: "identity-drift",
-                collectionId: marketCollectionId,
-                status: TRADING_JOB_STATUS.Enabled,
-                targetKind: TRADING_JOB_TARGET_KIND.Token,
-                tokenId: "1",
-            });
-            const source = new SqliteBiddingJobSource(
-                createMandate([marketCollectionId]),
-            );
-            assert.equal((await source.loadEnabledJobs()).length, 1);
-            db.prepare(
-                `UPDATE collections SET ${field} = ? WHERE collection_id = ?`,
-            ).run(value, marketCollectionId);
-            assert.deepEqual(await source.loadEnabledJobs(), []);
-            assert.equal(
-                await source.loadEnabledJobById("identity-drift"),
-                null,
-            );
-            assert.equal(
-                (await source.loadJobById("identity-drift"))?.job.id,
-                "identity-drift",
-            );
-        },
-    );
-
-    it("loads the latest saved spec at the next authorized boot without requiring the skipped command", async () => {
         seedJob({
-            jobId: "later-authorized",
+            jobId: "new-collection",
             collectionId: grailsCollectionId,
             status: TRADING_JOB_STATUS.Enabled,
             targetKind: TRADING_JOB_TARGET_KIND.Token,
             tokenId: "1",
         });
-        const currentSource = new SqliteBiddingJobSource(
-            createMandate([marketCollectionId]),
-        );
-        assert.deepEqual(await currentSource.loadEnabledJobs(), []);
+        const first = await source.loadEnabledJobById("new-collection");
+        assert.equal(first?.revision, 1);
         db.prepare("UPDATE trading_jobs SET revision = 2 WHERE job_id = ?").run(
-            "later-authorized",
+            "new-collection",
         );
         db.prepare(
             "UPDATE trading_bidding_job_specs SET floor_wei = ? WHERE job_id = ?",
-        ).run("150000000000000000", "later-authorized");
-        assert.equal(
-            await currentSource.loadEnabledJobById("later-authorized"),
-            null,
+        ).run("150000000000000000", "new-collection");
+        const updated = await source.loadEnabledJobById("new-collection");
+        assert.equal(updated?.revision, 2);
+        assert.equal(updated?.config.floor, 150000000000000000n);
+        assert.equal(first?.revision, 1);
+        assert.deepEqual(
+            await new SqliteBiddingJobSource(1).loadEnabledJobs(),
+            [updated],
         );
-
-        const nextSource = new SqliteBiddingJobSource(
-            createMandate([grailsCollectionId]),
-        );
-        const [job] = await nextSource.loadEnabledJobs();
-        assert.equal(job?.revision, 2);
-        assert.equal(job?.config.floor, 150000000000000000n);
-        assert.equal(
-            (await nextSource.loadJobById("later-authorized"))?.status,
-            TRADING_JOB_STATUS.Enabled,
+        assert.deepEqual(
+            await new SqliteBiddingJobSource(2).loadEnabledJobs(),
+            [],
         );
     });
 
@@ -603,9 +662,7 @@ describe("SqliteBiddingJobSource", () => {
             activeOrderVerifiedAt: "2026-05-17T00:00:02Z",
         });
 
-        const source = new SqliteBiddingJobSource(
-            createMandate([marketCollectionId, grailsCollectionId]),
-        );
+        const source = new SqliteBiddingJobSource(1);
         const jobs = await source.loadEnabledJobs();
 
         assert.equal(jobs.length, 1);
@@ -647,9 +704,7 @@ describe("SqliteBiddingJobSource", () => {
             activeOrderId: "0xold-order",
         });
 
-        const source = new SqliteBiddingJobSource(
-            createMandate([marketCollectionId, grailsCollectionId]),
-        );
+        const source = new SqliteBiddingJobSource(1);
         const job = (await source.loadEnabledJobs())[0];
 
         assert.equal(job?.revision, 2);

@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use tauri::{AppHandle, Manager};
 use time::{Date, Month, OffsetDateTime};
 
+use crate::private_file::ensure_private_directory;
 use crate::runtime::{ensure_runtime_log_files, load_effective_app_config_values};
 
 const DESKTOP_APP_PROCESS_NAME: &str = "desktop-app";
@@ -135,19 +136,13 @@ pub(crate) fn ensure_current_desktop_log_file(
     logs_dir: &Path,
     process: &str,
 ) -> Result<PathBuf, String> {
-    fs::create_dir_all(logs_dir)
-        .map_err(|error| format!("Failed to create logs dir {}: {error}", logs_dir.display()))?;
     let file_path = current_daily_log_file_path(logs_dir, process);
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&file_path)
-        .map_err(|error| {
-            format!(
-                "Failed to provision desktop log file {}: {error}",
-                file_path.display()
-            )
-        })?;
+    open_daily_log_file(logs_dir, &file_path).map_err(|error| {
+        format!(
+            "Failed to provision desktop log file {}: {error}",
+            file_path.display()
+        )
+    })?;
     Ok(file_path)
 }
 
@@ -168,7 +163,7 @@ pub(crate) fn cleanup_desktop_logs_for_app(
         .app_data_dir()
         .map_err(|error| format!("Failed to resolve app data dir: {error}"))?;
     let logs_dir = app_data_dir.join("logs");
-    fs::create_dir_all(&logs_dir).map_err(|error| {
+    ensure_private_directory(&logs_dir).map_err(|error| {
         format!(
             "Failed to create logs directory {}: {error}",
             logs_dir.display()
@@ -187,17 +182,37 @@ fn append_formatted_process_log(logs_dir: &Path, process: &str, line: &str) -> R
     let _guard = LOG_APPEND_LOCK
         .lock()
         .map_err(|_| "Desktop log append lock is poisoned".to_owned())?;
-    let mut file = open_daily_log_file(logs_dir, process)
+    let mut file = open_daily_log_file(logs_dir, &current_daily_log_file_path(logs_dir, process))
         .map_err(|error| format!("Failed to open desktop log for {process}: {error}"))?;
     // Formatting plus a newline can otherwise issue separate writes and interleave records.
     file.write_all(format!("{line}\n").as_bytes())
         .map_err(|error| format!("Failed to write desktop log for {process}: {error}"))
 }
 
-fn open_daily_log_file(logs_dir: &Path, process: &str) -> Result<File, std::io::Error> {
-    fs::create_dir_all(logs_dir)?;
-    let file_path = current_daily_log_file_path(logs_dir, process);
-    OpenOptions::new().create(true).append(true).open(file_path)
+fn open_daily_log_file(logs_dir: &Path, file_path: &Path) -> Result<File, std::io::Error> {
+    ensure_private_directory(logs_dir)?;
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(file_path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(std::io::Error::other("Expected a private regular log file"));
+        }
+        if metadata.mode() & 0o777 != 0o600 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(file)
 }
 
 /// Returns the current UTC-day app-data log path for a process.
@@ -492,6 +507,40 @@ mod tests {
     use super::*;
 
     const TEST_TS: &str = "2026-06-01T12:00:00Z";
+
+    #[cfg(unix)]
+    #[test]
+    fn daily_logs_are_private_on_provision_append_and_reopen() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let logs = root.path().join("logs");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let current = ensure_current_desktop_log_file(&logs, "worker").unwrap();
+        assert_eq!(mode(&logs), 0o700);
+        assert_eq!(mode(&current), 0o600);
+        fs::set_permissions(&logs, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&current, fs::Permissions::from_mode(0o644)).unwrap();
+        append_formatted_process_log(&logs, "worker", "line").unwrap();
+        assert_eq!(mode(&logs), 0o700);
+        assert_eq!(mode(&current), 0o600);
+        append_formatted_process_log(&logs, "other", "next").unwrap();
+        assert_eq!(mode(&current_daily_log_file_path(&logs, "other")), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn provisioning_and_append_refuse_redirected_logs() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let logs = root.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let outside = root.path().join("outside");
+        fs::write(&outside, "original").unwrap();
+        symlink(&outside, current_daily_log_file_path(&logs, "worker")).unwrap();
+        assert!(ensure_current_desktop_log_file(&logs, "worker").is_err());
+        assert!(append_formatted_process_log(&logs, "worker", "line").is_err());
+        assert_eq!(fs::read_to_string(outside).unwrap(), "original");
+    }
 
     #[test]
     fn lifecycle_diagnostics_append_json_lines_to_the_existing_desktop_app_log() {

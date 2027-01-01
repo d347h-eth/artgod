@@ -2,10 +2,12 @@ import { observeBestEffort } from "../application/processing-observability.js";
 import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
 import { embeddedPassiveMarkets } from "@artgod/shared/extensions/built-ins";
 import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-bootstrap";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
-import { loadOrderbookConfig } from "../config/opensea.js";
+import { loadOrderbookSchedulerConfig } from "../config/opensea.js";
 import { publishDueFetches } from "../application/offchain/market-fetch.js";
 import { OpenSeaMarketScheduling } from "../application/offchain/opensea-reconcile.js";
 import { OpenSeaReconcilePolicy } from "../domain/opensea-reconcile-policy.js";
@@ -19,7 +21,10 @@ import { initRuntimeApm } from "@artgod/shared/observability/apm";
 
 async function main() {
     try {
-        const config = loadOrderbookConfig();
+        await initializeRuntimeSecurity(
+            RUNTIME_SECURITY.roles.indexerOpenSeaReconcileScheduler,
+        );
+        const config = loadOrderbookSchedulerConfig();
         setDbPath(config.dbPath);
         const runtimeApm = await initRuntimeApm({
             enabled: config.apm.enabled,
@@ -54,8 +59,8 @@ async function main() {
             ? new OpenSeaMarketScheduling(
                   collections,
                   runs,
-                  new OpenSeaReconcilePolicy(config.openSea.opensea),
-                  config.openSea.opensea.reconcileIntervalMs,
+                  new OpenSeaReconcilePolicy(config.openSea),
+                  config.openSea.reconcileIntervalMs,
               )
             : undefined;
         let initial = true;

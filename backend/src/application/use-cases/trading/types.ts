@@ -1,4 +1,14 @@
 import { formatEther, parseEther } from "viem";
+import {
+    isBiddingQuantity,
+    isBiddingWeiAmount,
+    MAX_BIDDING_QUANTITY,
+} from "@artgod/shared/config/bidding";
+import {
+    isOpenSeaBiddingCollectionReady,
+    isReservedOpenSeaCollectionAddress,
+} from "@artgod/shared/trading/open-sea-mainnet-security-policy";
+import { TRADING_JOB_STATUS } from "@artgod/shared/types";
 import type {
     ChainRecord,
     CollectionListItem,
@@ -203,6 +213,36 @@ export class TradingValidationError extends Error {
     }
 }
 
+// Keep pause and cancellation available after a collection loses readiness.
+export function assertBiddingJobAdmission(
+    collection: CollectionListItem,
+    status: TradingJobStatus,
+): void {
+    if (status !== TRADING_JOB_STATUS.Enabled) return;
+    if (isReservedOpenSeaCollectionAddress(collection.address)) {
+        throw new TradingValidationError(
+            "Cannot bid on a reserved contract address",
+        );
+    }
+    if (!isOpenSeaBiddingCollectionReady(collection)) {
+        throw new TradingValidationError(
+            "Bidding requires a live collection with completed OpenSea setup",
+        );
+    }
+}
+
+export function parseBiddingQuantity(
+    value: number | undefined = 1,
+    field = "quantity",
+): number {
+    if (!isBiddingQuantity(value)) {
+        throw new TradingValidationError(
+            `${field} must be an integer > 0 and <= ${MAX_BIDDING_QUANTITY}`,
+        );
+    }
+    return value;
+}
+
 export function parsePositiveEthToWei(value: string, field: string): string {
     const normalized = value.trim();
     if (!normalized) {
@@ -213,6 +253,9 @@ export function parsePositiveEthToWei(value: string, field: string): string {
         const amount = parseEther(normalized);
         if (amount <= 0n) {
             throw new TradingValidationError(`${field} must be > 0`);
+        }
+        if (!isBiddingWeiAmount(amount)) {
+            throw new TradingValidationError(`${field} exceeds uint256 wei`);
         }
         return amount.toString();
     } catch (error: unknown) {

@@ -1,3 +1,4 @@
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import Database from "better-sqlite3";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -54,8 +55,8 @@ function seedCollection(): number {
     return Number(result.lastInsertRowid);
 }
 
-function seedJob(collectionId: number): string {
-    const jobId = "job-token";
+function seedJob(collectionId: number, tokenId = "1"): string {
+    const jobId = `job-token-${tokenId}`;
     db.prepare<{
         jobId: string;
         botKind: string;
@@ -75,7 +76,7 @@ function seedJob(collectionId: number): string {
         collectionId,
         status: TRADING_JOB_STATUS.Enabled,
         targetKind: TRADING_JOB_TARGET_KIND.Token,
-        tokenId: "1",
+        tokenId,
     });
     db.prepare<{ jobId: string }>(
         "INSERT INTO trading_bidding_job_specs " +
@@ -144,12 +145,36 @@ function getCommandRow(commandId: number): {
 }
 
 describe("SqliteBiddingJobCommandRepository", () => {
+    it("claims a saved command after restart without reauthorizing the originating browser", async () => {
+        vi.stubEnv(
+            RUNTIME_SECURITY.env.runtimeMode,
+            RUNTIME_SECURITY.modes.installed,
+        );
+        try {
+            const commandId = seedCommand({
+                jobId,
+                status: TRADING_JOB_COMMAND_STATUS.Pending,
+            });
+            const [claimed] =
+                await new SqliteBiddingJobCommandRepository().claimNextBatch({
+                    limit: 1,
+                    claimTimeoutMs: 300_000,
+                });
+            assert.equal(claimed?.commandId, commandId);
+            assert.equal(claimed?.requestedRevision, 1);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     let jobId = "";
+    let collectionId: number;
 
     beforeEach(async () => {
         setDbPath(await createTempDbPath());
         await createMigrationRunner().runMigrations();
-        jobId = seedJob(seedCollection());
+        collectionId = seedCollection();
+        jobId = seedJob(collectionId);
     });
 
     it("claims pending commands and marks them completed", async () => {
@@ -207,11 +232,85 @@ describe("SqliteBiddingJobCommandRepository", () => {
         assert.equal(commands[0]?.reclaimed, true);
         assert.equal(commands[0]?.attempts, 1);
 
-        await repository.markFailedRetry(commandId, "temporary failure");
+        await repository.markFailedRetry(commandId, "temporary failure", 1);
 
         const failed = getCommandRow(commandId);
         assert.equal(failed.status, "failed_retry");
         assert.equal(failed.last_error, "temporary failure");
+    });
+
+    it("keeps a retry delayed across restart and preserves job order while another job progresses", async () => {
+        const pending = (id: string) =>
+            seedCommand({
+                jobId: id,
+                status: TRADING_JOB_COMMAND_STATUS.Pending,
+            });
+        const failed = pending(jobId);
+        const successor = pending(jobId);
+        const independent = pending(seedJob(collectionId, "2"));
+        const repository = new SqliteBiddingJobCommandRepository();
+        const options = { limit: 1, claimTimeoutMs: 300_000 };
+        const [first] = await repository.claimNextBatch(options);
+        assert.equal(first?.commandId, failed);
+        const time = vi.spyOn(Date, "now");
+        const failureAt = Date.now() + 60_000;
+        try {
+            // A slow attempt must still wait after failing, even if its claim was long ago.
+            time.mockReturnValue(failureAt);
+            await repository.markFailedRetry(
+                failed,
+                "retry later",
+                first!.attempts,
+            );
+            const reopened = new SqliteBiddingJobCommandRepository();
+            const [next] = await reopened.claimNextBatch(options);
+            assert.equal(next?.commandId, independent);
+            await reopened.markCompleted(independent);
+            assert.deepEqual(await reopened.claimNextBatch(options), []);
+            assert.equal(getCommandRow(successor).attempts, 0);
+
+            time.mockReturnValue(failureAt + 60_000);
+            const [retry] = await reopened.claimNextBatch(options);
+            assert.equal(retry?.commandId, failed);
+            assert.equal(retry?.attempts, 2);
+            assert.deepEqual(await reopened.claimNextBatch(options), []);
+            await reopened.markFailedTerminal(failed, "attempts exhausted");
+            const [last] = await reopened.claimNextBatch(options);
+            assert.equal(last?.commandId, successor);
+        } finally {
+            time.mockRestore();
+        }
+    });
+
+    it("keeps a malformed command claimable for terminal recording instead of rolling back the claim", async () => {
+        const invalid = seedCommand({
+            jobId,
+            status: TRADING_JOB_COMMAND_STATUS.Pending,
+        });
+        db.prepare<[number]>(
+            "UPDATE trading_job_commands SET payload_json = '{' WHERE command_id = ?",
+        ).run(invalid);
+        const repository = new SqliteBiddingJobCommandRepository();
+        const [claimed] = await repository.claimNextBatch({
+            limit: 1,
+            claimTimeoutMs: 300_000,
+        });
+        assert.equal(claimed?.commandId, invalid);
+        assert.ok(claimed?.invalidPayload);
+        assert.equal(getCommandRow(invalid).attempts, 1);
+    });
+
+    it("immediately reclaims legacy retry rows without a scheduled time", async () => {
+        const retry = seedCommand({
+            jobId,
+            status: TRADING_JOB_COMMAND_STATUS.FailedRetry,
+        });
+        const [claimed] =
+            await new SqliteBiddingJobCommandRepository().claimNextBatch({
+                limit: 1,
+                claimTimeoutMs: 300_000,
+            });
+        assert.equal(claimed?.commandId, retry);
     });
 
     it("reads backlog health without claiming rows or counting completed history", async () => {
@@ -297,6 +396,8 @@ describe("SqliteBiddingJobCommandRepository", () => {
                 TRADING_JOB_COMMAND_STATUS.Pending,
             );
 
+            assert.deepEqual(await repository.claimNextBatch(claimOptions), []);
+            await repository.markCompleted(firstId);
             const second = await repository.claimNextBatch(claimOptions);
             assert.deepEqual(
                 second.map((command) => command.commandId),

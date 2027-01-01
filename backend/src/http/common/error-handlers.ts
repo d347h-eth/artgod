@@ -1,5 +1,14 @@
 import type { FastifyInstance } from "fastify";
 import {
+    ApplicationAuthorizationError,
+    ApplicationOperationConflictError,
+} from "@artgod/shared/security/application-authority";
+import { OpenSeaCollectionVerificationTimeoutError } from "../../application/open-sea/open-sea-collection-identity-verifier.js";
+import {
+    CommandInProgressError,
+    CommandResultUnavailableError,
+} from "../../application/security/installed-command-executor.js";
+import {
     ReadModelBadRequestError,
     ReadModelNotFoundError,
 } from "@artgod/shared/read-models/errors";
@@ -44,6 +53,41 @@ export function mapApiError(
         return {
             statusCode: 503,
             error: PUBLIC_BLOCKSPACE_UNAVAILABLE_ERROR,
+            message: error.message,
+        };
+    }
+    if (error instanceof OpenSeaCollectionVerificationTimeoutError) {
+        return {
+            statusCode: 504,
+            error: "opensea_verification_timeout",
+            message: error.message,
+        };
+    }
+    if (error instanceof CommandInProgressError) {
+        return {
+            statusCode: 409,
+            error: "operation_in_progress",
+            message: error.message,
+        };
+    }
+    if (error instanceof CommandResultUnavailableError) {
+        return {
+            statusCode: 404,
+            error: "operation_result_unavailable",
+            message: error.message,
+        };
+    }
+    if (error instanceof ApplicationOperationConflictError) {
+        return {
+            statusCode: 409,
+            error: "operation_conflict",
+            message: error.message,
+        };
+    }
+    if (error instanceof ApplicationAuthorizationError) {
+        return {
+            statusCode: error.statusCode,
+            error: "authorization_required",
             message: error.message,
         };
     }

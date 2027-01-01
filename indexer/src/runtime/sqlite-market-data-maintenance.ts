@@ -8,9 +8,25 @@ import { SqliteMarketDataMaintenance } from "../infra/storage/sqlite-market-data
 import { loadSqliteMarketDataMaintenanceConfig } from "../config/sqlite-market-data-maintenance.js";
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import {
+    initializeRuntimeSecurity,
+    releaseRuntimeParentChannel,
+    runtimeSecurityRequired,
+} from "@artgod/shared/security/runtime-bootstrap";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 
 async function main(): Promise<void> {
     const config = loadSqliteMarketDataMaintenanceConfig();
+    // Native startup owns a framed identity and an EOF lifetime fence. The
+    // explicit standalone recovery CLI has no parent channel or service access.
+    const installed = runtimeSecurityRequired();
+    if (installed) {
+        await initializeRuntimeSecurity(
+            config.compactOnly
+                ? RUNTIME_SECURITY.roles.sqliteCompaction
+                : RUNTIME_SECURITY.roles.sqliteMaintenance,
+        );
+    }
     // Recovery scratch space is app/database-owned, never an implicit OS temp directory.
     const scratch = join(dirname(resolve(config.databasePath)), "tmp");
     mkdirSync(scratch, { recursive: true });
@@ -66,11 +82,13 @@ async function main(): Promise<void> {
     }
 }
 
-main().catch((error) => {
-    logger.error("SQLite market-data maintenance failed", {
-        component: runtime.logComponent,
-        action: runtime.logActions.failed,
-        error: String(error),
+main()
+    .finally(releaseRuntimeParentChannel)
+    .catch((error) => {
+        logger.error("SQLite market-data maintenance failed", {
+            component: runtime.logComponent,
+            action: runtime.logActions.failed,
+            error: String(error),
+        });
+        process.exitCode = 1;
     });
-    process.exitCode = 1;
-});

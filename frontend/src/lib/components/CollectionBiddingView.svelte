@@ -10,7 +10,8 @@
 	import { browser } from '$app/env';
 	import { goto } from '$app/navigation';
 	import { bidScopeSupportsOwnStateFilter } from '@artgod/shared/trading/bid-book-own-state';
-	import { onMount, tick, untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
+	import { useWorkspaceActive } from '$lib/session/browser-session-context';
 	import type {
 		CollectionBiddingBidBookOwnStateFilter,
 		CollectionBiddingBidBookPriceTierFilter,
@@ -65,10 +66,6 @@
 		bidBookFeedTitle,
 		formatBidBookNextUpdate
 	} from '$lib/bidding-bid-book-source';
-	import {
-		BIDDING_AUTHORIZATION_META_LABEL,
-		biddingAuthorizationLabel
-	} from '$lib/bidding-authorization';
 	import {
 		biddingBidBookLivePollIntervalMs,
 		captureBiddingLiveRefreshAnchor,
@@ -357,8 +354,10 @@
 		resolveBidBookTraitDemandGroupPreview(collection?.extensions ?? [])
 	);
 
-	onMount(() => {
-		const refresh = startBiddingBidBookLiveRefresh({
+	const workspaceActive = useWorkspaceActive();
+	$effect(() => {
+		if (!workspaceActive()) return;
+		const refresh = untrack(() => startBiddingBidBookLiveRefresh({
 			refresh: () => refreshCollectionBiddingData(),
 			intervalMs: () =>
 				biddingBidBookLivePollIntervalMs(activeBidBook.state.source, bidBookLiveRefreshConfig),
@@ -366,7 +365,7 @@
 				bidBookNextUpdateAtMs = nextUpdateAtMs;
 				bidBookMetadataNowMs = Date.now();
 			}
-		});
+		}));
 		const metadataTimer = window.setInterval(() => {
 			bidBookMetadataNowMs = Date.now();
 		}, BID_BOOK_RELATIVE_TIME_TICK_MS);
@@ -1304,14 +1303,6 @@
 									<span class="runtime-k">bidding bot</span>
 									<span class="runtime-v">{activeBidBook.biddingBotStatus}</span>
 								</div>
-								{#if activeBidBook.biddingAuthorization}
-									<div>
-										<span class="runtime-k">{BIDDING_AUTHORIZATION_META_LABEL}</span>
-										<span class="runtime-v"
-											>{biddingAuthorizationLabel(activeBidBook.biddingAuthorization)}</span
-										>
-									</div>
-								{/if}
 								<div>
 									<span class="runtime-k">tokens</span>
 									<span class="runtime-v">{activeTokenOfferCardsPage.totalItems}</span>

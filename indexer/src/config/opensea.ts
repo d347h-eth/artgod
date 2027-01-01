@@ -1,6 +1,7 @@
+import { schedulingOpenSeaStatus } from "./opensea-availability.js";
 import { ORDERBOOK_POLICY } from "../domain/orderbook.js";
 import dotenv from "dotenv";
-import { resolveRuntimeEnvPath } from "@artgod/shared/utils/runtime-env";
+import { hydrateRuntimeEnv } from "@artgod/shared/utils/runtime-env";
 import {
     parseAddress,
     parseNumber,
@@ -8,6 +9,7 @@ import {
     parseRequiredString,
 } from "@artgod/shared/utils/env";
 import {
+    OPENSEA_API_KEY_ENV,
     parseOpenSeaOrderbookSettings,
     resolveOpenSeaIntegrationStatus,
     requireOpenSeaIntegrationEnabled,
@@ -57,7 +59,7 @@ type OpenSeaRuntimeMetricsConfig = Omit<OpenSeaMetricsConfig, "ports"> & {
     };
 };
 
-dotenv.config({ path: resolveRuntimeEnvPath(process.env, ".env") });
+hydrateRuntimeEnv(dotenv.config);
 
 const DEFAULT_CHAIN_ID = getSettingDefaultNumber("CHAIN_ID");
 export function loadOpenSeaConfig(
@@ -66,40 +68,38 @@ export function loadOpenSeaConfig(
     const dbPath = parseRequiredString(env.ARTGOD_DB_PATH, "ARTGOD_DB_PATH");
     const chainId = parseNumber(env.CHAIN_ID, "CHAIN_ID", DEFAULT_CHAIN_ID);
     requireOpenSeaIntegrationEnabled(env);
-    const apiKey = parseRequiredString(env.OPENSEA_API_KEY, "OPENSEA_API_KEY");
-    const queue = resolveNatsRuntimeConfig(env);
+    const apiKey = parseRequiredString(
+        env[OPENSEA_API_KEY_ENV],
+        OPENSEA_API_KEY_ENV,
+    );
+    const reader = openSeaReaderSettings(env);
 
     return {
         dbPath,
         chainId,
+        tokens: reader.tokens,
+        queue: resolveNatsRuntimeConfig(env),
+        opensea: { apiKey, ...reader.orderbook },
+        apm: parseIndexerApmConfig(env),
+        metrics: reader.metrics,
+    };
+}
+
+// Only schedule a venue if the reader can load its configuration. The
+// scheduling process can validate these settings without the reader's key.
+function openSeaReaderSettings(env: NodeJS.ProcessEnv) {
+    return {
         tokens: {
             wethAddress: parseAddress(env.WETH_ADDRESS, "WETH_ADDRESS"),
         },
-        queue,
-        opensea: {
-            apiKey,
-            ...parseOpenSeaOrderbookSettings(env),
-        },
-        apm: parseIndexerApmConfig(env),
+        orderbook: parseOpenSeaOrderbookSettings(env),
         metrics: parseOpenSeaRuntimeMetricsConfig(env),
     };
 }
 
-// Only the periodic OpenSea scheduler and reader need a refresh interval.
-function loadOpenSeaPollingConfig(env: Record<string, string | undefined>) {
-    const config = loadOpenSeaConfig(env);
-    const intervalKey = "OPENSEA_RECONCILE_INTERVAL_MS";
-    return {
-        ...config,
-        opensea: {
-            ...config.opensea,
-            reconcileIntervalMs: parseNumber(
-                env[intervalKey],
-                intervalKey,
-                getSettingDefaultNumber(intervalKey),
-            ),
-        },
-    };
+function pollingInterval(env: NodeJS.ProcessEnv) {
+    const key = "OPENSEA_RECONCILE_INTERVAL_MS";
+    return parseNumber(env[key], key, getSettingDefaultNumber(key));
 }
 
 /** Scheduler and reconciler can start with just shared process settings. A bad
@@ -108,11 +108,36 @@ export const VVV_POLL_INTERVAL_KEY = "VVV_RECONCILE_INTERVAL_MS";
 export function loadOrderbookConfig(
     env: Record<string, string | undefined> = process.env,
 ) {
-    let openSea: ReturnType<typeof loadOpenSeaPollingConfig> | undefined;
+    return loadOrderbook(env, resolveOpenSeaIntegrationStatus(env), () => {
+        const config = loadOpenSeaConfig(env);
+        return {
+            ...config,
+            opensea: {
+                ...config.opensea,
+                reconcileIntervalMs: pollingInterval(env),
+            },
+        };
+    });
+}
+
+export function loadOrderbookSchedulerConfig(
+    env: NodeJS.ProcessEnv = process.env,
+) {
+    return loadOrderbook(env, schedulingOpenSeaStatus(env), () => ({
+        ...openSeaReaderSettings(env).orderbook,
+        reconcileIntervalMs: pollingInterval(env),
+    }));
+}
+
+function loadOrderbook<T>(
+    env: NodeJS.ProcessEnv,
+    availability: ReturnType<typeof resolveOpenSeaIntegrationStatus>,
+    openSeaSettings: () => T,
+) {
+    let openSea: T | undefined;
     let openSeaError: string | undefined;
     try {
-        const availability = resolveOpenSeaIntegrationStatus(env);
-        if (availability.enabled) openSea = loadOpenSeaPollingConfig(env);
+        if (availability.enabled) openSea = openSeaSettings();
         else if (
             availability.mode === "enabled" ||
             availability.reason?.startsWith("Invalid ")

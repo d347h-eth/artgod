@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Locator, type Page } from 'playwright/test';
 import { COLLECTION_MEDIA_MODES, COLLECTION_MEDIA_MODE_OPTIONS } from '@artgod/shared/extensions';
+import { buildTokenImageCachePublicPath } from '@artgod/shared/media/token-image-cache-paths';
 import {
 	NFT111K_EXTENSION_KEY,
 	NFT111K_METADATA as META,
@@ -133,12 +134,16 @@ const tokens = [
 	{ id: '490', facts: [{ key: META.Type, value: 'crate' }] }
 ].map(projectToken);
 
+function artworkPath(id: string) {
+	return buildTokenImageCachePublicPath(`1/1/${id}/fixture.webp`);
+}
+
 function projectToken({ id, facts }: { id: string; facts: { key: string; value: string }[] }) {
 	const view = mapper.classify(facts);
 	return {
 		id,
 		view,
-		image: '/e2e-artwork/' + id,
+		image: artworkPath(id),
 		projected: mapper.project(view, mapper.availableVersion(view), facts)
 	};
 }
@@ -266,29 +271,37 @@ async function installPlaneFixture(
 	await page.route('**/api/runtime/config', (route) =>
 		route.fulfill({ json: { bidding: { trustOpenSeaSignedZoneTraitOffers: true } } })
 	);
-	await page.route('**/e2e-artwork/*', (route) => {
-		const id = new URL(route.request().url()).pathname.split('/').pop()!;
-		const dir = process.env.ARTGOD_E2E_PLANE_MEDIA_DIR;
-		const file = dir && join(dir, id + '.webp');
-		if (file && existsSync(file)) {
-			return route.fulfill({ path: file, contentType: 'image/webp' });
-		}
-		// Keep ordinary runs offline and preserve the film still's landscape aspect ratio.
-		if (id === FILM_TOKEN) {
+	await page.route(
+		(url) => detailTokens.some((item) => item.image === url.pathname),
+		(route) => {
+			if (
+				process.env.ARTGOD_E2E_BUILT_USERLAND === '1' &&
+				route.request().frame() !== page.mainFrame()
+			)
+				return route.fulfill({ status: 403 });
+			const id = new URL(route.request().url()).pathname.split('/').at(-2)!;
+			const dir = process.env.ARTGOD_E2E_PLANE_MEDIA_DIR;
+			const file = dir && join(dir, id + '.webp');
+			if (file && existsSync(file)) {
+				return route.fulfill({ path: file, contentType: 'image/webp' });
+			}
+			// Keep ordinary runs offline and preserve the film still's landscape aspect ratio.
+			if (id === FILM_TOKEN) {
+				return route.fulfill({
+					contentType: 'image/svg+xml',
+					body: '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><rect width="1280" height="720" fill="midnightblue"/></svg>'
+				});
+			}
+			const fill = id === tokens[0].id ? 'darkslateblue' : 'cadetblue';
 			return route.fulfill({
 				contentType: 'image/svg+xml',
-				body: '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><rect width="1280" height="720" fill="midnightblue"/></svg>'
+				body:
+					'<svg xmlns="http://www.w3.org/2000/svg" width="500" height="540"><rect width="500" height="540" fill="' +
+					fill +
+					'"/><circle cx="250" cy="270" r="100" fill="ivory"/></svg>'
 			});
 		}
-		const fill = id === tokens[0].id ? 'darkslateblue' : 'cadetblue';
-		return route.fulfill({
-			contentType: 'image/svg+xml',
-			body:
-				'<svg xmlns="http://www.w3.org/2000/svg" width="500" height="540"><rect width="500" height="540" fill="' +
-				fill +
-				'"/><circle cx="250" cy="270" r="100" fill="ivory"/></svg>'
-		});
-	});
+	);
 	await page.route('**/collection-views*', (route) => {
 		const params = new URL(route.request().url()).searchParams;
 		const tokenId = params.get(PRICE_HISTORY_QUERY.TokenId);
@@ -469,7 +482,7 @@ test('replaces stale links immediately and keeps one blade until visible artwork
 			await route.fallback();
 		}
 	);
-	await page.route('**/e2e-artwork/1880', async (route) => {
+	await page.route(`**${artworkPath('1880')}`, async (route) => {
 		await image.promise;
 		await route.fallback();
 	});

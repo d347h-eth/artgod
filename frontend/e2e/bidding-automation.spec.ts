@@ -78,7 +78,7 @@ const COLLECTION_PATH = '/e2e-harness/collection';
 const BIDDING_PATH = `${COLLECTION_PATH}/bidding`;
 const MARKET_MAKER_A = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 const CANCELLATION_PHASE_SCENARIO_QUERY = `${BIDDING_E2E_SCENARIO_QUERY_PARAM}=${BIDDING_E2E_SCENARIO.CancellationPhases}`;
-const AUTHORIZATION_REQUIRED_SCENARIO_QUERY = `${BIDDING_E2E_SCENARIO_QUERY_PARAM}=${BIDDING_E2E_SCENARIO.AuthorizationRequired}`;
+const ACTIVE_BOT_SCENARIO_QUERY = `${BIDDING_E2E_SCENARIO_QUERY_PARAM}=${BIDDING_E2E_SCENARIO.ActiveBot}`;
 const FIRST_RUN_INTENT_SCENARIO_QUERY = `${BIDDING_E2E_SCENARIO_QUERY_PARAM}=${BIDDING_E2E_SCENARIO.FirstRunIntent}`;
 const diagnosticsByTest: PageDiagnosticsRegistry = new Map();
 
@@ -628,13 +628,11 @@ test.describe('bidding automation fixture harness', () => {
 			);
 			const tabs = page.getByRole('group', { name: BID_BOOK_FILTER_LABEL.OwnState });
 			await expect(tabs.locator('a, .secondary-tab-active')).toHaveText([
-				'active [12]',
+				'active [10]',
 				'waiting for bot [1]',
 				'verifying [1]',
 				'unconfirmed [1]',
 				'queued [1]',
-				'authorization required [1]',
-				'authorization unavailable [1]',
 				'replacing [1]',
 				'canceling [1]',
 				'cancel failed [1]',
@@ -655,9 +653,14 @@ test.describe('bidding automation fixture harness', () => {
 				contentType: 'image/png'
 			});
 			if (scope === COLLECTION_BIDDING_BID_SCOPE_FILTER.Token) {
+				const statuses = tokenCard(page, '101').getByLabel('own bid status');
+				await expect(statuses).toBeVisible();
+				const bounds = await statuses.boundingBox();
+				expect(bounds!.x).toBeGreaterThanOrEqual(0);
+				expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
 				await page.getByRole('link', { name: 'load next', exact: true }).click();
 				await expect(tokenCard(page, '104')).toBeVisible();
-				await expect(tabs).toContainText('active [12]');
+				await expect(tabs).toContainText('active [10]');
 				expect(
 					new URL(page.url()).searchParams.get(COLLECTION_BIDDING_BID_BOOK_QUERY_PARAMS.ShowMuted)
 				).toBe('true');
@@ -671,7 +674,7 @@ test.describe('bidding automation fixture harness', () => {
 					new RegExp(`${COLLECTION_BIDDING_BID_BOOK_QUERY_PARAMS.OwnState}=${state}`)
 				);
 				await expect(tabs.locator('[aria-current="true"]')).toBeVisible();
-				await expect(tabs).toContainText('active [12]');
+				await expect(tabs).toContainText('active [10]');
 				if (state === COLLECTION_BIDDING_BID_BOOK_OWN_STATE_FILTER.Active) {
 					await expect(
 						page.locator(ownStatusSelector(TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Paused))
@@ -685,7 +688,7 @@ test.describe('bidding automation fixture harness', () => {
 				}
 				const matchingRows =
 					state === COLLECTION_BIDDING_BID_BOOK_OWN_STATE_FILTER.Active
-						? '12'
+						? '10'
 						: state === TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Paused
 							? '3'
 							: '1';
@@ -711,7 +714,7 @@ test.describe('bidding automation fixture harness', () => {
 			expect(new URL(page.url()).searchParams.get(BID_BOOK_OWNERSHIP_QUERY_PARAM)).toBe(
 				COLLECTION_BIDDING_BID_BOOK_OWNERSHIP_FILTER.Own
 			);
-			await expect(tabs).toContainText('active [12]');
+			await expect(tabs).toContainText('active [10]');
 		});
 
 		test(`refreshes ${scope} state counts and allows choosing another state after no matches`, async ({
@@ -747,8 +750,8 @@ test.describe('bidding automation fixture harness', () => {
 				}),
 				contentType: 'image/png'
 			});
-			await tabs.getByRole('link', { name: 'active [12]', exact: true }).click();
-			await expect(tabs.locator('[aria-current="true"]')).toHaveText('active [12]');
+			await tabs.getByRole('link', { name: 'active [10]', exact: true }).click();
+			await expect(tabs.locator('[aria-current="true"]')).toHaveText('active [10]');
 			await page.clock.fastForward(DEFAULT_BIDDING_BID_BOOK_LIVE_REFRESH_CONFIG.normalPollMs);
 			await expect(page.locator('.bid-book-empty')).toHaveCount(0);
 		});
@@ -806,7 +809,7 @@ test.describe('bidding automation fixture harness', () => {
 			await expect(
 				page.locator(ownStatusSelector(TRADING_BIDDING_JOB_RUNTIME_BID_POSITION.Winning))
 			).toHaveCount(0);
-			await expect(tabs).toContainText('active [12]');
+			await expect(tabs).toContainText('active [10]');
 			await testInfo.attach(`own-state-${scope}-with-opponents.png`, {
 				body: await page.screenshot({
 					path: testInfo.outputPath(`own-state-${scope}-with-opponents.png`),
@@ -823,7 +826,7 @@ test.describe('bidding automation fixture harness', () => {
 				COLLECTION_BIDDING_BID_BOOK_OWNERSHIP_FILTER.Own
 			);
 			await expectOpponentContext(false);
-			await expect(tabs).toContainText('active [12]');
+			await expect(tabs).toContainText('active [10]');
 			await page.screenshot({
 				path: testInfo.outputPath(`own-state-${scope}-own-only.png`),
 				fullPage: true
@@ -849,7 +852,7 @@ test.describe('bidding automation fixture harness', () => {
 				`${BIDDING_PATH}?${BID_SCOPE_QUERY_PARAM}=${scope}&${BID_BOOK_OWNERSHIP_QUERY_PARAM}=${COLLECTION_BIDDING_BID_BOOK_OWNERSHIP_FILTER.Own}&${COLLECTION_BIDDING_BID_BOOK_QUERY_PARAMS.OwnState}=${COLLECTION_BIDDING_BID_BOOK_OWN_STATE_FILTER.Active}&${BIDDING_E2E_SCENARIO_QUERY_PARAM}=${BIDDING_E2E_SCENARIO.OwnBidStates}`
 			);
 			const tabs = page.getByRole('group', { name: BID_BOOK_FILTER_LABEL.OwnState });
-			await expect(tabs.locator('[aria-current="true"]')).toHaveText('active [12]');
+			await expect(tabs.locator('[aria-current="true"]')).toHaveText('active [10]');
 			const selectedUrl = page.url();
 			api.setBidBookScenario(BIDDING_E2E_SCENARIO.OwnBidStatesPaused);
 			await page.clock.fastForward(DEFAULT_BIDDING_BID_BOOK_LIVE_REFRESH_CONFIG.normalPollMs);
@@ -857,14 +860,14 @@ test.describe('bidding automation fixture harness', () => {
 			await expect(
 				tabs.getByRole('button', { name: BID_BOOK_FILTER_LABEL.ResetOwnState, exact: true })
 			).toBeVisible();
-			await expect(tabs).toContainText('paused [12]');
+			await expect(tabs).toContainText('paused [11]');
 			await expect(page.locator('.bid-book-empty')).toBeVisible();
 			expect(page.url()).toBe(selectedUrl);
 			await page.screenshot({
 				path: testInfo.outputPath(`own-state-${scope}-active-empty.png`),
 				fullPage: true
 			});
-			await tabs.getByRole('link', { name: 'paused [12]', exact: true }).click();
+			await tabs.getByRole('link', { name: 'paused [11]', exact: true }).click();
 			await expect(page).toHaveURL(
 				new RegExp(
 					`${COLLECTION_BIDDING_BID_BOOK_QUERY_PARAMS.OwnState}=${TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Paused}`
@@ -875,7 +878,7 @@ test.describe('bidding automation fixture harness', () => {
 			);
 			await page.clock.fastForward(DEFAULT_BIDDING_BID_BOOK_LIVE_REFRESH_CONFIG.normalPollMs);
 			await expect(page.locator('.bid-book-empty')).toHaveCount(0);
-			await expect(tabs.locator('[aria-current="true"]')).toHaveText('paused [12]');
+			await expect(tabs.locator('[aria-current="true"]')).toHaveText('paused [11]');
 			await expect(tabs.getByText('active', { exact: false })).toHaveCount(0);
 		});
 
@@ -2455,7 +2458,7 @@ test.describe('bidding automation fixture harness', () => {
 					);
 					if (!isTradingNumericTraitRange(criterion)) {
 						await expect(row.getByRole('link', { name: criterion.value, exact: true })).toHaveCount(
-							scope.navigable ? 1 : 0
+							1
 						);
 					}
 				}
@@ -2469,10 +2472,6 @@ test.describe('bidding automation fixture harness', () => {
 				const action = page.getByTestId(
 					entry === 'collection' ? TEST_IDS.BidBookTraitBucketFilter : TEST_IDS.BidBookRowFilter
 				);
-				if (!scope.navigable) {
-					await expect(action).toHaveCount(0);
-					return;
-				}
 				await expect(action).toHaveCount(1);
 				const destinationRead =
 					entry === 'token'
@@ -2772,7 +2771,7 @@ test.describe('bidding automation fixture harness', () => {
 		await expect(page.getByRole('button', { name: 'show bidding panel' })).toHaveCount(0);
 	});
 
-	test('keeps an unauthorized token job archived after modification and refresh', async ({
+	test('keeps a saved token job archived after modification and refresh', async ({
 		page
 	}, testInfo) => {
 		const api = await installBiddingAutomationApiMock(page);
@@ -2827,32 +2826,27 @@ test.describe('bidding automation fixture harness', () => {
 		expect(api.mutations).toHaveLength(0);
 	});
 
-	test('shows an active bot feed and the collection authorization block independently', async ({
+	test('shows an active bot feed and the job state without a collection approval', async ({
 		page
 	}, testInfo) => {
 		await installBiddingAutomationApiMock(page);
-		await openHarnessPage(
-			page,
-			`${BIDDING_PATH}?bid_scope=token&${AUTHORIZATION_REQUIRED_SCENARIO_QUERY}`
-		);
+		await openHarnessPage(page, `${BIDDING_PATH}?bid_scope=token&${ACTIVE_BOT_SCENARIO_QUERY}`);
 
 		const summary = page.locator('section.bid-book-summary-panel').first();
 		await expect(metaValue(summary, 'bid-book feed')).toHaveText('bidding bot');
 		await expect(metaValue(summary, 'bidding bot')).toHaveText('active');
-		await expect(metaValue(summary, 'bidding authorization')).toHaveText('not included');
+		await expect(summary).not.toContainText('bidding authorization');
 
-		await openHarnessPage(page, `${COLLECTION_PATH}/101?${AUTHORIZATION_REQUIRED_SCENARIO_QUERY}`);
+		await openHarnessPage(page, `${COLLECTION_PATH}/101?${ACTIVE_BOT_SCENARIO_QUERY}`);
 		await page.getByRole('button', { name: 'bid on token' }).click();
 
 		const panel = page.locator(`[data-testid="${TEST_IDS.BiddingPanel}"]`);
 		await expect(panel).toContainText('job-token-101');
-		await expect(panel).toContainText('authorization required');
-		await expect(panel).toContainText(
-			'Stop and start the bidding bot in Admin, then include e2e-bidding in the new bidding authorization.'
-		);
-		await expect(panel.getByText('queued', { exact: true })).toHaveCount(0);
+		await expect(panel).not.toContainText('authorization required');
+		await expect(panel.getByRole('button', { name: 'refresh policy' })).toHaveCount(0);
+		await expect(panel.getByTestId(TEST_IDS.BiddingPanelPause)).toBeEnabled();
 
-		await testInfo.attach('bidding-authorization-required.png', {
+		await testInfo.attach('active-bidding-job.png', {
 			body: await page.screenshot({ fullPage: true }),
 			contentType: 'image/png'
 		});
@@ -2889,7 +2883,7 @@ test.describe('bidding automation fixture harness', () => {
 		).toContainText('cancel failed');
 	});
 
-	test('keeps an unauthorized saved bid unconfirmed and follows its explicit cancellation', async ({
+	test('keeps a previously tracked bid unconfirmed and follows its explicit cancellation', async ({
 		page
 	}, testInfo) => {
 		const api = await installBiddingAutomationApiMock(page);
@@ -2923,7 +2917,7 @@ test.describe('bidding automation fixture harness', () => {
 			fullPage: true
 		});
 
-		// Specs remain editable without boot authorization; the saved order stays distinct.
+		// Editing the spec preserves the identity of the existing order.
 		await page.locator('#bidding-automation-floor').fill('0.705');
 		await confirmPanelAction(page, TEST_IDS.BiddingPanelModify);
 		expect((await api.nextMutation()).body).toMatchObject({

@@ -6,6 +6,7 @@ import type {
     HookHandlerDoneFunction,
 } from "fastify";
 import type { BackendSecurityConfig } from "../../config.js";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
 import {
     API_CSRF_COOKIE_NAME,
     API_CSRF_HEADER_NAME,
@@ -21,12 +22,22 @@ const CSRF_TOKEN_PATTERN = /^[0-9a-f]{32}$/;
 export function registerApiSecurityHooks(
     app: FastifyInstance,
     config: BackendSecurityConfig,
+    supportsReceiptLookup: boolean,
 ): void {
     const policy = createApiOriginPolicy(config);
 
     app.addHook("onRequest", (request, reply, done) => {
         if (!isMutatingApiRequest(request)) {
             done();
+            return;
+        }
+        if (
+            !supportsReceiptLookup &&
+            request.headers[RUNTIME_SECURITY.headers.operationRecovery] !==
+                undefined
+        ) {
+            // A recovery request must never become a fresh write in a different composition.
+            reply.code(400).send({ error: "unsupported_operation_recovery" });
             return;
         }
 
@@ -81,18 +92,16 @@ export function createIssueCsrfTokenHandler(config: BackendSecurityConfig) {
     };
 }
 
-function isMutatingApiRequest(request: FastifyRequest): boolean {
+export function isMutatingApiRequest(request: FastifyRequest): boolean {
+    // Fastify can dispatch a percent-encoded path to the same static route.
+    // Gate every write verb, independent of how the client spelled its URL.
     const method = request.method.toUpperCase();
-    if (
-        method !== "POST" &&
-        method !== "PUT" &&
-        method !== "PATCH" &&
-        method !== "DELETE"
-    ) {
-        return false;
-    }
-    const path = request.raw.url ?? "";
-    return path.startsWith("/api/");
+    return (
+        method === "POST" ||
+        method === "PUT" ||
+        method === "PATCH" ||
+        method === "DELETE"
+    );
 }
 
 function createCsrfToken(): string {

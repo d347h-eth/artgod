@@ -1,6 +1,8 @@
-import { lstat, readdir, unlink } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, rm, unlink } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { APPIMAGE_NSS_DIRECTORY } from "./linux-browser-trust.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
 
@@ -65,7 +67,7 @@ export async function verifyAppImageHostLibraries(appDir) {
 }
 
 async function main() {
-    const args = process.argv.slice(2);
+    const [trustSource, ...args] = process.argv.slice(2);
     // linuxdeploy probes the original plugin before passing its AppDir. Let the
     // wrapper forward these probes without modifying any packaging input.
     if (
@@ -84,6 +86,21 @@ async function main() {
         throw new Error("AppImage output plugin requires --appdir <AppDir>.");
     }
     const omitted = await omitAppImageHostLibraries(path.resolve(appDir));
+    // Install after linuxdeploy library collection so these bytes cannot
+    // override WebKit or be stripped, patched or added to AppRun's search path.
+    const trustDirectory = path.join(
+        path.resolve(appDir),
+        APPIMAGE_NSS_DIRECTORY,
+    );
+    const parent = path.dirname(trustDirectory);
+    await mkdir(parent, { recursive: true });
+    if (
+        !(await lstat(parent)).isDirectory() ||
+        !(await lstat(trustSource)).isDirectory()
+    )
+        throw new Error("Invalid browser trust staging directory");
+    await rm(trustDirectory, { force: true, recursive: true });
+    await cp(trustSource, trustDirectory, { recursive: true });
     for (const library of omitted) {
         console.log(`Using host library instead of AppImage copy: ${library}`);
     }

@@ -1,3 +1,7 @@
+import {
+    DIRECT_MUTATION_UNIT,
+    type MutationUnitOfWorkPort,
+} from "../../security/mutation-unit-of-work.js";
 import type { OpenSeaIntegrationStatus } from "@artgod/shared/config/opensea-integration";
 import {
     OPENSEA_COLLECTION_SLUG_PROBE_ERROR,
@@ -104,9 +108,10 @@ export class StartOpenSeaCollectionSyncUseCase {
             publishOpenSeaBootstrap(input: {
                 chainId: number;
                 collectionId: number;
-            }): MaybePromise<void>;
+            }): void;
         },
         private readonly openSeaCollectionSyncSlugProbePort: OpenSeaCollectionSyncSlugProbePort | null,
+        private readonly mutationUnit: MutationUnitOfWorkPort = DIRECT_MUTATION_UNIT,
     ) {}
 
     async startSync(
@@ -122,41 +127,53 @@ export class StartOpenSeaCollectionSyncUseCase {
             input.openseaSlug,
         );
 
-        let pending: OpenSeaCollectionSyncState | null = null;
-        try {
-            // Store the verified slug and mark the collection pending before the worker claims the job.
-            pending = this.collectionSyncPort.markOpenSeaPending({
-                chainId: collection.chainId,
-                collectionId: collection.collectionId,
+        return this.mutationUnit.run(() => {
+            // Recheck mutable collection state after the external identity probe.
+            const current = this.resolveCollection(
+                input.chainRef,
+                input.collectionRef,
+            );
+            assertOpenSeaSyncBaseCanStart(
+                current.collection,
+                this.openseaIntegration,
+            );
+            if (
+                current.collection.address !== collection.address ||
+                current.collection.chainId !== collection.chainId ||
+                current.collection.collectionId !== collection.collectionId
+            )
+                throw new BootstrapConflictError(
+                    "Collection identity changed during verification",
+                );
+            const slugOwner = this.collectionSyncPort.resolveOpenSeaSlugOwner(
+                current.collection.chainId,
+                openseaSlug,
+            );
+            if (
+                slugOwner &&
+                slugOwner.collectionId !== current.collection.collectionId
+            )
+                throw new BootstrapConflictError(
+                    "OpenSea slug was claimed during verification",
+                );
+            const pending = this.collectionSyncPort.markOpenSeaPending({
+                chainId: current.collection.chainId,
+                collectionId: current.collection.collectionId,
                 openseaSlug,
             });
-            if (!pending) {
+            if (!pending)
                 throw new ReadModelNotFoundError("Unknown collection_ref");
-            }
-
-            // Publish an OpenSea bootstrap job without historical bootstrap-run coupling.
-            await this.openSeaSyncQueuePort.publishOpenSeaBootstrap({
+            this.openSeaSyncQueuePort.publishOpenSeaBootstrap({
                 chainId: pending.chainId,
                 collectionId: pending.collectionId,
             });
             return {
-                chain,
+                chain: current.chain,
                 collection: withoutSampleTokenId(pending),
                 openseaStatus:
                     pending.openseaStatus ?? OPENSEA_COLLECTION_STATUS.Pending,
             };
-        } catch (cause) {
-            if (pending) {
-                this.collectionSyncPort.restoreOpenSeaState({
-                    chainId: collection.chainId,
-                    collectionId: collection.collectionId,
-                    openseaSlug: collection.openseaSlug,
-                    openseaStatus: collection.openseaStatus,
-                    openseaLastError: collection.openseaLastError,
-                });
-            }
-            throw cause;
-        }
+        });
     }
 
     async probeSlug(

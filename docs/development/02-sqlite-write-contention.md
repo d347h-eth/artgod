@@ -191,7 +191,7 @@ adapters are excluded.
 | `adapters/jobs/sqlite-bidding-job-command-repository.ts`  | command claim, completion, retryable failure, and terminal failure            | claim transaction converted; terminal statements protected       |
 | `adapters/jobs/sqlite-bidding-job-runtime-state.ts`       | job state, cancellation lifecycle, and active-order verification invalidation | protected autocommit                                             |
 | `adapters/bid-book/sqlite-bidding-bid-book-projection.ts` | replace projected rows/state and record projection error                      | replacement transaction converted; error statement protected     |
-| `adapters/runtime/sqlite-bidding-bot-runtime-state.ts`    | authorized collection replacement and heartbeat/runtime state                 | replacement transaction converted; heartbeat statement protected |
+| `adapters/runtime/sqlite-bidding-bot-runtime-state.ts`    | bot heartbeat and runtime state                 | heartbeat statement protected |
 
 The job source and token-metadata adapters are read-only. The OpenSea policy
 wallet has a method named `run`, but that method is a signing-session boundary,

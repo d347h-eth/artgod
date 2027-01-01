@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
+	import { useWorkspaceActive } from '$lib/session/browser-session-context';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { PAGINATION_QUERY_PARAMS } from '@artgod/shared/config/pagination';
@@ -8,7 +9,8 @@
 		TRAIT_CATALOG_REBUILD_STATUS as Status,
 		type CollectionViewStatus
 	} from '@artgod/shared/types/trait-catalog';
-	import { getTraitCatalogRebuild, startTraitCatalogRebuild } from '$lib/backend-api';
+	import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
+	import { BackendApiError, getTraitCatalogRebuild, startTraitCatalogRebuild } from '$lib/backend-api';
 
 	const POLL_INTERVAL_MS = 1500;
 
@@ -50,18 +52,23 @@
 				retryRunId
 			);
 			if (active) run = response.rebuild;
-		} catch {
-			if (active) error = 'Could not start the rebuild.';
+		} catch (cause) {
+			if (!active) return;
+			error =
+				cause instanceof BackendApiError &&
+				cause.operationOutcome === RUNTIME_SECURITY.operationOutcomes.unknown
+					? cause.message
+					: 'Could not start the rebuild.';
 		} finally {
 			if (active) submitting = false;
 		}
 	}
 
 	async function refresh(): Promise<void> {
-		if (!run) return;
+		if (!workspaceActive() || !run) return;
 		try {
 			const result = await getTraitCatalogRebuild(fetch, chainRef, collectionRef, run.runId);
-			if (!active) return;
+			if (!active || !workspaceActive()) return;
 			if (result.rebuild.status === Status.Completed) {
 				const destination = new URL(page.url.href);
 				destination.searchParams.delete(PAGINATION_QUERY_PARAMS.Cursor);
@@ -76,12 +83,13 @@
 				error = '';
 			}
 		} catch {
-			if (active) error = 'Could not load rebuild progress.';
+			if (active && workspaceActive()) error = 'Could not load rebuild progress.';
 		}
 	}
 
+	const workspaceActive = useWorkspaceActive();
 	$effect(() => {
-		if (run?.status !== Status.Running || error) return;
+		if (!workspaceActive() || run?.status !== Status.Running || error) return;
 		const timer = setTimeout(() => void refresh(), POLL_INTERVAL_MS);
 		return () => clearTimeout(timer);
 	});

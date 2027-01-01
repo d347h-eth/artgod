@@ -9,6 +9,7 @@ import {
     TAURI_LINUX_BUNDLER_TARGET,
 } from "./prepare-tauri-linux-bundler-tools.mjs";
 import { ENV_DESKTOP_RELEASE_NOTES_PATH } from "./desktop-release-notes.mjs";
+import { DESKTOP_CARGO_PROJECTS } from "./cargo-projects.mjs";
 import { projectYarnCommand } from "./project-yarn-command.mjs";
 import {
     LINUX_RELEASE_BUILD_CHECKS,
@@ -19,6 +20,10 @@ import { NATIVE_RUNTIME_DEPENDENCY_PACKAGE_NAMES } from "./native-runtime-depend
 import { TAURI_BUILD_SCRIPT_NAMES } from "./build-tauri.mjs";
 import { MACOS_CODE_SIGNING_MODE } from "./macos-code-signing.mjs";
 import { ENV_GITHUB_TOKEN } from "./github-api.mjs";
+import {
+    DESKTOP_LISTENER_BOUNDARY_TESTS,
+    runExactCargoTest,
+} from "./test-desktop-listener-boundaries.mjs";
 import {
     DESKTOP_NODE_DIST_TARGET,
     DESKTOP_RUST_TARGET,
@@ -74,10 +79,6 @@ const stagedNatsListenerBoundaryTestPath = path.join(
     "build",
     "verify-staged-desktop-nats-loopback.test.mjs",
 );
-const desktopListenerBoundaryTestSelectors = [
-    "runtime::config::tests::desktop_listener_configuration_requires_numeric_ipv4_loopback",
-    "runtime::supervisor::tests::nats_launch_binds_numeric_ipv4_loopback_and_uses_configured_store_root",
-];
 const secretPromptParentContainmentTestCommand =
     "yarn test:desktop:secret-prompt-parent-containment";
 const secretPromptParentContainmentGateScriptName =
@@ -967,6 +968,44 @@ test("runs the resolved WebView shell ACL test in build and release lanes", asyn
     assert.ok(workflow.includes(webviewShellAclTestCommand));
 });
 
+test("build and release require the browser identity tests on macOS", async () => {
+    for (const [file, job] of [
+        ["tauri-build-check.yml", macosPromptContainmentJobName],
+        ["tauri-release.yml", "build"],
+    ]) {
+        const workflow = await readFile(
+            path.join(workflowsDirectory, file),
+            "utf8",
+        );
+        assertRequiredCommandStepExactlyOnce(
+            extractWorkflowJob(workflow, job),
+            "Test browser trust and identity",
+            `cargo test --manifest-path ${DESKTOP_CARGO_PROJECTS.RuntimeIdentity.manifestPath} --locked`,
+        );
+    }
+});
+
+test("Linux build, reproduction and release check the browser trust dependency", async () => {
+    const command =
+        "cargo test --manifest-path " +
+        DESKTOP_CARGO_PROJECTS.RuntimeIdentity.manifestPath +
+        " --locked";
+    assertLinuxPrerequisiteCommand(command);
+    for (const file of ["tauri-build-check.yml", "tauri-release.yml"]) {
+        const workflow = await readFile(
+            path.join(workflowsDirectory, file),
+            "utf8",
+        );
+        assert.ok(workflow.includes("libnss3-tools"));
+        if (file === "tauri-release.yml") assert.ok(workflow.includes(command));
+    }
+    const recipe = await readFile(
+        new URL("./linux-release-reproduction/Dockerfile", import.meta.url),
+        "utf8",
+    );
+    assert.ok(recipe.includes("libnss3-tools"));
+});
+
 test("tests the Linux runtime resource layout in build and release lanes", async () => {
     assertLinuxPrerequisiteCommand(linuxRuntimeResourceLayoutTestCommand);
     const workflow = await readFile(
@@ -994,6 +1033,57 @@ test("runs sensitive-process hardening before the ordinary Tauri build", () => {
     );
 });
 
+test("requires the requested exact native listener test to execute and pass", async () => {
+    const selector = DESKTOP_LISTENER_BOUNDARY_TESTS[0];
+    const calls = [];
+    const output = {
+        stdout: `running 1 test\ntest ${selector} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.00s\n`,
+    };
+    const result = await runExactCargoTest(selector, {
+        runCommand: async (...args) => {
+            calls.push(args);
+            return output;
+        },
+    });
+    assert.equal(result, output);
+    assert.equal(calls.length, 1);
+    const [command, args, options] = calls[0];
+    assert.equal(command, "cargo");
+    assert.ok(args.includes(selector));
+    assert.ok(args.includes("--locked"));
+    assert.ok(args.includes("--exact"));
+    assert.equal(options.stream, true);
+});
+
+test("rejects successful Cargo exit when an exact listener selector matched nothing", async () => {
+    const misspelled = `${DESKTOP_LISTENER_BOUNDARY_TESTS[0]}_missing`;
+    await assert.rejects(
+        runExactCargoTest(misspelled, {
+            runCommand: async () => ({
+                stdout: "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 158 filtered out; finished in 0.00s\n",
+            }),
+        }),
+        /did not execute and pass exactly once/,
+    );
+});
+
+test("rejects ignored, different, incomplete and nonexact native listener results", async () => {
+    const selector = DESKTOP_LISTENER_BOUNDARY_TESTS[0];
+    for (const stdout of [
+        `test ${selector} ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 157 filtered out; finished in 0.00s\n`,
+        `test ${selector}_other ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.00s\n`,
+        `test ${selector} ... ok\n`,
+        `test ${selector} ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 156 filtered out; finished in 0.00s\n`,
+    ]) {
+        await assert.rejects(
+            runExactCargoTest(selector, {
+                runCommand: async () => ({ stdout }),
+            }),
+            /did not execute and pass exactly once/,
+        );
+    }
+});
+
 test("keeps desktop listener proofs in build, release, and reproducibility lanes", async () => {
     const packageManifest = JSON.parse(
         await readFile(packageManifestPath, "utf8"),
@@ -1012,7 +1102,7 @@ test("keeps desktop listener proofs in build, release, and reproducibility lanes
         ),
         "utf8",
     );
-    for (const selector of desktopListenerBoundaryTestSelectors) {
+    for (const selector of DESKTOP_LISTENER_BOUNDARY_TESTS) {
         assert.ok(
             listenerBoundarySource.includes(selector),
             `${desktopListenerBoundaryGateScriptName} omits ${selector}.`,

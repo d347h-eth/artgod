@@ -1,11 +1,16 @@
 import { insertFillFixture } from "@artgod/shared/testing/fills";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdir, mkdtemp } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { strict as assert } from "node:assert";
 import { beforeEach, describe, it } from "vitest";
 import { db, setDbPath } from "@artgod/shared/database";
 import { createMigrationRunner } from "@artgod/shared/migrations";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import {
+    TRADING_JOB_STATUS,
+    TRADING_JOB_COMMAND_STATUS,
+} from "@artgod/shared/types/trading";
+import { BACKEND_COMMAND_ACTION } from "../queue/sqlite-backend-command-outbox.js";
 import {
     TOKEN_ATTRIBUTE_METADATA_SOURCE_KEY,
     TOKEN_ATTRIBUTE_SOURCE_KIND,
@@ -26,7 +31,12 @@ const PURGE_FIXTURE_REFRESH_REASON = "metadata-refresh";
 const PURGE_FIXTURE_RUN_STATUS = "finalized";
 
 async function createTempDbPath(): Promise<string> {
-    const dir = await mkdtemp(join(tmpdir(), "artgod-collection-purge-"));
+    const base = resolve(
+        import.meta.dirname,
+        "../../../../tmp/collection-purge",
+    );
+    await mkdir(base, { recursive: true });
+    const dir = await mkdtemp(join(base, "case-"));
     return join(dir, "main.sqlite");
 }
 
@@ -255,6 +265,61 @@ describe("SqliteCollectionPurgeRepository", () => {
         assert.equal(countActivitySources(otherCollectionId), 1);
         assert.equal(countBootstrapRunSteps(otherCollectionId), 1);
         assert.equal(countTradingJobChildren(otherCollectionId), 4);
+    });
+
+    it("allows purge with an active order and unfinished work without retracting accepted Backend commands", () => {
+        db.prepare(
+            "UPDATE trading_bidding_job_runtime_state SET active_order_id=? WHERE job_id=?",
+        ).run("unsettled-order", `job-${collectionId}`);
+        for (const state of ["pending", "claimed"]) {
+            db.prepare(
+                "INSERT INTO backend_command_outbox(command_id,action,payload_json,state,created_at) VALUES(?,?,?,?,1)",
+            ).run(
+                state,
+                BACKEND_COMMAND_ACTION.publish,
+                JSON.stringify({ chainId: 1, collectionId }),
+                state,
+            );
+        }
+        new SqliteCollectionPurgeRepository().purgeCollectionData({
+            chainId: 1,
+            collectionId,
+        });
+        assert.equal(countRows("collections", collectionId), 0);
+        assert.equal(countTradingJobChildren(collectionId), 0);
+        assert.equal(
+            countRows(
+                COLLECTION_PURGE_LATE_SCHEMA_TABLE.BiddingOrderCancellations,
+                collectionId,
+            ),
+            0,
+        );
+        assert.deepEqual(
+            db
+                .prepare(
+                    "SELECT state FROM backend_command_outbox ORDER BY enqueue_sequence",
+                )
+                .all(),
+            [{ state: "pending" }, { state: "claimed" }],
+        );
+    });
+
+    it("keeps request replay receipts independent of collection cleanup", () => {
+        db.prepare(
+            "INSERT INTO runtime_accepted_operations(operation_id,client_operation_id,principal_id,session_handle,epoch,action,resource,payload_digest,accepted_at) VALUES ('accepted','client','operator','session','epoch',?,'{}',?,CURRENT_TIMESTAMP)",
+        ).run(RUNTIME_SECURITY.scopes.biddingConfigure, "ab".repeat(32));
+        new SqliteCollectionPurgeRepository().purgeCollectionData({
+            chainId: 1,
+            collectionId,
+        });
+        assert.equal(countRows("collections", collectionId), 0);
+        assert.ok(
+            db
+                .prepare(
+                    "SELECT 1 FROM runtime_accepted_operations WHERE operation_id='accepted'",
+                )
+                .get(),
+        );
     });
 });
 
@@ -586,8 +651,8 @@ function seedTradingRows(collectionId: number): void {
     db.prepare(
         "INSERT INTO trading_jobs " +
             "(job_id, bot_kind, chain_id, collection_id, status, target_kind, token_id) " +
-            "VALUES (?, 'bidding', 1, ?, 'enabled', 'token', '1')",
-    ).run(jobId, collectionId);
+            "VALUES (?, 'bidding', 1, ?, ?, 'token', '1')",
+    ).run(jobId, collectionId, TRADING_JOB_STATUS.Enabled);
     db.prepare(
         "INSERT INTO trading_bidding_job_specs " +
             "(job_id, floor_wei, ceiling_wei, delta_wei, price_tier_id) " +
@@ -604,8 +669,8 @@ function seedTradingRows(collectionId: number): void {
     db.prepare(
         "INSERT INTO trading_job_commands " +
             "(job_id, bot_kind, command_kind, status, requested_revision, payload_json) " +
-            "VALUES (?, 'bidding', 'job_created', 'pending', 1, '{}')",
-    ).run(jobId);
+            "VALUES (?, 'bidding', 'job_created', ?, 1, '{}')",
+    ).run(jobId, TRADING_JOB_COMMAND_STATUS.Pending);
     db.prepare(
         "INSERT INTO trading_bidding_bid_book_rows " +
             "(chain_id, collection_id, order_id, source, scope_kind, scope_label, maker, price_wei) " +

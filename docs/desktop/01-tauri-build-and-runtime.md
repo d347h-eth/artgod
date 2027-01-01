@@ -47,11 +47,12 @@ handling, see:
 
 ## Native HTTP Certificate Trust
 
-Native HTTP consumers share `runtime/http_client.rs` for TLS. RPC probes,
-Chainlist downloads, the backend collection catalog and native readiness
-diagnostics use the same explicit Rustls provider and reviewed Mozilla roots.
-Their existing timeout, retry, proxy and redirect policies remain at each
-consumer. Diagnostics still accept only numeric IPv4 loopback HTTP targets.
+Public native HTTP consumers share `runtime/http_client.rs` for TLS. RPC probes,
+Chainlist downloads and development catalog requests use the same explicit Rustls
+provider and reviewed Mozilla roots. Their existing timeout, retry, proxy and
+redirect policies remain at each consumer. Installed backend clients and native
+readiness instead authenticate the private runtime epoch with its dedicated CA,
+service identity and readiness nonce.
 
 The locked `rustls-webpki` 0.103.16 verifier blocks compromised eMudhra
 intermediate public keys, including cross-signs. `webpki-roots` 1.0.11 removes
@@ -202,32 +203,35 @@ contract rather than combining independently distributed package trees with
    deferred; there is no immediate supervisor auto-start in `setup`.
 2. System tray is initialized with native actions: `open ArtGod in browser`,
    `open admin UI`, and `shutdown`.
-3. Admin UI runs in the native Tauri window and exposes the privileged desktop
-   control plane: `config`, `system`, `wallets`, `bots`, and header
-   logs/open/stop/shutdown actions.
-4. Userland UI runs in a regular browser tab and is served by the local backend
-   origin.
+3. Admin runs in the native Tauri window. Its header offers browser setup,
+   startup, Userland entry, configuration, stop and shutdown. The Runtime,
+   Wallets and Bots tabs expose the other desktop controls.
+4. Userland runs in a regular browser tab. Native serves the installation’s
+   HTTPS origin and proxies requests to the private backend.
 5. Frontend boot lifecycle orchestrator initializes, waits for Tauri bridge
    readiness, then invokes `runtime_auto_start`; unconfigured installs and
    installs with `autostart infra` disabled stay stopped behind the Admin header
    action sequence.
-6. When startup is requested, the supervisor runs a native store-preservation
-   child, starts bundled NATS, then runs the jobs-stream maintenance artifact.
+6. The supervisor starts a fresh runtime epoch with a native gateway and
+   private service identities. It runs a native store-preservation child,
+   starts bundled NATS, then runs the jobs-stream maintenance artifact.
    Preparation disables a saved age limit before NATS can expire valid jobs
    during restore. Maintenance removes only retained records below a fully
    acknowledged consumer position and verifies a publish/delete before normal
    producers start. Healthy pending work is preserved regardless of age; an
-   unrecoverable full store fails startup instead of dropping jobs. The backend
-   and enabled indexer workers then start from bundled resources with their
-   isolated dependencies. OpenSea workers are skipped when disabled, and
-   wallet-bound bots start only on explicit operator action after unlock.
+   unrecoverable full store fails startup instead of dropping jobs. SQLite recovery
+   runs next. The supervisor authenticates backend health before starting
+   workers. Stream and bootstrap workers for OpenSea require a key. Shared
+   orderbook reconciliation remains available for VVV. Wallet-bound bots
+   start only on explicit operator action after unlock.
 7. Boot lifecycle console stays visible until lifecycle backend readiness probe
    succeeds, not merely until process state is `running`.
 8. Any core composition process exit triggers fail-fast full stack restart.
-   Wallet-bound trading bots are supervised separately and stop only when they
-   crash or when one of their declared critical dependencies becomes unhealthy.
+   A core restart stops wallet-bound trading bots and waits for their
+   controllers before starting the next epoch. Starting a bot again requires
+   a fresh unlock.
 9. Bot starts are generation-fenced from before unlock through controller
-   publication. Stop remains available during authorization review and startup,
+   publication. Stop remains available during wallet review and startup,
    cancels pending work, and waits for that generation to unwind.
 10. Trading bots are parent-contained: stdin remains open after one exact
     secret frame as a portable liveness lease, with Linux and Windows native
@@ -337,7 +341,7 @@ What each command does:
   : Requires already staged runtime resources. Exercises the supervisor's environment setup with an injected build loader, then imports staged Sharp and verifies a real WebP conversion under bundled Node. The supervisor removes `NODE_OPTIONS` and `NODE_PATH` from packaged children so `yarn dev:desktop` cannot redirect their dependency resolution through the development workspace.
 
 - `yarn test:desktop:listener-boundaries`
-  : Runs the exact Rust config and supervisor argument tests that require numeric IPv4 loopback for the installed backend and NATS processes, then starts the backend on an OS-assigned port and verifies Fastify bound the configured IPv4 interface.
+  : Tests the native IPv4 loopback configuration and the supervisor’s generated NATS TLS configuration. A separate Fastify smoke test verifies the configured interface on an OS-assigned port.
 
 - `yarn check:desktop-no-bundle-runtime`
   : Compares the complete staged runtime with the adjacent runtime produced by the preceding debug no-bundle build, including entry types, executable modes, and SHA-256 bytes.
@@ -449,10 +453,10 @@ Responsibilities:
 
 Responsibilities:
 
-- cleans old runtime outputs
+- cleans old full or desktop outputs, and requires fresh scratch for simulation
 - builds backend/indexer/trading runtime entrypoints with `esbuild`
-- writes a versioned full/desktop profile marker into every artifact directory
-- validates the desktop metafile before artifacts can be staged
+- writes a versioned `full`, `desktop` or `simulation` profile marker into every artifact directory
+- validates the pruned profiles' dependency and security policies before marking artifacts
 - writes:
     - `backend/dist-desktop/server.mjs`
     - `indexer/dist-desktop/*.mjs` (startup maintenance and all worker entrypoints)
@@ -461,8 +465,11 @@ Responsibilities:
 Current build strategy details:
 
 - `bundle: true`, `format: "esm"`, `platform: "node"`
-- native packages declared by `scripts/build/native-runtime-dependencies.mjs` are externalized (`better-sqlite3`, `sharp`)
+- packages declared by `scripts/build/native-runtime-dependencies.mjs` are externalized (`better-sqlite3`, `sharp`, `playwright-core`)
 - the default full profile retains optional metrics/tracing/profiling exporters for local and deploy runtimes
+- the desktop profile requires native admission. The simulation guest uses
+  the same exporter limits with standalone development transport and builds
+  under its own scratch directory. Desktop staging rejects simulation markers
 - the explicit desktop profile resolves backend/indexer metrics and all APM to
   no-op adapters. The trading artifact alone may include `prom-client` and its
   exact OpenTelemetry API dependency when they are reachable through
@@ -614,7 +621,7 @@ Responsibilities:
 - leaves `XDG_CACHE_HOME` and Corepack's cache unchanged; packaging tools do not
   need a generated Node package scope
 - wraps the pinned AppImage output plugin with the repository-owned host-library
-  policy; the adapter runs after all GTK/media input plugins and then forwards
+  policy. The adapter stages the browser trust helper after all GTK/media input plugins and then forwards
   the original arguments and verified runtime to the unchanged pinned plugin
 - verifies every downloaded tool's exact size and repository-owned SHA-256 before making it executable
 - atomically replaces stale or Tauri-mutated cache entries before each release bundle
@@ -623,6 +630,40 @@ Responsibilities:
 These controls cover the maintained Linux bundle command. Other build,
 development, and CI inputs still have
 [documented pinning gaps](../development/01-local-development.md#build-input-controls-and-remaining-gaps).
+
+### Linux browser trust packaging
+
+The Debian control file must require `libnss3-tools`. The AppImage output
+adapter adds a private `usr/libexec/artgod-browser-trust` directory after
+linuxdeploy finishes collecting WebView libraries. Only the helper process
+gets that library path. Both regular and local AppImages use the same adapter.
+Development and system installs use the system utility.
+
+Admin and tray openers launch the host `xdg-open` without loader overrides.
+For AppImages, they also clear the GTK, GIO and Qt overrides and filter
+bundle entries from executable, desktop registration and plugin search paths.
+Host desktop session variables and host application registrations remain available.
+
+`config/linux-browser-trust.json` pins the Ubuntu 22.04 amd64 security
+snapshot, InRelease digest, main and universe indexes, and the matching
+`libnss3-tools`, `libnss3` and `libnspr4` package bytes. The shared build
+input owner rechecks size, SHA-256 and the minimum age before use, including
+offline builds. The snapshot time is an upper bound on publication.
+The package list and release metadata must agree with the pins. The build
+extracts only the selected files and notices. It compiles the SQLite library
+for the NSS software token from the same locked SQLite source and version
+floor as the application. No package installation scripts run.
+
+When updating, verify the Ubuntu InRelease signature against the Ubuntu archive
+keyring, check its SHA-256 entries for both compressed indexes, and use the
+exact amd64 filenames, versions, digests and sizes from those indexes. The
+current snapshot was checked with the Ubuntu Archive Automatic Signing Key
+(2018), fingerprint `F6ECB3762474EDA9D21B7022871920D1991BC93C`. Refresh the
+pins and run `yarn prepare:tauri-linux-tools` and `yarn check:linux-release-build`.
+The final verifier compares the extracted private files, confirms which
+libraries load, exercises the native trust lifecycle in isolated stores and
+checks Debian dependency metadata. Automated update monitoring is tracked as
+`BKL-085`. See the [Ubuntu snapshot service](https://snapshot.ubuntu.com/).
 
 ### `scripts/build/linux-appimage-host-libraries.mjs`
 
@@ -782,13 +823,25 @@ Rendered runtime env file:
 - macOS: `~/Library/Application Support/network.artgod.desktop/config/.env`
 - Windows: `%APPDATA%\network.artgod.desktop\config\.env`
 
-The settings manifest at `config/settings.manifest.toml` is the embedded Admin schema/default source. The settings file stores only operator overrides plus desktop metadata; it is not a full default snapshot. The rendered `.env` remains the startup contract for backend/indexer/trading child processes and is regenerated from effective manifest defaults plus overrides when Admin defaults are applied or configuration is saved. A stale `.env` without `settings.json` is not treated as configured and cannot drive supervisor auto-start. See `docs/desktop/04-settings-manifest-process.md` for the manifest generation and drift-control process.
+The settings manifest at `config/settings.manifest.toml` is the embedded Admin schema/default source. The settings file stores only operator overrides plus desktop metadata; it is not a full default snapshot. Rust builds the launch environment directly from recognized settings and manifest defaults. It renders a private `.env` copy when defaults are applied, configuration is saved or saved configuration is launched. The copy can contain secrets. Editing it cannot change the launch environment. A stale `.env` without `settings.json` is not treated as configured and cannot drive supervisor auto-start. See `docs/desktop/04-settings-manifest-process.md` for the manifest generation and drift-control process.
 
 Desktop-specific required keys:
 
 - `DESKTOP_AUTO_START` (rendered from the Admin `autostart infra` checkbox)
 - `DESKTOP_RESTART_BACKOFF_MS`
-- `USERLAND_UI_DIST_DIR`
+- `DESKTOP_RUNTIME_IDENTITY_LIFETIME_DAYS` sets the lifetime of the private
+  runtime CA and its service certificates. The default is 365 days.
+- `DESKTOP_BROWSER_SESSION_LIFETIME_DAYS` sets the absolute lifetime of a
+  connected browser. The default is 365 days. Both day settings accept whole
+  numbers from 1 through 3650.
+- `DESKTOP_BROWSER_SESSION_IDLE_TIMEOUT_MINUTES` defaults to 0, disabling
+  idle expiry. It accepts whole minutes up to 5,256,000. A positive timeout
+  is capped at the absolute session lifetime.
+
+Set these lifetimes in Admin under **Advanced → Desktop Runtime** before
+starting infrastructure. Rust reads them at startup and keeps them out of
+child environments. Changes take effect on the next explicit infrastructure
+start. Stopping infrastructure ends browser sessions and stops running bots.
 
 Desktop executable resources are not operator configuration:
 
@@ -799,15 +852,21 @@ Desktop executable resources are not operator configuration:
 - Installed desktop listener ownership is Rust-side and fail-closed. Both
   `BACKEND_HOST` and the host in `NATS_URL` must be the numeric IPv4 loopback
   address `127.0.0.1`; hostnames, IPv6, wildcard, LAN, and public addresses are
-  rejected before child-process startup. Rust rewrites both child values to
-  their canonical loopback form.
+  rejected before child-process startup. The configured backend port belongs
+  to the native HTTPS gateway. The backend and authority receive separate
+  private HTTPS ports for each runtime epoch.
 - The optional bidding metrics listener is also Rust-owned at the network
   boundary. Admin exposes its enable toggle and TCP port, while Rust always
   rewrites `TRADING_METRICS_HOST` to `127.0.0.1` before a bot launch.
-- JetStream storage is not left to the NATS default temp path. The desktop
-  supervisor always passes `--addr 127.0.0.1` and starts bundled NATS with its
-  store root at `<app-data>/nats`; JetStream files live under the NATS-created
-  `jetstream` child.
+- The native guard starts NATS with an epoch-specific configuration that binds
+  numeric loopback, requires mutual TLS and maps client identities to broker
+  permissions. The supervisor removes the new credential directory on failed
+  setup or after it reaps the NATS guard. After a crash, the next startup
+  holds the exclusive runtime store lock and verifies that the broker is
+  offline before removing stale credentials. Only directories named
+  `security/runtime-` followed by 32 lowercase hexadecimal digits qualify.
+  The sweep excludes the new epoch, links and browser trust directories.
+  JetStream files live separately under `<app-data>/nats/jetstream`.
 
 Userland link settings:
 
@@ -826,9 +885,9 @@ Trading bot runtime keys:
 - `OPENSEA_STREAM_SECRET_KEY` (bot stream lane; separate from indexer `OPENSEA_API_KEY`)
 - `OPENSEA_BIDDING_SECRET_KEY` (bot order placement/cancellation lane)
 - `OPENSEA_SNAPSHOT_SECRET_KEY` (bot collection-offer snapshot polling lane)
-- `BIDDING_WETH_ALLOWANCE_ETH` (exact startup WETH approval target for the OpenSea conduit, in Ether units; `0` forces no allowance and revokes any existing approval). Rust freezes it into the native-reviewed start mandate.
-- `BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH`, `BIDDING_TX_MIN_PRIORITY_FEE_GWEI`, `BIDDING_TX_MAX_FEE_GWEI`, and `BIDDING_TX_PENDING_NONCE_POLICY` are likewise frozen into the mandate as the WETH-approval fee and nonce authority.
-- `BIDDING_TX_FEE_HISTORY_BLOCKS`, `BIDDING_TX_FEE_HISTORY_REWARD_PERCENTILE`, and `BIDDING_TX_BASE_FEE_MULTIPLIER` remain estimator tuning; they cannot exceed the mandate's per-gas and total-fee caps.
+- `BIDDING_WETH_ALLOWANCE_ETH` (exact startup WETH approval target for the OpenSea conduit, in Ether units; `0` forces no allowance and revokes any existing approval). Rust freezes it into the reviewed wallet limits.
+- `BIDDING_WETH_APPROVAL_MAX_GAS_FEE_ETH`, `BIDDING_TX_MIN_PRIORITY_FEE_GWEI`, `BIDDING_TX_MAX_FEE_GWEI`, and `BIDDING_TX_PENDING_NONCE_POLICY` are likewise frozen at start for WETH approval transactions.
+- `BIDDING_TX_FEE_HISTORY_BLOCKS`, `BIDDING_TX_FEE_HISTORY_REWARD_PERCENTILE`, and `BIDDING_TX_BASE_FEE_MULTIPLIER` remain estimator tuning; they cannot exceed the reviewed per-gas and total-fee caps.
 - `BIDDING_COMMAND_POLL_MS`, `BIDDING_COMMAND_BATCH_SIZE`, `BIDDING_COMMAND_MAX_ATTEMPTS`, and `BIDDING_COMMAND_CLAIM_TIMEOUT_MS` (DB Outbox recovery scan and retry policy for live job reconciliation)
 - `BIDDING_BID_BOOK_*` and `BIDDING_RUNTIME_HEARTBEAT_*` (bot snapshot projection, backend source freshness, UI bid-book live-refresh cadence, and bot heartbeat liveness)
 - `BIDDING_*` tuning keys for dry-run mode, poll intervals, bootstrap concurrency, offer expiration, snapshot cadence, and trait-refresh maps
@@ -837,14 +896,13 @@ OpenSea capability keys:
 
 - `OPENSEA_INTEGRATION_MODE=auto|enabled|disabled` controls OpenSea workers and bot admission. A missing key or invalid OpenSea setting disables that venue and reports the reason. The app and other orderbook readers can start in all three modes.
 - `OPENSEA_API_KEY` enables OpenSea integration in `auto` mode. OpenSea workers and bot starts require the key in `enabled` mode as well.
-- With `auto` and no `OPENSEA_API_KEY`, desktop startup continues; the supervisor skips OpenSea indexer workers, backend/userland report OpenSea disabled, and Admin bots show the disabled reason instead of starting.
+- With `auto` and no `OPENSEA_API_KEY`, the supervisor skips the OpenSea stream and bootstrap workers. The reconciliation worker and scheduler still start for other venues. Backend and Userland report OpenSea disabled, and Admin shows the disabled reason for bots.
 - Bidding additionally requires `OPENSEA_STREAM_SECRET_KEY`, `OPENSEA_BIDDING_SECRET_KEY`, `OPENSEA_SNAPSHOT_SECRET_KEY`, and `BIDDING_ENABLED=true`.
 
 Core runtime keys are also validated (for backend/indexer startup), for example:
 
 - `ARTGOD_DB_PATH`
 - `BACKEND_HOST` (must be exactly `127.0.0.1` for installed desktop runtime)
-- `USERLAND_UI_DIST_DIR`
 - `RPC_URL_LIST` (JSON array of weighted HTTP JSON-RPC endpoints)
 - `NATS_URL` (must use `nats://127.0.0.1:<port>`; `localhost`, IPv6, and non-loopback hosts are rejected)
 - `WETH_ADDRESS`
@@ -859,7 +917,7 @@ Core runtime keys are also validated (for backend/indexer startup), for example:
 Desktop-first default path behavior:
 
 - `ARTGOD_DB_PATH` defaults to `sqlite/main/db` and is resolved relative to app-data dir unless absolute.
-- `USERLAND_UI_DIST_DIR` defaults to `frontend/userland` and is resolved relative to desktop runtime resources dir unless absolute.
+- Rust sets `USERLAND_UI_DIST_DIR` to the bundled `frontend/userland` directory. Each path component inside the runtime must be a real directory. A non-default path stored by an earlier version blocks startup. Save Config again to drop that obsolete override.
 - bidding jobs are loaded from the ArtGod SQLite database.
 - bidding bot heartbeat is written to SQLite as non-secret runtime state so backend reads can expose bot lifecycle independently from choosing the bot snapshot or indexed-orders bid-book feed.
 
@@ -867,12 +925,25 @@ Important:
 
 - if `settings.json` has no override for a current manifest key, `.env` rendering uses the manifest default for that key without rewriting the settings file during startup
 - resetting defaults clears stored overrides instead of writing all manifest defaults into `settings.json`
-- desktop runtime sets `ARTGOD_ENV_FILE` for child processes, so backend/indexer read this desktop config path explicitly
+- Admin rejects line breaks and NUL in settings. If a saved value contains one, correct that field in Config and save again before starting infra.
 - runtime artifact paths are resolved from bundled app resources, not from a workspace root path
 
-Startup-critical config remains env-file based at the child-process boundary. Do not move supervisor bootstrap config into the main SQLite database until Rust-owned startup and TS migrations have a shared ordering contract; the backend/indexer still own DB migrations. The Admin settings JSON is Rust-owned app-data, and the rendered `.env` must stay sufficient to start NATS, backend, indexer, and userland.
+The supervisor supplies startup settings through the child process environment. Do not move supervisor bootstrap config into the main SQLite database until Rust-owned startup and TS migrations have a shared ordering contract; the backend/indexer still own DB migrations. The Admin settings JSON is Rust-owned app-data. Native passes private endpoints and credentials separately through inherited channels and guarded NATS configuration.
 
 ## Supervisor Runtime Composition
+
+The supervisor clears the inherited environment before each launch.
+`src-tauri/src/runtime/child_environment.rs` filters the frozen settings by role
+and rejects Node, TLS and dynamic-loader overrides. Installed children never
+reload `.env`. The NATS guard, broker and store preparation use only their
+arguments and parent channel.
+
+Only the bidding bot receives the three bidding-specific OpenSea secrets.
+The general OpenSea API key goes to Backend and the OpenSea stream, bootstrap
+and reconciliation readers. Collection bootstrap and reconciliation scheduling
+receive only a key-presence flag. Backend, bidding and chain RPC workers get
+the primary endpoint list. Only sync and the RPC budget scheduler get backfill
+endpoints. Only the scheduler gets WebSocket endpoints.
 
 Runtime composition code lives in:
 
@@ -885,14 +956,18 @@ Startup trigger:
 1. Rust app setup initializes commands and logs startup, but does **not** auto-start supervisor work in `setup()`.
 2. Frontend lifecycle orchestrator (`runtime/lifecycle/orchestrator.ts`) waits for Tauri bridge and invokes `runtime_auto_start`.
 3. `runtime_auto_start` calls `RuntimeManager::auto_start`, which checks Admin configuration state.
-4. If no settings exist, or if `autostart infra` is disabled, runtime remains cleanly `stopped` and the Admin header action sequence guides `config` -> `start infra` -> `enter the userland`.
-5. If `autostart infra` is enabled, Rust renders/loads the desktop `.env`, validates runtime config, and starts the supervisor thread.
+4. If no settings exist or `autostart infra` is disabled, the runtime stays
+   stopped. Admin offers **Browser → Start infra → Enter the Userland**.
+   The first start offers defaults. Browser trust is independent of startup.
+5. If `autostart infra` is enabled, Rust loads saved settings, validates the launch environment, refreshes the private `.env` copy and starts the supervisor thread.
 
-Supervisor startup order:
+Each start rotates the private service identities, invalidates earlier sessions
+and binds the native gateway at the stable installation origin. The supervisor
+then runs the following steps.
 
 1. acquire the runtime's exclusive store lease and publish the NATS recovery activity
 2. run the native store-preservation child before NATS opens its files
-3. start bundled NATS with `--addr 127.0.0.1` and wait for its listener within the recovery deadline
+3. start bundled NATS with the generated TLS configuration and require an authenticated PONG within the recovery deadline
 4. run the jobs-stream maintenance artifact and require success: inspect stream/account/consumer state, reconcile disabled age expiry, remove only proven acknowledged leftovers, and verify a publish/delete
 5. run bundled SQLite market-data recovery before any database writers: migrate,
    resume copying/pruning, reset legacy listing history, remove obsolete
@@ -900,9 +975,10 @@ Supervisor startup order:
 6. run a separately presented best-effort compaction task, sharing the SQLite
    work deadline; insufficient headroom or a failed shrink does not undo logical
    readiness, and the task journals its one automatic VACUUM attempt
-7. start the backend and wait for its listener
-8. start enabled indexer workers; skip disabled OpenSea workers
-9. wait for backend semantic readiness via `GET /health/runtime`
+7. start the private backend and verify its certificate, epoch, nonce and
+   semantic health over mutual TLS
+8. start enabled indexer workers with role-specific identities
+9. repeat the authenticated `GET /health/runtime` check after spawning workers
 10. set runtime status to `running` only after semantic readiness succeeds
 
 The NATS task shares one deadline across native preparation, broker restore,
@@ -940,13 +1016,16 @@ dependency stabilization, native policy review/unlock, and one exact framed
 stdin secret handoff. Desktop composition shares one prompt coordinator across
 wallet import, export, remove, and bot unlock operations, so only one native
 wallet prompt may be active.
-For bidding, Admin proposes collection ids and caps, Rust re-resolves each id through the canonical backend collection read model, and the native prompt reviews the exact identity and caps that enter the bot's immutable mandate.
+For bidding, Rust reads the current collection identities and caps from the
+private backend. The native prompt reviews those limits and the startup policy,
+including the onchain cancellation gas cap. Trading checks the current accepted
+job and policy again immediately before each offer signature.
 During long bidder warmup, bots move from `starting` to `bootstrapping`; the supervisor treats that as a live runtime phase and expects periodic bootstrap progress before final `running`.
 
 Each bot start reserves a monotonic lifecycle generation before dependency
 waiting, prompt, decrypt, or process spawn. After prompt completion and again
 after decrypt, Rust revalidates the exact launch config, wallet assignment,
-canonical bidding authorization, core generation, and critical dependencies.
+frozen wallet limits, core generation, and critical dependencies.
 The controller is published under that generation before a worker barrier lets
 the bot consume wallet material; worker state updates and cleanup are accepted
 only from the matching generation.
@@ -986,8 +1065,8 @@ The top-level status remains `starting` or `restarting` during recovery.
 - Stop cancels recovery and cleans up without presenting a recovery error.
   The task deadline initiates cleanup, which retains the existing 30-second
   graceful-stop allowance per child (maintenance and NATS stop serially).
-- After recovery, a fresh 90-second service budget covers the serial backend
-  port and semantic-health waits (30 seconds each), with an allowance for
+- After recovery, a fresh 90-second service budget covers the two authenticated
+  backend health waits (30 seconds each), with an allowance for
   worker spawning. NATS preparation/restore uses the recovery budget above.
 - Later service startup failures and unexpected core-process exits retain the existing
   restart/backoff policy. No wallet-bound bot starts as a recovery task.
@@ -1000,10 +1079,10 @@ thread. Live repair and recovery scheduling are outside this lifecycle.
 Frontend readiness behavior:
 
 - admin shell is shown immediately on app mount (native WebView), with no tab active by default
-- system tab exposes the lifecycle stream while the header action sequence remains the primary launch path
+- the Runtime tab shows the lifecycle stream and opens the logs folder
 - lifecycle reaches `ready` only after lifecycle orchestrator backend readiness probe succeeds, not merely when runtime status becomes `running`
 - admin UI does not execute userland collection/token route loads
-- userland browser UI uses `backend-api.ts` directly against backend localhost origin (`/api/*`)
+- Userland uses `backend-api.ts` for same-origin `/api/*` requests through the native gateway
 - runtime readiness uses events and bounded status polling through one reconciliation path;
   older revisions cannot replace a newer phase or operation
 - confirmed recovery uses the supervisor phase deadline instead of the ordinary
@@ -1018,7 +1097,11 @@ Frontend readiness behavior:
   while Start and Userland remain gated
 - both embedded Admin and the standalone lifecycle drawer expose cancellation;
   failure offers `retry start` after cleanup
-- userland product UI is served by backend static hosting at `backend_http_base_url` and opened in system browser via admin UI/tray action
+- **Enter the Userland** directs users without confirmed browser trust to
+  **Browser**. With trust installed it opens the workspace in the default
+  browser. The tray shortcuts still open the native HTTPS origin directly.
+  **Connect browser** authorizes the profile already displaying the code in
+  place. The gateway obtains static assets from the private backend
 
 ## Process Start Details
 
@@ -1034,13 +1117,18 @@ and configured child-process values into one immutable launch snapshot before
 the native unlock prompt opens. Saving Admin configuration while the prompt is
 open cannot redirect the process that receives the decrypted-key envelope.
 
-The wallet-bound Node command clears the parent process environment before it
-applies that frozen, Rust-resolved ArtGod map. Ambient launcher values such as
+The wallet-bound Node command receives the bot's subset of the frozen map.
+Ambient launcher values such as
 Node startup options or dynamic-loader controls therefore cannot execute code
 in the key-bearing process before the stdin envelope is consumed.
-The fixed Node arguments place `--disable-sigusr1` exactly once before the
-trading artifact, so `SIGUSR1` cannot open a debugging session in the
-key-bearing process.
+All native-owned Node children use the shared protected argument policy in
+`artgod-sensitive-process`: `--disable-sigusr1` appears once before the artifact.
+This covers backend, workers, NATS maintenance and trading. The native SQLite
+lifetime guard preserves its outer protocol and applies the policy to its inner
+maintenance/compaction Node child. Signal-started inspection cannot open a second
+unauthenticated control path into those credential-bearing services. The maintained
+synthetic Node gate checks the pinned binary's argument placement, continued child
+liveness and absent inspector after signalling only its own fixture children.
 
 `src-tauri/crates/artgod-sensitive-process` owns sensitive-process startup and
 child containment. At Tauri-core and native-prompt startup, Unix lowers both
@@ -1103,9 +1191,17 @@ Supervisor stop behavior:
 
 1. request graceful process stop (SIGTERM on Unix)
 2. wait up to grace timeout (`30s`)
-3. force kill remaining processes if still running
-4. join output threads
-5. run cleanup hooks
+3. force kill remaining processes if still running, then reap them
+4. close retained containment handles before joining child output threads
+5. retire the stopped NATS guard's credentials and run cleanup hooks
+
+On Unix, the NATS, store preparation and SQLite guards each lead a private
+process group. The supervisor sends SIGTERM to the guard, which normally
+stops and reaps its child. If the guard itself hangs, the supervisor sends
+SIGKILL to the whole group before reaping the guard. On Windows, closing the
+Job Object ends any remaining descendants that inherited the guard's output
+pipes. Installed Node processes also treat a closed bootstrap channel as
+loss of the parent, even when the stream closes without an end event.
 
 Bot Stop is also valid before a process exists. It cancels a pending prompt or
 start generation, waits for in-flight decrypt/start work to unwind, then
@@ -1123,12 +1219,27 @@ for the unlock prompt owned by that bot generation.
 Core composition is fail-fast:
 
 - if any core process exits unexpectedly, supervisor stops all and restarts the full stack
+- once a minute, native maintenance checks the private certificates. A clock
+  rollback before their start or reaching the final five minutes of their
+  lifetime stops the native authority and triggers the same restart path
+- before the next gateway, broker or SQLite maintenance starts, the supervisor
+  waits for cancelled bot controllers to finish. If they still own a process
+  after 60 seconds, startup stops and reports the failure
 - status and last error are emitted to frontend via runtime events
+
+The browser needs a valid HTTPS identity at startup. During operation,
+maintenance renews the 30-day browser certificate under the same three-year
+issuer starting on day 23. A failed renewal or live certificate swap leaves
+core services and bots running. The supervisor logs the failure and retries
+each minute. Admin shows the warning in Browser until recovery. If the
+certificate expires first, browser access can fail while trading continues.
 
 Wallet-bound bot runtimes use separate restart semantics:
 
 - a bot crash does not restart the core composition
-- a bot stops if one of its declared critical dependencies becomes unhealthy
+- both bot definitions have empty `critical_processes` lists. A core restart
+  still stops every bot. Long indexer jobs can keep renewing their broker
+  leases without triggering a timed worker exit
 - a bot restart always returns to a locked state and requires a fresh native unlock prompt
 - a hard desktop-parent death closes the portable liveness lease; Linux also
   delivers the configured parent-death signal and Windows closes the retained
@@ -1142,7 +1253,9 @@ Supervisor captures stdout/stderr from each child process and writes:
 
 The desktop app provisions expected current-day runtime log files when the
 app-data log directory is initialized and during periodic log maintenance.
-Provisioning is create-if-missing only; it does not truncate existing user logs.
+On Unix the `logs` and `security` directories use mode `0700`. Provisioning
+and appending use `0600` for log files and tighten existing permissions
+without truncating the files.
 This lets Alloy attach to staged-but-not-yet-started wallet-bound bot log files
 before the operator unlocks and starts the bot, including after UTC date rollover
 during long-running app sessions.
@@ -1200,16 +1313,19 @@ Matching `connect-src` security-policy events are saved as `api.request.csp`,
 including delayed events after a failed fetch. A generic fetch rejection alone
 does not establish a CORS or CSP cause.
 
+Admin readiness invokes the native `runtime_probe_backend` command and does not
+require an admitted Userland browser session. Native checks private HTTPS with
+the expected service certificate, runtime epoch and readiness nonce, and rejects
+a result from an operation that changed during the request. Userland/source web
+probes retain their ordinary HTTP and CSP diagnostics.
+
 The first retry and final failure request a separate native comparison, recorded
-as `api.request.native-check` and linked by session/event ID. It sends two
-concurrent GETs to the supervisor's numeric IPv4 loopback backend: runtime health
-and default chain. Both use the reported frontend Origin, bypass proxies, refuse
-redirects and retries, and have a two-second timeout. Results include status,
-CORS allow-origin/credentials, content type, timing and the health `ok` flag.
-The comparison is skipped if the runtime operation changed or is no longer
-running, and snapshots before/after the comparison expose a concurrent Stop.
-These checks never control readiness or start/recover services. Route data in
-`shared/http/runtime-routes.json` is shared by backend, frontend and Rust.
+as `api.request.native-check` and linked by session/event ID. It uses the same
+bounded authenticated health client and records the result and timing. The
+comparison is skipped if the runtime operation changed or is no longer running,
+and snapshots before/after expose a concurrent Stop. Diagnostic comparison does
+not start or recover services. Route data in `shared/http/runtime-routes.json`
+is shared by backend, frontend and Rust.
 
 Diagnostic writes do not gate readiness, Stop or shutdown. Boot records are
 buffered until the bridge loads; pending/in-flight writes are bounded, and the
@@ -1239,24 +1355,22 @@ To collect a reproduction:
 Desktop UI is split into:
 
 - admin UI (native Tauri WebView)
-- userland UI (regular browser tab at backend localhost origin)
+- Userland UI (regular browser tab at the installation’s HTTPS origin)
 
 Admin UI mounts a dedicated shell in root layout (`frontend/src/routes/+layout.svelte`):
 
-- shell tabs: `system`, `wallets`, `bots`
-- header action sequence: `config` -> `start infra` -> `enter the userland`
-- secondary header actions: `logs`, `stop infra`, `shutdown`
+- **Browser → Start infra → Enter the Userland** in the first header row
+- **Config**, **Stop infra** and **Shutdown** in the second row
+- **Runtime**, **Wallets** and **Bots** tabs
 - Admin configuration controls: edit manifest-backed runtime settings grouped by topic, render `.env`, and toggle `autostart infra`
 - live runtime state (`runtime-state-changed` event)
-- logs folder opener: opens the app-data logs directory in the native file browser
+- **Logs ↗** beside the runtime state opens the app-data logs directory in the file manager
 - wallet metadata controls: import / export / remove
 - bot controls: list / assign wallet / start / stop
 
-Admin lifecycle UX is embedded in the `system` tab:
-
-- available from the `system` tab while lifecycle phase is not `ready`
-- shows lifecycle events as single-line rows with bracket tokens (`[level] [code]`) for copy-friendly logs
-- remains in admin UI after startup as historical lifecycle stream
+The Runtime tab shows lifecycle events as single-line rows with bracket
+tokens (`[level] [code]`) during startup and retains that history afterward.
+The ↗ symbol marks actions that open a browser or file manager.
 
 Tauri commands used by desktop frontend runtime UI/state:
 
@@ -1286,7 +1400,6 @@ Tauri commands used by desktop frontend runtime UI/state:
 - `wallet_export`
 - `wallet_remove`
 - `bot_list`
-- `bot_list_bidding_collections`
 - `bot_assign_wallet`
 - `bot_start`
 - `bot_stop`

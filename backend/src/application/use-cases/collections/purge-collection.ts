@@ -2,6 +2,10 @@ import type {
     ChainRecord,
     CollectionListItem,
 } from "@artgod/shared/types/browse";
+import {
+    DIRECT_MUTATION_UNIT,
+    type MutationUnitOfWorkPort,
+} from "../../security/mutation-unit-of-work.js";
 
 // Input accepted by the collection purge core use case.
 export type PurgeCollectionInput = {
@@ -29,8 +33,6 @@ type PurgeCollectionDataInput = {
     collectionId: number;
 };
 
-type MaybePromise<T> = T | Promise<T>;
-
 // Validation error mapped by HTTP adapters to a user-correctable response.
 export class PurgeCollectionValidationError extends Error {
     constructor(message: string) {
@@ -56,20 +58,27 @@ export class PurgeCollectionUseCase {
             ): CollectionListItem;
         },
         readonly collectionPurgePort: {
+            // Deletes local data in the mutation transaction. Workers may still
+            // deliver earlier work after commit (BKL-065).
             purgeCollectionData(
                 input: PurgeCollectionDataInput,
             ): PurgeCollectionDeletedRowCount[];
         },
         readonly imageCachePurgePort: {
-            deleteCollectionImageCacheDirectory(
+            enqueueCollectionImageCacheDeletion(
                 input: PurgeCollectionDataInput,
-            ): MaybePromise<void>;
+            ): void;
         },
+        readonly mutationUnit: MutationUnitOfWorkPort = DIRECT_MUTATION_UNIT,
     ) {}
 
     async purgeCollection(
         input: PurgeCollectionInput,
     ): Promise<PurgeCollectionOutput> {
+        return this.mutationUnit.run(() => this.applyMutation(input));
+    }
+
+    private applyMutation(input: PurgeCollectionInput): PurgeCollectionOutput {
         assertPurgeConfirmation(input.confirmation);
 
         // Resolve the chain before loading collection-scoped database state.
@@ -88,7 +97,9 @@ export class PurgeCollectionUseCase {
             chainId: chain.publicChainId,
             collectionId: collection.collectionId,
         });
-        await this.imageCachePurgePort.deleteCollectionImageCacheDirectory({
+        // Durable filesystem cleanup is recorded in the same accepted mutation;
+        // replay can return the receipt after the collection itself is gone.
+        this.imageCachePurgePort.enqueueCollectionImageCacheDeletion({
             chainId: chain.publicChainId,
             collectionId: collection.collectionId,
         });

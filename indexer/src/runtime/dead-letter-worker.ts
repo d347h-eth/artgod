@@ -1,6 +1,9 @@
+import { natsJobConsumerName } from "../domain/nats-consumers.js";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-bootstrap";
 import { logger } from "@artgod/shared/utils";
 import { setDbPath } from "@artgod/shared/database";
-import { loadConfig } from "../config/index.js";
+import { loadQueueWorkerConfig } from "../config/index.js";
 import { runWorker } from "../application/worker-runner.js";
 import { NatsJetStreamQueue } from "../infra/queue/nats.js";
 import type { JobEnvelope } from "../domain/jobs.js";
@@ -17,7 +20,10 @@ import { getOpenSeaSaleDiagnosticContext } from "../application/offchain/opensea
 
 async function main() {
     try {
-        const config = loadConfig();
+        await initializeRuntimeSecurity(
+            RUNTIME_SECURITY.roles.indexerDeadLetter,
+        );
+        const config = loadQueueWorkerConfig();
         setDbPath(config.dbPath);
         const runtimeApm = await initRuntimeApm({
             enabled: config.apm.enabled,
@@ -44,7 +50,10 @@ async function main() {
             queue,
             {
                 queue: QUEUE_NAMES.DeadLetter,
-                consumerName: `dead-letter-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.DeadLetter,
+                    config.chainId,
+                ),
                 maxInFlight: 1,
             },
             async (job: JobEnvelope<DeadLetterPayload>) => {

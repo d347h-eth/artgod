@@ -116,6 +116,7 @@ Prerequisites:
 - Rust toolchain matching `rust-toolchain.toml`.
 - Linux: Tauri WebKit/GTK dependencies plus `libfuse2`, `libssl-dev`,
   `libxdo-dev`, `patchelf`, `file`, `xdg-utils`, `python3`, `make`, and `g++`.
+- Linux browser trust and bundle preparation use `certutil` from NSS tools, GNU `ar`, `tar`, `xz` and a C compiler.
 - Linux bundle verification: `unsquashfs` from `squashfs-tools` and `dpkg-deb`
   to extract the AppImage and `.deb` with their stored permissions.
 - macOS: Xcode Command Line Tools.
@@ -144,11 +145,15 @@ through Yarn so its PnP API is available, including with a custom unplugged path
 Linux x64 bundle:
 
 ```sh
-sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libfuse2 libssl-dev libxdo-dev patchelf squashfs-tools file xdg-utils python3 make g++
+sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libfuse2 libssl-dev libxdo-dev patchelf squashfs-tools libnss3-tools xz-utils file xdg-utils python3 make g++
 yarn build:desktop:linux-bundle
 yarn check:desktop-runtime-resources
 yarn check:linux-bundled-runtime src-tauri/target/x86_64-unknown-linux-gnu/release/bundle
 ```
+
+The AppImage also carries a [private NSS tool and libraries](../desktop/01-tauri-build-and-runtime.md#linux-browser-trust-packaging).
+The Debian package requires `libnss3-tools`. Installed users choose a browser
+in Admin before opening Userland.
 
 The bundle command prepares all six packaging inputs from
 `config/tauri-linux-bundler-tools.json`, enforces their 30-day minimum age, and
@@ -417,6 +422,9 @@ yarn test:public:web
 # Run deterministic Terraforms media source, preference, version, retry, and responsive-layout checks.
 yarn test:terraforms:media
 
+# Refresh the Operator Guide screenshots using the isolated Playwright fixtures.
+yarn docs:operator-guide:screenshots
+
 # Run deterministic Terraforms Hypercastle page checks with browser probing and screenshot artifacts.
 yarn test:terraforms:hypercastle
 
@@ -445,6 +453,19 @@ SVG/interaction probe, and writes full-page default/hover screenshots plus
 `frontend/test-results/playwright-terraforms-hypercastle/` for visual iteration.
 The attached smoke suite intentionally stays small because it depends on
 whatever local app/data is currently running.
+
+### Operator Guide screenshots
+
+Run `yarn docs:operator-guide:screenshots` from the repository root with
+Playwright Chromium available. It uses the browser session test server on
+port 42711 and writes directly to `docs/assets/operator-guide/`. Run it
+separately from `yarn test:security:browser-ui`.
+
+The scenarios in `frontend/e2e/operator-guide/` use the production components,
+simulated services and local copies of Milady Maker images 0–2. No installed
+app, wallet, network provider or live order is needed. When a screen changes,
+update its scenario and the matching [guide step](../project/02-public-alpha-starter-guide.md),
+inspect the regenerated images and run `yarn check:docs`.
 
 ## Ad-Hoc Web-Hosted Deploy
 
@@ -612,9 +633,10 @@ yarn cargo:age-gate
   steers each locked crates.io package toward the newest non-yanked,
   Cargo-caret-compatible version that is at least the configured age.
 - `yarn cargo:age-gate` is read-only and checks every independent Cargo root in
-  `scripts/build/cargo-projects.mjs`: the desktop, native secret prompt and
-  standalone sensitive-process tests. Their lockfiles are tracked; a missing
-  lockfile fails admission. Shared crate versions are checked once.
+  `scripts/build/cargo-projects.mjs`: desktop, native secret prompt, sensitive
+  process, runtime authority and runtime identity. Their lockfiles are tracked;
+  a missing lockfile fails admission. Shared crate versions are checked once,
+  after conflicting locked checksums have been rejected.
 - The age gate prints one line per checked package version with the completed
   count, selected total, percentage, and admission result. Fresh-version
   exceptions and violations include their details on that same line; the final
@@ -650,8 +672,42 @@ yarn cargo:age-gate
   Run standalone invocations through `yarn node` to load the locked dependencies.
   The Linux bundle
   wrapper retains its additional pinned packaging-input controls.
+- If crates.io metadata is rate-limited, `yarn cargo:age-gate --sparse-index
+  "$CARGO_SPARSE_INDEX"` checks an existing official Cargo sparse-index cache.
+  Set that variable to the registry directory containing `.cache` under your
+  Cargo home. Its configuration must name the official crates.io download and API
+  endpoints. Use the official index previously populated by Cargo; the caller
+  selects and trusts this local provenance. Checksums bind crate content, not the
+  cached publication timestamp. The offline check requires each locked crate's
+  checksum and valid immutable publication time; missing or mismatched records
+  fail closed. It uses
+  the same age policy and dated exceptions, and does not refresh advisory or yank
+  status. The default checks all five maintained roots. Use `--lockfile` only
+  when intentionally limiting a diagnostic to one root.
+- Run `node --test scripts/security/cargo-age-gate.test.mjs
+  scripts/security/cargo-age-gate-utils.test.mjs` for registry transport, progress
+  and offline-cache policy regressions.
 - CI runs `yarn install --immutable --mode=skip-build` before this alias for
   the same fresh-checkout package-script install-state reason.
+
+## Development Browser Identity
+
+Default desktop launches share the installed application data and use
+`https://artgod.localhost:42710` for new identities. To isolate a developer's
+browser identity, set the suffix on a debug or local-observability launch.
+
+```sh
+ARTGOD_DEV_USERLAND_SUFFIX=qa yarn dev:composition:observability
+```
+
+This selects `https://artgod-qa.localhost:42710` and stores its own CA, keys and
+enrollment history under `security/userland-qa` in application data. Use 1–56
+lowercase ASCII letters, digits or internal hyphens. Select the same suffix
+on subsequent launches. Remove the development issuer in Admin before
+discarding its data. Omit the variable to return to the standard identity.
+Production release builds ignore the variable. The setting only separates
+browser identities. It does not change wallets, jobs, databases or ports.
+Stop the other composition before using the same data and listeners.
 
 ## Build Input Controls And Remaining Gaps
 
@@ -662,7 +718,7 @@ days. A moving tag, automatic latest-version selection, or a newly rebuilt
 artifact from an old commit does not satisfy that policy. Existing version-specific
 Yarn/Cargo security exceptions remain separate from the packaging-input gate.
 
-`config/tauri-linux-bundler-tools.json` owns all six inputs for the maintained
+`config/tauri-linux-bundler-tools.json` owns the six Tauri tools for the maintained
 Linux x64 AppImage/`.deb` command:
 
 | Input                                               | Retained reference                                | Publication evidence                                           |
@@ -1061,7 +1117,8 @@ section. The Rust app embeds `config/settings.manifest.toml` as the Admin config
 schema/default source, stores only operator overrides in a versioned app-data
 JSON file, and renders the runtime `.env` from effective manifest defaults plus
 overrides only after the operator chooses defaults, saves configuration, or
-launches from saved configuration.
+launches from saved configuration. Rust supplies validated settings directly to
+installed children. The generated file is a private copy, never a startup input.
 
 Executable resources are not configurable through Admin. Desktop Node, NATS,
 runtime artifacts, and their isolated package-local dependencies always come
@@ -1092,8 +1149,9 @@ Desktop-first path defaults:
 
 - `ARTGOD_DB_PATH=sqlite/main/db`, resolved relative to app-data dir unless
   absolute.
-- `USERLAND_UI_DIST_DIR=frontend/userland`, resolved relative to desktop
-  runtime resources dir unless absolute.
+- Desktop serves only the bundled `frontend/userland` directory. If an older
+  installation saved another `USERLAND_UI_DIST_DIR`, save Config again to clear
+  the override before launching.
 - `OPENSEA_INTEGRATION_MODE=auto`, so OpenSea workers start only when
   `OPENSEA_API_KEY` is configured.
 
@@ -1200,16 +1258,22 @@ export SQLITE_TMPDIR="$TMPDIR"
 # Staged resources must already have been prepared through the normal build.
 yarn test:sqlite:recovery-runtime
 
+# Compiled installed artifact with existing project-local dependencies, without
+# claiming staged or packaged coverage. Native bootstrap remains mandatory.
+yarn test:sqlite:recovery-runtime \
+  --artifact indexer/dist-desktop/sqlite-market-data-maintenance.mjs \
+  --node "$ARTGOD_TEST_NODE_BINARY"
+
 # Explicit disposable COPY only; originals and any WAL must first be copied
 # together while quiescent. No command here chooses a real app-data path.
 yarn node --import tsx indexer/scripts/verify-sqlite-market-data-recovery.ts \
-  tmp/sqlite-storage-qa/copied-db --mutate-copy --skip-read-baseline --compact \
+  tmp/sqlite-storage-qa/copy/db --mutate-copy --skip-read-baseline --compact \
   --chain-id 1 --weth-address 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2 \
   --runtime-root src-tauri/resources/runtime
 
 # EXPLAIN the actual current collection read-model statements without running them.
 yarn node --import tsx indexer/scripts/profile-collection-storage.ts \
-  tmp/sqlite-storage-qa/copied-db 1 --copied-db --plan-only \
+  tmp/sqlite-storage-qa/copy/db 1 --copied-db --plan-only \
   --chain-id 1 --weth-address 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2
 
 # Listing-history UI coverage is separate from runtime lifecycle coverage.
@@ -1221,6 +1285,12 @@ Supply the chain, WETH address and collection appropriate to your copy. These
 inputs are required; neither script derives market configuration from environment
 settings or database contents. The verifier's chain selects read measurements,
 not the scope of recovery: recovery and preservation checks still cover the whole copy.
+
+For `--runtime-root`, place each copied database and its WAL in a dedicated
+directory below `tmp/sqlite-storage-qa/`. Use independent regular files.
+Both bundled checks build the native SQLite guard with locked, offline Cargo.
+The guard supplies a private startup frame and holds the maintenance process
+open while the verifier runs. No wallet or trust enrollment is involved.
 
 The runtime harness creates only synthetic data under `tmp/sqlite-storage-qa/`.
 It kills its own fixture writer to leave a committed WAL, interrupts bundled

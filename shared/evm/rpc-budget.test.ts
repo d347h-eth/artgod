@@ -4,6 +4,7 @@ import {
     RpcBudgetDeferred,
     rpcEndpointBudgetKey,
     GAP_FILL_MODE,
+    RPC_BUDGET_POLICY,
     type RpcGapAllocation,
 } from "./rpc-budget.js";
 import {
@@ -51,6 +52,68 @@ describe("shared main/gap RPC allocation", () => {
     ) {
         return budget.acquire({ id, workClass, endpointKey });
     }
+
+    it("rejects excess waiters from one participant without using another's slots", async () => {
+        budget = new RpcBudgetScheduler(
+            ["a", "b"].map((key) => ({
+                key,
+                limit: {
+                    mode: RPC_RATE_LIMIT_MODE.Limited,
+                    requestsPerSecond: 1,
+                    burst: 1,
+                },
+            })),
+            { mode: GAP_FILL_MODE.Unlimited },
+            10_000,
+            Date.now,
+            2,
+        );
+        const input = { endpointKey: "a", workClass: WORK.Main };
+        await budget.acquire({ ...input, id: "running" }, "sync");
+        const queued = ["first", "second", "third"].map((id) =>
+            budget.acquire({ ...input, id }, "sync").catch((error) => error),
+        );
+        expect(budget.snapshot().mainWaiting).toBe(2);
+        expect(await queued[2]).toBeInstanceOf(RpcBudgetDeferred);
+        await expect(
+            budget.acquire(
+                { ...input, endpointKey: "b", id: "first" },
+                "domain",
+            ),
+        ).resolves.toBe("first");
+        budget.cancel("first", "domain");
+        expect(budget.snapshot().mainWaiting).toBe(2);
+        budget.release("running", "domain");
+        expect(budget.snapshot().mainInFlight).toBe(1);
+        budget.cancel("first", "sync");
+        budget.cancel("second", "sync");
+        await Promise.all(queued);
+        expect(budget.snapshot().mainWaiting).toBe(0);
+    });
+
+    it("prunes expired waiters and leases before checking global capacity or duplicate IDs", async () => {
+        create(1, 0.1);
+        await request("active");
+        const queued = Array.from(
+            { length: RPC_BUDGET_POLICY.MaxPending },
+            (_, i) => request(String(i)).catch((error) => error),
+        );
+        expect(budget.snapshot().mainWaiting).toBe(
+            RPC_BUDGET_POLICY.MaxPending,
+        );
+        // Advance the clock before the background timer gets to run.
+        vi.setSystemTime(Date.now() + RPC_BUDGET_POLICY.WaitMs + 1);
+        await expect(request("active")).resolves.toBe("active");
+        expect(
+            (await Promise.all(queued)).every(
+                (error) => error instanceof RpcBudgetDeferred,
+            ),
+        ).toBe(true);
+        expect(budget.snapshot()).toMatchObject({
+            mainInFlight: 1,
+            mainWaiting: 0,
+        });
+    });
 
     it("lets main use idle gap capacity while retaining a smooth small gap allocation under load", async () => {
         create();

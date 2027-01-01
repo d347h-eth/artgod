@@ -27,6 +27,12 @@ on `/e2e-harness/collections`. The harnesses do not run
 OpenSea, the bidding bot, or depend on whichever rows happen to be in the
 developer's SQLite database.
 
+Vite development servers include fixture routes. Static Admin and Userland
+builds stage the normal routes without `e2e-harness` under SvelteKit's output
+directory and reject fixture modules in the build graph. The compiled
+collection-view tests use client-side navigation to the actual application
+page, with data supplied by Playwright.
+
 The harness is appropriate for:
 
 - bidding target gestures, drafts, panel state, tiers, price fields, and outgoing

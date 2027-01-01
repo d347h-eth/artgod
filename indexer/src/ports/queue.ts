@@ -30,6 +30,9 @@ export type SubscribeOptions = {
     workClass?: SyncWorkClass;
 };
 
+// Replaying the same bytes with the same permissions cannot publish this row.
+export class QueuePublicationRejected extends Error {}
+
 export interface QueuePort {
     publish<TPayload>(
         queue: QueueName,

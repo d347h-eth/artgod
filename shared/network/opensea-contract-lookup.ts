@@ -27,6 +27,8 @@ export type OpenSeaCollectionSlugLookupInput = {
 export type OpenSeaContractTokenLookupInput = {
     address: string;
     tokenId: string;
+    /** Optional owner deadline spans limiter, retries, response headers and body. */
+    signal?: AbortSignal;
 };
 
 // Collection identity returned by OpenSea collection lookup endpoints.
@@ -179,13 +181,14 @@ export class OpenSeaContractLookupClient implements OpenSeaContractLookupPort {
         input: OpenSeaContractTokenLookupInput,
         observe?: HttpFetchObserver,
     ): Promise<OpenSeaResolvedTokenCollection | null> {
-        await this.rateLimiter.wait(1, 0);
+        await this.rateLimiter.wait(1, 0, input.signal);
         let attempt = 0;
         const url = buildNftUrl(input.address, input.tokenId);
         const maxAttempts = Math.max(1, this.config.retryPolicy.maxAttempts);
         const response = await retryOpenSeaApiCall({
             component: OPENSEA_CONTRACT_LOOKUP_LOG_COMPONENT,
             action: OPENSEA_CONTRACT_LOOKUP_ACTION.FetchNft,
+            signal: input.signal,
             retryPolicy: this.config.retryPolicy,
             shouldRetry: shouldRetryOpenSeaContractLookupError,
             onRetryScheduled: ({ delayMs, error }) =>
@@ -208,7 +211,7 @@ export class OpenSeaContractLookupClient implements OpenSeaContractLookupPort {
                     attempt,
                     maxAttempts,
                 });
-                return this.fetchNft(input.address, input.tokenId, (response) =>
+                return this.fetchNft(input, (response) =>
                     observe?.({
                         phase: HTTP_FETCH_PHASE.Response,
                         url: response.url || url,
@@ -276,15 +279,18 @@ export class OpenSeaContractLookupClient implements OpenSeaContractLookupPort {
     }
 
     private async fetchNft(
-        address: string,
-        tokenId: string,
+        input: OpenSeaContractTokenLookupInput,
         observe?: (response: Response) => void,
     ): Promise<OpenSeaNftResponse | null> {
-        const response = await this.fetchImpl(buildNftUrl(address, tokenId), {
-            headers: {
-                [OPENSEA_API_KEY_HEADER_NAME]: this.config.apiKey,
+        const response = await this.fetchImpl(
+            buildNftUrl(input.address, input.tokenId),
+            {
+                signal: input.signal,
+                headers: {
+                    [OPENSEA_API_KEY_HEADER_NAME]: this.config.apiKey,
+                },
             },
-        });
+        );
         observe?.(response);
         if (response.status === 404) {
             await response.body?.cancel().catch(() => undefined);

@@ -3,11 +3,25 @@ import { CollectionViewsHttpAdapter } from "./http/handlers/collections/collecti
 import type { PublicMediaAdmissionPort } from "./application/use-cases/collections/public-media-admission.js";
 import type { InspectBootstrapSampleUseCase } from "./application/use-cases/bootstrap/inspect-bootstrap-sample.js";
 import { InspectBootstrapSampleHttpAdapter } from "./http/handlers/bootstrap/inspect-bootstrap-sample.js";
+import { CATALOG_MUTATION_RESOURCE } from "./application/security/catalog-mutation-resources.js";
+import { BIDDING_MUTATION_RESOURCE } from "./application/security/command-targets.js";
+import type { InstalledCommandExecutor } from "./application/security/installed-command-executor.js";
 import Fastify, { type FastifyInstance } from "fastify";
 import {
     isPublicDeployment,
     getPublicCollectionScopes,
 } from "@artgod/shared/config/deployment";
+import { getRuntimeBootstrap } from "@artgod/shared/security/runtime-bootstrap";
+import {
+    RUNTIME_SECURITY,
+    type SessionScope,
+} from "@artgod/shared/security/runtime-contract";
+import { NativeApplicationAuthority } from "./infra/security/native-application-authority.js";
+import {
+    authorizeApplicationPort,
+    type AuthorizedApplicationPort,
+} from "./application/security/authorized-application.js";
+import { registerRuntimeSecurity } from "./http/common/runtime-security.js";
 import type { CreateBootstrapRunUseCase } from "./application/use-cases/bootstrap/create-bootstrap-run.js";
 import type { StartPreparedCollectionBootstrapUseCase } from "./application/use-cases/bootstrap/start-prepared-collection-bootstrap.js";
 import type { ApplyBootstrapRunStepActionUseCase } from "./application/use-cases/bootstrap/apply-bootstrap-run-step-action.js";
@@ -55,7 +69,6 @@ import type { GetRuntimeHealthUseCase } from "./application/use-cases/health/get
 import type { ResolveOwnerRefUseCase } from "./application/use-cases/owners/resolve-owner-ref.js";
 import type { ListCollectionBiddingBidBookUseCase } from "./application/use-cases/trading/list-collection-bidding-bid-book.js";
 import type { ListCollectionBiddingPriceTiersUseCase } from "./application/use-cases/trading/list-collection-bidding-price-tiers.js";
-import type { ListBiddingJobCeilingPrefillsUseCase } from "./application/use-cases/trading/list-bidding-job-ceiling-prefills.js";
 import type { GetTokenBiddingJobUseCase } from "./application/use-cases/trading/get-token-bidding-job.js";
 import type { GetTokenBiddingBidBookUseCase } from "./application/use-cases/trading/get-token-bidding-bid-book.js";
 import type { BiddingJobTargetLookupUseCase } from "./application/use-cases/trading/bidding-job-target-lookup.js";
@@ -106,7 +119,6 @@ import { GetRuntimeHealthHttpAdapter } from "./http/handlers/health/get-runtime-
 import { ResolveOwnerRefHttpAdapter } from "./http/handlers/owners/resolve-owner-ref.js";
 import { ListCollectionBiddingBidBookHttpAdapter } from "./http/handlers/trading/list-collection-bidding-bid-book.js";
 import { ListCollectionBiddingPriceTiersHttpAdapter } from "./http/handlers/trading/list-collection-bidding-price-tiers.js";
-import { ListBiddingJobCeilingPrefillsHttpAdapter } from "./http/handlers/trading/list-bidding-job-ceiling-prefills.js";
 import { GetTokenBiddingJobHttpAdapter } from "./http/handlers/trading/get-token-bidding-job.js";
 import { GetTokenBiddingBidBookHttpAdapter } from "./http/handlers/trading/get-token-bidding-bid-book.js";
 import { LookupBiddingJobTargetHttpAdapter } from "./http/handlers/trading/lookup-bidding-job-target.js";
@@ -204,7 +216,6 @@ export function createApiApp(
     updateCollectionCustomizationUseCase: UpdateCollectionCustomizationUseCase,
     listCollectionBiddingBidBookUseCase: ListCollectionBiddingBidBookUseCase,
     listCollectionBiddingPriceTiersUseCase: ListCollectionBiddingPriceTiersUseCase,
-    listBiddingJobCeilingPrefillsUseCase: ListBiddingJobCeilingPrefillsUseCase,
     getTokenBiddingJobUseCase: GetTokenBiddingJobUseCase,
     getTokenBiddingBidBookUseCase: GetTokenBiddingBidBookUseCase,
     biddingJobTargetLookupUseCase: BiddingJobTargetLookupUseCase,
@@ -233,213 +244,516 @@ export function createApiApp(
     competitionPresetReapplyPort: BiddingCompetitionPresetReapplyPort | null = null,
     collectionViews: CollectionViewsUseCase | null = null,
     publicMediaAdmission: PublicMediaAdmissionPort | null = null,
+    commands?: InstalledCommandExecutor,
 ): FastifyInstance {
     const isPublic = isPublicDeployment(deploymentConfig.mode);
     const includePrivateBiddingContext = !isPublic;
 
+    const bootstrap = getRuntimeBootstrap();
+    if (bootstrap) {
+        securityConfig = {
+            allowedHosts: [new URL(bootstrap.userlandOrigin).hostname],
+            allowedOrigins: [bootstrap.userlandOrigin],
+            csrfCookieSecure: true,
+        };
+    }
+    const authority = bootstrap
+        ? new NativeApplicationAuthority(bootstrap)
+        : undefined;
+    if (bootstrap && !bootstrap.tls.server)
+        throw new Error("Backend requires its generation server identity");
     const app = Fastify({
         logger: false,
-    });
+        ...(bootstrap
+            ? {
+                  https: {
+                      ca: bootstrap.tls.caPem,
+                      cert: bootstrap.tls.server!.certificatePem,
+                      key: bootstrap.tls.server!.privateKeyPem,
+                      requestCert: true,
+                      rejectUnauthorized: true,
+                      minVersion: "TLSv1.3" as const,
+                  },
+              }
+            : {}),
+    }) as unknown as FastifyInstance;
+    if (bootstrap && authority) {
+        if (!commands)
+            throw new Error("Installed Backend requires command recovery");
+        registerRuntimeSecurity(app, bootstrap, authority);
+    }
+
+    // Every port handed to an inbound adapter receives the same authority wrapper.
+    function secure<T extends object>(
+        port: T,
+        scope: SessionScope,
+        resource: string,
+        write?: "atomic" | "useCase",
+    ): T | AuthorizedApplicationPort<T> {
+        if (!authority) return port;
+        return authorizeApplicationPort(
+            port,
+            scope,
+            authority,
+            resource,
+            write
+                ? (operation, input) =>
+                      commands!.execute(
+                          operation,
+                          resource,
+                          input,
+                          write === "atomic",
+                      )
+                : undefined,
+        );
+    }
 
     const commonHandlers = createCommonHttpHandlers();
     const createBootstrapRunAdapter = new CreateBootstrapRunHttpAdapter(
-        createBootstrapRunUseCase,
+        secure(
+            createBootstrapRunUseCase,
+            RUNTIME_SECURITY.scopes.catalogConfigure,
+            CATALOG_MUTATION_RESOURCE.createBootstrap,
+            "useCase",
+        ),
     );
     const startCollectionBootstrapAdapter =
         new StartCollectionBootstrapHttpAdapter(
-            startPreparedCollectionBootstrapUseCase,
+            secure(
+                startPreparedCollectionBootstrapUseCase,
+                RUNTIME_SECURITY.scopes.catalogConfigure,
+                CATALOG_MUTATION_RESOURCE.startBootstrap,
+                "useCase",
+            ),
         );
+    // Bootstrap setup may initiate RPC and external fetches even for GETs.
+    // Keep passive run/status reads separate from these operator actions.
     const probeCollectionContractAdapter =
-        new ProbeCollectionContractHttpAdapter(probeCollectionContractUseCase);
+        new ProbeCollectionContractHttpAdapter(
+            secure(
+                probeCollectionContractUseCase,
+                RUNTIME_SECURITY.scopes.catalogConfigure,
+                "probeCollectionContractUseCase",
+            ),
+        );
     const inspectBootstrapSampleAdapter = new InspectBootstrapSampleHttpAdapter(
-        inspectBootstrapSampleUseCase,
+        secure(
+            inspectBootstrapSampleUseCase,
+            RUNTIME_SECURITY.scopes.catalogConfigure,
+            "inspectBootstrapSampleUseCase",
+        ),
     );
     const estimateBootstrapImageCacheAdapter =
         new EstimateBootstrapImageCacheHttpAdapter(
-            estimateBootstrapImageCacheUseCase,
+            secure(
+                estimateBootstrapImageCacheUseCase,
+                RUNTIME_SECURITY.scopes.catalogConfigure,
+                "estimateBootstrapImageCacheUseCase",
+            ),
         );
     const probeOpenSeaCollectionSlugAdapter =
         new ProbeOpenSeaCollectionSlugHttpAdapter(
-            probeOpenSeaCollectionSlugUseCase,
+            secure(
+                probeOpenSeaCollectionSlugUseCase,
+                RUNTIME_SECURITY.scopes.catalogConfigure,
+                "probeOpenSeaCollectionSlugUseCase",
+            ),
         );
     const listBootstrapRunsAdapter = new ListBootstrapRunsHttpAdapter(
-        listBootstrapRunsUseCase,
+        secure(
+            listBootstrapRunsUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "listBootstrapRunsUseCase",
+        ),
     );
     const getBootstrapRunDetailAdapter = new GetBootstrapRunDetailHttpAdapter(
-        getBootstrapRunDetailUseCase,
+        secure(
+            getBootstrapRunDetailUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getBootstrapRunDetailUseCase",
+        ),
     );
     const getBootstrapStatusAdapter = new GetBootstrapStatusHttpAdapter(
-        getBootstrapStatusUseCase,
+        secure(
+            getBootstrapStatusUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getBootstrapStatusUseCase",
+        ),
     );
     const retryBootstrapRunFailedTasksAdapter =
         new RetryBootstrapRunFailedTasksHttpAdapter(
-            retryBootstrapRunFailedTasksUseCase,
+            secure(
+                retryBootstrapRunFailedTasksUseCase,
+                RUNTIME_SECURITY.scopes.catalogConfigure,
+                CATALOG_MUTATION_RESOURCE.retryBootstrap,
+                "useCase",
+            ),
         );
     const applyBootstrapRunStepActionAdapter =
         new ApplyBootstrapRunStepActionHttpAdapter(
-            applyBootstrapRunStepActionUseCase,
+            secure(
+                applyBootstrapRunStepActionUseCase,
+                RUNTIME_SECURITY.scopes.catalogConfigure,
+                CATALOG_MUTATION_RESOURCE.bootstrapStep,
+                "useCase",
+            ),
         );
     const getDefaultChainAdapter = new GetDefaultChainHttpAdapter(
-        getDefaultChainUseCase,
+        secure(
+            getDefaultChainUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getDefaultChainUseCase",
+        ),
     );
     const getRuntimeConfigAdapter = new GetRuntimeConfigHttpAdapter(
-        getRuntimeConfigUseCase,
+        secure(
+            getRuntimeConfigUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getRuntimeConfigUseCase",
+        ),
     );
     const listCollectionsAdapter = new ListCollectionsHttpAdapter(
-        listCollectionsUseCase,
+        secure(
+            listCollectionsUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "listCollectionsUseCase",
+        ),
     );
     const probeCollectionOpenSeaSlugAdapter =
         new ProbeCollectionOpenSeaSlugHttpAdapter(
-            startOpenSeaCollectionSyncUseCase,
+            secure(
+                startOpenSeaCollectionSyncUseCase,
+                RUNTIME_SECURITY.scopes.catalogConfigure,
+                CATALOG_MUTATION_RESOURCE.openSeaSync,
+            ),
         );
     const startCollectionOpenSeaSyncAdapter =
         new StartCollectionOpenSeaSyncHttpAdapter(
-            startOpenSeaCollectionSyncUseCase,
+            secure(
+                startOpenSeaCollectionSyncUseCase,
+                RUNTIME_SECURITY.scopes.catalogConfigure,
+                CATALOG_MUTATION_RESOURCE.openSeaSync,
+                "useCase",
+            ),
         );
     const updateCollectionOpenSeaStreamIngestionAdapter =
         new UpdateCollectionOpenSeaStreamIngestionHttpAdapter(
-            updateOpenSeaStreamIngestionUseCase,
+            secure(
+                updateOpenSeaStreamIngestionUseCase,
+                RUNTIME_SECURITY.scopes.catalogConfigure,
+                CATALOG_MUTATION_RESOURCE.streamIngestion,
+                "atomic",
+            ),
         );
     const getBlockspaceStateAdapter = new GetBlockspaceStateHttpAdapter(
-        getSyncBackfillStateUseCase,
+        secure(
+            getSyncBackfillStateUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getSyncBackfillStateUseCase",
+        ),
     );
     const getBlockspaceRangeSummaryAdapter =
-        new GetBlockspaceRangeSummaryHttpAdapter(getSyncBackfillStateUseCase);
+        new GetBlockspaceRangeSummaryHttpAdapter(
+            secure(
+                getSyncBackfillStateUseCase,
+                RUNTIME_SECURITY.scopes.catalogRead,
+                "getSyncBackfillStateUseCase",
+            ),
+        );
     const publicCollectionRef =
         deploymentConfig.publicCollectionScope?.collectionRef ?? null;
     const publicBlockspaceStatePort =
         publicGetSyncBackfillStateUseCase ?? getSyncBackfillStateUseCase;
     const publicGetBlockspaceStateAdapter = isPublic
         ? new GetBlockspaceStateHttpAdapter(
-              publicBlockspaceStatePort,
+              secure(
+                  publicBlockspaceStatePort,
+                  RUNTIME_SECURITY.scopes.catalogRead,
+                  "publicBlockspaceStatePort",
+              ),
               publicCollectionRef,
               "selected",
           )
         : null;
     const publicGetBlockspaceRangeSummaryAdapter = isPublic
         ? new GetBlockspaceRangeSummaryHttpAdapter(
-              publicBlockspaceStatePort,
+              secure(
+                  publicBlockspaceStatePort,
+                  RUNTIME_SECURITY.scopes.catalogRead,
+                  "publicBlockspaceStatePort",
+              ),
               publicCollectionRef,
           )
         : null;
     const scheduleBlockspaceBackfillAdapter =
-        new ScheduleBlockspaceBackfillHttpAdapter(scheduleSyncBackfillUseCase);
+        new ScheduleBlockspaceBackfillHttpAdapter(
+            secure(
+                scheduleSyncBackfillUseCase,
+                RUNTIME_SECURITY.scopes.catalogConfigure,
+                CATALOG_MUTATION_RESOURCE.backfill,
+                "useCase",
+            ),
+        );
     const purgeCollectionAdapter = new PurgeCollectionHttpAdapter(
-        purgeCollectionUseCase,
+        secure(
+            purgeCollectionUseCase,
+            RUNTIME_SECURITY.scopes.catalogConfigure,
+            CATALOG_MUTATION_RESOURCE.purge,
+            "useCase",
+        ),
     );
     const resolveOwnerRefAdapter = new ResolveOwnerRefHttpAdapter(
-        resolveOwnerRefUseCase,
+        secure(
+            resolveOwnerRefUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "resolveOwnerRefUseCase",
+        ),
     );
     const getCollectionActivityAdapter = new GetCollectionActivityHttpAdapter(
-        getCollectionActivityUseCase,
+        secure(
+            getCollectionActivityUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getCollectionActivityUseCase",
+        ),
     );
     const getActivityEventPreviewAdapter =
-        new GetActivityEventPreviewHttpAdapter(getActivityEventPreviewUseCase);
+        new GetActivityEventPreviewHttpAdapter(
+            secure(
+                getActivityEventPreviewUseCase,
+                RUNTIME_SECURITY.scopes.catalogRead,
+                "getActivityEventPreviewUseCase",
+            ),
+        );
     const getTokenActivityAdapter = new GetTokenActivityHttpAdapter(
-        getTokenActivityUseCase,
+        secure(
+            getTokenActivityUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getTokenActivityUseCase",
+        ),
     );
     const getCollectionCustomizationAdapter =
         new GetCollectionCustomizationHttpAdapter(
-            getCollectionCustomizationUseCase,
+            secure(
+                getCollectionCustomizationUseCase,
+                RUNTIME_SECURITY.scopes.catalogRead,
+                "getCollectionCustomizationUseCase",
+            ),
         );
     const getCollectionTraitCatalogAdapter =
         new GetCollectionTraitCatalogHttpAdapter(
-            getCollectionTraitCatalogUseCase,
+            secure(
+                getCollectionTraitCatalogUseCase,
+                RUNTIME_SECURITY.scopes.catalogRead,
+                "getCollectionTraitCatalogUseCase",
+            ),
         );
     const getCollectionDetailAdapter = new GetCollectionDetailHttpAdapter(
-        getCollectionDetailUseCase,
+        secure(
+            getCollectionDetailUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getCollectionDetailUseCase",
+        ),
     );
     const getCollectionHoldersAdapter = new GetCollectionHoldersHttpAdapter(
-        getCollectionHoldersUseCase,
+        secure(
+            getCollectionHoldersUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getCollectionHoldersUseCase",
+        ),
     );
     const getTokenDetailAdapter = new GetTokenDetailHttpAdapter(
-        getTokenDetailUseCase,
+        secure(
+            getTokenDetailUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getTokenDetailUseCase",
+        ),
     );
     const getTokenCardAdapter = new GetTokenCardHttpAdapter(
-        getTokenCardUseCase,
+        secure(
+            getTokenCardUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getTokenCardUseCase",
+        ),
     );
     const getPriceHistoryAdapter = new GetPriceHistoryHttpAdapter(
-        getPriceHistoryUseCase,
+        secure(
+            getPriceHistoryUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getPriceHistoryUseCase",
+        ),
     );
     const getPriceChartContextAdapter = new GetPriceChartContextHttpAdapter(
-        getPriceChartContextUseCase,
+        secure(
+            getPriceChartContextUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getPriceChartContextUseCase",
+        ),
     );
     const getTokenPreviewAdapter = new GetTokenPreviewHttpAdapter(
-        getTokenPreviewUseCase,
+        secure(
+            getTokenPreviewUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getTokenPreviewUseCase",
+        ),
     );
-    const getTokenUriAdapter = new GetTokenUriHttpAdapter(getTokenUriUseCase);
+    const getTokenUriAdapter = new GetTokenUriHttpAdapter(
+        secure(
+            getTokenUriUseCase,
+            RUNTIME_SECURITY.scopes.catalogRead,
+            "getTokenUriUseCase",
+        ),
+    );
     const updateCollectionCustomizationAdapter =
         new UpdateCollectionCustomizationHttpAdapter(
-            updateCollectionCustomizationUseCase,
+            secure(
+                updateCollectionCustomizationUseCase,
+                RUNTIME_SECURITY.scopes.catalogConfigure,
+                CATALOG_MUTATION_RESOURCE.customization,
+                "useCase",
+            ),
         );
     const listCollectionBiddingBidBookAdapter =
         new ListCollectionBiddingBidBookHttpAdapter(
-            listCollectionBiddingBidBookUseCase,
+            secure(
+                listCollectionBiddingBidBookUseCase,
+                RUNTIME_SECURITY.scopes.biddingRead,
+                "listCollectionBiddingBidBookUseCase",
+            ),
             includePrivateBiddingContext,
         );
     const listCollectionBiddingPriceTiersAdapter =
         new ListCollectionBiddingPriceTiersHttpAdapter(
-            listCollectionBiddingPriceTiersUseCase,
-        );
-    const listBiddingJobCeilingPrefillsAdapter =
-        new ListBiddingJobCeilingPrefillsHttpAdapter(
-            listBiddingJobCeilingPrefillsUseCase,
+            secure(
+                listCollectionBiddingPriceTiersUseCase,
+                RUNTIME_SECURITY.scopes.biddingRead,
+                "listCollectionBiddingPriceTiersUseCase",
+            ),
         );
     const getTokenBiddingJobAdapter = new GetTokenBiddingJobHttpAdapter(
-        getTokenBiddingJobUseCase,
+        secure(
+            getTokenBiddingJobUseCase,
+            RUNTIME_SECURITY.scopes.biddingRead,
+            "getTokenBiddingJobUseCase",
+        ),
     );
     const getTokenBiddingBidBookAdapter = new GetTokenBiddingBidBookHttpAdapter(
-        getTokenBiddingBidBookUseCase,
+        secure(
+            getTokenBiddingBidBookUseCase,
+            RUNTIME_SECURITY.scopes.biddingRead,
+            "getTokenBiddingBidBookUseCase",
+        ),
         includePrivateBiddingContext,
     );
     const lookupBiddingJobTargetAdapter = new LookupBiddingJobTargetHttpAdapter(
-        biddingJobTargetLookupUseCase,
+        secure(
+            biddingJobTargetLookupUseCase,
+            RUNTIME_SECURITY.scopes.biddingRead,
+            "biddingJobTargetLookupUseCase",
+        ),
     );
     const upsertTokenBiddingJobAdapter = new UpsertTokenBiddingJobHttpAdapter(
-        upsertTokenBiddingJobUseCase,
+        secure(
+            upsertTokenBiddingJobUseCase,
+            RUNTIME_SECURITY.scopes.biddingConfigure,
+            BIDDING_MUTATION_RESOURCE.token,
+            "useCase",
+        ),
     );
     const upsertTraitBiddingJobAdapter = new UpsertTraitBiddingJobHttpAdapter(
-        upsertTraitBiddingJobUseCase,
+        secure(
+            upsertTraitBiddingJobUseCase,
+            RUNTIME_SECURITY.scopes.biddingConfigure,
+            BIDDING_MUTATION_RESOURCE.trait,
+            "useCase",
+        ),
     );
     const lookupBatchTokenBiddingJobsAdapter =
         new LookupBatchTokenBiddingJobsHttpAdapter(
-            lookupBatchTokenBiddingJobsUseCase,
+            secure(
+                lookupBatchTokenBiddingJobsUseCase,
+                RUNTIME_SECURITY.scopes.biddingRead,
+                "lookupBatchTokenBiddingJobsUseCase",
+            ),
             includePrivateBiddingContext,
         );
     const upsertBatchTokenBiddingJobsAdapter =
         new UpsertBatchTokenBiddingJobsHttpAdapter(
-            upsertBatchTokenBiddingJobsUseCase,
+            secure(
+                upsertBatchTokenBiddingJobsUseCase,
+                RUNTIME_SECURITY.scopes.biddingConfigure,
+                BIDDING_MUTATION_RESOURCE.batch,
+                "useCase",
+            ),
             includePrivateBiddingContext,
         );
     const upsertCollectionBiddingJobAdapter =
         new UpsertCollectionBiddingJobHttpAdapter(
-            upsertCollectionBiddingJobUseCase,
+            secure(
+                upsertCollectionBiddingJobUseCase,
+                RUNTIME_SECURITY.scopes.biddingConfigure,
+                BIDDING_MUTATION_RESOURCE.collection,
+                "useCase",
+            ),
         );
     const upsertCollectionBiddingPriceTierAdapter =
         new UpsertCollectionBiddingPriceTierHttpAdapter(
-            upsertCollectionBiddingPriceTierUseCase,
+            secure(
+                upsertCollectionBiddingPriceTierUseCase,
+                RUNTIME_SECURITY.scopes.biddingConfigure,
+                BIDDING_MUTATION_RESOURCE.tier,
+                "atomic",
+            ),
         );
     const updateCollectionBiddingSettingsAdapter =
         new UpdateCollectionBiddingSettingsHttpAdapter(
-            updateCollectionBiddingSettingsUseCase,
+            secure(
+                updateCollectionBiddingSettingsUseCase,
+                RUNTIME_SECURITY.scopes.biddingConfigure,
+                BIDDING_MUTATION_RESOURCE.settings,
+                "atomic",
+            ),
         );
     const previewBiddingPriceTierReapplyAdapter =
         new PreviewBiddingPriceTierReapplyHttpAdapter(
-            previewBiddingPriceTierReapplyUseCase,
+            secure(
+                previewBiddingPriceTierReapplyUseCase,
+                RUNTIME_SECURITY.scopes.biddingRead,
+                "previewBiddingPriceTierReapplyUseCase",
+            ),
         );
     const applyBiddingPriceTierReapplyAdapter =
         new ApplyBiddingPriceTierReapplyHttpAdapter(
-            applyBiddingPriceTierReapplyUseCase,
+            secure(
+                applyBiddingPriceTierReapplyUseCase,
+                RUNTIME_SECURITY.scopes.biddingConfigure,
+                BIDDING_MUTATION_RESOURCE.reapplyTier,
+                "useCase",
+            ),
         );
     const archiveTokenBiddingJobAdapter = new ArchiveTokenBiddingJobHttpAdapter(
-        archiveTokenBiddingJobUseCase,
+        secure(
+            archiveTokenBiddingJobUseCase,
+            RUNTIME_SECURITY.scopes.biddingConfigure,
+            BIDDING_MUTATION_RESOURCE.archiveToken,
+            "useCase",
+        ),
     );
     const archiveBiddingJobAdapter = new ArchiveBiddingJobHttpAdapter(
-        archiveBiddingJobUseCase,
+        secure(
+            archiveBiddingJobUseCase,
+            RUNTIME_SECURITY.scopes.biddingConfigure,
+            BIDDING_MUTATION_RESOURCE.archiveJob,
+            "useCase",
+        ),
     );
     const archiveCollectionBiddingPriceTierAdapter =
         new ArchiveCollectionBiddingPriceTierHttpAdapter(
-            archiveCollectionBiddingPriceTierUseCase,
+            secure(
+                archiveCollectionBiddingPriceTierUseCase,
+                RUNTIME_SECURITY.scopes.biddingConfigure,
+                BIDDING_MUTATION_RESOURCE.archiveTier,
+                "atomic",
+            ),
         );
     const getRuntimeHealthAdapter = new GetRuntimeHealthHttpAdapter(
         getRuntimeHealthUseCase,
@@ -448,7 +762,7 @@ export function createApiApp(
 
     registerApiResponseHeaders(app, securityConfig);
     registerBackendHttpObservabilityHooks(app, observability);
-    registerApiSecurityHooks(app, securityConfig);
+    registerApiSecurityHooks(app, securityConfig, Boolean(bootstrap));
     registerApiRoutes(
         app,
         commonHandlers,
@@ -493,7 +807,6 @@ export function createApiApp(
         updateCollectionCustomizationAdapter,
         listCollectionBiddingBidBookAdapter,
         listCollectionBiddingPriceTiersAdapter,
-        listBiddingJobCeilingPrefillsAdapter,
         getTokenBiddingJobAdapter,
         getTokenBiddingBidBookAdapter,
         lookupBiddingJobTargetAdapter,
@@ -520,15 +833,61 @@ export function createApiApp(
             observability,
         },
         competitionPresetsPort
-            ? new BiddingCompetitionPresetsHttpAdapter(competitionPresetsPort)
+            ? new BiddingCompetitionPresetsHttpAdapter({
+                  listCompetitionPresets: (input) =>
+                      secure(
+                          competitionPresetsPort,
+                          RUNTIME_SECURITY.scopes.biddingRead,
+                          BIDDING_MUTATION_RESOURCE.presets,
+                      ).listCompetitionPresets(input),
+                  upsertCompetitionPreset: (input) =>
+                      secure(
+                          competitionPresetsPort,
+                          RUNTIME_SECURITY.scopes.biddingConfigure,
+                          BIDDING_MUTATION_RESOURCE.presets,
+                          "atomic",
+                      ).upsertCompetitionPreset(input),
+                  archiveCompetitionPreset: (input) =>
+                      secure(
+                          competitionPresetsPort,
+                          RUNTIME_SECURITY.scopes.biddingConfigure,
+                          BIDDING_MUTATION_RESOURCE.presets,
+                          "atomic",
+                      ).archiveCompetitionPreset(input),
+              })
             : null,
         competitionPresetReapplyPort
-            ? new BiddingCompetitionPresetReapplyHttpAdapter(
-                  competitionPresetReapplyPort,
-              )
+            ? new BiddingCompetitionPresetReapplyHttpAdapter({
+                  previewCompetitionPresetReapply: (input) =>
+                      secure(
+                          competitionPresetReapplyPort,
+                          RUNTIME_SECURITY.scopes.biddingRead,
+                          BIDDING_MUTATION_RESOURCE.reapplyPreset,
+                      ).previewCompetitionPresetReapply(input),
+                  applyCompetitionPresetReapply: (input) =>
+                      secure(
+                          competitionPresetReapplyPort,
+                          RUNTIME_SECURITY.scopes.biddingConfigure,
+                          BIDDING_MUTATION_RESOURCE.reapplyPreset,
+                          "useCase",
+                      ).applyCompetitionPresetReapply(input),
+              })
             : null,
         collectionViews
-            ? new CollectionViewsHttpAdapter(collectionViews, !isPublic)
+            ? new CollectionViewsHttpAdapter(
+                  secure(
+                      collectionViews,
+                      RUNTIME_SECURITY.scopes.catalogRead,
+                      CATALOG_MUTATION_RESOURCE.collectionViews,
+                  ),
+                  secure(
+                      collectionViews,
+                      RUNTIME_SECURITY.scopes.catalogConfigure,
+                      CATALOG_MUTATION_RESOURCE.collectionViews,
+                      "atomic",
+                  ),
+                  !isPublic,
+              )
             : null,
     );
     registerTokenImageCacheStaticRoutes(

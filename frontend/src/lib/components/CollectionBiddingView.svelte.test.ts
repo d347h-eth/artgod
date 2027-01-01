@@ -3,7 +3,6 @@ import { ORDERBOOK_VENUE } from '@artgod/shared/market-data/orders';
 import { render } from 'svelte/server';
 import { COLLECTION_MEDIA_MODE_OPTIONS, COLLECTION_MEDIA_MODES } from '@artgod/shared/extensions';
 import {
-	TRADING_BIDDING_AUTHORIZATION_STATUS,
 	COLLECTION_BIDDING_BID_BOOK_OWNERSHIP_FILTER,
 	TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE,
 	TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND,
@@ -36,12 +35,12 @@ function marketMaterialization(): ApiBiddingMarketBidMaterialization {
 	};
 }
 
-function ownAuthorizationRequiredMaterialization(): ApiBiddingOwnJobIntentMaterialization {
+function queuedJobMaterialization(): ApiBiddingOwnJobIntentMaterialization {
 	return {
 		kind: TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND.OwnJobIntent,
 		jobId: 'job-token-1',
 		status: TRADING_JOB_STATUS.Enabled,
-		phase: TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.AuthorizationRequired
+		phase: TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Queued
 	};
 }
 
@@ -80,7 +79,6 @@ describe('CollectionBiddingView', () => {
 						lastError: null
 					},
 					biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Inactive,
-					biddingAuthorization: null,
 					ownMakerAddress: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
 					bids: [
 						{
@@ -197,12 +195,7 @@ describe('CollectionBiddingView', () => {
 						lastError: null
 					},
 					biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Active,
-					biddingAuthorization: {
-						status: TRADING_BIDDING_AUTHORIZATION_STATUS.NotIncluded,
-						maxUnitBidWei: null,
-						maxUnitBidEth: null,
-						maxQuantity: null
-					},
+
 					ownMakerAddress: null,
 					bids: [
 						{
@@ -284,7 +277,7 @@ describe('CollectionBiddingView', () => {
 								{
 									orderId: 'job-token-1',
 									source: 'orders',
-									materialization: ownAuthorizationRequiredMaterialization(),
+									materialization: queuedJobMaterialization(),
 									scope: {
 										kind: 'token',
 										label: '#1',
@@ -358,10 +351,8 @@ describe('CollectionBiddingView', () => {
 		expect(body).toContain('<span>0.42 WETH</span>');
 		expect(body).not.toContain('href="/legacy-offer-url"');
 		expect(body).toContain('2 offers');
-		expect(body).toContain('bidding authorization');
-		expect(body).toContain('>not included</span>');
-		expect(body).toContain('bid-book-own-status-authorization_required');
-		expect(body).toContain('>authorization required</span>');
+		expect(body).toContain('bid-book-own-status-queued');
+		expect(body).toContain('>queued</span>');
 		expect(body).toContain('500 tokens');
 		expect(body).toContain('showing 251-251 of 500');
 		expect(body.indexOf('showing 251-251 of 500')).toBeGreaterThan(
@@ -413,7 +404,6 @@ describe('CollectionBiddingView', () => {
 						lastError: null
 					},
 					biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Inactive,
-					biddingAuthorization: null,
 					ownMakerAddress: '0x9999999999999999999999999999999999999999',
 					bids: []
 				},

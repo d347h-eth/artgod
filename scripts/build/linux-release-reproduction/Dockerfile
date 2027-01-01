@@ -23,7 +23,7 @@ LABEL org.opencontainers.image.revision=${ARTGOD_REPRO_REVISION}
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates curl git build-essential pkg-config \
     libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
-    libfuse2 libssl-dev libxdo-dev patchelf squashfs-tools file xdg-utils \
+    libfuse2 libssl-dev libxdo-dev patchelf squashfs-tools libnss3-tools file xdg-utils \
     python3 make g++ xz-utils passwd \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --shell /bin/bash runner

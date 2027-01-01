@@ -4,6 +4,32 @@ use std::path::Path;
 
 use uuid::Uuid;
 
+/// Create or tighten an app-owned directory before exposing any entries.
+/// Never follow a link when changing an existing directory's permissions.
+pub(crate) fn ensure_private_directory(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(path)?;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || metadata.is_symlink() {
+        return Err(std::io::Error::other("Expected a private app directory"));
+    }
+    #[cfg(unix)]
+    if metadata.permissions().mode() & 0o777 != 0o700 {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)?
+            .set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 /// Atomically replaces a private app-data file while preserving restrictive file permissions.
 pub(crate) fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path

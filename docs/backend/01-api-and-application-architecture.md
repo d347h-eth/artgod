@@ -97,29 +97,87 @@ Mutation workflows include:
   the trading recovery scan handles a missed wake-up;
 - a use case validates input, creates a durable bootstrap run, and lets an
   indexer runtime claim the work;
-- manual historical backfill validates/splits a range and publishes its chunks
-  directly, without a durable parent run. Its partial-publication and recovery
+- manual historical backfill validates and splits a range, then queues the chunks
+  for publication without a durable parent run. Its partial-publication and recovery
   limits are documented in [sync](../indexer/04-sync-pipeline.md#large-manual-backfills).
 
 HTTP handlers do not open transactions or call concrete repositories directly.
 Cross-row atomicity belongs behind the use case's outbound port.
 
+### Backend catalog delivery
+
+Backend commits each catalog command in `backend_command_outbox` with the
+accepted change. Queued means accepted for delivery. Only a broker acknowledgement
+or successful filesystem cleanup completes delivery. Worker execution has its
+own lifecycle. Retries keep the original message ID. An acknowledgement lost
+outside the broker's deduplication window can still cause redelivery.
+
+The single publisher selects the oldest eligible command. It keeps order within
+each chain and collection, with a separate sequence for chain-wide backfills.
+An idle poll reads without taking the writer lock. A failed attempt releases
+its slot and waits from one second to one minute with exponential backoff.
+The publisher allows ten attempts of up to 15 seconds each. A clean stop
+releases the interrupted claim for immediate retry and refunds that attempt.
+After a crash the next owner reclaims outstanding work with its attempt
+count intact. Invalid or
+exhausted commands remain in `rejected` with their payload, ID, attempt count,
+failure and timestamp for operator review. The publisher logs the command ID.
+Inspect the cause and downstream state before resubmitting through the owning
+action. An accepted browser receipt never proves downstream delivery.
+
+Cache removal moves the directory to a command-specific sibling before recursive
+deletion. Retried or late removals can only delete the detached copy. Failed
+cleanup can leave that copy on disk. Inspect rejected cleanup records before
+reclaiming it. Outstanding work, oldest age and rejected counts appear in the
+Backend storage sample. The delivery scope index contains only outstanding
+commands. Backend prunes completed delivery copies after seven days. The
+publisher runs cleanup at startup and every 20 minutes in batches of 250,
+yielding for one second between full batches. Unsettled commands and rejected
+evidence keep their payloads and pin their receipts. The storage sample reports
+retained row counts, logical JSON bytes and cleanup lag alongside free disk
+space and WAL allocation. Deleting rows releases space for SQLite reuse.
+
+Backend keeps new request results for at least 30 days after acceptance.
+After each delivery cleanup it removes up to 250 expired receipts that no
+remaining delivery references. In the same transaction, it advances one
+`app_settings` value to cover the creation times of the retired IDs. If
+the clock moves back, an ID at or before that time can recover an existing
+result but cannot start a new write. Older undated receipts and unresolved or
+rejected delivery records have no automatic expiry. The submitted ID also
+limits [replay after deletion](02-http-security-and-deployment-modes.md).
+Cleanup never changes a job, cancellation, order or worker obligation.
+
+The storage sampler reports `backend_command_retained_rows`,
+`backend_command_payload_bytes`, `backend_receipt_retained_rows` and
+`backend_receipt_result_bytes`. The byte gauges measure JSON content, excluding
+index and storage overhead. Check disk space, rejected commands and publisher
+errors if cleanup lag exceeds two sampling intervals. Storage failures roll
+back new transactional writes. Keep the original ID for recovery.
+
 ## Collection Lifecycle Controls and Purge
 
-Current collection controls cover individual bootstrap steps, OpenSea stream
-ingestion, and bidding jobs, but do not establish a common collection shutdown
-boundary. `PurgeCollectionUseCase` checks confirmation, deletes collection data
-in one synchronous transaction through `SqliteCollectionPurgeRepository`, and
-then removes the image-cache directory. It does not wait for producers,
-claimed work, or marketplace cancellation to settle. File cleanup failures are
-logged without a durable recovery step.
+An installed browser with **Manage collections** can purge a prepared or live
+collection after typing `purge`. The same deletion rules apply in development.
+The earlier blanket refusal described in BKL-065 has been lifted. Verified
+shutdown remains outstanding.
 
-The purge deletes bidding commands, runtime state, and cancellation records
-directly, bypassing the normal job archive/cancellation workflow. Deleting the
-SQLite outbox does not retract messages already published to NATS. In-flight
-work can therefore outlive deletion; tables without collection foreign keys
-can accept stale writes afterward. Increasing SQLite retry limits does not
-establish a safe collection lifecycle.
+**Cancel outstanding marketplace orders and verify cancellation before purging.**
+Purge proceeds even with active jobs and unfinished work. It deletes local job
+specs, commands, order tracking and pending cancellations. A live offer can
+still be filled after ArtGod loses the records needed to track or cancel it.
+
+`PurgeCollectionUseCase` commits database deletion, the installed request
+receipt and a durable image-cache cleanup command together. A retry of that
+operation returns its saved result. Already accepted Backend commands and
+messages published to NATS can still run. Workers may recreate data after
+the transaction commits.
+
+Purge does not publish a bidding command wake. Its transaction deletes the
+commands for that collection. Trading checks the durable job revision before
+placement and at offer signing. The existing command poll also removes purged
+jobs and releases unused collection watches even when no command remains.
+There is no cross-process stop acknowledgement. An offer signed before the
+deletion can still reach OpenSea.
 
 ### Deferred Design Constraints
 
@@ -154,8 +212,8 @@ design work, outside the regular SQLite contention baseline. The proposed
   database space reclamation a separate maintenance decision.
 
 Validate the eventual design with concurrent deliveries, restart during
-shutdown/deletion, and late messages after purge. Runtime behavior is unchanged
-by this deferral; the current transaction remains a documented
+shutdown/deletion, and late messages after purge. `BKL-065` remains open. The maintenance
+transaction remains a documented
 [SQLite policy outlier](../development/02-sqlite-write-contention.md#collection-purge-transaction).
 
 ## Query Caching

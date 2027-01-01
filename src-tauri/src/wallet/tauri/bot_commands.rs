@@ -2,24 +2,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use artgod_secret_prompt_protocol::{
-    UnlockBiddingCollectionSummary, UnlockBiddingMandateSummary, UnlockBiddingTokenScopeItem,
-};
-use futures_util::future::{Either, select};
-use futures_util::pin_mut;
+use artgod_secret_prompt_protocol::UnlockBiddingSettings;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use zeroize::Zeroizing;
 
 use crate::desktop_log::append_desktop_log;
 use crate::runtime::{
-    BIDDING_MANDATE_MAX_OFFER_QUANTITY, BackendCollectionCatalog, BackendCollectionCatalogError,
-    BiddingChainIdentity, BiddingCollectionCandidate, BiddingCollectionCatalog,
-    BiddingCollectionMandate, BiddingCollectionMandateDraft, BiddingCollectionTokenScopeSummary,
-    BiddingMandate, BiddingMandateDraft, BiddingStartPolicy, BotCriticalDependencyStatus,
+    BIDDING_OPEN_SEA_SECRET_KEYS, BiddingStartPolicy, BotCriticalDependencyStatus,
     BotRuntimeLaunchConfig, BotRuntimeSnapshot, BotRuntimeState, BotStartReservation,
-    DesktopRuntimeConfig, DesktopWalletConfig, RuntimeManager, bot_runtime_spec,
-    build_trading_secret_envelope, format_wei_as_eth, format_wei_as_gwei,
+    DesktopRuntimeConfig, DesktopWalletConfig, ETHEREUM_MAINNET_CHAIN_ID, RuntimeManager,
+    bot_runtime_spec, build_trading_secret_envelope_with_runtime, format_wei_as_eth,
+    format_wei_as_gwei,
 };
 use crate::wallet::application::use_cases::{
     AssignWalletToBot, AssignWalletToBotError, AssignWalletToBotInput, UnlockWalletForBotStart,
@@ -35,11 +29,6 @@ use crate::wallet::infra::storage::FsWalletStore;
 use super::WalletCommandState;
 use crate::DesktopState;
 
-const BIDDING_OPEN_SEA_SECRET_KEYS: &[&str] = &[
-    "OPENSEA_STREAM_SECRET_KEY",
-    "OPENSEA_BIDDING_SECRET_KEY",
-    "OPENSEA_SNAPSHOT_SECRET_KEY",
-];
 const BOT_LOG_LEVEL_INFO: &str = "info";
 const BOT_LOG_LEVEL_ERROR: &str = "error";
 
@@ -56,8 +45,7 @@ pub struct BotCommandState {
 struct FrozenBotStartContext {
     launch_config: BotRuntimeLaunchConfig,
     assigned_wallet: WalletMetadata,
-    bidding_mandate_draft: Option<BiddingMandateDraftDto>,
-    bidding_mandate: Option<BiddingMandate>,
+    bidding_start_policy: Option<BiddingStartPolicy>,
 }
 
 struct CancelledBotStartStateGuard<'a> {
@@ -135,23 +123,6 @@ impl BotCommandState {
         Ok(bot_dtos)
     }
 
-    async fn load_bidding_collection_catalog(
-        &self,
-        app: &AppHandle,
-    ) -> Result<BiddingCollectionCatalogDto, String> {
-        let runtime_config = DesktopRuntimeConfig::load_or_create(app)?;
-        let reader = BackendCollectionCatalog::new(
-            runtime_config.backend_http_base_url(),
-            &runtime_config.http_fetch_resilience,
-        )
-        .map_err(|error| report_bidding_catalog_error(app, error))?;
-        let catalog = reader
-            .load_bidding_catalog(runtime_config.chain_id)
-            .await
-            .map_err(|error| report_bidding_catalog_error(app, error))?;
-        Ok(BiddingCollectionCatalogDto::from_domain(&catalog))
-    }
-
     fn assign_wallet(
         &self,
         app: &AppHandle,
@@ -207,9 +178,8 @@ impl BotCommandState {
         app: &AppHandle,
         runtime: &RuntimeManager,
         bot_kind: BotKind,
-        bidding_mandate_draft: Option<BiddingMandateDraftDto>,
     ) -> Result<BotRuntimeDto, String> {
-        // Reserve the bot generation before any prompt, catalog read, decrypt, or spawn can yield.
+        // Reserve the bot generation before waiting on dependencies or starting wallet unlock.
         let reservation = runtime.begin_bot_unlock(app, bot_kind)?;
         let _cancelled_start_state = CancelledBotStartStateGuard {
             app,
@@ -261,27 +231,37 @@ impl BotCommandState {
             return self.fail_bot_start(app, runtime, &reservation, error);
         }
 
-        // Re-resolve browser-proposed ids immediately before native authorization.
-        let frozen_bidding_mandate_draft = bidding_mandate_draft.clone();
-        let resolve_bidding_mandate = resolve_bidding_start_mandate(
-            app,
-            &runtime_config,
-            &launch_config.process_env,
-            bot_kind,
-            bidding_mandate_draft,
-        );
-        let (bidding_mandate, prompt_mandate) =
-            match await_bot_start_operation(&reservation, resolve_bidding_mandate).await {
-                Ok(authority) => authority,
-                Err(error) => {
-                    return self.fail_bot_start(app, runtime, &reservation, error);
+        // Only the assigned wallet and process-wide settings are frozen at unlock.
+        // The bot loads its own job schedule after accepting the secret envelope.
+        let bidding_start_policy = match bot_kind {
+            BotKind::Bidding => {
+                if launch_config.chain_id != ETHEREUM_MAINNET_CHAIN_ID {
+                    return self.fail_bot_start(
+                        app,
+                        runtime,
+                        &reservation,
+                        "Bidding requires Ethereum mainnet. Check the configured chain.".to_owned(),
+                    );
                 }
-            };
+                match BiddingStartPolicy::from_process_env(&launch_config.process_env) {
+                    Ok(policy) => Some(policy),
+                    Err(error) => return self.fail_bot_start(app, runtime, &reservation, error),
+                }
+            }
+            BotKind::Sniping => None,
+        };
+        let prompt_settings = match bidding_start_policy
+            .as_ref()
+            .map(build_prompt_settings)
+            .transpose()
+        {
+            Ok(settings) => settings,
+            Err(error) => return self.fail_bot_start(app, runtime, &reservation, error),
+        };
         let frozen = FrozenBotStartContext {
             launch_config,
             assigned_wallet,
-            bidding_mandate_draft: frozen_bidding_mandate_draft,
-            bidding_mandate,
+            bidding_start_policy,
         };
 
         let prompt_output = match self
@@ -291,7 +271,7 @@ impl BotCommandState {
                 frozen.assigned_wallet.label.as_str().to_owned(),
                 frozen.assigned_wallet.address.as_str().to_owned(),
                 bot_runtime_spec(bot_kind).startup_reason.to_owned(),
-                prompt_mandate,
+                prompt_settings,
                 &reservation,
             )
             .await
@@ -350,10 +330,9 @@ impl BotCommandState {
             }
         };
 
-        // Reject any config, assignment, authorization, or core change before decrypting.
-        if let Err(error) = self
-            .validate_frozen_bot_start_context(app, runtime, &reservation, &frozen)
-            .await
+        // Reject any config, assignment or core change before decrypting.
+        if let Err(error) =
+            self.validate_frozen_bot_start_context(app, runtime, &reservation, &frozen)
         {
             return self.fail_bot_start(app, runtime, &reservation, error);
         }
@@ -403,20 +382,27 @@ impl BotCommandState {
         }
 
         // Strong KDF work may outlive a stop request; fence every input again before handoff.
-        if let Err(error) = self
-            .validate_frozen_bot_start_context(app, runtime, &reservation, &frozen)
-            .await
+        if let Err(error) =
+            self.validate_frozen_bot_start_context(app, runtime, &reservation, &frozen)
         {
             return self.fail_bot_start(app, runtime, &reservation, error);
         }
 
-        let secret_envelope = build_trading_secret_envelope(
+        let runtime_bootstrap = match runtime
+            .userland
+            .bootstrap(bot_runtime_spec(bot_kind).process_name)
+        {
+            Ok(bootstrap) => bootstrap,
+            Err(error) => return self.fail_bot_start(app, runtime, &reservation, error),
+        };
+        let secret_envelope = build_trading_secret_envelope_with_runtime(
             &unlocked_wallet.metadata.wallet_id,
             unlocked_wallet.metadata.address.as_str(),
             bot_kind,
             frozen.launch_config.chain_id,
-            frozen.bidding_mandate.as_ref(),
+            frozen.bidding_start_policy.as_ref(),
             &unlocked_wallet.private_key,
+            Some(&runtime_bootstrap),
         )
         .map_err(|error| {
             append_desktop_log(
@@ -434,10 +420,10 @@ impl BotCommandState {
         if let Err(error) = runtime.validate_bot_start(&reservation) {
             return self.fail_bot_start(app, runtime, &reservation, error);
         }
-        runtime.set_reserved_bot_bidding_mandate(
+        runtime.set_reserved_bot_bidding_start_policy(
             app,
             &reservation,
-            frozen.bidding_mandate.clone(),
+            frozen.bidding_start_policy.clone(),
         )?;
         runtime.set_reserved_bot_runtime_state(
             app,
@@ -465,7 +451,7 @@ impl BotCommandState {
         self.get_bot_runtime_dto(app, runtime, bot_kind)
     }
 
-    async fn validate_frozen_bot_start_context(
+    fn validate_frozen_bot_start_context(
         &self,
         app: &AppHandle,
         runtime: &RuntimeManager,
@@ -498,38 +484,6 @@ impl BotCommandState {
             );
         }
 
-        // Re-resolve canonical identities and caps without replacing what the prompt reviewed.
-        let resolve_bidding_mandate = resolve_bidding_start_mandate(
-            app,
-            &current_runtime_config,
-            &current_launch_config.process_env,
-            reservation.bot_kind(),
-            frozen.bidding_mandate_draft.clone(),
-        );
-        let (current_bidding_mandate, _) =
-            await_bot_start_operation(reservation, resolve_bidding_mandate).await?;
-        ensure_bidding_authorization_unchanged(
-            current_bidding_mandate.as_ref(),
-            frozen.bidding_mandate.as_ref(),
-        )?;
-
-        // Re-read native inputs after the asynchronous catalog lookup closes its race window.
-        let latest_runtime_config = DesktopRuntimeConfig::load_or_create(app)?;
-        let latest_launch_config = latest_runtime_config
-            .bot_runtime_launch_config(*bot_runtime_spec(reservation.bot_kind()))
-            .map_err(|error| {
-                append_desktop_log(
-                    app,
-                    BOT_LOG_LEVEL_ERROR,
-                    &format!("Trading bot final revalidation failed: {error}"),
-                );
-                "Trading bot runtime failed security validation. See desktop-app logs.".to_owned()
-            })?;
-        if latest_launch_config != frozen.launch_config {
-            return Err(
-                "Desktop configuration changed. Review it, then start the bot again.".to_owned(),
-            );
-        }
         let current_wallet = self.load_assigned_wallet(reservation.bot_kind())?;
         if current_wallet.wallet_id != frozen.assigned_wallet.wallet_id
             || current_wallet.address != frozen.assigned_wallet.address
@@ -631,165 +585,34 @@ impl BotCommandState {
                 .map(BotCriticalDependencyStatusDto::from_runtime)
                 .collect(),
             assigned_wallet,
-            bidding_mandate: snapshot
-                .bidding_mandate
-                .as_ref()
-                .map(BiddingMandateDto::from_domain),
+            bidding_start_policy: snapshot.bidding_start_policy.clone(),
         }
     }
 }
 
-// Rejects any drift in the complete policy and collection authority reviewed natively.
-fn ensure_bidding_authorization_unchanged(
-    current: Option<&BiddingMandate>,
-    reviewed: Option<&BiddingMandate>,
-) -> Result<(), String> {
-    if current != reviewed {
-        return Err(
-            "Bidding authorization details changed. Review them, then start the bot again."
-                .to_owned(),
-        );
-    }
-    Ok(())
-}
-
-async fn await_bot_start_operation<T>(
-    reservation: &BotStartReservation,
-    operation: impl Future<Output = Result<T, String>>,
-) -> Result<T, String> {
-    let cancellation = reservation.cancelled();
-    pin_mut!(operation);
-    pin_mut!(cancellation);
-    match select(operation, cancellation).await {
-        Either::Left((result, _)) => result,
-        Either::Right(((), _)) => Err("Bot start was cancelled.".to_owned()),
-    }
-}
-
-async fn resolve_bidding_start_mandate(
-    app: &AppHandle,
-    runtime_config: &DesktopRuntimeConfig,
-    frozen_process_env: &std::collections::HashMap<String, String>,
-    bot_kind: BotKind,
-    draft: Option<BiddingMandateDraftDto>,
-) -> Result<(Option<BiddingMandate>, Option<UnlockBiddingMandateSummary>), String> {
-    match bot_kind {
-        BotKind::Bidding => {
-            let draft = draft
-                .ok_or_else(|| "Select at least one collection to authorize bidding.".to_owned())?;
-            let start_policy = BiddingStartPolicy::from_process_env(frozen_process_env)?;
-            let catalog = load_canonical_bidding_catalog(app, runtime_config).await?;
-            let mandate = BiddingMandate::resolve(
-                runtime_config.chain_id,
-                start_policy,
-                draft.into_domain(),
-                catalog.collections,
-            )?;
-            let prompt_summary =
-                build_prompt_mandate_summary(&mandate, catalog.chain.name.as_str())?;
-            Ok((Some(mandate), Some(prompt_summary)))
-        }
-        BotKind::Sniping => {
-            if draft.is_some() {
-                return Err("Sniping bot start cannot include a bidding mandate.".to_owned());
-            }
-            Ok((None, None))
-        }
-    }
-}
-
-async fn load_canonical_bidding_catalog(
-    app: &AppHandle,
-    runtime_config: &DesktopRuntimeConfig,
-) -> Result<BiddingCollectionCatalog, String> {
-    // Re-read canonical identities and current-job eligibility through the shared HTTP policy.
-    let catalog = BackendCollectionCatalog::new(
-        runtime_config.backend_http_base_url(),
-        &runtime_config.http_fetch_resilience,
-    )
-    .map_err(|error| report_bidding_catalog_error(app, error))?;
-    catalog
-        .load_bidding_catalog(runtime_config.chain_id)
-        .await
-        .map_err(|error| report_bidding_catalog_error(app, error))
-}
-
-fn report_bidding_catalog_error(app: &AppHandle, error: BackendCollectionCatalogError) -> String {
-    append_desktop_log(
-        app,
-        BOT_LOG_LEVEL_ERROR,
-        &format!("Bidding collection catalog failed: {}", error.detail()),
-    );
-    error.user_message().to_owned()
-}
-
-fn build_prompt_mandate_summary(
-    mandate: &BiddingMandate,
-    chain_name: &str,
-) -> Result<UnlockBiddingMandateSummary, String> {
-    let collections = mandate
-        .collections
-        .iter()
-        .map(|collection| {
-            Ok(UnlockBiddingCollectionSummary {
-                collection_id: collection.collection_id,
-                artgod_slug: collection.artgod_slug.clone(),
-                contract_address: collection.contract_address.clone(),
-                opensea_slug: collection.opensea_slug.clone(),
-                token_scope_label: collection.token_scope.label.clone(),
-                token_scope_items: collection
-                    .token_scope
-                    .items
-                    .iter()
-                    .map(|item| UnlockBiddingTokenScopeItem {
-                        label: item.label.clone(),
-                        value: item.value.clone(),
-                    })
-                    .collect(),
-                max_unit_bid_eth: format_wei_as_eth(collection.max_unit_bid_wei.as_str())?,
-                max_quantity: collection.max_quantity,
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-
-    Ok(UnlockBiddingMandateSummary {
-        chain_id: mandate.chain_id,
-        chain_name: chain_name.to_owned(),
-        weth_allowance_cap_eth: format_wei_as_eth(
-            mandate.start_policy.weth_allowance_cap_wei.as_str(),
-        )?,
+fn build_prompt_settings(policy: &BiddingStartPolicy) -> Result<UnlockBiddingSettings, String> {
+    Ok(UnlockBiddingSettings {
+        chain_id: ETHEREUM_MAINNET_CHAIN_ID,
+        chain_name: "Ethereum".to_owned(),
+        weth_allowance_cap_eth: format_wei_as_eth(policy.weth_allowance_cap_wei.as_str())?,
         min_priority_fee_per_gas_gwei: format_wei_as_gwei(
-            mandate
-                .start_policy
-                .weth_approval
-                .min_priority_fee_per_gas_wei
-                .as_str(),
+            policy.weth_approval.min_priority_fee_per_gas_wei.as_str(),
         )?,
         max_fee_per_gas_gwei: format_wei_as_gwei(
-            mandate
-                .start_policy
-                .weth_approval
-                .max_fee_per_gas_wei
-                .as_str(),
+            policy.weth_approval.max_fee_per_gas_wei.as_str(),
         )?,
         max_total_gas_fee_eth: format_wei_as_eth(
-            mandate
-                .start_policy
-                .weth_approval
-                .max_total_gas_fee_wei
-                .as_str(),
+            policy.weth_approval.max_total_gas_fee_wei.as_str(),
         )?,
         onchain_cancel_max_gas_fee_eth: format_wei_as_eth(
-            mandate.start_policy.onchain_cancel_max_gas_fee_wei.as_str(),
+            policy.onchain_cancel_max_gas_fee_wei.as_str(),
         )?,
-        pending_nonce_policy: mandate
-            .start_policy
+        pending_nonce_policy: policy
             .weth_approval
             .pending_nonce_policy
             .review_text()
             .to_owned(),
-        trait_offers_enabled: mandate.start_policy.trust_open_sea_signed_zone_trait_offers,
-        collections,
+        trait_offers_enabled: policy.trust_open_sea_signed_zone_trait_offers,
     })
 }
 
@@ -845,187 +668,7 @@ pub struct BotRuntimeDto {
     disabled_reason: Option<String>,
     critical_dependencies: Vec<BotCriticalDependencyStatusDto>,
     assigned_wallet: Option<BotAssignedWalletDto>,
-    bidding_mandate: Option<BiddingMandateDto>,
-}
-
-/// Admin transport shape for one canonical bidding collection candidate.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BiddingCollectionCandidateDto {
-    chain_id: u64,
-    collection_id: u64,
-    artgod_slug: String,
-    contract_address: String,
-    opensea_slug: String,
-    token_scope: BiddingTokenScopeSummaryDto,
-    job_ceiling_prefill_eth: String,
-}
-
-/// Admin transport shape for canonical bidding chain context and collections.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BiddingCollectionCatalogDto {
-    chain: BiddingChainIdentityDto,
-    max_offer_quantity: u32,
-    collections: Vec<BiddingCollectionCandidateDto>,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BiddingChainIdentityDto {
-    chain_id: u64,
-    name: String,
-}
-
-/// Admin transport shape for a proposed native bidding mandate.
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BiddingMandateDraftDto {
-    collections: Vec<BiddingCollectionMandateDraftDto>,
-}
-
-/// Admin transport shape for one proposed collection price cap.
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BiddingCollectionMandateDraftDto {
-    collection_id: u64,
-    max_unit_bid_eth: String,
-}
-
-/// Admin transport shape for the authority held by the active process.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BiddingMandateDto {
-    chain_id: u64,
-    start_policy: BiddingStartPolicy,
-    collections: Vec<BiddingCollectionMandateDto>,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BiddingCollectionMandateDto {
-    collection_id: u64,
-    artgod_slug: String,
-    contract_address: String,
-    opensea_slug: String,
-    token_scope: BiddingTokenScopeSummaryDto,
-    max_unit_bid_wei: String,
-    max_quantity: u32,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BiddingTokenScopeSummaryDto {
-    label: String,
-    items: Vec<BiddingTokenScopeItemDto>,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BiddingTokenScopeItemDto {
-    label: String,
-    value: String,
-}
-
-impl BiddingMandateDraftDto {
-    fn into_domain(self) -> BiddingMandateDraft {
-        BiddingMandateDraft {
-            collections: self
-                .collections
-                .into_iter()
-                .map(|collection| BiddingCollectionMandateDraft {
-                    collection_id: collection.collection_id,
-                    max_unit_bid_eth: collection.max_unit_bid_eth,
-                })
-                .collect(),
-        }
-    }
-}
-
-impl BiddingCollectionCandidateDto {
-    fn from_domain(candidate: &BiddingCollectionCandidate, job_ceiling_prefill_eth: &str) -> Self {
-        Self {
-            chain_id: candidate.chain_id,
-            collection_id: candidate.collection_id,
-            artgod_slug: candidate.artgod_slug.clone(),
-            contract_address: candidate.contract_address.clone(),
-            opensea_slug: candidate.opensea_slug.clone(),
-            token_scope: BiddingTokenScopeSummaryDto::from_domain(&candidate.token_scope),
-            job_ceiling_prefill_eth: job_ceiling_prefill_eth.to_owned(),
-        }
-    }
-}
-
-impl BiddingCollectionCatalogDto {
-    fn from_domain(catalog: &BiddingCollectionCatalog) -> Self {
-        Self {
-            chain: BiddingChainIdentityDto::from_domain(&catalog.chain),
-            max_offer_quantity: BIDDING_MANDATE_MAX_OFFER_QUANTITY,
-            collections: catalog
-                .collections
-                .iter()
-                .map(|candidate| {
-                    BiddingCollectionCandidateDto::from_domain(
-                        candidate,
-                        catalog.job_ceiling_prefill_eth(candidate.collection_id),
-                    )
-                })
-                .collect(),
-        }
-    }
-}
-
-impl BiddingChainIdentityDto {
-    fn from_domain(chain: &BiddingChainIdentity) -> Self {
-        Self {
-            chain_id: chain.chain_id,
-            name: chain.name.clone(),
-        }
-    }
-}
-
-impl BiddingMandateDto {
-    fn from_domain(mandate: &BiddingMandate) -> Self {
-        Self {
-            chain_id: mandate.chain_id,
-            start_policy: mandate.start_policy.clone(),
-            collections: mandate
-                .collections
-                .iter()
-                .map(BiddingCollectionMandateDto::from_domain)
-                .collect(),
-        }
-    }
-}
-
-impl BiddingCollectionMandateDto {
-    fn from_domain(collection: &BiddingCollectionMandate) -> Self {
-        Self {
-            collection_id: collection.collection_id,
-            artgod_slug: collection.artgod_slug.clone(),
-            contract_address: collection.contract_address.clone(),
-            opensea_slug: collection.opensea_slug.clone(),
-            token_scope: BiddingTokenScopeSummaryDto::from_domain(&collection.token_scope),
-            max_unit_bid_wei: collection.max_unit_bid_wei.clone(),
-            max_quantity: collection.max_quantity,
-        }
-    }
-}
-
-impl BiddingTokenScopeSummaryDto {
-    fn from_domain(scope: &BiddingCollectionTokenScopeSummary) -> Self {
-        Self {
-            label: scope.label.clone(),
-            items: scope
-                .items
-                .iter()
-                .map(|item| BiddingTokenScopeItemDto {
-                    label: item.label.clone(),
-                    value: item.value.clone(),
-                })
-                .collect(),
-        }
-    }
+    bidding_start_policy: Option<BiddingStartPolicy>,
 }
 
 impl BotKindDto {
@@ -1266,15 +909,6 @@ pub fn bot_list(
 }
 
 #[tauri::command]
-pub async fn bot_list_bidding_collections(
-    app: AppHandle,
-    state: State<'_, BotCommandState>,
-) -> Result<BiddingCollectionCatalogDto, String> {
-    let command_state = state.inner().clone();
-    command_state.load_bidding_collection_catalog(&app).await
-}
-
-#[tauri::command]
 pub fn bot_assign_wallet(
     app: AppHandle,
     desktop: State<'_, DesktopState>,
@@ -1291,16 +925,10 @@ pub async fn bot_start(
     desktop: State<'_, DesktopState>,
     state: State<'_, BotCommandState>,
     bot_kind: BotKindDto,
-    bidding_mandate: Option<BiddingMandateDraftDto>,
 ) -> Result<BotRuntimeDto, String> {
     let command_state = state.inner().clone();
     command_state
-        .start_bot(
-            &app,
-            &desktop.runtime,
-            bot_kind.into_domain(),
-            bidding_mandate,
-        )
+        .start_bot(&app, &desktop.runtime, bot_kind.into_domain())
         .await
 }
 
@@ -1333,152 +961,27 @@ pub async fn bot_stop(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
-    use serde_json::json;
-
-    use super::{
-        BiddingCollectionCatalogDto, BiddingMandateDraftDto, BiddingMandateDto,
-        ensure_bidding_authorization_unchanged,
-    };
-    use crate::runtime::{
-        BiddingChainIdentity, BiddingCollectionCandidate, BiddingCollectionCatalog,
-        BiddingCollectionMandate, BiddingCollectionTokenScopeSummary, BiddingMandate,
-        BiddingPendingNoncePolicy, BiddingStartPolicy, BiddingWethApprovalPolicy,
-    };
-
-    fn bidding_mandate() -> BiddingMandate {
-        BiddingMandate {
-            chain_id: 1,
-            start_policy: BiddingStartPolicy {
-                weth_allowance_cap_wei: "500000000000000000".to_owned(),
-                trust_open_sea_signed_zone_trait_offers: true,
-                weth_approval: BiddingWethApprovalPolicy {
-                    min_priority_fee_per_gas_wei: "100000000".to_owned(),
-                    max_fee_per_gas_wei: "10000000000".to_owned(),
-                    max_total_gas_fee_wei: "10000000000000000".to_owned(),
-                    pending_nonce_policy: BiddingPendingNoncePolicy::Fail,
-                },
-                onchain_cancel_max_gas_fee_wei: "10000000000000000".to_owned(),
-            },
-            collections: vec![BiddingCollectionMandate {
-                collection_id: 7,
-                artgod_slug: "example".to_owned(),
-                contract_address: "0x1111111111111111111111111111111111111111".to_owned(),
-                opensea_slug: "example-opensea".to_owned(),
-                token_scope: BiddingCollectionTokenScopeSummary {
-                    label: "all contract tokens".to_owned(),
-                    items: Vec::new(),
-                },
-                max_unit_bid_wei: "1250000000000000000".to_owned(),
-                max_quantity: 1,
-            }],
-        }
-    }
+    use super::*;
 
     #[test]
-    fn bidding_draft_rejects_browser_offer_quantity_override() {
-        let draft = json!({
-            "collections": [{
-                "collectionId": 7,
-                "maxUnitBidEth": "1",
-                "maxQuantity": 99
-            }]
-        });
-
-        assert!(serde_json::from_value::<BiddingMandateDraftDto>(draft).is_err());
-    }
-
-    #[test]
-    fn admin_catalog_adds_job_ceiling_prefill_without_changing_canonical_identity() {
-        let catalog = BiddingCollectionCatalog::from_candidates_and_job_prefills(
-            BiddingChainIdentity {
-                chain_id: 1,
-                name: "Ethereum".to_owned(),
-            },
-            vec![BiddingCollectionCandidate {
-                chain_id: 1,
-                collection_id: 7,
-                artgod_slug: "example".to_owned(),
-                contract_address: "0x1111111111111111111111111111111111111111".to_owned(),
-                opensea_slug: "example-opensea".to_owned(),
-                token_scope: BiddingCollectionTokenScopeSummary {
-                    label: "all contract tokens".to_owned(),
-                    items: Vec::new(),
-                },
-            }],
-            HashMap::from([(7, "1.25".to_owned())]),
-        );
-        let dto = BiddingCollectionCatalogDto::from_domain(&catalog);
-
-        let value = serde_json::to_value(dto).unwrap();
-        assert_eq!(value["collections"][0]["jobCeilingPrefillEth"], "1.25");
-        assert_eq!(value["collections"][0]["collectionId"], 7);
+    fn wallet_review_uses_the_same_limits_as_the_trading_frame() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../trading/src/runtime/fixtures/secret-envelope-v5.json"
+        ))
+        .unwrap();
+        let limits: BiddingStartPolicy =
+            serde_json::from_value(fixture["biddingStartPolicy"].clone()).unwrap();
+        let review = build_prompt_settings(&limits).unwrap();
+        assert_eq!(review.chain_id, fixture["chainId"].as_u64().unwrap());
+        assert_eq!(review.weth_allowance_cap_eth, "0.5");
+        assert_eq!(review.min_priority_fee_per_gas_gwei, "0.1");
+        assert_eq!(review.max_fee_per_gas_gwei, "10");
+        assert_eq!(review.max_total_gas_fee_eth, "0.01");
+        assert_eq!(review.onchain_cancel_max_gas_fee_eth, "0.01");
+        assert!(review.trait_offers_enabled);
         assert_eq!(
-            value["collections"][0]["contractAddress"],
-            "0x1111111111111111111111111111111111111111"
+            serde_json::to_value(limits).unwrap(),
+            fixture["biddingStartPolicy"]
         );
-    }
-
-    #[test]
-    fn active_mandate_dto_carries_the_generation_frozen_start_policy() {
-        let mandate = bidding_mandate();
-
-        let value = serde_json::to_value(BiddingMandateDto::from_domain(&mandate)).unwrap();
-        assert_eq!(
-            value["startPolicy"]["wethAllowanceCapWei"],
-            "500000000000000000"
-        );
-        assert_eq!(
-            value["startPolicy"]["wethApproval"]["pendingNoncePolicy"],
-            "fail"
-        );
-        assert_eq!(
-            value["startPolicy"]["onchainCancelMaxGasFeeWei"],
-            "10000000000000000"
-        );
-    }
-
-    #[test]
-    fn start_revalidation_rejects_every_mutable_start_policy_field() {
-        let reviewed = bidding_mandate();
-        let mut mutations = Vec::new();
-
-        let mut allowance = reviewed.clone();
-        allowance.start_policy.weth_allowance_cap_wei = "1".to_owned();
-        mutations.push(allowance);
-
-        let mut trait_trust = reviewed.clone();
-        trait_trust
-            .start_policy
-            .trust_open_sea_signed_zone_trait_offers = false;
-        mutations.push(trait_trust);
-
-        let mut minimum_priority_fee = reviewed.clone();
-        minimum_priority_fee
-            .start_policy
-            .weth_approval
-            .min_priority_fee_per_gas_wei = "1".to_owned();
-        mutations.push(minimum_priority_fee);
-
-        let mut maximum_fee = reviewed.clone();
-        maximum_fee.start_policy.weth_approval.max_fee_per_gas_wei = "2".to_owned();
-        mutations.push(maximum_fee);
-
-        let mut total_fee = reviewed.clone();
-        total_fee.start_policy.weth_approval.max_total_gas_fee_wei = "3".to_owned();
-        mutations.push(total_fee);
-
-        let mut onchain_cancel_fee = reviewed.clone();
-        onchain_cancel_fee
-            .start_policy
-            .onchain_cancel_max_gas_fee_wei = "0".to_owned();
-        mutations.push(onchain_cancel_fee);
-
-        for current in mutations {
-            assert!(
-                ensure_bidding_authorization_unchanged(Some(&current), Some(&reviewed)).is_err()
-            );
-        }
     }
 }

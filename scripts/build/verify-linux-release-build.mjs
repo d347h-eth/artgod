@@ -28,13 +28,17 @@ function yarnOutput(label, scriptName, outputDirectory) {
     return Object.freeze({ ...yarn(label, scriptName), outputDirectory });
 }
 function cargo(label, ...args) {
+    return testCrate(label, DESKTOP_CARGO_PROJECTS.Desktop, ...args);
+}
+
+function testCrate(label, project, ...args) {
     return Object.freeze({
         label,
         command: "cargo",
         args: Object.freeze([
             "test",
             "--manifest-path",
-            DESKTOP_CARGO_PROJECTS.Desktop.manifestPath,
+            project.manifestPath,
             "--locked",
             ...args,
         ]),
@@ -66,6 +70,10 @@ export const LINUX_RELEASE_BUILD_CHECKS = Object.freeze({
             "Test Admin WebView shell ACL",
             "--test",
             "webview_capability_security",
+        ),
+        testCrate(
+            "Test Linux browser trust and identity",
+            DESKTOP_CARGO_PROJECTS.RuntimeIdentity,
         ),
         cargo(
             "Test Linux runtime resource layout",

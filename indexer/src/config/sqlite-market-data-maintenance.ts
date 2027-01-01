@@ -1,11 +1,11 @@
 import dotenv from "dotenv";
-import { resolveRuntimeEnvPath } from "@artgod/shared/utils";
+import { hydrateRuntimeEnv } from "@artgod/shared/utils/runtime-env";
 import { resolveProjectPath } from "@artgod/shared/utils/paths";
 import { parseRequiredString } from "@artgod/shared/utils/env";
 import { parseArgs } from "node:util";
 import runtime from "@artgod/shared/market-data/recovery-runtime" with { type: "json" };
 
-dotenv.config({ path: resolveRuntimeEnvPath() });
+hydrateRuntimeEnv(dotenv.config);
 
 /** Recovery does not need marketplace keys, RPC endpoints or wallet configuration. */
 export function loadSqliteMarketDataMaintenanceConfig(

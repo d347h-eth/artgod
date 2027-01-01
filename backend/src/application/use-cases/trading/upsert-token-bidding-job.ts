@@ -1,4 +1,8 @@
 import type { ChainRecord, CollectionListItem } from "@artgod/shared/types";
+import {
+    DIRECT_MUTATION_UNIT,
+    type MutationUnitOfWorkPort,
+} from "../../security/mutation-unit-of-work.js";
 import type {
     BiddingJobsRepositoryPort,
     UpsertTokenBiddingJobInput as PersistedUpsertTokenBiddingJobInput,
@@ -9,14 +13,16 @@ import {
 } from "./bidding-job-pricing.js";
 import type { UpsertTokenBiddingJobOutput } from "./types.js";
 import {
+    assertBiddingJobAdmission,
     mapPersistedTokenBiddingJobToView,
     type TokenBiddingJobMutationStatus,
 } from "./types.js";
 import { assertTokenMarketplaceBiddingSupported } from "./token-marketplace-bidding.js";
-import type { TradingJobCommandSignalPort } from "./trading-job-command-signal-port.js";
+import {
+    commitBiddingMutation,
+    type TradingJobCommandSignalPort,
+} from "./trading-job-command-signal-port.js";
 export type { UpsertTokenBiddingJobOutput } from "./types.js";
-
-type MaybePromise<T> = T | Promise<T>;
 
 export type UpsertTokenBiddingJobInput = {
     chainRef: string;
@@ -47,10 +53,10 @@ export class UpsertTokenBiddingJobUseCase {
                 chainId: number;
                 collectionId: number;
                 tokenId: string;
-            }): MaybePromise<{
+            }): {
                 tokenId: string;
                 marketplaceBiddingSupported: boolean;
-            }>;
+            };
         },
         readonly biddingJobsRepositoryPort: Pick<
             BiddingJobsRepositoryPort,
@@ -58,11 +64,20 @@ export class UpsertTokenBiddingJobUseCase {
         >,
         readonly biddingPriceTiersRepositoryPort: BiddingJobPriceTierReadPort,
         readonly tradingJobCommandSignalPort: TradingJobCommandSignalPort,
+        private readonly mutationUnit: MutationUnitOfWorkPort = DIRECT_MUTATION_UNIT,
     ) {}
 
     async upsertTokenBiddingJob(
         input: UpsertTokenBiddingJobInput,
     ): Promise<UpsertTokenBiddingJobOutput> {
+        return commitBiddingMutation(
+            this.mutationUnit,
+            this.tradingJobCommandSignalPort,
+            () => this.write(input),
+        );
+    }
+
+    private write(input: UpsertTokenBiddingJobInput) {
         // Resolve the requested chain against the configured backend default.
         const chain = this.chainRefResolverPort.resolveChainRef(
             input.chainRef,
@@ -73,8 +88,9 @@ export class UpsertTokenBiddingJobUseCase {
             chain.publicChainId,
             input.collectionRef,
         );
+        assertBiddingJobAdmission(collection, input.status);
         // Verify the token exists in this collection before mutating its job.
-        const token = await this.collectionReadPort.getNativeTokenIdentity({
+        const token = this.collectionReadPort.getNativeTokenIdentity({
             chainId: chain.publicChainId,
             collectionId: collection.collectionId,
             tokenId: input.tokenRef,
@@ -103,16 +119,14 @@ export class UpsertTokenBiddingJobUseCase {
         // Persist the desired job state and enqueue the matching Outbox command.
         const result =
             this.biddingJobsRepositoryPort.upsertTokenJob(persistedInput);
-        // Publish a post-commit wake-up so the running bot scans the durable command rows immediately.
-        this.tradingJobCommandSignalPort.publishBiddingJobCommandsChanged(
-            result.commands,
-        );
-
         return {
-            chain,
-            collection,
-            tokenId: token.tokenId,
-            job: mapPersistedTokenBiddingJobToView(result.job),
+            commands: result.commands,
+            output: {
+                chain,
+                collection,
+                tokenId: token.tokenId,
+                job: mapPersistedTokenBiddingJobToView(result.job),
+            },
         };
     }
 }

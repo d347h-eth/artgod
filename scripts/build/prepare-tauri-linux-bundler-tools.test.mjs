@@ -780,6 +780,7 @@ async function createBundleTestFixture() {
             stdout: JSON.stringify({ target_directory: targetDirectory }),
         }),
         buildOptions: {
+            stageTrust: async () => {},
             manifestPath,
             cacheDirectory,
             expectedTauriCliVersion: testCliVersion,

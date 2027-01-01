@@ -1,6 +1,7 @@
-import svelteConfig from './sveltekit.config.js';
+import svelteConfig, { isStaticBuild } from './sveltekit.config.js';
 import { dependencyPrebundleOptions } from './vite-pnp-compat';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, cpSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import { resolveProjectPath } from '@artgod/shared/utils/paths';
 import { sveltekit } from '@sveltejs/kit/vite';
@@ -16,7 +17,27 @@ const rootPackageJson = JSON.parse(readFileSync(resolveProjectPath('package.json
 };
 const rootVersion = rootPackageJson.version?.trim();
 
-export default defineConfig(({ mode }) => {
+// SvelteKit discovers every directory under files.routes. Build from a fresh
+// filtered tree so even lazy fixture modules stay outside the shipped graph.
+function desktopRoutes() {
+	const root = path.resolve('src/routes');
+	const fixtures = path.join(root, 'e2e-harness');
+	const staged = path.resolve('.svelte-kit/desktop/routes');
+	rmSync(staged, { recursive: true, force: true });
+	cpSync(root, staged, { recursive: true, filter: (source) => source !== fixtures });
+	// The root layout resolves its stylesheet relative to the routes tree.
+	copyFileSync('src/app.css', path.resolve(staged, '../app.css'));
+	writeFileSync(
+		path.resolve(staged, '../tsconfig.json'),
+		JSON.stringify({
+			extends: '../../tsconfig.json',
+			include: ['routes']
+		})
+	);
+	return { ...svelteConfig, files: { routes: staged } };
+}
+
+export default defineConfig(({ mode, command }) => {
 	const workspaceRoot = searchForWorkspaceRoot(process.cwd());
 	const fileEnv = loadEnv(mode, workspaceRoot, '');
 	const resolvedEnv = {
@@ -25,6 +46,7 @@ export default defineConfig(({ mode }) => {
 	};
 	const appVersion = (rootVersion ? `v${rootVersion}` : 'v0.0.0-dev') as string;
 	const frontendTarget = resolvedEnv.VITE_FRONTEND_BUILD_TARGET?.trim() || 'web';
+	const desktop = command === 'build' && isStaticBuild;
 	const appCommit = readFrontendBuildCommit(resolveProjectPath('.'), {
 		required: frontendTarget === 'admin' || frontendTarget === 'desktop'
 	});
@@ -37,7 +59,20 @@ export default defineConfig(({ mode }) => {
 		internalBackendOrigin || publicBackendOrigin || DEFAULT_FRONTEND_DEV_BACKEND_ORIGIN;
 
 	return {
-		plugins: [tailwindcss(), sveltekit(svelteConfig)],
+		plugins: [
+			tailwindcss(),
+			sveltekit(desktop ? desktopRoutes() : svelteConfig),
+			desktop && {
+				name: 'desktop-route-check',
+				generateBundle() {
+					for (const id of this.getModuleIds()) {
+						if (id.includes('/e2e-harness/') || id.includes('/src/lib/e2e/')) {
+							this.error(`Development-only fixture in desktop build: ${id}`);
+						}
+					}
+				}
+			}
+		],
 		optimizeDeps: dependencyPrebundleOptions,
 		environments: { ssr: { optimizeDeps: dependencyPrebundleOptions } },
 		envDir: resolveProjectPath('.'),

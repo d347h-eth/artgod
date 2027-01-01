@@ -10,6 +10,13 @@ test("stages the locked browser under each runtime's platform name", async (t) =
     const root = await mkdtemp(path.join(os.tmpdir(), "artgod-browser-stage-"));
     t.after(() => rm(root, { recursive: true, force: true }));
     const driver = path.join(root, "indexer/node_modules/playwright-core");
+    const pnpApi = {
+        resolveToUnqualified(packageName, issuer) {
+            assert.equal(packageName, "playwright-core");
+            assert.equal(issuer, path.join(root, "indexer/package.json"));
+            return driver;
+        },
+    };
     const revision = "123";
     const shell = `chromium_headless_shell-${revision}`;
     await mkdir(driver, { recursive: true });
@@ -67,7 +74,7 @@ fs.writeFileSync(path.join(dir, "INSTALLATION_COMPLETE"), process.env.PLAYWRIGHT
         );
     for (const [target, platform, override] of targets) {
         const destination = path.join(root, "staged", target);
-        await stageOrderbookBrowser(root, destination, target);
+        await stageOrderbookBrowser(root, destination, target, pnpApi);
         const native = platform === `${process.platform}-${process.arch}`;
         assert.equal(
             await marker(destination, platform),
@@ -79,7 +86,12 @@ fs.writeFileSync(path.join(dir, "INSTALLATION_COMPLETE"), process.env.PLAYWRIGHT
 
     const universal = path.join(root, "universal");
     await writeFile(installer, 'throw Error("expected cached browser slices")');
-    await stageOrderbookBrowser(root, universal, TARGET.DarwinUniversal);
+    await stageOrderbookBrowser(
+        root,
+        universal,
+        TARGET.DarwinUniversal,
+        pnpApi,
+    );
     for (const target of [TARGET.DarwinArm64, TARGET.DarwinX64]) {
         assert.equal(
             await marker(universal, target),

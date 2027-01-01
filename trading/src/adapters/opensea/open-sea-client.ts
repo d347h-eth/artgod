@@ -1,3 +1,5 @@
+import { asRecord } from "@artgod/shared/offchain/normalizer-utils";
+import { getOpenSeaOrderHash } from "@artgod/shared/opensea/payload";
 import type { OpenSeaOfferSigningAuthorization } from "./open-sea-policy-wallet.js";
 
 export interface OpenSeaOffersPage {
@@ -67,6 +69,31 @@ export interface OpenSeaCreateOfferResponse {
 }
 
 export interface OpenSeaCreateCollectionOfferResponse extends OpenSeaCreateOfferResponse {}
+
+/** The wallet and bid tracker must agree on the order returned by OpenSea. */
+export function requirePlacedOrderIdentity(rawOrder: unknown): {
+    orderHash: string;
+    protocolAddress: string;
+} {
+    const order = asRecord(rawOrder);
+    const orderHash = getOpenSeaOrderHash(order)?.trim();
+    const protocolAddress =
+        nonEmptyStringOrUndefined(order.protocolAddress) ??
+        nonEmptyStringOrUndefined(order.protocol_address);
+    if (!orderHash) {
+        throw new Error("OpenSea create offer response missing order hash");
+    }
+    if (!protocolAddress) {
+        throw new Error(
+            "OpenSea create offer response missing protocol address",
+        );
+    }
+    return { orderHash, protocolAddress };
+}
+
+function nonEmptyStringOrUndefined(value: unknown): string | undefined {
+    return typeof value === "string" ? value.trim() || undefined : undefined;
+}
 
 export interface OpenSeaCreateOfferInput {
     asset: {

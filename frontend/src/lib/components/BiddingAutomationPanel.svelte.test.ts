@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { render } from 'svelte/server';
 import {
 	COLLECTION_BIDDING_TRAIT_FILTER_JOIN_MODE,
-	TRADING_BIDDING_AUTHORIZATION_STATUS,
 	TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE,
 	TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND,
 	TRADING_BIDDING_BID_BOOK_SOURCE,
@@ -124,7 +123,6 @@ describe('BiddingAutomationPanel', () => {
 						lastError: null
 					},
 					biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Inactive,
-					biddingAuthorization: null,
 					ownMakerAddress: null,
 					bids: []
 				},
@@ -136,7 +134,7 @@ describe('BiddingAutomationPanel', () => {
 		expect(body).toContain('role="dialog"');
 		expect(body).toContain('>bidding<');
 		expect(body).toContain('>state<');
-		expect(body).toContain('>queued</span>');
+		expect(body).toContain('>waiting for bidding bot</span>');
 		expect(body).not.toContain('>current price<');
 		expect(body).not.toContain('>active order<');
 		expect(body).toContain('value="0.1"');
@@ -170,7 +168,6 @@ describe('BiddingAutomationPanel', () => {
 						lastError: null
 					},
 					biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Active,
-					biddingAuthorization: null,
 					ownMakerAddress: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
 					bids: [
 						{
@@ -226,10 +223,10 @@ describe('BiddingAutomationPanel', () => {
 		expect(body).not.toContain('>queued</span>');
 	});
 
-	it('replaces queued state and internal errors with actionable authorization recovery', () => {
+	it('shows job feedback independently of the running bot state', () => {
 		const job = testTokenJob(TRADING_JOB_STATUS.Enabled);
 		if (job.runtime) {
-			job.runtime.lastError = 'native bidding mandate rejected offer';
+			job.runtime.lastError = 'insufficient WETH balance';
 		}
 		const { body } = render(BiddingAutomationPanel, {
 			props: {
@@ -249,12 +246,7 @@ describe('BiddingAutomationPanel', () => {
 						lastError: null
 					},
 					biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Active,
-					biddingAuthorization: {
-						status: TRADING_BIDDING_AUTHORIZATION_STATUS.NotIncluded,
-						maxUnitBidWei: null,
-						maxUnitBidEth: null,
-						maxQuantity: null
-					},
+
 					ownMakerAddress: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
 					bids: []
 				},
@@ -263,12 +255,9 @@ describe('BiddingAutomationPanel', () => {
 			}
 		});
 
-		expect(body).toContain('>authorization required</span>');
-		expect(body).not.toContain('>queued</span>');
-		expect(body).toContain(
-			'Stop and start the bidding bot in Admin, then include milady in the new bidding authorization.'
-		);
-		expect(body).not.toContain('native bidding mandate rejected offer');
+		expect(body).toContain('>queued</span>');
+		expect(body).toContain('insufficient WETH balance');
+		expect(body).not.toContain('refresh policy');
 	});
 
 	it('uses bid-book row state over stale panel job lifecycle badges', () => {
@@ -290,7 +279,6 @@ describe('BiddingAutomationPanel', () => {
 						lastError: null
 					},
 					biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Active,
-					biddingAuthorization: null,
 					ownMakerAddress: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
 					bids: [
 						{
@@ -365,7 +353,6 @@ describe('BiddingAutomationPanel', () => {
 						lastError: null
 					},
 					biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Active,
-					biddingAuthorization: null,
 					ownMakerAddress: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
 					bids: [
 						{

@@ -61,7 +61,6 @@
 		resolveDefaultBiddingDeltaEth,
 		validateBiddingDeltaInput
 	} from '$lib/bidding-delta-input';
-	import { biddingAuthorizationRecoveryMessage } from '$lib/bidding-authorization';
 	import { ownBiddingJobStateBadges } from '$lib/bidding-bid-book-own-status';
 	import {
 		buildBiddingPanelNotices,
@@ -89,6 +88,7 @@
 	} from '$lib/bidding-selection-actions';
 	import { isKeyboardTextEntryTarget } from '$lib/components/keyboard-targets';
 	import PlaceBidIcon from '$lib/components/PlaceBidIcon.svelte';
+	import BiddingPanelNotices from '$lib/components/BiddingPanelNotices.svelte';
 	import { TEST_IDS } from '$lib/test-ids';
 
 	const BIDDING_PANEL_SELECTION_ACTION_PREFIX = 'selection-job';
@@ -150,7 +150,17 @@
 		resolveLoadedBiddingAutomationPanelKey({ job, draft, lookedUpJob: null })
 	);
 	let loadedJobRuntimeKey = $state(resolveBiddingAutomationPanelRuntimeKey(initialPanelJob));
-	let loadedDraftKey = $state(resolveBiddingAutomationPanelDraftIdentityKey(draft));
+	// A late receipt for a previous selection must never replace the active form.
+	let mutationGeneration = 0;
+	function panelTargetKey(): string {
+		return JSON.stringify([
+			chain?.publicChainId,
+			collection?.collectionId,
+			token?.tokenId,
+			resolveBiddingAutomationPanelDraftIdentityKey(draft)
+		]);
+	}
+	let loadedDraftKey = $state(untrack(panelTargetKey));
 	let pricingMode = $state<BiddingAutomationPricingMode>(
 		resolveInitialBiddingAutomationPricingMode({ job: initialPanelJob, draft })
 	);
@@ -200,11 +210,6 @@
 		!trustOpenSeaSignedZoneTraitOffers && isBiddingAutomationTraitTarget({ draft, job: currentJob })
 	);
 	const bidStateBadges = $derived(ownBiddingJobStateBadges(currentJob, bidBook, noticeNowMs));
-	const authorizationRecoveryMessage = $derived(
-		currentJob?.status === TRADING_JOB_STATUS.Enabled && collection
-			? biddingAuthorizationRecoveryMessage(bidBook?.biddingAuthorization ?? null, collection.slug)
-			: null
-	);
 	const selectedPriceTier = $derived(resolveSelectedPriceTier());
 	const displayedFloorEth = $derived(
 		pricingMode === BIDDING_AUTOMATION_PRICING_MODE.Tier
@@ -364,7 +369,6 @@
 	);
 	const panelNotices = $derived(
 		buildBiddingPanelNotices({
-			authorizationRecoveryMessage,
 			runtimeLastError: currentJob?.runtime?.lastError ?? null,
 			policyDeferral: currentJob?.runtime?.policyDeferral ?? null,
 			traitOfferTrustRequired,
@@ -425,13 +429,19 @@
 			draft,
 			lookedUpJob: targetLookupJob
 		});
+		const nextLoadedDraftKey = panelTargetKey();
+		const sameDraftTarget = nextLoadedDraftKey === loadedDraftKey;
+		if (!sameDraftTarget) {
+			mutationGeneration++;
+			selectionJobActionBusy = null;
+		}
 		const nextJob = resolveBiddingAutomationPanelJob({
 			job,
 			draft,
 			lookedUpJob: targetLookupJob
 		});
 		const nextRuntimeKey = resolveBiddingAutomationPanelRuntimeKey(nextJob);
-		if (nextLoadedJobKey === loadedJobKey) {
+		if (sameDraftTarget && nextLoadedJobKey === loadedJobKey) {
 			// Background live-refresh updates job.runtime without changing declaration revision;
 			// sync currentJob so notices and runtime badges stay live while preserving form inputs.
 			if (
@@ -445,8 +455,6 @@
 			return;
 		}
 
-		const nextLoadedDraftKey = resolveBiddingAutomationPanelDraftIdentityKey(draft);
-		const sameDraftTarget = nextLoadedDraftKey === loadedDraftKey;
 		loadedJobKey = nextLoadedJobKey;
 		loadedJobRuntimeKey = nextRuntimeKey;
 		loadedDraftKey = nextLoadedDraftKey;
@@ -467,11 +475,18 @@
 			return;
 		}
 
+		// The parent echoes the revision we just saved. Preserve its confirmation
+		// until a different job, revision or draft replaces it.
+		const sameSavedRevision =
+			sameDraftTarget &&
+			nextJob !== null &&
+			nextJob.jobId === currentJob?.jobId &&
+			nextJob.revision === currentJob.revision;
 		applyLoadedPanel(nextJob, draft);
 		noticeNowMs = Date.now();
 		saving = false;
 		archiving = false;
-		saveMessage = null;
+		if (!sameSavedRevision) saveMessage = null;
 		saveError = null;
 		armedAction = null;
 	});
@@ -881,6 +896,7 @@
 		saveMessage = null;
 		saveError = null;
 
+		const generation = mutationGeneration;
 		try {
 			// Persist the draft through the matching backend job mutation adapter.
 			const changedJobs = await saveBiddingAutomationDraftJobs({
@@ -889,12 +905,14 @@
 				collectionRef: collection.slug,
 				draft,
 				targetTokenId,
+				observedJob: currentJob,
 				nextStatus,
 				// Omission preserves the saved version for price and lifecycle-only updates.
 				competitionPresetVersionId:
 					competitionChanged && !allowedReadOnlyPause ? selectedCompetitionVersionId : undefined,
 				pricing: pricingRequestBody()
 			});
+			if (generation !== mutationGeneration) return;
 			if (changedJobs.length === 1) {
 				currentJob = changedJobs[0];
 				if (targetLookupJob && targetLookupJob.jobId === changedJobs[0].jobId) {
@@ -912,9 +930,10 @@
 						? 'activated'
 						: resolveBiddingSaveMessage(changedJobs.length, wasExistingJob, isBatchTokenDraft);
 		} catch (error) {
+			if (generation !== mutationGeneration) return;
 			saveError = error instanceof Error ? error.message : 'failed to save bidding job';
 		} finally {
-			saving = false;
+			if (generation === mutationGeneration) saving = false;
 		}
 	}
 
@@ -949,14 +968,18 @@
 		saveMessage = null;
 		saveError = null;
 
+		const generation = mutationGeneration;
 		try {
 			// Archive the declared bidding job through the target-agnostic backend adapter.
 			const archivedJob = await archiveBiddingAutomationJob({
 				fetchFn: fetch,
 				chainRef: chain.slug,
 				collectionRef: collection.slug,
-				jobId: currentJob.jobId
+				jobId: currentJob.jobId,
+				target: currentJob.target,
+				revision: currentJob.revision
 			});
+			if (generation !== mutationGeneration) return;
 			currentJob = null;
 			if (archivedJob.target.type === TRADING_JOB_TARGET_KIND.Token) {
 				onJobChange?.(null);
@@ -965,9 +988,10 @@
 			resetDraft();
 			saveMessage = 'archived';
 		} catch (error) {
+			if (generation !== mutationGeneration) return;
 			saveError = error instanceof Error ? error.message : 'failed to archive bidding job';
 		} finally {
-			archiving = false;
+			if (generation === mutationGeneration) archiving = false;
 		}
 	}
 
@@ -1001,6 +1025,7 @@
 		saveMessage = null;
 		saveError = null;
 
+		const generation = mutationGeneration;
 		try {
 			// Apply the mass action through the same pricing-preserving job mutation path.
 			const result = await applyBiddingSelectionJobAction({
@@ -1010,6 +1035,7 @@
 				draft,
 				action
 			});
+			if (generation !== mutationGeneration) return;
 			const jobs = mergeSelectionLookupJobs(selectionLookupResult?.jobs ?? [], result.jobs);
 			selectionLookupResult = {
 				jobs,
@@ -1017,12 +1043,23 @@
 				existingTargetCount: jobs.length,
 				missingTargetCount: Math.max(0, result.targetCount - jobs.length)
 			};
-			notifyJobsChanged(result.jobs);
-			saveMessage = selectionJobActionResultMessage(action, result.jobs.length);
+			if (result.jobs.length) {
+				notifyJobsChanged(result.jobs);
+				saveMessage = selectionJobActionResultMessage(action, result.jobs.length);
+			}
+			if (result.incomplete) {
+				const { attemptedWithoutConfirmation, skipped, message } = result.incomplete;
+				saveError = [
+					`${attemptedWithoutConfirmation} not confirmed.`,
+					skipped ? `${skipped} not attempted.` : '',
+					message
+				].filter(Boolean).join(' ');
+			}
 		} catch (error) {
+			if (generation !== mutationGeneration) return;
 			saveError = error instanceof Error ? error.message : 'failed to update selected bidding jobs';
 		} finally {
-			selectionJobActionBusy = null;
+			if (generation === mutationGeneration) selectionJobActionBusy = null;
 		}
 	}
 
@@ -1057,26 +1094,6 @@
 	onpointerdown={onWindowPointerDown}
 	onfocusin={onWindowFocusIn}
 />
-
-{#snippet panelNoticesBlock()}
-	{#if panelNotices.length > 0}
-		<div class="token-bidding-notices">
-			{#each panelNotices as notice (notice.id)}
-				<div
-					class={`token-bidding-notice token-bidding-notice-${notice.severity}`}
-					data-notice-id={notice.id}
-					role={notice.severity === 'info' ? 'status' : 'alert'}
-				>
-					<span class="token-bidding-notice-label">{notice.label}</span>
-					<p class="token-bidding-notice-message">{notice.message}</p>
-					{#if notice.detail}
-						<p class="token-bidding-notice-detail mono">{notice.detail}</p>
-					{/if}
-				</div>
-			{/each}
-		</div>
-	{/if}
-{/snippet}
 
 {#if open && panelCollapsed && showCollapsedLauncher}
 	<button
@@ -1326,7 +1343,7 @@
 					</div>
 				{/if}
 			{/if}
-			{@render panelNoticesBlock()}
+			<BiddingPanelNotices notices={panelNotices} />
 			<div class="panel-footer token-bidding-form-footer">
 				<div class="token-bidding-form-actions-left">
 					{#if !traitOfferTrustRequired}
@@ -1486,7 +1503,7 @@
 			</div>
 			</form>
 		{:else}
-			{@render panelNoticesBlock()}
+			<BiddingPanelNotices notices={panelNotices} />
 		{/if}
 	</div>
 {/if}

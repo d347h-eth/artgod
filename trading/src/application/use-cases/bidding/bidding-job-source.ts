@@ -9,11 +9,13 @@ export type BiddingJobSourceRecord = {
     activeOrderJobRevision: number | null;
 };
 
-// BiddingJobSource admits enabled declarations only within this process's immutable mandate.
+// The saved job and its revision are the authority for scheduling.
 export interface BiddingJobSource {
-    // Startup, watches, snapshots and scans all consume the same authorized job set.
+    // Startup, watches, snapshots and scans all consume the same enabled job set.
     loadEnabledJobs(): Promise<BidderJob[]>;
-    // Explicit cancellation can load any declaration, independently of placement authority.
+    // Fast schedule reconciliation without parsing every strategy and runtime snapshot.
+    getEnabledRevisions?(): Map<string, number>;
+    // Explicit cancellation can load any declaration, including paused or archived jobs.
     loadJobById(jobId: string): Promise<BiddingJobSourceRecord | null>;
     // Create/update commands must use this admission check before market preparation.
     loadEnabledJobById(jobId: string): Promise<BidderJob | null>;

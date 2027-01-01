@@ -115,6 +115,7 @@ for (const mediaKind of ['image', 'document'] as const) {
 		try {
 			await openPreview(page, TOKEN.Many);
 			await expect(frame.contentFrame().locator('img')).toHaveJSProperty('naturalWidth', 240);
+			await expect(frame).toHaveAttribute('sandbox', mediaKind === 'image' ? '' : 'allow-scripts');
 			const landscape = await box.boundingBox();
 			expect(landscape!.width / landscape!.height).toBeCloseTo(2);
 			await surface(page, info, 'landscape');

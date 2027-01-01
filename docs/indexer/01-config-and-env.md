@@ -6,8 +6,9 @@ This document describes the explicit configuration model used by the indexer and
 
 Config is loaded in `indexer/src/config/index.ts` (core indexer workers) and `indexer/src/config/opensea.ts` (OpenSea bootstrap/stream/reconcile workers). Backend uses `backend/src/config.ts`, and shared integration capability semantics live in `shared/config/opensea-integration.ts`. There are no scattered `process.env` reads in runtime logic; values are pulled once and passed through.
 
-- `.env` is loaded at startup via `dotenv`.
-- `loadConfig()` reads the current environment and produces a typed config object.
+- Development and public launches can load `.env` via `dotenv`. Installed processes receive their settings from the supervisor and never reload the file.
+- RPC workers use `loadConfig()`. Dead-letter and offchain ingest workers use `loadQueueWorkerConfig()` and `loadIngestConfig()` so neither requires RPC credentials.
+- Installed collection bootstrap and reconciliation scheduling receive an OpenSea key-presence flag. They still validate integration mode and settings. Only the OpenSea readers use the key itself.
 - Errors are thrown immediately for missing required values. Optional integrations are represented as typed capability state instead of implicit defaults.
 
 - `IndexerConfig`:

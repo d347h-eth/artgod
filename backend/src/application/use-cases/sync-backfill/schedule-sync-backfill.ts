@@ -1,3 +1,7 @@
+import {
+    DIRECT_MUTATION_UNIT,
+    type MutationUnitOfWorkPort,
+} from "../../security/mutation-unit-of-work.js";
 import type { ChainRecord } from "@artgod/shared/types/browse";
 import { normalizeSlugRef } from "@artgod/shared/utils/ref-resolver";
 import {
@@ -5,10 +9,7 @@ import {
     ReadModelNotFoundError,
 } from "@artgod/shared/read-models/errors";
 import { BLOCKSPACE_CONTEXT_ANY } from "@artgod/shared/config/blockspace";
-import {
-    NOOP_APM,
-    type ApmPort,
-} from "@artgod/shared/observability/apm";
+import { NOOP_APM, type ApmPort } from "@artgod/shared/observability/apm";
 import type {
     SyncBackfillCollectionOption,
     SyncBackfillReadPort,
@@ -51,7 +52,7 @@ type ChainRefResolverPort = {
 };
 
 type SyncBackfillCommandQueuePort = {
-    publishBackfillRanges(commands: SyncBackfillRangeCommand[]): Promise<void>;
+    publishBackfillRanges(commands: SyncBackfillRangeCommand[]): void;
 };
 
 export class ScheduleSyncBackfillUseCase {
@@ -65,17 +66,22 @@ export class ScheduleSyncBackfillUseCase {
         >,
         private readonly syncBackfillCommandQueuePort: SyncBackfillCommandQueuePort,
         private readonly apm: ApmPort = NOOP_APM,
+        private readonly mutationUnit: MutationUnitOfWorkPort = DIRECT_MUTATION_UNIT,
     ) {}
 
     async scheduleBackfill(
         input: ScheduleSyncBackfillInput,
     ): Promise<ScheduleSyncBackfillOutput> {
+        return this.mutationUnit.run(() => this.applyMutation(input));
+    }
+
+    private applyMutation(
+        input: ScheduleSyncBackfillInput,
+    ): ScheduleSyncBackfillOutput {
         assertBlockNumber(input.fromBlock, "fromBlock");
         assertBlockNumber(input.toBlock, "toBlock");
         if (input.fromBlock > input.toBlock) {
-            throw new ReadModelBadRequestError(
-                "fromBlock must be <= toBlock",
-            );
+            throw new ReadModelBadRequestError("fromBlock must be <= toBlock");
         }
 
         const requestAttributes = {
@@ -120,7 +126,7 @@ export class ScheduleSyncBackfillUseCase {
         });
 
         // Publish range commands through the configured blockspace queue adapter.
-        await this.apm.withSpan(
+        this.apm.withSyncSpan(
             "backend.sync_backfill.schedule.publish_ranges",
             {
                 ...chainAttributes,

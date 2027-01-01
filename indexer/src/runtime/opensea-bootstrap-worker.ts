@@ -1,5 +1,8 @@
 import { OrderbookTelemetry } from "../infra/observability/orderbook-telemetry.js";
 import { RUNTIME_READY_MESSAGE } from "@artgod/shared/runtime/readiness";
+import { natsJobConsumerName } from "../domain/nats-consumers.js";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import { initializeRuntimeSecurity } from "@artgod/shared/security/runtime-bootstrap";
 import { createMigrationRunner } from "@artgod/shared/migrations";
 import { setDbPath } from "@artgod/shared/database";
 import { logger } from "@artgod/shared/utils";
@@ -37,6 +40,9 @@ import type { BootstrapStepsPort } from "../ports/bootstrap-steps.js";
 
 async function main() {
     try {
+        await initializeRuntimeSecurity(
+            RUNTIME_SECURITY.roles.indexerOpenSeaBootstrap,
+        );
         const config = loadOpenSeaConfig();
         setDbPath(config.dbPath);
         const runtimeApm = await initRuntimeApm({
@@ -85,7 +91,10 @@ async function main() {
             queue,
             {
                 queue: QUEUE_NAMES.OpenSeaBootstrap,
-                consumerName: `opensea-bootstrap-${config.chainId}`,
+                consumerName: natsJobConsumerName(
+                    QUEUE_NAMES.OpenSeaBootstrap,
+                    config.chainId,
+                ),
                 maxInFlight: 1,
             },
             async (job: JobEnvelope<OpenSeaBootstrapCollectionPayload>) => {

@@ -1,9 +1,8 @@
+import { loadQueueConcurrency } from "./queue-consumers.js";
 import dotenv from "dotenv";
-import { resolveRuntimeEnvPath } from "@artgod/shared/utils";
-import {
-    resolveOpenSeaIntegrationStatus,
-    type OpenSeaIntegrationStatus,
-} from "@artgod/shared/config/opensea-integration";
+import { hydrateRuntimeEnv } from "@artgod/shared/utils/runtime-env";
+import { schedulingOpenSeaStatus } from "./opensea-availability.js";
+import type { OpenSeaIntegrationStatus } from "@artgod/shared/config/opensea-integration";
 import {
     SETTINGS_KEY,
     getSettingDefault,
@@ -58,7 +57,7 @@ import {
     type IndexerMetricsConfig,
 } from "./observability-env.js";
 
-dotenv.config({ path: resolveRuntimeEnvPath(process.env, ".env") });
+hydrateRuntimeEnv(dotenv.config);
 
 const DEFAULT_CHAIN_ID = getSettingDefaultNumber("CHAIN_ID");
 export const GAP_RPC_ENV_KEY = {
@@ -94,9 +93,6 @@ const DEFAULT_REORG_DEPTH = getSettingDefaultNumber("REORG_DEPTH");
 const DEFAULT_BACKFILL_BATCH_SIZE = getSettingDefaultNumber(
     "BACKFILL_BATCH_SIZE",
 );
-const DEFAULT_BACKFILL_WORKER_COUNT = getSettingDefaultNumber(
-    "BACKFILL_WORKER_COUNT",
-);
 const DEFAULT_LOG_CHUNK_SIZE = getSettingDefaultNumber("LOG_CHUNK_SIZE");
 const DEFAULT_CACHE_MAX_ENTRIES = getSettingDefaultNumber("CACHE_MAX_ENTRIES");
 const DEFAULT_CACHE_TTL_MS = getSettingDefaultNumber("CACHE_TTL_MS");
@@ -126,13 +122,10 @@ const DEFAULT_BOOTSTRAP_STEP_PROGRESS_STALE_MS = getSettingDefaultNumber(
 );
 // Env keys for the delegated collection-extension artifact worker lane.
 export const BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_ENV_KEY = {
-    Concurrency: "BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_CONCURRENCY",
+    Concurrency:
+        SETTINGS_KEY.BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_CONCURRENCY,
     TaskLeaseMs: "BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_TASK_LEASE_MS",
 } as const;
-const DEFAULT_BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_CONCURRENCY =
-    getSettingDefaultNumber(
-        BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_ENV_KEY.Concurrency,
-    );
 const DEFAULT_BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_TASK_LEASE_MS =
     getSettingDefaultNumber(
         BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_ENV_KEY.TaskLeaseMs,
@@ -242,8 +235,7 @@ export type IndexerConfig = {
 export function loadConfig(
     env: Record<string, string | undefined> = process.env,
 ): IndexerConfig {
-    const dbPath = parseRequiredString(env.ARTGOD_DB_PATH, "ARTGOD_DB_PATH");
-    const chainId = parseNumber(env.CHAIN_ID, "CHAIN_ID", DEFAULT_CHAIN_ID);
+    const common = loadIngestConfig(env);
     const rpcEndpoints = parseRpcEndpointConfigList(
         env[RPC_ENDPOINT_LIST_ENV_KEY],
         RPC_ENDPOINT_LIST_ENV_KEY,
@@ -260,24 +252,23 @@ export function loadConfig(
               RPC_WEBSOCKET_ENDPOINT_LIST_ENV_KEY,
           )
         : undefined;
-    const openseaIntegration = resolveOpenSeaIntegrationStatus(env);
+    const openseaIntegration = schedulingOpenSeaStatus(env);
     const ipfsGatewayOrigin = normalizeIpfsGatewayOrigin(
         env[COMMON_MEDIA_ENV_KEY.IpfsGatewayOrigin],
     );
     const tokenImagesDir = resolveTokenImageCacheDir({
-        dbPath,
+        dbPath: common.dbPath,
         overrideDir:
             env[COMMON_MEDIA_ENV_KEY.MediaCacheDir] ??
             DEFAULT_COMMON_MEDIA_CACHE_DIR,
     });
-    const queue = resolveNatsRuntimeConfig(env);
     const resilience = parseRpcEndpointResilienceConfig(env);
     const gapAllocation = parseGapRpcAllocation(env);
+    const concurrency = loadQueueConcurrency(env);
     assertRpcGapAllocation(gapAllocation, [resilience.rateLimiter]);
 
     return {
-        dbPath,
-        chainId,
+        ...common,
         rpc: {
             endpoints: rpcEndpoints,
             backfillEndpoints,
@@ -286,10 +277,6 @@ export function loadConfig(
             resilience,
             gapAllocation,
         },
-        tokens: {
-            wethAddress: parseAddress(env.WETH_ADDRESS, "WETH_ADDRESS"),
-        },
-        queue,
         sync: {
             rollbackOwnershipConcurrency: parsePositiveInteger(
                 env[SETTINGS_KEY.REORG_OWNERSHIP_CONCURRENCY],
@@ -308,11 +295,7 @@ export function loadConfig(
                 "BACKFILL_BATCH_SIZE",
                 DEFAULT_BACKFILL_BATCH_SIZE,
             ),
-            backfillWorkerCount: parsePositiveInteger(
-                env.BACKFILL_WORKER_COUNT,
-                "BACKFILL_WORKER_COUNT",
-                DEFAULT_BACKFILL_WORKER_COUNT,
-            ),
+            backfillWorkerCount: concurrency.backfillWorkerCount,
             logChunkSize: parseNumber(
                 env.LOG_CHUNK_SIZE,
                 "LOG_CHUNK_SIZE",
@@ -379,13 +362,8 @@ export function loadConfig(
                 "BOOTSTRAP_STEP_PROGRESS_STALE_MS",
                 DEFAULT_BOOTSTRAP_STEP_PROGRESS_STALE_MS,
             ),
-            collectionExtensionArtifactConcurrency: parsePositiveInteger(
-                env[
-                    BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_ENV_KEY.Concurrency
-                ],
-                BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_ENV_KEY.Concurrency,
-                DEFAULT_BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_CONCURRENCY,
-            ),
+            collectionExtensionArtifactConcurrency:
+                concurrency.collectionExtensionArtifactConcurrency,
             collectionExtensionArtifactTaskLeaseMs: parsePositiveInteger(
                 env[
                     BOOTSTRAP_COLLECTION_EXTENSION_ARTIFACT_ENV_KEY.TaskLeaseMs
@@ -440,13 +418,6 @@ export function loadConfig(
                 DEFAULT_METADATA_REFRESH_RANGE_CHUNK_SIZE,
             ),
         },
-        offchain: {
-            persistRawObservations: parseBoolean(
-                env.OFFCHAIN_PERSIST_RAW_OBSERVATIONS,
-                "OFFCHAIN_PERSIST_RAW_OBSERVATIONS",
-                DEFAULT_OFFCHAIN_PERSIST_RAW_OBSERVATIONS,
-            ),
-        },
         debugPayloads: parseDebugPayloadPersistenceConfig(env),
         integrations: {
             opensea: openseaIntegration,
@@ -457,7 +428,32 @@ export function loadConfig(
                 "SEAPORT_CONDUIT_CONTROLLER",
             ),
         },
+    };
+}
+
+/** Local queue consumers must not depend on the chain RPC configuration. */
+export function loadQueueWorkerConfig(env: NodeJS.ProcessEnv = process.env) {
+    return {
+        dbPath: parseRequiredString(env.ARTGOD_DB_PATH, "ARTGOD_DB_PATH"),
+        chainId: parseNumber(env.CHAIN_ID, "CHAIN_ID", DEFAULT_CHAIN_ID),
+        queue: resolveNatsRuntimeConfig(env),
         apm: parseIndexerApmConfig(env),
         metrics: parseIndexerMetricsConfig(env),
+    };
+}
+
+export function loadIngestConfig(env: NodeJS.ProcessEnv = process.env) {
+    return {
+        ...loadQueueWorkerConfig(env),
+        tokens: {
+            wethAddress: parseAddress(env.WETH_ADDRESS, "WETH_ADDRESS"),
+        },
+        offchain: {
+            persistRawObservations: parseBoolean(
+                env.OFFCHAIN_PERSIST_RAW_OBSERVATIONS,
+                "OFFCHAIN_PERSIST_RAW_OBSERVATIONS",
+                DEFAULT_OFFCHAIN_PERSIST_RAW_OBSERVATIONS,
+            ),
+        },
     };
 }

@@ -131,7 +131,6 @@ describe('token detail page', () => {
 							lastError: null
 						},
 						biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Inactive,
-						biddingAuthorization: null,
 						ownMakerAddress: null,
 						bids: [
 							{
@@ -403,6 +402,7 @@ describe('token detail page', () => {
 			'/ethereum/milady/holders/0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?cursor=opaque-cursor-token&amp;token_status=listed_then_unlisted&amp;mode=grid&amp;media_mode=snapshot'
 		);
 		expect(body).toContain('srcdoc=');
+		expect(body).toMatch(/<iframe[^>]*srcdoc="[^"]*"[^>]*sandbox=""/);
 		expect(body).not.toContain('token-detail-media-image');
 		expect(body).not.toContain('token-detail-media-controls');
 		expect(body).toContain('>[OS]<');

@@ -1,4 +1,5 @@
-import type { QueueName } from "./queues.js";
+import { DEAD_LETTER_ARCHIVE_KIND } from "./dead-letter.js";
+import { type QueueName, QUEUE_NAMES } from "./queues.js";
 import type { ChainBlockReference } from "./chain-sync.js";
 import type { SyncWorkClass } from "@artgod/shared/types/sync-work-class";
 
@@ -33,3 +34,31 @@ export type JobEnvelope<TPayload = unknown> = {
     // at consumer admission, including when publication races with rollback.
     onchainBlock?: ChainBlockReference;
 };
+
+/** Apply the same envelope rules before outbox publication and after delivery. */
+export function assertJobEnvelope(data: JobEnvelope, queue: QueueName): void {
+    if (
+        !data ||
+        typeof data !== "object" ||
+        typeof data.jobId !== "string" ||
+        !data.jobId ||
+        typeof data.kind !== "string" ||
+        !data.kind ||
+        data.queue !== queue ||
+        !Number.isSafeInteger(data.chainId) ||
+        (data.chainId <= 0 &&
+            !(
+                data.chainId === 0 &&
+                data.kind === DEAD_LETTER_ARCHIVE_KIND &&
+                queue === QUEUE_NAMES.DeadLetter
+            )) ||
+        !Number.isSafeInteger(data.scheduledAt) ||
+        data.scheduledAt < 0
+    )
+        throw new Error("Invalid queue envelope");
+    if (
+        data.attempt != null &&
+        (!Number.isSafeInteger(data.attempt) || data.attempt < 0)
+    )
+        throw new Error("Invalid queue attempt");
+}

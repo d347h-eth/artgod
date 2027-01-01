@@ -1,3 +1,7 @@
+import {
+    DIRECT_MUTATION_UNIT,
+    type MutationUnitOfWorkPort,
+} from "../../security/mutation-unit-of-work.js";
 import { resolveBatchTraitScope } from "./batch-token-bidding-job-selection.js";
 import type { TraitReadContext } from "@artgod/shared/types/trait-catalog";
 import {
@@ -26,11 +30,15 @@ import type {
     UpsertBatchTokenBiddingJobsOutput,
 } from "./types.js";
 import {
+    assertBiddingJobAdmission,
     mapPersistedTokenBiddingJobToView,
     TradingValidationError,
     type TokenBiddingJobMutationStatus,
 } from "./types.js";
-import type { TradingJobCommandSignalPort } from "./trading-job-command-signal-port.js";
+import {
+    commitBiddingMutation,
+    type TradingJobCommandSignalPort,
+} from "./trading-job-command-signal-port.js";
 import { type BiddingBidBookRepositoryPort } from "./bidding-bid-book.js";
 import { resolveBatchTokenBiddingJobSelectionTokenIds } from "./batch-token-bidding-job-selection.js";
 export type { UpsertBatchTokenBiddingJobsOutput } from "./types.js";
@@ -89,11 +97,20 @@ export class UpsertBatchTokenBiddingJobsUseCase {
         >,
         readonly biddingPriceTiersRepositoryPort: BiddingJobPriceTierReadPort,
         readonly tradingJobCommandSignalPort: TradingJobCommandSignalPort,
+        private readonly mutationUnit: MutationUnitOfWorkPort = DIRECT_MUTATION_UNIT,
     ) {}
 
     upsertBatchTokenBiddingJobs(
         input: UpsertBatchTokenBiddingJobsInput,
     ): UpsertBatchTokenBiddingJobsOutput {
+        return commitBiddingMutation(
+            this.mutationUnit,
+            this.tradingJobCommandSignalPort,
+            () => this.write(input),
+        );
+    }
+
+    private write(input: UpsertBatchTokenBiddingJobsInput) {
         // Resolve the requested chain against the configured backend default.
         const chain = this.chainRefResolverPort.resolveChainRef(
             input.chainRef,
@@ -104,6 +121,7 @@ export class UpsertBatchTokenBiddingJobsUseCase {
             chain.publicChainId,
             input.collectionRef,
         );
+        assertBiddingJobAdmission(collection, input.status);
         const { traitContext, selection } = resolveBatchTraitScope(
             this.collectionReadPort,
             collection,
@@ -148,18 +166,16 @@ export class UpsertBatchTokenBiddingJobsUseCase {
             persistedInputs,
             traitContext,
         );
-        // Publish a post-commit wake-up so the running bot scans all durable command rows immediately.
-        this.tradingJobCommandSignalPort.publishBiddingJobCommandsChanged(
-            result.commands,
-        );
-
         return {
-            chain,
-            collection,
-            tokenIds,
-            jobs: result.jobs.map((job) =>
-                mapPersistedTokenBiddingJobToView(job),
-            ),
+            commands: result.commands,
+            output: {
+                chain,
+                collection,
+                tokenIds,
+                jobs: result.jobs.map((job) =>
+                    mapPersistedTokenBiddingJobToView(job),
+                ),
+            },
         };
     }
 }

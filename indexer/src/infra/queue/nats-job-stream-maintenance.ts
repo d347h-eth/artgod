@@ -1,3 +1,30 @@
+import { resolveNatsConnectionOptions } from "@artgod/shared/security/nats-runtime";
+import {
+    getRuntimeBootstrap,
+    runtimeSecurityRequired,
+} from "@artgod/shared/security/runtime-bootstrap";
+import { RUNTIME_SECURITY } from "@artgod/shared/security/runtime-contract";
+import {
+    NATS_BIDDING_SIGNAL_CONSUMER,
+    NATS_BIDDING_SIGNAL_MAX_ACK_PENDING,
+    NATS_TRADING_SIGNAL_MAX_AGE_NANOS,
+} from "@artgod/shared/queue/nats-trading-signals";
+import { provisionNatsPushConsumer } from "@artgod/shared/queue/nats-push-consumer";
+import { SYNC_WORK_CLASS } from "@artgod/shared/types/sync-work-class";
+import {
+    NATS_JOB_CONSUMERS,
+    natsJobConsumerName,
+} from "../../domain/nats-consumers.js";
+import { QUEUE_NAMES } from "../../domain/queues.js";
+import {
+    loadMaintenanceChainId,
+    loadQueueConcurrency,
+} from "../../config/queue-consumers.js";
+import { OPENSEA_RECONCILE_WORKER_POLICY } from "../../config/opensea-reconcile-worker.js";
+import {
+    tradingJobSignalStreamName,
+    tradingBiddingJobsChangedSubject,
+} from "@artgod/shared/types";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -18,6 +45,7 @@ import {
     resolveNatsJobStreamName,
     resolveNatsJobStreamSubjectFilter,
     resolveNatsJobSubjectPrefix,
+    resolveNatsJobSubject,
 } from "@artgod/shared/queue/nats-job-stream";
 import {
     isExactJobSubject,
@@ -40,6 +68,59 @@ const NATS_REQUEST_TIMEOUT_CODE = "TIMEOUT";
 const NATS_JOB_STREAM_MAINTENANCE_PROBE_MESSAGE_ID_SCOPE =
     "artgod-job-stream-maintenance-probe";
 
+/** Prepare each installed durable under the short-lived maintenance identity,
+ * before any worker can attach. A gap lane always owns one independent slot. */
+export async function provisionInstalledConsumers(
+    manager: Pick<JetStreamManager, "consumers">,
+    streamPrefix: string,
+    epoch: string,
+    chainId: number,
+    env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+    const concurrency = loadQueueConcurrency(env);
+    const stream = resolveNatsJobStreamName(streamPrefix);
+    for (const { role, queue, workClass } of NATS_JOB_CONSUMERS) {
+        let maxAckPending = 1;
+        if (queue === QUEUE_NAMES.BackfillSync)
+            maxAckPending = concurrency.backfillWorkerCount;
+        if (
+            queue === QUEUE_NAMES.CollectionExtensionArtifacts &&
+            workClass === SYNC_WORK_CLASS.Main
+        )
+            maxAckPending = concurrency.collectionExtensionArtifactConcurrency;
+        const reconcile =
+            queue === QUEUE_NAMES.OpenSeaReconcile ||
+            queue === QUEUE_NAMES.VvvReconcile;
+        await provisionNatsPushConsumer(
+            manager.consumers,
+            { epoch, role },
+            {
+                stream,
+                consumerName: natsJobConsumerName(queue, chainId, workClass),
+                subject: resolveNatsJobSubject(streamPrefix, queue, workClass),
+                deliverPolicy: DeliverPolicy.All,
+                maxAckPending: reconcile
+                    ? OPENSEA_RECONCILE_WORKER_POLICY.maxInFlight
+                    : maxAckPending,
+                ackWaitMs: reconcile
+                    ? OPENSEA_RECONCILE_WORKER_POLICY.ackWaitMs
+                    : undefined,
+            },
+        );
+    }
+    await provisionNatsPushConsumer(
+        manager.consumers,
+        { epoch, role: RUNTIME_SECURITY.roles.tradingBidding },
+        {
+            stream: tradingJobSignalStreamName(streamPrefix),
+            consumerName: NATS_BIDDING_SIGNAL_CONSUMER,
+            subject: tradingBiddingJobsChangedSubject(streamPrefix),
+            deliverPolicy: DeliverPolicy.New,
+            maxAckPending: NATS_BIDDING_SIGNAL_MAX_ACK_PENDING,
+        },
+    );
+}
+
 // Implements startup stream inspection and recovery through the JetStream API.
 export class NatsJobStreamMaintenanceAdapter {
     private readonly streamName: string;
@@ -61,7 +142,9 @@ export class NatsJobStreamMaintenanceAdapter {
         natsUrl: string;
         streamPrefix: string;
     }): Promise<NatsJobStreamMaintenanceAdapter> {
-        const connection = await connect({ servers: input.natsUrl });
+        const connection = await connect(
+            resolveNatsConnectionOptions(input.natsUrl),
+        );
         try {
             const jetStream = connection.jetstream({
                 timeout: NATS_JOB_STREAM_ADMIN_REQUEST_TIMEOUT_MS,
@@ -69,6 +152,27 @@ export class NatsJobStreamMaintenanceAdapter {
             const manager = await connection.jetstreamManager({
                 timeout: NATS_JOB_STREAM_ADMIN_REQUEST_TIMEOUT_MS,
             });
+            if (runtimeSecurityRequired()) {
+                // Only this supervised pre-start role provisions transport infrastructure.
+                const stream = tradingJobSignalStreamName(input.streamPrefix);
+                try {
+                    await manager.streams.info(stream);
+                } catch (error) {
+                    if (!["404", 404].includes(readErrorCode(error) ?? ""))
+                        throw error;
+                    await manager.streams.add({
+                        name: stream,
+                        subjects: [
+                            tradingBiddingJobsChangedSubject(
+                                input.streamPrefix,
+                            ),
+                        ],
+                        retention: RetentionPolicy.Limits,
+                        storage: StorageType.File,
+                        max_age: NATS_TRADING_SIGNAL_MAX_AGE_NANOS,
+                    });
+                }
+            }
             return new NatsJobStreamMaintenanceAdapter(
                 connection,
                 jetStream,
@@ -212,6 +316,18 @@ export class NatsJobStreamMaintenanceAdapter {
 
     async close(): Promise<void> {
         await this.connection.drain();
+    }
+
+    async provisionConsumers(): Promise<void> {
+        const bootstrap = getRuntimeBootstrap();
+        // Source and hosted compositions reconcile their own consumers on attach.
+        if (!bootstrap) return;
+        await provisionInstalledConsumers(
+            this.manager,
+            this.streamPrefix,
+            bootstrap.epoch,
+            loadMaintenanceChainId(process.env),
+        );
     }
 
     private async loadStreamInfo(): Promise<StreamInfo | null> {

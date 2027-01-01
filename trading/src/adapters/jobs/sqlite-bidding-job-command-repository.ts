@@ -1,7 +1,9 @@
 import { db } from "@artgod/shared/database";
+import { getRetryDelayMs } from "../support/retry.js";
 import type { BetterSqlite3NamedStatement } from "@artgod/shared/database";
 import {
     TRADING_BOT_KIND,
+    TRADING_JOB_COMMAND_KIND,
     TRADING_JOB_COMMAND_STATUS,
     type TradingJobCommandKind,
     type TradingJobCommandStatus,
@@ -29,15 +31,19 @@ type TradingJobCommandRow = {
     claimed_at: string | null;
 };
 
+type ClaimableCommands = {
+    botKind: typeof TRADING_BOT_KIND.Bidding;
+    claimCutoff: string;
+    now: string;
+    limit: number;
+};
+
 export class SqliteBiddingJobCommandRepository
     implements BiddingJobCommandRepository, BiddingCommandQueueHealthPort
 {
     private readonly selectQueueHealth;
-    private readonly selectClaimableCommands: BetterSqlite3NamedStatement<{
-        botKind: typeof TRADING_BOT_KIND.Bidding;
-        claimCutoff: string;
-        limit: number;
-    }>;
+    private readonly selectPendingCancellation;
+    private readonly selectClaimableCommands: BetterSqlite3NamedStatement<ClaimableCommands>;
     private readonly claimCommandById: BetterSqlite3NamedStatement<{
         commandId: number;
     }>;
@@ -53,9 +59,19 @@ export class SqliteBiddingJobCommandRepository
             | typeof TRADING_JOB_COMMAND_STATUS.FailedRetry
             | typeof TRADING_JOB_COMMAND_STATUS.FailedTerminal;
         lastError: string;
+        nextRetryAt: string | null;
     }>;
 
     constructor() {
+        this.selectPendingCancellation = db.prepare<{
+            botKind: string;
+            cancel: string;
+            pending: string;
+            processing: string;
+        }>(
+            "SELECT 1 FROM trading_job_commands WHERE bot_kind = @botKind AND completed_at IS NULL " +
+                "AND command_kind = @cancel AND status IN (@pending, @processing) LIMIT 1",
+        );
         // Group in SQLite rather than materializing the queue; ignore unbounded completed history.
         this.selectQueueHealth = db.prepare<{
             botKind: string;
@@ -70,26 +86,25 @@ export class SqliteBiddingJobCommandRepository
                 "FROM trading_job_commands WHERE bot_kind = @botKind AND completed_at IS NULL " +
                 "AND status IN (@pending, @retrying, @processing, @failedTerminal) GROUP BY status",
         );
-        this.selectClaimableCommands = db.prepare<{
-            botKind: typeof TRADING_BOT_KIND.Bidding;
-            claimCutoff: string;
-            limit: number;
-        }>(
+        // Skip delayed jobs, but never run a later command ahead of a pending
+        // cancellation or an unexpired claim for the same job.
+        this.selectClaimableCommands = db.prepare<ClaimableCommands>(
             "SELECT command_id, job_id, command_kind, status, requested_revision, payload_json, attempts, created_at, claimed_at " +
-                "FROM trading_job_commands " +
+                "FROM trading_job_commands AS candidate " +
                 "WHERE bot_kind = @botKind " +
                 "AND completed_at IS NULL " +
-                "AND (status IN ('pending', 'failed_retry') OR (status = 'processing' AND claimed_at < @claimCutoff)) " +
+                "AND status IN ('pending', 'failed_retry', 'processing') " +
+                "AND (status != 'failed_retry' OR next_retry_at IS NULL OR next_retry_at <= @now) " +
+                "AND (status != 'processing' OR claimed_at < @claimCutoff) " +
+                "AND NOT EXISTS (SELECT 1 FROM trading_job_commands AS earlier " +
+                "WHERE earlier.job_id = candidate.job_id AND earlier.command_id < candidate.command_id " +
+                "AND earlier.completed_at IS NULL AND earlier.status IN ('pending', 'failed_retry', 'processing')) " +
                 "ORDER BY command_id ASC LIMIT @limit",
-        ) as BetterSqlite3NamedStatement<{
-            botKind: typeof TRADING_BOT_KIND.Bidding;
-            claimCutoff: string;
-            limit: number;
-        }>;
+        ) as BetterSqlite3NamedStatement<ClaimableCommands>;
 
         this.claimCommandById = db.prepare<{ commandId: number }>(
             "UPDATE trading_job_commands SET " +
-                "status = 'processing', attempts = attempts + 1, claimed_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now'), last_error = NULL " +
+                "status = 'processing', attempts = attempts + 1, claimed_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now'), last_error = NULL, next_retry_at = NULL " +
                 "WHERE command_id = @commandId",
         ) as BetterSqlite3NamedStatement<{ commandId: number }>;
 
@@ -110,9 +125,10 @@ export class SqliteBiddingJobCommandRepository
                 | typeof TRADING_JOB_COMMAND_STATUS.FailedRetry
                 | typeof TRADING_JOB_COMMAND_STATUS.FailedTerminal;
             lastError: string;
+            nextRetryAt: string | null;
         }>(
             "UPDATE trading_job_commands SET " +
-                "status = @status, last_error = @lastError " +
+                "status = @status, last_error = @lastError, next_retry_at = @nextRetryAt " +
                 "WHERE command_id = @commandId",
         ) as BetterSqlite3NamedStatement<{
             commandId: number;
@@ -120,6 +136,7 @@ export class SqliteBiddingJobCommandRepository
                 | typeof TRADING_JOB_COMMAND_STATUS.FailedRetry
                 | typeof TRADING_JOB_COMMAND_STATUS.FailedTerminal;
             lastError: string;
+            nextRetryAt: string | null;
         }>;
     }
 
@@ -127,15 +144,15 @@ export class SqliteBiddingJobCommandRepository
         limit: number;
         claimTimeoutMs: number;
     }): Promise<BiddingJobCommand[]> {
-        const claimCutoff = formatSqliteTimestamp(
-            new Date(Date.now() - params.claimTimeoutMs),
-        );
-
         // Claim commands transactionally so overlapping signal and poll paths cannot process the same row.
         return db.writeTransaction(() => {
+            const now = Date.now();
             const rows = this.selectClaimableCommands.all({
                 botKind: TRADING_BOT_KIND.Bidding,
-                claimCutoff,
+                now: formatSqliteTimestamp(new Date(now)),
+                claimCutoff: formatSqliteTimestamp(
+                    new Date(now - params.claimTimeoutMs),
+                ),
                 limit: params.limit,
             }) as TradingJobCommandRow[];
 
@@ -156,6 +173,19 @@ export class SqliteBiddingJobCommandRepository
                 };
             });
         })();
+    }
+
+    // Give queued cancellations their first attempt before increasing allowance,
+    // including those beyond the startup batch. Retries keep their own schedule.
+    hasPendingCancellations(): boolean {
+        return Boolean(
+            this.selectPendingCancellation.get({
+                botKind: TRADING_BOT_KIND.Bidding,
+                cancel: TRADING_JOB_COMMAND_KIND.CancelActiveOffer,
+                pending: TRADING_JOB_COMMAND_STATUS.Pending,
+                processing: TRADING_JOB_COMMAND_STATUS.Processing,
+            }),
+        );
     }
 
     async markCompleted(commandId: number): Promise<void> {
@@ -212,11 +242,18 @@ export class SqliteBiddingJobCommandRepository
         return { counts, oldestPendingAtMs, staleProcessing };
     }
 
-    async markFailedRetry(commandId: number, error: string): Promise<void> {
+    async markFailedRetry(
+        commandId: number,
+        error: string,
+        attempts: number,
+    ): Promise<void> {
         this.failCommandById.run({
             commandId,
             status: TRADING_JOB_COMMAND_STATUS.FailedRetry,
             lastError: error,
+            nextRetryAt: formatSqliteTimestamp(
+                new Date(Date.now() + getRetryDelayMs(attempts)),
+            ),
         });
     }
 
@@ -225,6 +262,7 @@ export class SqliteBiddingJobCommandRepository
             commandId,
             status: TRADING_JOB_COMMAND_STATUS.FailedTerminal,
             lastError: error,
+            nextRetryAt: null,
         });
     }
 
@@ -235,13 +273,15 @@ export class SqliteBiddingJobCommandRepository
             );
         }
 
+        const payload = this.parsePayload(row);
         return {
             commandId: row.command_id,
             jobId: row.job_id,
             commandKind: row.command_kind,
             status: row.status,
             requestedRevision: row.requested_revision,
-            payload: this.parsePayload(row),
+            payload: payload ?? {},
+            ...(!payload && { invalidPayload: true }),
             attempts: row.attempts,
             createdAtMs: parseSqliteTimestampMs(
                 row.created_at,
@@ -256,24 +296,24 @@ export class SqliteBiddingJobCommandRepository
         };
     }
 
-    private parsePayload(row: TradingJobCommandRow): Record<string, unknown> {
+    private parsePayload(
+        row: TradingJobCommandRow,
+    ): Record<string, unknown> | null {
         try {
             const parsed = JSON.parse(row.payload_json);
-            return parsed && typeof parsed === "object"
+            return parsed &&
+                typeof parsed === "object" &&
+                !Array.isArray(parsed)
                 ? (parsed as Record<string, unknown>)
-                : {};
-        } catch (error) {
-            const message =
-                error instanceof Error ? error.message : String(error);
-            throw new Error(
-                `Invalid trading job command payload for commandId=${row.command_id}: ${message}`,
-            );
+                : null;
+        } catch {
+            return null;
         }
     }
 }
 
 function formatSqliteTimestamp(date: Date): string {
-    return date.toISOString().replace("T", " ").slice(0, 19);
+    return date.toISOString().replace("T", " ").slice(0, -1);
 }
 
 function parseSqliteTimestampMs(

@@ -1,3 +1,4 @@
+import { COLLECTION_TOKEN_SCOPE_KIND } from "@artgod/shared/collections/token-scope";
 import { strict as assert } from "node:assert";
 import { describe, it } from "vitest";
 import { parseEther } from "viem";
@@ -18,6 +19,7 @@ function makeTokenJob(tokenId: string = "123"): BidderJob {
         id: `token-${tokenId}`,
         revision: 1,
         network: "eth",
+        tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
         collectionId: 1,
         collectionAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         collectionSlug: "terraforms",
@@ -36,6 +38,7 @@ function makeCollectionJob(withTrait = false): BidderJob {
         id: withTrait ? "trait-job" : "collection-job",
         revision: 1,
         network: "eth",
+        tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
         collectionId: 1,
         collectionAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         collectionSlug: "terraforms",

@@ -363,8 +363,8 @@ help = "Initial Grafana admin password; change before exposing Grafana beyond a 
 key = "USERLAND_UI_DIST_DIR"
 group = "desktop-runtime"
 label = "userland ui dist dir"
-defaults = { local = "", desktop = "frontend/userland" }
-targets = ["local", "desktop"]
+defaults = { local = "" }
+targets = ["local"]
 help = "Directory containing the built userland UI served by the backend."
 
 [[settings]]
@@ -374,6 +374,36 @@ label = "desktop restart backoff ms"
 default = "1500"
 targets = ["local", "desktop"]
 help = "Delay before the desktop supervisor restarts the core runtime after a crash."
+
+[[settings]]
+key = "DESKTOP_RUNTIME_IDENTITY_LIFETIME_DAYS"
+group = "desktop-runtime"
+label = "internal certificate lifetime (days)"
+default = "365"
+targets = ["local", "desktop"]
+required_for_launch = true
+validation = "desktop_lifetime_days"
+help = "ArtGod restarts infrastructure shortly before these certificates expire. Running bots stop and need a new wallet unlock."
+
+[[settings]]
+key = "DESKTOP_BROWSER_SESSION_LIFETIME_DAYS"
+group = "desktop-runtime"
+label = "browser session lifetime (days)"
+default = "365"
+targets = ["local", "desktop"]
+required_for_launch = true
+validation = "desktop_lifetime_days"
+help = "Maximum time before a browser must reconnect. Stopping or restarting infrastructure ends all sessions."
+
+[[settings]]
+key = "DESKTOP_BROWSER_SESSION_IDLE_TIMEOUT_MINUTES"
+group = "desktop-runtime"
+label = "browser idle timeout (minutes)"
+default = "0"
+targets = ["local", "desktop"]
+required_for_launch = true
+validation = "desktop_idle_minutes"
+help = "Disconnect after this many minutes without interaction. Set 0 to disable idle expiry. The session lifetime still applies."
 
 [[settings]]
 key = "DESKTOP_LOG_RETENTION_HOURS"
@@ -1258,11 +1288,11 @@ help = "Runs the bidding bot without placing or cancelling live orders."
 [[settings]]
 key = "BIDDING_TRUST_OPENSEA_SIGNED_ZONE_FOR_TRAIT_OFFERS"
 group = "bidding"
-label = "trust OpenSea SignedZone for trait offers"
+label = "trust OpenSea SignedZone for trait and sub-collection offers"
 default = "false"
 input = "checkbox"
 view = "basic"
-help = "Explicitly allows live trait and multi-trait offers whose target criteria are enforced by OpenSea's pinned SignedZone rather than committed in the maker signature."
+help = "Rely on OpenSea to enforce traits and the collection's token range or ID list on a shared contract. The wallet signature alone may cover the whole contract. Exact-token offers are unaffected."
 
 [[settings]]
 key = "BIDDING_WETH_ALLOWANCE_ETH"

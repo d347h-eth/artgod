@@ -1,6 +1,10 @@
 import path from "node:path";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { resolveStaticFile, staticSecurityHeaders } from "./static-file.js";
+import type { FastifyInstance, FastifyReply } from "fastify";
+import { getRequestPathname } from "./request-query.js";
+import { TOKEN_MEDIA_FRAME } from "@artgod/shared/media/token-media-frame";
+import { tokenMediaFrameDocument, TOKEN_MEDIA_CONTENT_SECURITY_POLICY, userlandContentSecurityPolicy } from "./userland-content-security.js";
 
 const CONTENT_TYPE_BY_EXT = new Map<string, string>([
     [".html", "text/html; charset=utf-8"],
@@ -23,20 +27,31 @@ export function registerUserlandStaticRoutes(
     app: FastifyInstance,
     userlandDistDir: string,
 ): void {
-    const distDir = path.resolve(userlandDistDir);
-    const indexPath = path.join(distDir, "index.html");
-    if (!existsSync(distDir) || !existsSync(indexPath)) {
+    const configuredDir = path.resolve(userlandDistDir);
+    if (!existsSync(configuredDir)) {
+        throw new Error(`USERLAND_UI_DIST_DIR is missing static assets at ${configuredDir}`);
+    }
+    const distDir = realpathSync(configuredDir);
+    const indexPath = resolveStaticPath(distDir, "/index.html");
+    if (!indexPath) {
         throw new Error(
             `USERLAND_UI_DIST_DIR is missing static assets at ${distDir}`,
         );
     }
+
+    app.get(TOKEN_MEDIA_FRAME.path, async (_request, reply) => {
+        staticSecurityHeaders(reply);
+        return reply.header("Content-Security-Policy", TOKEN_MEDIA_CONTENT_SECURITY_POLICY)
+            .header("Cache-Control", "no-store")
+            .type("text/html; charset=utf-8").send(tokenMediaFrameDocument());
+    });
 
     app.get("/", async (_request, reply) => {
         return sendFile(indexPath, reply);
     });
 
     app.get("/*", async (request, reply) => {
-        const pathname = normalizePathname(request);
+        const pathname = getRequestPathname(request);
         if (isApiOrHealthPath(pathname)) {
             return reply.callNotFound();
         }
@@ -47,12 +62,6 @@ export function registerUserlandStaticRoutes(
         }
         return sendFile(indexPath, reply);
     });
-}
-
-function normalizePathname(request: FastifyRequest): string {
-    const rawUrl = request.raw.url ?? "/";
-    const withoutQuery = rawUrl.split("?")[0] ?? "/";
-    return withoutQuery || "/";
 }
 
 function isApiOrHealthPath(pathname: string): boolean {
@@ -72,23 +81,7 @@ function resolveStaticPath(distDir: string, pathname: string): string | null {
     if (!relativePath || relativePath.includes("\0")) {
         return null;
     }
-    const resolved = path.resolve(distDir, relativePath);
-    if (!resolved.startsWith(distDir)) {
-        return null;
-    }
-    if (!existsSync(resolved)) {
-        return null;
-    }
-    let stats;
-    try {
-        stats = statSync(resolved);
-    } catch {
-        return null;
-    }
-    if (!stats.isFile()) {
-        return null;
-    }
-    return resolved;
+    return resolveStaticFile(distDir, relativePath);
 }
 
 function sendFile(filePath: string, reply: FastifyReply) {
@@ -96,5 +89,10 @@ function sendFile(filePath: string, reply: FastifyReply) {
     const contentType =
         CONTENT_TYPE_BY_EXT.get(ext) || "application/octet-stream";
     const payload = readFileSync(filePath);
+    staticSecurityHeaders(reply);
+    if (ext === ".html") {
+        reply.header("Content-Security-Policy", userlandContentSecurityPolicy(payload.toString("utf8")))
+            .header("Cache-Control", "no-store");
+    }
     return reply.type(contentType).send(payload);
 }

@@ -561,6 +561,7 @@ describe("shared RPC work allocation through the broker", () => {
             jobId: "allocation-gap",
             kind: "fixture",
             queue: QUEUE_NAMES.MetadataRefresh,
+            attempt: 0,
             chainId: 1,
             scheduledAt: 0,
             payload: {},

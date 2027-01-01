@@ -3,6 +3,9 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { projectYarnCommand } from "./project-yarn-command.mjs";
+import { generateRuntimeContract } from "../security/generate-runtime-contract.mjs";
+
+await generateRuntimeContract({ check: true });
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

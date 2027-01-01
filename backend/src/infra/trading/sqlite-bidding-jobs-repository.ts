@@ -14,6 +14,10 @@ import {
     type BiddingCompetitionPresetRow,
 } from "@artgod/shared/database/bidding-competition-presets";
 import { TradingValidationError } from "../../application/use-cases/trading/types.js";
+import {
+    acceptedWriteTransaction,
+    acceptedSubtransaction,
+} from "../security/sqlite-accepted-operation.js";
 import { db } from "@artgod/shared/database";
 import type { BetterSqlite3NamedStatement } from "@artgod/shared/database";
 import {
@@ -579,7 +583,7 @@ export class SqliteBiddingJobsRepository
         jobs: PersistedCollectionBiddingJobRecord[];
         commands: TradingJobCommandRecord[];
     } {
-        return db.writeTransaction(() => {
+        return acceptedSubtransaction(() => {
             const preset = requireReapplyCompetitionPreset(
                 readCurrentBiddingCompetitionPreset(input, input.presetId),
                 input.expectedRevision,
@@ -673,7 +677,7 @@ export class SqliteBiddingJobsRepository
         job: PersistedTokenBiddingJobRecord;
         commands: TradingJobCommandRecord[];
     } {
-        return db.writeTransaction(
+        return acceptedWriteTransaction(
             (transactionInput: UpsertTokenBiddingJobInput) =>
                 this.upsertTokenJobInTransaction(transactionInput),
         )(input);
@@ -686,7 +690,7 @@ export class SqliteBiddingJobsRepository
         jobs: PersistedTokenBiddingJobRecord[];
         commands: TradingJobCommandRecord[];
     } {
-        return db.writeTransaction(
+        return acceptedWriteTransaction(
             (transactionInputs: UpsertTokenBiddingJobInput[]) => {
                 const jobs: PersistedTokenBiddingJobRecord[] = [];
                 const commands: TradingJobCommandRecord[] = [];
@@ -761,7 +765,7 @@ export class SqliteBiddingJobsRepository
         job: PersistedCollectionBiddingJobRecord;
         commands: TradingJobCommandRecord[];
     } {
-        return db.writeTransaction(
+        return acceptedWriteTransaction(
             (transactionInput: UpsertCollectionBiddingJobInput) => {
                 const targetTraits = this.normalizeTraitCriteria(
                     transactionInput.targetTraits,
@@ -907,7 +911,7 @@ export class SqliteBiddingJobsRepository
         job: PersistedTokenBiddingJobRecord;
         commands: TradingJobCommandRecord[];
     } | null {
-        return db.writeTransaction(
+        return acceptedWriteTransaction(
             (input: {
                 chainId: number;
                 collectionId: number;
@@ -943,7 +947,7 @@ export class SqliteBiddingJobsRepository
         job: PersistedBiddingJobRecord;
         commands: TradingJobCommandRecord[];
     } | null {
-        return db.writeTransaction(
+        return acceptedWriteTransaction(
             (input: { chainId: number; collectionId: number; jobId: string }) =>
                 this.archiveJobByIdInTransaction(input),
         )(params);
@@ -953,7 +957,7 @@ export class SqliteBiddingJobsRepository
         jobs: PersistedBiddingJobRecord[];
         commands: TradingJobCommandRecord[];
     } {
-        return db.writeTransaction(
+        return acceptedWriteTransaction(
             (transactionInputs: UpdateBiddingJobPricingByIdInput[]) => {
                 const jobs: PersistedBiddingJobRecord[] = [];
                 const commands: TradingJobCommandRecord[] = [];

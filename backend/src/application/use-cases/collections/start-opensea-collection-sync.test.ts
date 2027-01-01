@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+    OpenSeaCollectionIdentityVerifier,
+    OpenSeaCollectionVerificationTimeoutError,
+} from "../../open-sea/open-sea-collection-identity-verifier.js";
+import { OpenSeaCollectionSlugProbeAdapter } from "../../../infra/bootstrap/opensea-collection-slug-probe.js";
 import {
     OPENSEA_COLLECTION_SLUG_PROBE_ERROR,
     OPENSEA_COLLECTION_SLUG_PROBE_STATUS,
@@ -16,6 +21,10 @@ import {
     type OpenSeaCollectionSyncSlugProbePort,
     type OpenSeaCollectionSyncState,
 } from "./start-opensea-collection-sync.js";
+import {
+    DIRECT_MUTATION_UNIT,
+    type MutationUnitOfWorkPort,
+} from "../../security/mutation-unit-of-work.js";
 
 const CHAIN = {
     id: 1,
@@ -48,6 +57,88 @@ const COLLECTION: OpenSeaCollectionSyncState = {
 };
 
 describe("StartOpenSeaCollectionSyncUseCase", () => {
+    it("a late identity result cannot start sync after its verification deadline", async () => {
+        vi.useFakeTimers();
+        try {
+            let finish!: (value: { slug: string }) => void;
+            const delayed = new Promise<{ slug: string }>((resolve) => {
+                finish = resolve;
+            });
+            let signal: AbortSignal | undefined;
+            const verifier = new OpenSeaCollectionIdentityVerifier(
+                new OpenSeaCollectionSlugProbeAdapter(
+                    {
+                        resolveCollectionByToken: async (input) => {
+                            signal = input.signal;
+                            return delayed;
+                        },
+                    },
+                    50,
+                ),
+            );
+            const fixture = makeUseCase(verifier);
+            const failure = expect(
+                fixture.useCase.startSync({
+                    chainRef: CHAIN.slug,
+                    collectionRef: COLLECTION_SLUG,
+                    openseaSlug: OPENSEA_SLUG,
+                }),
+            ).rejects.toBeInstanceOf(OpenSeaCollectionVerificationTimeoutError);
+            await vi.advanceTimersByTimeAsync(51);
+            await failure;
+            expect(signal?.aborted).toBe(true);
+            finish({ slug: OPENSEA_SLUG });
+            await vi.advanceTimersByTimeAsync(1);
+            expect(fixture.markPendingInputs).toEqual([]);
+            expect(fixture.queueInputs).toEqual([]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+    it("rechecks slug ownership in the commit after verification", async () => {
+        let claimed = false;
+        const fixture = makeUseCase(
+            { resolveVerifiedSlug: async () => OPENSEA_SLUG },
+            COLLECTION,
+            {
+                run: (operation) => {
+                    claimed = true;
+                    return operation();
+                },
+            },
+            () => (claimed ? { collectionId: 999 } : null),
+        );
+        await expect(
+            fixture.useCase.startSync({
+                chainRef: CHAIN.slug,
+                collectionRef: COLLECTION_SLUG,
+                openseaSlug: OPENSEA_SLUG,
+            }),
+        ).rejects.toThrow("claimed during verification");
+        expect(fixture.markPendingInputs).toEqual([]);
+        expect(fixture.queueInputs).toEqual([]);
+    });
+    it("rejects a collection replaced during verification even with the same contract", async () => {
+        const collection = { ...COLLECTION };
+        const fixture = makeUseCase(
+            { resolveVerifiedSlug: async () => OPENSEA_SLUG },
+            collection,
+            {
+                run: (operation) => {
+                    collection.collectionId++;
+                    return operation();
+                },
+            },
+        );
+        await expect(
+            fixture.useCase.startSync({
+                chainRef: CHAIN.slug,
+                collectionRef: COLLECTION_SLUG,
+                openseaSlug: OPENSEA_SLUG,
+            }),
+        ).rejects.toThrow("identity changed");
+        expect(fixture.markPendingInputs).toEqual([]);
+    });
     it("probes a live collection through its locally owned sample", async () => {
         const verificationInputs: unknown[] = [];
         const fixture = makeUseCase({
@@ -167,6 +258,8 @@ describe("StartOpenSeaCollectionSyncUseCase", () => {
 function makeUseCase(
     slugProbePort: OpenSeaCollectionSyncSlugProbePort,
     collection: OpenSeaCollectionSyncState = COLLECTION,
+    mutationUnit: MutationUnitOfWorkPort = DIRECT_MUTATION_UNIT,
+    resolveOwner: () => { collectionId: number } | null = () => null,
 ) {
     const markPendingInputs: unknown[] = [];
     const queueInputs: unknown[] = [];
@@ -180,10 +273,10 @@ function makeUseCase(
         },
         {
             resolveCollectionRef() {
-                return collection;
+                return { ...collection };
             },
             resolveOpenSeaSlugOwner() {
-                return null;
+                return resolveOwner();
             },
             markOpenSeaPending(input) {
                 markPendingInputs.push(input);
@@ -204,6 +297,7 @@ function makeUseCase(
             },
         },
         slugProbePort,
+        mutationUnit,
     );
     return { useCase, markPendingInputs, queueInputs };
 }

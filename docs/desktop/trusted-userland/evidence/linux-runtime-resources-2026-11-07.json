@@ -1,0 +1,209 @@
+{
+    "checkedAt": "2026-11-07T19:25:44.831Z",
+    "target": "linux-x64",
+    "runtimes": {
+        "node": {
+            "version": "24.22.1",
+            "reported": "v24.22.1",
+            "archiveSha256": "6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6",
+            "executableSha256": "e32e2d16081cf644f88392934288086e7662529d0d43277c34f7aad2207cfafb",
+            "archiveSizeBytes": 32026916
+        },
+        "nats": {
+            "version": "2.14.9",
+            "reported": "nats-server: v2.14.9",
+            "archiveSha256": "74f20433c5b39d7cc6db54155ec1e669671c728f625e54cf307298924b2b4259",
+            "executableSha256": "dae31747f812c4ff3149479ce25d7034770bf2f3a8d88c3939d938d844249306",
+            "archiveSizeBytes": 6919214
+        }
+    },
+    "stagedResources": {
+        "command": "yarn build:desktop-runtime-resources",
+        "passed": true,
+        "finalResourceChecksPassed": true
+    },
+    "releaseNoBundle": {
+        "checkedAt": "2026-11-07T19:25:44.831Z",
+        "platform": "linux",
+        "architecture": "x64",
+        "sourceHead": "dd7d791bcc15b7ea984a45f2d16abb986b99d2e6",
+        "checkoutHeadAtVerification": "24af91842c804f227df01fa92e5afca02cb8b328",
+        "changesSinceBuild": [
+            "scripts/build/github-actions-security.test.mjs",
+            "scripts/build/test-desktop-listener-boundaries.mjs"
+        ],
+        "frontendMetadataCommit": "dd7d791bcc15b7ea984a45f2d16abb986b99d2e6",
+        "frontendMetadataMembers": [
+            "frontend/dist-userland/_app/immutable/chunks/BTIxHCYb.js"
+        ],
+        "build": {
+            "command": "yarn build:desktop:no-bundle",
+            "profile": "release",
+            "cargoLocked": true,
+            "cargoOffline": true,
+            "cargoJobs": 2,
+            "passed": true,
+            "applicationLaunched": false,
+            "guiLaunched": false,
+            "log": "tmp/rebase-2026-11-07/desktop-no-bundle-build.log"
+        },
+        "executable": {
+            "path": "src-tauri/target/release/artgod-desktop",
+            "sha256": "ad795d37e31d4fa3fb89fb5380c95006ce743f5174c08920d92fda7bb4c56f26",
+            "sizeBytes": 23296384,
+            "executableMode": 73
+        },
+        "outputRoot": "src-tauri/target/release",
+        "stagedRuntimeRoot": "src-tauri/resources/runtime",
+        "adjacentRuntimeRoot": "src-tauri/target/release/resources/runtime",
+        "checks": {
+            "releaseAdjacency": {
+                "command": "yarn check:desktop-no-bundle-runtime src-tauri/target/release/resources/runtime",
+                "passed": true,
+                "log": "tmp/rebase-2026-11-07/desktop-no-bundle-runtime-check.log"
+            },
+            "stagedResources": {
+                "command": "yarn check:desktop-runtime-resources",
+                "passed": true,
+                "log": "tmp/rebase-2026-11-07/runtime-resources-check-final.log"
+            },
+            "adjacentNativeImports": {
+                "passed": true,
+                "sqliteMemoryOnly": true,
+                "sharpSmokeMemoryOnly": true
+            },
+            "walletRecipientIntegrity": {
+                "passed": true,
+                "snapshotPath": "src-tauri/target/release/.artgod-wallet-recipient-integrity.json",
+                "snapshotSha256": "3938711a998454044006042bf890e8dc4065eb3c1be261d3828e93489e103904",
+                "protectedRoots": ["node", "trading"],
+                "protectedFileCount": 38
+            }
+        },
+        "nativeDependencies": {
+            "backend": {
+                "betterSqlite3": "12.11.1",
+                "sqlite": "3.53.2",
+                "sqliteLoadPassed": true,
+                "sharpLoadPassed": true,
+                "sharpRequired": true
+            },
+            "indexer": {
+                "betterSqlite3": "12.11.1",
+                "sqlite": "3.53.2",
+                "sqliteLoadPassed": true,
+                "sharpLoadPassed": true,
+                "sharpRequired": true
+            },
+            "trading": {
+                "betterSqlite3": "12.11.1",
+                "sqlite": "3.53.2",
+                "sqliteLoadPassed": true,
+                "sharpLoadPassed": null,
+                "sharpRequired": false
+            }
+        },
+        "resourceClosure": {
+            "entryCount": 704,
+            "fileCount": 623,
+            "sha256": "b8f2902f49f0521a926c52992bbca5b7711e13025c672bd124c636eef30224c6",
+            "hashProtocol": "SHA256(JSON of collectRuntimeEntries ordered relative-path/type/executableMode/file-SHA256 tuples)"
+        },
+        "userlandArtifactTreeSha256": "76e88c7d01aff0b07d4d619f8f953cb391bba1ca1c43e2b24ed518de34e9d931",
+        "userlandTreeHashProtocol": "SHA256(sorted relative file path,NUL,file bytes,NUL)",
+        "priorInstalledGate": {
+            "evidence": "tmp/installed-runtime-security/run-OQurub/evidence.json",
+            "passed": true,
+            "recordedRuntimeFileCount": 81,
+            "changedRuntimeFiles": [],
+            "recordedSourceCount": 33,
+            "changedGateSources": [],
+            "userlandArtifactTreeSha256": "8352a0d9c59179c33e966b21469744e89de496b9db14d172e2afacd8dae3967f"
+        },
+        "sourceContracts": {
+            "config/desktop-runtime-inputs.json": "31ce06bb40eaecac187899300306ff4803a3461b78aeeb330c21d283b5877889",
+            "config/cargo-age-gate.json": "cd84a58cc7547a091e43ee34cb49cecd5368114c2b27492a41f274fd703ac172",
+            "package.json": "0e611071e0a87dbdf119ab7084334be0aae7bb5e2bf186bab3b8c6e72ea02581",
+            "yarn.lock": "adac29e7ea7716d1d6b50d0501d4408cd3668c89c42737295bba81a7da912111",
+            "rust-toolchain.toml": "02dee3b2b81f2c5e7064c6bb118cf19e859100fcc33c220e5ec52ce4b0586b12",
+            "shared/security/runtime-contract.json": "5d27c5c93db6a48dafbb9c44f9be203bff18f6c0ff85fbac1d5286145d7cc6fc",
+            "shared/security/runtime-contract-data.ts": "98222bfc628be4667bc0d2923123a61570bf59719c947be8053c116328cf029c",
+            "shared/security/nats-role-permissions.json": "923c9b0465a4ebda74fdf921558c5437733464fa2b7bd97c62b081d38d727d3f",
+            "shared/security/runtime-build-policy.desktop.ts": "321156051a6383d5364b08a299891d4599c880f52ead6eaf23570f9f188aa239",
+            "shared/http/runtime-routes.json": "dada41227bb21260b471fcd140a039b3ad184461b62660208799ad969da8cb60",
+            "scripts/build/runtime-build-profile.mjs": "9eab76787eb9f14e2775a827b5349a9444a7a0537969a91c5b38f33510571e3e",
+            "scripts/build/build-runtime-artifacts.mjs": "918881f055ef025a4c9c1c9154ae5ad2ab64900afd99b8f949fa210beee83595",
+            "scripts/build/build-tauri.mjs": "27a2c0968fdfaa4cac467627c941ed9c53778dc2c2accafe5b6c508e7d71389d",
+            "scripts/build/desktop-runtime-inputs.mjs": "c525f72620f5f96311b7d552a85c6c9684c4bf0a1704e0abf64406f95984b7aa",
+            "scripts/build/pinned-build-inputs.mjs": "0adb4da20639308e165c8eacafd5239cdc9fb92ccefc01432a91b7b52df8e54f",
+            "scripts/build/desktop-runtime-dependency-staging.mjs": "64c7899b6b5184be5be5710862eb895a64b71879190a8da2aba9d42aa3b3d62e",
+            "scripts/build/verify-staged-desktop-runtime-dependencies.mjs": "ca5d4c8a712510038cd3c56c1e26f9a518ed0abe451f468660bc96ce3908da7f",
+            "scripts/build/sqlite-runtime-security.mjs": "8395e8e0d8c8915ab33a7aecf57eedf7182ff70b6cef8ab002f681d80a2208af",
+            "scripts/build/verify-tauri-no-bundle-runtime.mjs": "e761cb69605ecc216be5143470ef9ded2a884ac716c6158107afa645f06aba9e",
+            "scripts/build/frontend-build-metadata.mjs": "c47a37faa1044f67ff401fd7122b686d7cb565cce506d69b2b1f383b2567d642",
+            "frontend/vite.config.ts": "7defb2dcbc27288c79dd51535f0535aa4baf087dc06f91841e9b7058149e03dc",
+            "src-tauri/build.rs": "4ffdc4184aef4b30a7a1f355e9604880fe4dd48e8056620b30fa164650782821",
+            "src-tauri/tauri.conf.json": "846b3f30496a7259545be668e9ce16849e06f178feda0a1401c29f152c1f5c4e",
+            "src-tauri/src/runtime/supervisor.rs": "0080bbfe229ccdf15cff70bd64df874333d8e92b5b51575476138f233151d959",
+            "src-tauri/src/runtime/http_client.rs": "e6dd61596d7040546e1480a658e60902aca67ee795876023406ce1ce36416e72",
+            "src-tauri/src/runtime/backend_bidding_policy.rs": "f271934ed5351ee0dfead9cc1a8e70bcb83f708a1448bbb3589e33339d92ac74",
+            "src-tauri/src/wallet/tauri/bot_commands.rs": "99086f991f1631d7c840284354ea2ebb17ed8e7c8758c2e8c0c65d9f5466b39e",
+            "src-tauri/Cargo.toml": "855c0e1af6243419f30c860d2a2d9e0acf063e2456aafb4834a63472b0664c1e",
+            "src-tauri/Cargo.lock": "06718496f53310f20affc88c9ebc6dcd611dae6f077bac8cd2821a6699b2d7ab",
+            "src-tauri/sidecars/artgod-secret-prompt/Cargo.toml": "a91bd7aee091f6eda4de4a92f42c758ab796d013e85241493964210678bea92e",
+            "src-tauri/sidecars/artgod-secret-prompt/Cargo.lock": "93f5b46395b4bb89b459021138fd5736e5067f1857c7205d322a823c92df1524",
+            "src-tauri/crates/artgod-sensitive-process/Cargo.toml": "2cc26751205cc9b1bd17c80d7e6378851fcf39b19ecafa2592b7abf9e51d5234",
+            "src-tauri/crates/artgod-sensitive-process/Cargo.lock": "7a69df1d39930f15113386fd4155a38e9b9fa493c05838353c651f5bb34a3202",
+            "src-tauri/crates/artgod-runtime-authority/Cargo.toml": "1207104fb4e98ef65efc0eaddaefc22a77f7a4594eb1cd22d01019d4cfaf9b6d",
+            "src-tauri/crates/artgod-runtime-authority/Cargo.lock": "d01e5b5b544a40741d4ce80dd00295abd3712bc88928180eebdbc6dd6047dd2a",
+            "src-tauri/crates/artgod-runtime-identity/Cargo.toml": "abb9f2aa67da9b6e63421e31df94c6235be66ca5c942b0b841b4c86c8ce9b3bc",
+            "src-tauri/crates/artgod-runtime-identity/Cargo.lock": "bd60d244ca86e14a936834ab0c38409750e0c4dfde7ef63812d0f0b88521b588"
+        }
+    },
+    "stagedSqliteRecovery": {
+        "walBytes": 2331952,
+        "coverage": "staged bundled runtime",
+        "nativeAdmission": "required",
+        "resumedAfterCursor": 500,
+        "integrity": "ok",
+        "retry": "idempotent",
+        "fixtureDirectory": "tmp/sqlite-storage-qa/bundled-crash-Xf9waT",
+        "command": "yarn test:sqlite:recovery-runtime",
+        "passed": true,
+        "checks": [
+            "committed WAL after writer death",
+            "native bootstrap before database open",
+            "interrupted first committed recovery batch",
+            "persisted cursor resume",
+            "idempotent repeated recovery",
+            "SQLite quick_check",
+            "unrelated setting preserved",
+            "small fixture compaction skipped",
+            "missing bootstrap rejected"
+        ],
+        "sourceHashes": {
+            "scripts/build/test-sqlite-recovery-runtime.mjs": "333891bb4d0c254457d145e19c90448e9f49bb43efad54e0e86d411c7686b342",
+            "scripts/build/sqlite-runtime-security.mjs": "8395e8e0d8c8915ab33a7aecf57eedf7182ff70b6cef8ab002f681d80a2208af"
+        }
+    },
+    "listenerPreflight": {
+        "command": "yarn test:desktop:listener-boundaries",
+        "passed": true,
+        "natsUnitChecks": 10,
+        "exactRustTestsExecuted": 2,
+        "backendSourceLoopbackSmokePassed": true,
+        "actualMissingCargoSelectorRejected": true,
+        "ciContractTestsPassed": 34,
+        "newRegressionTests": 3,
+        "sourceHashes": {
+            "scripts/build/test-desktop-listener-boundaries.mjs": "523ef757cac832f6ae9035122bada05017ff36a4802e1ee80868615ebd70151e",
+            "scripts/build/github-actions-security.test.mjs": "af0d34517a694b49b37c47480e706192c2b29f242ffd851eeb64115e6858b923"
+        }
+    },
+    "boundaries": [
+        "Linux x64 release build without app or GUI launch",
+        "No signed bundle, installer, host trust installation or personal browser profile",
+        "Installed browser gate artifacts and rebuilt no-bundle artifacts are recorded separately",
+        "No live wallet, active bidding, external RPC or existing user database upgrade"
+    ]
+}

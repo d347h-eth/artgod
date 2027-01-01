@@ -1,0 +1,40 @@
+{
+    "schemaVersion": 1,
+    "minimumAgeDays": 30,
+    "snapshot": "20261118T000000Z",
+    "releaseSha256": "6833ab330e2ab701bca40f6798f67775b261b61cf7c310702bbec35b06908741",
+    "indexes": {
+        "main": {
+            "sizeBytes": 3718384,
+            "sha256": "e4c0b2d94822f47b36fe9accd092f618e81e63152d2b33942c40992ce5571218"
+        },
+        "universe": {
+            "sizeBytes": 1057000,
+            "sha256": "f1cb2a598f555c25dd431a9bd75cdeb5ca2ef087342935c8a6c39f54ca642962"
+        }
+    },
+    "packages": [
+        {
+            "package": "libnspr4",
+            "version": "2:4.35-0ubuntu0.22.04.1",
+            "fileName": "libnspr4_4.35-0ubuntu0.22.04.1_amd64.deb",
+            "sha256": "b3c96e4a61675c87f8d9655109346748847d859abc95f20493159d06b5aa30ef",
+            "sizeBytes": 119208
+        },
+        {
+            "package": "libnss3",
+            "version": "2:3.98-0ubuntu0.22.04.5",
+            "fileName": "libnss3_3.98-0ubuntu0.22.04.5_amd64.deb",
+            "sha256": "75f3879ab9969a930b5bf4b9229345d57e2ebe310ad8ce58c9d91393d823b236",
+            "sizeBytes": 1345528
+        },
+        {
+            "package": "libnss3-tools",
+            "version": "2:3.98-0ubuntu0.22.04.5",
+            "fileName": "libnss3-tools_3.98-0ubuntu0.22.04.5_amd64.deb",
+            "sha256": "7df3d46f262f5a719599917139de023a3f82e5a1a8887cda2c36435cafe5158e",
+            "sizeBytes": 570136
+        }
+    ],
+    "releaseSizeBytes": 128927
+}

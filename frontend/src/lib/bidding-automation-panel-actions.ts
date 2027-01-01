@@ -3,8 +3,7 @@ import {
 	TRADING_BIDDING_JOB_PRICING_SOURCE_KIND,
 	TRADING_JOB_STATUS,
 	TRADING_JOB_TARGET_KIND,
-	type TraitFilter,
-	type TradingCompetitionPresetVersion
+	type TraitFilter
 } from '@artgod/shared/types';
 import type {
 	ApiBiddingJob,
@@ -61,6 +60,7 @@ export type SaveBiddingAutomationDraftJobsInput = {
 	collectionRef: string;
 	draft: BiddingAutomationDraft | null;
 	targetTokenId: string | null;
+	observedJob?: ApiBiddingJob | null;
 	nextStatus: EditableBiddingJobStatus;
 	pricing: BiddingAutomationPricingRequest;
 	competitionPresetVersionId?: string | null;
@@ -88,9 +88,14 @@ export type LookupBiddingSelectionJobsResult = {
 	missingTargetCount: number;
 };
 
+// Keep a multi-job action within the browser's pending-command budget while
+// leaving room for unrelated edits. The UI may select thousands of jobs.
+const SELECTION_WRITE_CONCURRENCY = 16;
+
 export type ApplyBiddingSelectionJobActionResult = {
 	jobs: ApiBiddingJob[];
 	targetCount: number;
+	incomplete?: { attemptedWithoutConfirmation: number; skipped: number; message: string };
 };
 
 // Routes the current bidding draft to the one backend mutation matching its target shape.
@@ -98,24 +103,34 @@ export async function saveBiddingAutomationDraftJobs(
 	input: SaveBiddingAutomationDraftJobsInput
 ): Promise<ApiBiddingJob[]> {
 	const { fetchFn, chainRef, collectionRef, draft, targetTokenId, nextStatus, pricing } = input;
+	const observedJob = input.observedJob ?? draft?.existingJob;
 	if (!draft) {
 		if (!targetTokenId) {
 			throw new Error('target token is required');
 		}
-		const response = await upsertTokenBiddingJob(fetchFn, chainRef, collectionRef, targetTokenId, {
-			status: nextStatus,
-			...pricing
-		});
+		const response = await upsertTokenBiddingJob(
+			fetchFn,
+			chainRef,
+			collectionRef,
+			targetTokenId,
+			{
+				status: nextStatus,
+				...pricing
+			},
+			observedJob
+		);
 		return [response.job];
 	}
 
 	const batchSelection = batchTokenSelectionRequestFromDraft(draft);
 	if (batchSelection) {
-		const response = await upsertBatchTokenBiddingJobs(fetchFn, chainRef, collectionRef, {
-			status: nextStatus,
-			...pricing,
-			selection: batchSelection
-		});
+		const response = await upsertBatchTokenBiddingJobs(
+			fetchFn,
+			chainRef,
+			collectionRef,
+			{ status: nextStatus, ...pricing, selection: batchSelection },
+			observedJob
+		);
 		return response.jobs;
 	}
 
@@ -129,7 +144,8 @@ export async function saveBiddingAutomationDraftJobs(
 				{
 					status: nextStatus,
 					...pricing
-				}
+				},
+				observedJob
 			);
 			return [response.job];
 		}
@@ -149,26 +165,38 @@ export async function saveBiddingAutomationDraftJobs(
 	}
 
 	if (draft.target.type === BIDDING_AUTOMATION_DRAFT_TARGET_TYPE.TraitJob) {
-		const response = await upsertTraitBiddingJob(fetchFn, chainRef, collectionRef, {
-			status: nextStatus,
-			...pricing,
-			quantity: BIDDING_AUTOMATION_JOB_QUANTITY,
-			...(input.competitionPresetVersionId === undefined
-				? {}
-				: { competitionPresetVersionId: input.competitionPresetVersionId }),
-			targetTraits: draft.target.traits.map((trait) => ({
-				type: trait.key,
-				value: trait.value
-			}))
-		});
+		const response = await upsertTraitBiddingJob(
+			fetchFn,
+			chainRef,
+			collectionRef,
+			{
+				status: nextStatus,
+				...pricing,
+				quantity: BIDDING_AUTOMATION_JOB_QUANTITY,
+				...(input.competitionPresetVersionId === undefined
+					? {}
+					: { competitionPresetVersionId: input.competitionPresetVersionId }),
+				targetTraits: draft.target.traits.map((trait) => ({
+					type: trait.key,
+					value: trait.value
+				}))
+			},
+			observedJob
+		);
 		return [response.job];
 	}
 
-	const response = await upsertCollectionBiddingJob(fetchFn, chainRef, collectionRef, {
-		status: nextStatus,
-		...pricing,
-		quantity: BIDDING_AUTOMATION_JOB_QUANTITY
-	});
+	const response = await upsertCollectionBiddingJob(
+		fetchFn,
+		chainRef,
+		collectionRef,
+		{
+			status: nextStatus,
+			...pricing,
+			quantity: BIDDING_AUTOMATION_JOB_QUANTITY
+		},
+		observedJob
+	);
 	return [response.job];
 }
 
@@ -224,12 +252,16 @@ export async function archiveBiddingAutomationJob(input: {
 	chainRef: string;
 	collectionRef: string;
 	jobId: string;
+	target: ApiBiddingJob['target'];
+	revision: number;
 }): Promise<ApiBiddingJob> {
 	const response = await archiveBiddingJob(
 		input.fetchFn,
 		input.chainRef,
 		input.collectionRef,
-		input.jobId
+		input.jobId,
+		input.target,
+		{ jobId: input.jobId, revision: input.revision }
 	);
 	return response.job;
 }
@@ -244,35 +276,49 @@ export async function applyBiddingSelectionJobAction(
 		throw new Error('no selected bidding jobs can be updated');
 	}
 
-	if (input.action === BIDDING_SELECTION_JOB_ACTION.Archive) {
-		const archivedJobs = await Promise.all(
-			jobs.map((job) =>
-				archiveBiddingAutomationJob({
-					fetchFn: input.fetchFn,
-					chainRef: input.chainRef,
-					collectionRef: input.collectionRef,
-					jobId: job.jobId
-				})
-			)
-		);
-		return { jobs: archivedJobs, targetCount: result.targetCount };
-	}
-
 	const nextStatus =
 		input.action === BIDDING_SELECTION_JOB_ACTION.Pause
 			? TRADING_JOB_STATUS.Paused
 			: TRADING_JOB_STATUS.Enabled;
-	const changedJobs = await Promise.all(
-		jobs.map((job) =>
-			saveExistingBiddingJobStatus({
-				fetchFn: input.fetchFn,
-				chainRef: input.chainRef,
-				collectionRef: input.collectionRef,
-				job,
-				nextStatus
-			})
-		)
-	);
+	const { fetchFn, chainRef, collectionRef } = input;
+	const changedJobs: ApiBiddingJob[] = [];
+	// A selection can contain thousands of independent commands. Keep the
+	// active group bounded, and settle its siblings before releasing the panel.
+	for (let i = 0; i < jobs.length; i += SELECTION_WRITE_CONCURRENCY) {
+		const results = await Promise.allSettled(
+			jobs.slice(i, i + SELECTION_WRITE_CONCURRENCY).map((job) =>
+				input.action === BIDDING_SELECTION_JOB_ACTION.Archive
+					? archiveBiddingAutomationJob({
+							fetchFn,
+							chainRef,
+							collectionRef,
+							jobId: job.jobId,
+							target: job.target,
+							revision: job.revision
+						})
+					: saveExistingBiddingJobStatus({ fetchFn, chainRef, collectionRef, job, nextStatus })
+			)
+		);
+		for (const item of results) {
+			if (item.status === 'fulfilled') changedJobs.push(item.value);
+		}
+		const failed = results.find((item) => item.status === 'rejected');
+		if (failed) {
+			const attempted = i + results.length;
+			return {
+				jobs: changedJobs,
+				targetCount: result.targetCount,
+				incomplete: {
+					attemptedWithoutConfirmation: attempted - changedJobs.length,
+					skipped: jobs.length - attempted,
+					message:
+						failed.reason instanceof Error
+							? failed.reason.message
+							: 'Check job status before retrying.'
+				}
+			};
+		}
+	}
 	return { jobs: changedJobs, targetCount: result.targetCount };
 }
 
@@ -501,7 +547,8 @@ async function saveExistingBiddingJobStatus(input: {
 			{
 				status: input.nextStatus,
 				...pricing
-			}
+			},
+			input.job
 		);
 		return response.job;
 	}
@@ -518,7 +565,8 @@ async function saveExistingBiddingJobStatus(input: {
 				...pricing,
 				quantity: input.job.target.quantity,
 				targetTraits: input.job.target.targetTraits
-			}
+			},
+			input.job
 		);
 		return response.job;
 	}
@@ -531,7 +579,8 @@ async function saveExistingBiddingJobStatus(input: {
 				status: input.nextStatus,
 				...pricing,
 				quantity: input.job.target.quantity
-			}
+			},
+			input.job
 		);
 		return response.job;
 	}

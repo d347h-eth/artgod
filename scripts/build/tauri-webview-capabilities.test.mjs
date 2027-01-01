@@ -15,6 +15,18 @@ const tauriConfigPath = path.join(rootDir, "src-tauri", "tauri.conf.json");
 const TAURI_SHELL_PERMISSION_PREFIX = "shell:";
 const TAURI_CAPABILITY_EXTENSIONS = new Set([".json", ".toml"]);
 
+test("production Admin allows local Tauri IPC without arbitrary loopback or frames", async () => {
+    const { csp, devCsp } = JSON.parse(await readFile(tauriConfigPath, "utf8"))
+        .app.security;
+    assert.deepEqual(csp["connect-src"].split(/\s+/).sort(), [
+        "'self'",
+        "http://ipc.localhost",
+        "ipc:",
+    ]);
+    assert.equal(csp["frame-src"], "'none'");
+    assert.match(devCsp["connect-src"], /ws:\/\/localhost:\*/);
+});
+
 test("keeps shell process APIs denied to every WebView capability", async () => {
     const capabilityFileNames = (
         await findCapabilityFiles(capabilitiesDirectory)

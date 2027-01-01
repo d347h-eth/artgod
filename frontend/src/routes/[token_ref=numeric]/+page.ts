@@ -1,3 +1,4 @@
+import { tokenReturnState } from '$lib/token-browser-query';
 import { copyCatalogScope } from '$lib/collection-view';
 import { publicCollectionScopeForLoad } from '$lib/runtime/public-site-context';
 import { error } from '@sveltejs/kit';
@@ -21,7 +22,7 @@ export const load: PageLoad = async ({ parent, fetch, params, url }) => {
 	}
 	const publicScope = publicCollectionScopeForLoad(await parent());
 
-	const { backPath, backQuery } = normalizeReturnState(url.searchParams);
+	const { backPath, backQuery } = tokenReturnState(url);
 	const mediaMode = normalizeMediaMode(url.searchParams.get(MEDIA_MODE_QUERY_PARAM));
 	const mediaPreference = normalizeMediaPreferenceValue(
 		url.searchParams.get(MEDIA_PREFERENCE_QUERY_PARAM)
@@ -65,37 +66,6 @@ export const load: PageLoad = async ({ parent, fetch, params, url }) => {
 		toKitError(cause);
 	}
 };
-
-function normalizeReturnState(searchParams: URLSearchParams): {
-	backPath: string | null;
-	backQuery: string | null;
-} {
-	const rawPath = searchParams.get('returnPath');
-	const backPath = rawPath && rawPath.startsWith('/') ? rawPath : null;
-
-	const rawQuery = searchParams.get('returnQuery');
-	if (rawQuery && rawQuery.trim()) {
-		return {
-			backPath,
-			backQuery: rawQuery.trim()
-		};
-	}
-
-	const rawCursor = searchParams.get('returnCursor');
-	if (!rawCursor || !rawCursor.trim()) {
-		return {
-			backPath,
-			backQuery: null
-		};
-	}
-
-	const query = new URLSearchParams();
-	query.set('cursor', rawCursor.trim());
-	return {
-		backPath,
-		backQuery: query.toString()
-	};
-}
 
 function toKitError(cause: unknown): never {
 	if (cause instanceof BackendApiError) {

@@ -23,8 +23,20 @@ import {
 } from "../types/trading.js";
 import { ReadModelBadRequestError } from "../read-models/errors.js";
 
-// Saved order evidence survives a boot without authorization. Verification is
-// pending only when the current runtime can actually perform it.
+// A saved declaration can wait through startup before the running heartbeat.
+export function resolveBiddingBidBookIntentPhase(
+    status: TradingJobStatus,
+    botActive: boolean,
+): TradingBiddingBidBookOwnJobPhase {
+    if (status === TRADING_JOB_STATUS.Paused) {
+        return TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Paused;
+    }
+    return botActive
+        ? TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.Queued
+        : TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.WaitingForBot;
+}
+
+// A saved order is unconfirmed until the bot can check it.
 export function resolveBiddingBidBookOrderPhase(input: {
     verified: boolean;
     verificationExpected: boolean;

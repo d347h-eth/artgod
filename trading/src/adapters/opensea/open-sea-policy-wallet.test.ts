@@ -1,9 +1,19 @@
 import { strict as assert } from "node:assert";
-import { describe, it } from "vitest";
+import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import type { Hex } from "viem";
+import { COLLECTION_TOKEN_SCOPE_KIND } from "@artgod/shared/collections/token-scope";
+import {
+    OPEN_SEA_OFFER_DURATION_BOUNDS,
+    MAX_BIDDING_QUANTITY,
+} from "@artgod/shared/config/bidding";
+import { OPEN_SEA_ERROR_CODE } from "@artgod/shared/trading/open-sea-error-codes";
+import {
+    extractSeaportOrderComponentsFromRawOrder,
+    hashSeaportOrderComponents,
+} from "@artgod/shared/evm/seaport-order-components";
 import { OPENSEA_MAINNET_SECURITY_POLICY } from "@artgod/shared/trading/open-sea-mainnet-security-policy";
 import { BIDDING_DEFAULT_TRUST_OPENSEA_SIGNED_ZONE_TRAIT_OFFERS } from "../../config/bidding-defaults.js";
-import { BiddingMandate } from "../../domain/bidding-mandate.js";
+import { BiddingStartPolicy } from "../../domain/bidding-start-policy.js";
 import {
     BIDDER_TARGET_TYPE,
     type BidderJob,
@@ -15,19 +25,313 @@ import {
     type OpenSeaPolicyTypedDataSigner,
 } from "./open-sea-policy-wallet.js";
 import { OpenSeaBiddingService } from "./open-sea-bidding-service.js";
+import { TokenBucketRateLimiter } from "../support/token-bucket-rate-limiter.js";
 import type { OpenSeaBiddingSdkClient } from "./open-sea-client.js";
 
-const MAKER = "0x00000000000000000000000000000000000000aA";
-const COLLECTION = "0x00000000000000000000000000000000000000bB";
-const OTHER_COLLECTION = "0x00000000000000000000000000000000000000cC";
-const FEE_RECIPIENT = "0x00000000000000000000000000000000000000dD";
+const MAKER = "0x00000000000000000000000000000000000000aa";
+const COLLECTION = "0x00000000000000000000000000000000000000bb";
+const OTHER_COLLECTION = "0x00000000000000000000000000000000000000cc";
+const FEE_RECIPIENT = "0x00000000000000000000000000000000000000dd";
 const SIGNATURE = `0x${"11".repeat(65)}` as Hex;
 const ORDER_HASH = `0x${"22".repeat(32)}` as Hex;
-const EXPIRATION_TIME = 2_000_000_000;
+const NOW = 2_000_000_000;
+const EXPIRATION_TIME =
+    NOW + OPEN_SEA_OFFER_DURATION_BOUNDS.ItemConfiguredMinSeconds;
 const COLLECTION_ID = 1;
 const COLLECTION_SLUG = "policy-test-collection";
 
 describe("OpenSeaPolicyWallet", () => {
+    beforeEach(() => {
+        vi.spyOn(Date, "now").mockReturnValue(NOW * 1000);
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it.each([NOW, NOW + OPEN_SEA_OFFER_DURATION_BOUNDS.MaxSeconds + 1])(
+        "rejects out-of-window expiration %s before starting the SDK",
+        async (expirationTime) => {
+            const wallet = createPolicyWallet({ allowanceCapWei: 100n });
+            await assert.rejects(
+                wallet.authorizeOffer(
+                    { ...tokenAuthorization(100n), expirationTime },
+                    async () => assert.fail("unexpected SDK call"),
+                ),
+                /offer expiration/,
+            );
+        },
+    );
+
+    it.each([
+        [NOW - 1, NOW],
+        [NOW + 1, NOW],
+        [NOW, EXPIRATION_TIME],
+    ])(
+        "refuses invalid start %i or expired order at signing time %i",
+        async (startTime, now) => {
+            const signedInputs: unknown[] = [];
+            const wallet = createPolicyWallet({
+                allowanceCapWei: 100n,
+                signedInputs,
+            });
+            const auth = tokenAuthorization(100n);
+            const data = tokenOfferTypedData(auth);
+            data.message.startTime = String(startTime);
+            await assert.rejects(
+                wallet.authorizeOffer(auth, async () => {
+                    vi.mocked(Date.now).mockReturnValue(now * 1000);
+                    await requestSignature(wallet, data);
+                    return submittedOrder(data.message);
+                }),
+                /start time|expiration/,
+            );
+            assert.equal(signedInputs.length, 0);
+        },
+    );
+
+    it("accepts a start during SDK preparation at the exact lifetime limit", async () => {
+        const wallet = createPolicyWallet({ allowanceCapWei: 100n });
+        const auth = tokenAuthorization(100n);
+        auth.expirationTime = NOW + OPEN_SEA_OFFER_DURATION_BOUNDS.MaxSeconds;
+        await wallet.authorizeOffer(auth, async () => {
+            vi.mocked(Date.now).mockReturnValue((NOW + 2) * 1000);
+            const data = tokenOfferTypedData(auth);
+            data.message.startTime = String(NOW + 1);
+            await requestSignature(wallet, data);
+            return submittedOrder(data.message);
+        });
+    });
+
+    it.each([
+        OPENSEA_MAINNET_SECURITY_POLICY.zeroAddress,
+        OPENSEA_MAINNET_SECURITY_POLICY.wethAddress,
+        OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+        OPENSEA_MAINNET_SECURITY_POLICY.signedZoneAddress,
+        OPENSEA_MAINNET_SECURITY_POLICY.conduitAddress,
+    ])(
+        "refuses reserved NFT target %s before SDK work",
+        async (collectionAddress) => {
+            const wallet = createPolicyWallet({ allowanceCapWei: 100n });
+            const auth = tokenAuthorization(100n);
+            auth.job.collectionAddress = collectionAddress;
+            await assert.rejects(
+                wallet.authorizeOffer(auth, async () =>
+                    assert.fail("unexpected SDK call"),
+                ),
+                /reserved collection address/,
+            );
+        },
+    );
+
+    it("checks the whole offer spend and scope before requesting an allowance increase", () => {
+        const wallet = createPolicyWallet({ allowanceCapWei: 100n });
+        const { job } = tokenAuthorization(100n);
+        job.target = { type: BIDDER_TARGET_TYPE.Collection, quantity: 2 };
+        wallet.assertOfferEligible(job, 50n);
+        assert.throws(
+            () => wallet.assertOfferEligible(job, 51n),
+            /allowance cap/,
+        );
+        job.tokenScopeKind = COLLECTION_TOKEN_SCOPE_KIND.TokenRange;
+        assert.throws(
+            () => wallet.assertOfferEligible(job, 50n),
+            /SignedZone trust/,
+        );
+    });
+
+    it("refuses excessive bid quantity even when the total is within the allowance", async () => {
+        const wallet = createPolicyWallet({ allowanceCapWei: 100n });
+        const auth = tokenAuthorization(100n);
+        auth.job.target = {
+            type: BIDDER_TARGET_TYPE.Collection,
+            quantity: MAX_BIDDING_QUANTITY + 1,
+        };
+        await assert.rejects(
+            wallet.authorizeOffer(auth, async () =>
+                assert.fail("unexpected SDK call"),
+            ),
+            /quantity/,
+        );
+    });
+
+    it.each([
+        COLLECTION_TOKEN_SCOPE_KIND.TokenRange,
+        COLLECTION_TOKEN_SCOPE_KIND.ExplicitTokenIds,
+    ])(
+        "requires explicit trust for broad %s targets and leaves exact tokens available",
+        async (scope) => {
+            const wallet = createPolicyWallet({ allowanceCapWei: 100n });
+            const auth = tokenAuthorization(100n);
+            auth.job.tokenScopeKind = scope;
+            await wallet.authorizeOffer(auth, async () => {
+                const data = tokenOfferTypedData(auth);
+                await requestSignature(wallet, data);
+                return submittedOrder(data.message);
+            });
+            auth.job.target = {
+                type: BIDDER_TARGET_TYPE.Collection,
+                quantity: 1,
+            };
+            await assert.rejects(
+                wallet.authorizeOffer(auth, async () =>
+                    assert.fail("unexpected SDK call"),
+                ),
+                /requires explicit OpenSea SignedZone trust/,
+            );
+            const trusted = createPolicyWallet({
+                allowanceCapWei: 100n,
+                trustOpenSeaSignedZoneTraitOffers: true,
+            });
+            for (const root of ["0", "42"]) {
+                await trusted.authorizeOffer(auth, async () => {
+                    const data = collectionOfferTypedData(auth);
+                    data.message.consideration[0].identifierOrCriteria = root;
+                    await requestSignature(trusted, data);
+                    return submittedOrder(data.message);
+                });
+            }
+        },
+    );
+
+    it("rejects a nonzero criteria root on a whole-contract offer even with trait trust", async () => {
+        const wallet = createPolicyWallet({
+            allowanceCapWei: 100n,
+            trustOpenSeaSignedZoneTraitOffers: true,
+        });
+        const auth = tokenAuthorization(100n);
+        auth.job.target = { type: BIDDER_TARGET_TYPE.Collection, quantity: 1 };
+        const data = collectionOfferTypedData(auth);
+        data.message.consideration[0].identifierOrCriteria = "42";
+        await assert.rejects(
+            wallet.authorizeOffer(auth, async () => {
+                await requestSignature(wallet, data);
+                return submittedOrder(data.message);
+            }),
+            /collection-wide criteria root/,
+        );
+    });
+
+    it.each([BIDDER_TARGET_TYPE.Token, BIDDER_TARGET_TYPE.Collection])(
+        "rechecks %s eligibility after SDK build and never re-signs a submitted order on a transient response",
+        async (type) => {
+            const signedInputs: unknown[] = [];
+            const wallet = createPolicyWallet({
+                signedInputs,
+                allowanceCapWei: 100n,
+            });
+            const { job } = tokenAuthorization(100n);
+            if (type === BIDDER_TARGET_TYPE.Collection) {
+                job.target = { type, quantity: 1 };
+            }
+            const unavailable = Object.assign(new Error("unavailable"), {
+                statusCode: 503,
+                codes: [OPEN_SEA_ERROR_CODE.TemporarilyUnavailable],
+            });
+            let attempts = 0;
+            let enabled = true;
+            const submit = async (
+                _input: unknown,
+                auth: OpenSeaOfferSigningAuthorization,
+            ) =>
+                wallet.authorizeOffer(auth, async () => {
+                    attempts++;
+                    if (attempts === 1) throw unavailable;
+                    const data =
+                        type === BIDDER_TARGET_TYPE.Token
+                            ? tokenOfferTypedData(auth)
+                            : collectionOfferTypedData(auth);
+                    data.message.salt = String(attempts);
+                    await requestSignature(wallet, data);
+                    throw unavailable;
+                });
+            const sdk = {
+                createOffer: submit,
+                createCollectionOffer: submit,
+            } as unknown as OpenSeaBiddingSdkClient;
+            const service = new OpenSeaBiddingService(sdk, MAKER, {
+                trustOpenSeaSignedZoneTraitOffers: false,
+                rateLimiter: new TokenBucketRateLimiter({
+                    getMax: 100,
+                    postMax: 100,
+                    getRefillPerSecond: 0,
+                    postRefillPerSecond: 0,
+                }),
+                retryPolicy: {
+                    maxAttempts: 3,
+                    baseDelayMs: 0,
+                    maxDelayMs: 0,
+                    jitterRatio: 0,
+                },
+            });
+            const place = () =>
+                service.placeOffer(job, 100n, {
+                    verifyPlacement: () => {
+                        if (!enabled) throw new Error("paused");
+                    },
+                });
+            await assert.rejects(place(), unavailable);
+            assert.equal(attempts, 2);
+            assert.equal(signedInputs.length, 1);
+            enabled = false;
+            await assert.rejects(place(), /paused/);
+            assert.equal(signedInputs.length, 1);
+        },
+    );
+    it("skips signing if the job is purged while the SDK prepares its order", async () => {
+        const signedInputs: unknown[] = [];
+        const wallet = createPolicyWallet({
+            signedInputs,
+            allowanceCapWei: 100n,
+        });
+        const auth = tokenAuthorization(100n);
+        let enabled = true;
+        await assert.rejects(
+            wallet.authorizeOffer(
+                {
+                    ...auth,
+                    verifyPlacement: () => {
+                        if (!enabled) throw new Error("purged");
+                    },
+                },
+                async () => {
+                    enabled = false;
+                    const data = tokenOfferTypedData(auth);
+                    await requestSignature(wallet, data);
+                    return submittedOrder(data.message);
+                },
+            ),
+            /purged/,
+        );
+        assert.equal(signedInputs.length, 0);
+    });
+    it.each([
+        ["lost reply", /post result lost/],
+        ["null order", /missing order hash/],
+        ["incomplete order", /missing protocol address/],
+        ["different order", /submitted order hash/],
+        ["different protocol", /submitted protocol address/],
+    ] as const)(
+        "does not accept an unconfirmed SDK result on %s",
+        async (scenario, expected) => {
+            const wallet = createPolicyWallet({ allowanceCapWei: 100n });
+            const authorization = tokenAuthorization(100n);
+            const data = tokenOfferTypedData(authorization);
+            await assert.rejects(
+                wallet.authorizeOffer(authorization, async () => {
+                    await requestSignature(wallet, data);
+                    if (scenario === "lost reply")
+                        throw new Error("post result lost");
+                    if (scenario === "null order") return null;
+                    const result = submittedOrder(data.message);
+                    if (scenario === "incomplete order")
+                        return { orderHash: result.orderHash };
+                    if (scenario === "different order")
+                        return { ...result, orderHash: ORDER_HASH };
+                    return { ...result, protocolAddress: OTHER_COLLECTION };
+                }),
+                expected,
+            );
+        },
+    );
+
     it("signs one fully validated token offer without exposing transaction authority", async () => {
         const signedInputs: unknown[] = [];
         const policyWallet = createPolicyWallet({
@@ -37,12 +341,21 @@ describe("OpenSeaPolicyWallet", () => {
         const authorization = tokenAuthorization(100n);
         const typedData = tokenOfferTypedData(authorization);
 
-        const signature = await policyWallet.authorizeOffer(
+        const result = await policyWallet.authorizeOffer(
             authorization,
-            async () => await requestSignature(policyWallet, typedData),
+            async () => {
+                assert.equal(
+                    await requestSignature(policyWallet, typedData),
+                    SIGNATURE,
+                );
+                return submittedOrder(typedData.message);
+            },
         );
-
-        assert.equal(signature, SIGNATURE);
+        assert.deepEqual(result, submittedOrder(typedData.message));
+        assert.equal(
+            await policyWallet.walletClient.getChainId(),
+            OPENSEA_MAINNET_SECURITY_POLICY.chainId,
+        );
         assert.equal(signedInputs.length, 1);
         const signedInput = signedInputs[0] as {
             message: { offer: Array<{ startAmount: string }> };
@@ -103,10 +416,10 @@ describe("OpenSeaPolicyWallet", () => {
         // Match the final salt representation produced by the pinned Seaport SDK.
         typedData.message.salt = OPENSEA_MAINNET_SECURITY_POLICY.zeroBytes32;
 
-        await policyWallet.authorizeOffer(
-            authorization,
-            async () => await requestSignature(policyWallet, typedData),
-        );
+        await policyWallet.authorizeOffer(authorization, async () => {
+            await requestSignature(policyWallet, typedData);
+            return submittedOrder({ ...typedData.message, salt: "0" });
+        });
 
         assert.equal(signedInputs.length, 1);
     });
@@ -151,24 +464,53 @@ describe("OpenSeaPolicyWallet", () => {
         assert.equal(workCalls, 0);
     });
 
-    it("rejects an unmandated collection before OpenSea work starts", async () => {
-        let workCalls = 0;
-        const policyWallet = createPolicyWallet({ allowanceCapWei: 100n });
-        const authorization = tokenAuthorization(100n);
-        authorization.job = {
-            ...authorization.job,
-            collectionId: COLLECTION_ID + 1,
-        };
-
+    it("uses the strategy job ceiling and quantity independently of the wallet allowance", async () => {
+        const wallet = createPolicyWallet({
+            allowanceCapWei: 500n,
+            trustOpenSeaSignedZoneTraitOffers: true,
+        });
+        const job = tokenAuthorization(101n);
         await assert.rejects(
-            () =>
-                policyWallet.authorizeOffer(authorization, async () => {
-                    workCalls += 1;
-                    return null;
-                }),
-            /native bidding mandate rejected offer: collection 2 is not authorized/,
+            wallet.authorizeOffer(job, async () =>
+                assert.fail("unexpected SDK call"),
+            ),
+            /job ceiling/,
         );
-        assert.equal(workCalls, 0);
+        const multi = traitAuthorization(200n);
+        if (multi.job.target.type !== BIDDER_TARGET_TYPE.Collection)
+            throw new Error("expected collection");
+        multi.job.target.quantity = 2;
+        await assert.rejects(
+            wallet.authorizeOffer(
+                { ...multi, totalAmountWei: 201n },
+                async () => assert.fail("unexpected SDK call"),
+            ),
+            /job ceiling/,
+        );
+        // A collection or trait job can request more than one NFT. Its
+        // ceiling is per unit, while the approval applies to the total.
+        await wallet.authorizeOffer(multi, async () => {
+            const data = collectionOfferTypedData(multi);
+            data.message.consideration[0].startAmount = "2";
+            data.message.consideration[0].endAmount = "2";
+            await requestSignature(wallet, data);
+            return submittedOrder(data.message);
+        });
+        await assert.rejects(
+            wallet.authorizeOffer(multi, async () =>
+                requestSignature(wallet, collectionOfferTypedData(multi)),
+            ),
+            /target NFT quantity/,
+        );
+        for (const quantity of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+            multi.job.target.quantity = quantity;
+            await assert.rejects(
+                wallet.authorizeOffer(multi, async () =>
+                    assert.fail("unexpected SDK call"),
+                ),
+                /quantity/,
+            );
+        }
     });
 
     it("requires explicit SignedZone trust before trait offer SDK work starts", async () => {
@@ -199,10 +541,9 @@ describe("OpenSeaPolicyWallet", () => {
         const authorization = traitAuthorization(100n);
 
         await policyWallet.authorizeOffer(authorization, async () => {
-            await requestSignature(
-                policyWallet,
-                collectionOfferTypedData(authorization),
-            );
+            const data = collectionOfferTypedData(authorization);
+            await requestSignature(policyWallet, data);
+            return submittedOrder(data.message);
         });
 
         assert.equal(signedInputs.length, 1);
@@ -290,6 +631,10 @@ describe("OpenSeaPolicyWallet", () => {
                     await assert.rejects(
                         () => requestSignature(policyWallet, typedData),
                         /signer failed/,
+                    );
+                    await assert.rejects(
+                        () => requestSignature(policyWallet, typedData),
+                        /more than one signature/,
                     );
                 }),
             /completed with 0 signatures/,
@@ -390,17 +735,15 @@ describe("OpenSeaPolicyWallet", () => {
         await Promise.all([
             policyWallet.authorizeOffer(first, async () => {
                 await Promise.resolve();
-                await requestSignature(
-                    policyWallet,
-                    tokenOfferTypedData(first),
-                );
+                const data = tokenOfferTypedData(first);
+                await requestSignature(policyWallet, data);
+                return submittedOrder(data.message);
             }),
             policyWallet.authorizeOffer(second, async () => {
                 await Promise.resolve();
-                await requestSignature(
-                    policyWallet,
-                    tokenOfferTypedData(second),
-                );
+                const data = tokenOfferTypedData(second);
+                await requestSignature(policyWallet, data);
+                return submittedOrder(data.message);
             }),
         ]);
 
@@ -433,15 +776,8 @@ describe("OpenSeaPolicyWallet", () => {
         );
     });
 
-    it("keeps tracked cancellation available without a matching placement mandate", async () => {
-        const policyWallet = createPolicyWallet({
-            allowanceCapWei: 100n,
-            biddingMandate: createBiddingMandate({
-                collectionId: COLLECTION_ID + 1,
-                collectionAddress: OTHER_COLLECTION,
-                collectionSlug: "unrelated-placement-authority",
-            }),
-        });
+    it("can cancel a tracked order with placement disabled", async () => {
+        const policyWallet = createPolicyWallet({ allowanceCapWei: 0n });
         let signature: Hex | null = null;
         const sdk = {
             offchainCancelOrder: async (
@@ -481,7 +817,6 @@ function createPolicyWallet(options: {
     signError?: Error;
     signGate?: Promise<void>;
     trustOpenSeaSignedZoneTraitOffers?: boolean;
-    biddingMandate?: BiddingMandate;
 }): OpenSeaPolicyWallet {
     const signer: OpenSeaPolicyTypedDataSigner = {
         address: MAKER,
@@ -498,55 +833,28 @@ function createPolicyWallet(options: {
     };
     return new OpenSeaPolicyWallet(signer, {
         wethAddress: OPENSEA_MAINNET_SECURITY_POLICY.wethAddress,
-        biddingMandate:
-            options.biddingMandate ??
-            createBiddingMandate({
-                allowanceCapWei: options.allowanceCapWei,
-                trustOpenSeaSignedZoneTraitOffers:
-                    options.trustOpenSeaSignedZoneTraitOffers,
-            }),
+        biddingStartPolicy: BiddingStartPolicy.parse({
+            wethAllowanceCapWei: options.allowanceCapWei.toString(),
+            trustOpenSeaSignedZoneTraitOffers:
+                options.trustOpenSeaSignedZoneTraitOffers ?? false,
+            wethApproval: {
+                minPriorityFeePerGasWei: "1",
+                maxFeePerGasWei: "10",
+                maxTotalGasFeeWei: "1000",
+                pendingNoncePolicy: "fail",
+            },
+            onchainCancelMaxGasFeeWei: "1000",
+        }),
     });
 }
 
-function createBiddingMandate(
-    options: {
-        allowanceCapWei?: bigint;
-        trustOpenSeaSignedZoneTraitOffers?: boolean;
-        collectionId?: number;
-        collectionAddress?: string;
-        collectionSlug?: string;
-    } = {},
-): BiddingMandate {
-    return BiddingMandate.parse(
-        {
-            chainId: 1,
-            startPolicy: {
-                wethAllowanceCapWei: (
-                    options.allowanceCapWei ?? 100n
-                ).toString(),
-                trustOpenSeaSignedZoneTraitOffers:
-                    options.trustOpenSeaSignedZoneTraitOffers ?? false,
-                wethApproval: {
-                    minPriorityFeePerGasWei: "1",
-                    maxFeePerGasWei: "10",
-                    maxTotalGasFeeWei: "1000",
-                    pendingNoncePolicy: "fail",
-                },
-                onchainCancelMaxGasFeeWei: "1000",
-            },
-            collections: [
-                {
-                    collectionId: options.collectionId ?? COLLECTION_ID,
-                    artgodSlug: "policy-test",
-                    contractAddress: options.collectionAddress ?? COLLECTION,
-                    openseaSlug: options.collectionSlug ?? COLLECTION_SLUG,
-                    maxUnitBidWei: "100",
-                    maxQuantity: 1,
-                },
-            ],
-        },
-        1,
-    );
+function submittedOrder(message: unknown) {
+    const components = extractSeaportOrderComponentsFromRawOrder(message);
+    assert.ok(components);
+    return {
+        orderHash: hashSeaportOrderComponents(components),
+        protocolAddress: OPENSEA_MAINNET_SECURITY_POLICY.seaportAddress,
+    };
 }
 
 function tokenAuthorization(
@@ -581,6 +889,7 @@ function makeJob(target: BidderJob["target"]): BidderJob {
         network: "eth",
         collectionId: COLLECTION_ID,
         collectionAddress: COLLECTION,
+        tokenScopeKind: COLLECTION_TOKEN_SCOPE_KIND.AllContractTokens,
         collectionSlug: COLLECTION_SLUG,
         target,
         config: { floor: 1n, ceiling: 100n, delta: 1n },
@@ -688,7 +997,7 @@ function offerTypedData(
                 },
             ],
             orderType: 3,
-            startTime: "1",
+            startTime: String(NOW),
             endTime: authorization.expirationTime.toString(),
             zoneHash: OPENSEA_MAINNET_SECURITY_POLICY.zeroBytes32,
             salt: "0",

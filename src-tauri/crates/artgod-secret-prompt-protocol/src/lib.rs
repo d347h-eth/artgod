@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-/// Maximum serialized request size allowed for bounded multi-collection policy review.
+/// Maximum serialized request size allowed for bounded native prompts.
 pub const SECRET_PROMPT_MAX_REQUEST_BYTES: usize = 64 * 1024;
 
 /// Maximum serialized response size allowed over the secret-prompt stdio protocol.
@@ -106,13 +106,13 @@ pub struct UnlockSecretPromptRequest {
     pub wallet_label: String,
     pub wallet_address: String,
     pub reason: String,
-    pub bidding_mandate: Option<UnlockBiddingMandateSummary>,
+    pub bidding_settings: Option<UnlockBiddingSettings>,
 }
 
-/// Non-secret bidding authority rendered by the native unlock helper.
+/// Non-secret bidding wallet settings rendered by the native unlock helper.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UnlockBiddingMandateSummary {
+pub struct UnlockBiddingSettings {
     pub chain_id: u64,
     pub chain_name: String,
     pub weth_allowance_cap_eth: String,
@@ -122,29 +122,6 @@ pub struct UnlockBiddingMandateSummary {
     pub onchain_cancel_max_gas_fee_eth: String,
     pub pending_nonce_policy: String,
     pub trait_offers_enabled: bool,
-    pub collections: Vec<UnlockBiddingCollectionSummary>,
-}
-
-/// One collection and its caps in the native bidding mandate review.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UnlockBiddingCollectionSummary {
-    pub collection_id: u64,
-    pub artgod_slug: String,
-    pub contract_address: String,
-    pub opensea_slug: String,
-    pub token_scope_label: String,
-    pub token_scope_items: Vec<UnlockBiddingTokenScopeItem>,
-    pub max_unit_bid_eth: String,
-    pub max_quantity: u32,
-}
-
-/// One token-scope detail rendered for native collection review.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UnlockBiddingTokenScopeItem {
-    pub label: String,
-    pub value: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,7 +230,7 @@ mod tests {
             wallet_label: "Primary".to_owned(),
             wallet_address: "0x123".to_owned(),
             reason: "start bidding bot".to_owned(),
-            bidding_mandate: Some(UnlockBiddingMandateSummary {
+            bidding_settings: Some(UnlockBiddingSettings {
                 chain_id: 1,
                 chain_name: "Ethereum".to_owned(),
                 weth_allowance_cap_eth: "0.5".to_owned(),
@@ -264,16 +241,6 @@ mod tests {
                 pending_nonce_policy: "fail if the wallet already has pending transactions"
                     .to_owned(),
                 trait_offers_enabled: true,
-                collections: vec![UnlockBiddingCollectionSummary {
-                    collection_id: 7,
-                    artgod_slug: "example".to_owned(),
-                    contract_address: "0x1111111111111111111111111111111111111111".to_owned(),
-                    opensea_slug: "example-opensea".to_owned(),
-                    token_scope_label: "all contract tokens".to_owned(),
-                    token_scope_items: Vec::new(),
-                    max_unit_bid_eth: "1.25".to_owned(),
-                    max_quantity: 1,
-                }],
             }),
         });
         let request_json = serde_json::to_string(&request).unwrap();

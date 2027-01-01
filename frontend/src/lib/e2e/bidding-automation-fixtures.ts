@@ -35,7 +35,6 @@ import {
 	COLLECTION_BIDDING_BID_SCOPE_FILTER,
 	COLLECTION_BIDDING_BID_BOOK_OWNERSHIP_FILTER,
 	COLLECTION_BIDDING_TRAIT_FILTER_JOIN_MODE,
-	TRADING_BIDDING_AUTHORIZATION_STATUS,
 	TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE,
 	TRADING_BIDDING_BID_BOOK_PRICE_KIND,
 	TRADING_BIDDING_BID_BOOK_ROW_MATERIALIZATION_KIND,
@@ -136,7 +135,7 @@ export const BIDDING_E2E_SCENARIO = {
 	NumericTraitKeyColon: 'numeric_trait_key_colon',
 	SafeTraitPunctuation: 'safe_trait_punctuation',
 	CancellationPhases: 'cancellation_phases',
-	AuthorizationRequired: 'authorization_required',
+	ActiveBot: 'active_bot',
 	UnconfirmedBid: 'unconfirmed_bid',
 	UnconfirmedBidCanceling: 'unconfirmed_bid_canceling',
 	UnconfirmedBidCancelFailed: 'unconfirmed_bid_cancel_failed',
@@ -169,53 +168,46 @@ function isPricingFilterScenario(scenario: string | null): boolean {
 export const BIDDING_E2E_TRAIT_TEXT_SCOPES: ReadonlyArray<{
 	scenario: BiddingE2eScenario;
 	traits: ApiBiddingBidBookRow['scope']['traits'];
-	navigable: boolean;
 }> = [
 	{
 		scenario: BIDDING_E2E_SCENARIO.TraitValueComma,
 		traits: [
 			{ type: 'Palette', value: 'Red,Blue' },
 			{ type: 'Level', min: 1, max: 2 }
-		],
-		navigable: false
+		]
 	},
 	{
 		scenario: BIDDING_E2E_SCENARIO.TraitKeyComma,
 		traits: [
 			{ type: 'Trait,Kind', value: 'Rare' },
 			{ type: 'Level', min: 1, max: 2 }
-		],
-		navigable: false
+		]
 	},
 	{
 		scenario: BIDDING_E2E_SCENARIO.TraitKeyColon,
 		traits: [
 			{ type: 'Trait:Kind', value: 'Rare' },
 			{ type: 'Level', min: 1, max: 2 }
-		],
-		navigable: false
+		]
 	},
 	{
 		scenario: BIDDING_E2E_SCENARIO.NumericTraitKeyComma,
-		traits: [{ type: 'Level,Height', min: 1, max: 2 }],
-		navigable: false
+		traits: [{ type: 'Level,Height', min: 1, max: 2 }]
 	},
 	{
 		scenario: BIDDING_E2E_SCENARIO.NumericTraitKeyColon,
-		traits: [{ type: 'Level:Height', min: 1, max: 2 }],
-		navigable: false
+		traits: [{ type: 'Level:Height', min: 1, max: 2 }]
 	},
 	{
 		scenario: BIDDING_E2E_SCENARIO.SafeTraitPunctuation,
 		traits: [
 			{ type: 'Palette & Édition/%+?#', value: 'Red:Blue + 50% & /?# 🟦' },
 			{ type: 'Level & Édition/%+?#', min: 1, max: 2 }
-		],
-		navigable: true
+		]
 	}
 ];
 
-// One saved order persists across the unauthorized-job cancellation journey.
+// One saved order persists across the stopped-bot cancellation journey.
 export const BIDDING_E2E_UNCONFIRMED_BID = {
 	JobId: 'job-token-101',
 	TokenId: '101',
@@ -1399,7 +1391,7 @@ function bidRowsForScenario(scenario: BiddingE2eScenario | null): ApiBiddingBidB
 						scopeKind: TRADING_BIDDING_BID_SCOPE_KIND.Token,
 						priceEth: JOBS[0].config.floorEth,
 						ceilingEth: JOBS[0].config.ceilingEth,
-						phase: TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.AuthorizationRequired
+						phase: TRADING_BIDDING_BID_BOOK_OWN_JOB_PHASE.WaitingForBot
 					}),
 					savedOrder
 				]
@@ -1480,13 +1472,20 @@ function ownStateBidRows(updated: boolean): ApiBiddingBidBookRow[] {
 						? COLLECTION_BIDDING_BID_SCOPE_FILTER.Token
 						: COLLECTION_BIDDING_BID_SCOPE_FILTER.Traits
 				];
-			const common = (index: number): BidRowCommonParams => ({
+			// Token 101 matches the all-results action's exact trait filter.
+			// Market positions must keep the same token even when lifecycle phases change.
+			const positionCards = {
+				[TRADING_BIDDING_JOB_RUNTIME_BID_POSITION.Losing]: TOKEN_CARDS[0],
+				[TRADING_BIDDING_JOB_RUNTIME_BID_POSITION.Winning]: TOKEN_CARDS[1],
+				[TRADING_BIDDING_JOB_RUNTIME_BID_POSITION.Draw]: TOKEN_CARDS[2]
+			};
+			const common = (
+				index: number,
+				card = TOKEN_CARDS[index % TOKEN_CARDS.length]
+			): BidRowCommonParams => ({
 				orderId: `own-state-${scopeKind}-${index}`,
 				scopeKind,
-				tokenId:
-					scopeKind === TRADING_BIDDING_BID_SCOPE_KIND.Token
-						? TOKEN_CARDS[index % TOKEN_CARDS.length].tokenId
-						: undefined,
+				tokenId: scopeKind === TRADING_BIDDING_BID_SCOPE_KIND.Token ? card.tokenId : undefined,
 				traits:
 					scopeKind === TRADING_BIDDING_BID_SCOPE_KIND.Trait
 						? [{ type: 'Mode', value: 'Terrain' }]
@@ -1496,7 +1495,7 @@ function ownStateBidRows(updated: boolean): ApiBiddingBidBookRow[] {
 			return [
 				// API token offers arrive in descending price order.
 				bidRow({
-					...common(phases.length),
+					...common(phases.length, TOKEN_CARDS[3]),
 					orderId: opponentIds.Other,
 					traits:
 						scopeKind === TRADING_BIDDING_BID_SCOPE_KIND.Trait
@@ -1507,7 +1506,8 @@ function ownStateBidRows(updated: boolean): ApiBiddingBidBookRow[] {
 				}),
 				bidRow({
 					...common(
-						phases.length + positions.indexOf(TRADING_BIDDING_JOB_RUNTIME_BID_POSITION.Losing)
+						phases.length + positions.indexOf(TRADING_BIDDING_JOB_RUNTIME_BID_POSITION.Losing),
+						positionCards[TRADING_BIDDING_JOB_RUNTIME_BID_POSITION.Losing]
 					),
 					orderId: opponentIds.Matching,
 					maker: MARKET_ADDRESS_A,
@@ -1534,7 +1534,7 @@ function ownStateBidRows(updated: boolean): ApiBiddingBidBookRow[] {
 				...positions.map((position, index) => {
 					const jobId = `job-own-state-${scopeKind}-${position}`;
 					return bidRow({
-						...common(phases.length + index),
+						...common(phases.length + index, positionCards[position]),
 						jobId,
 						ownStatus: {
 							position:
@@ -1692,7 +1692,6 @@ function buildBidBook(params: {
 			lastError: null
 		},
 		biddingBotStatus: runtime.biddingBotStatus,
-		biddingAuthorization: runtime.biddingAuthorization,
 		ownMakerAddress: runtime.ownMakerAddress,
 		bids
 	};
@@ -1730,62 +1729,35 @@ function buildTokenDetailBidBook(
 			lastError: null
 		},
 		biddingBotStatus: runtime.biddingBotStatus,
-		biddingAuthorization: runtime.biddingAuthorization,
 		ownMakerAddress: runtime.ownMakerAddress,
 		bids
 	};
 }
 
-// Models feed and boot authorization separately, including saved-order evidence.
+// Model the feed, bot heartbeat and prior order evidence independently.
 function biddingRuntimeForScenario(scenario: BiddingE2eScenario | null): Pick<
 	ApiBiddingBidBook,
-	'biddingBotStatus' | 'biddingAuthorization' | 'ownMakerAddress'
+	'biddingBotStatus' | 'ownMakerAddress'
 > & {
 	source: ApiBiddingBidBook['state']['source'];
 } {
-	if (unconfirmedBidPhase(scenario)) {
-		return {
-			source: TRADING_BIDDING_BID_BOOK_SOURCE.Orders,
-			biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Active,
-			biddingAuthorization: {
-				status: TRADING_BIDDING_AUTHORIZATION_STATUS.NotIncluded,
-				maxUnitBidWei: null,
-				maxUnitBidEth: null,
-				maxQuantity: null
-			},
-			ownMakerAddress: OWN_ADDRESS
-		};
-	}
 	if (scenario === BIDDING_E2E_SCENARIO.FirstRunIntent) {
 		return {
 			source: TRADING_BIDDING_BID_BOOK_SOURCE.Orders,
 			biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Inactive,
-			biddingAuthorization: {
-				status: TRADING_BIDDING_AUTHORIZATION_STATUS.Inactive,
-				maxUnitBidWei: null,
-				maxUnitBidEth: null,
-				maxQuantity: null
-			},
 			ownMakerAddress: null
 		};
 	}
-	if (scenario === BIDDING_E2E_SCENARIO.AuthorizationRequired) {
+	if (scenario === BIDDING_E2E_SCENARIO.ActiveBot) {
 		return {
 			source: TRADING_BIDDING_BID_BOOK_SOURCE.BotSnapshot,
 			biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Active,
-			biddingAuthorization: {
-				status: TRADING_BIDDING_AUTHORIZATION_STATUS.NotIncluded,
-				maxUnitBidWei: null,
-				maxUnitBidEth: null,
-				maxQuantity: null
-			},
 			ownMakerAddress: OWN_ADDRESS
 		};
 	}
 	return {
 		source: TRADING_BIDDING_BID_BOOK_SOURCE.Orders,
 		biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Inactive,
-		biddingAuthorization: null,
 		ownMakerAddress: OWN_ADDRESS
 	};
 }

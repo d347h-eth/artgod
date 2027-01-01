@@ -29,6 +29,7 @@
 		requestCursor: string | null;
 		tokenStatus: 'listed' | 'all';
 		displayMode: 'grid' | 'table';
+			biddingAvailable?: boolean;
 			biddingSettings: ApiBiddingCollectionSettings;
 			priceTiers: ApiBiddingPriceTier[];
 			trustOpenSeaSignedZoneTraitOffers?: boolean;
@@ -73,6 +74,7 @@
 	requestCursor={data?.requestCursor ?? null}
 	tokenStatus={data?.tokenStatus ?? 'listed'}
 	displayMode={data?.displayMode ?? 'grid'}
+	biddingAvailable={data?.biddingAvailable}
 	biddingSettings={data?.biddingSettings ?? defaultBiddingCollectionSettings()}
 		priceTiers={data?.priceTiers ?? []}
 		trustOpenSeaSignedZoneTraitOffers={data?.trustOpenSeaSignedZoneTraitOffers}

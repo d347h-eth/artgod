@@ -1,11 +1,13 @@
 import type { PublicMediaAdmissionPort } from "../../application/use-cases/collections/public-media-admission.js";
 import path from "node:path";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { resolveStaticFile, staticSecurityHeaders } from "./static-file.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
     TOKEN_IMAGE_CACHE_PUBLIC_PATH_PREFIX,
     tokenImageCachePathScope,
 } from "@artgod/shared/media/token-image-cache-paths";
+import { TOKEN_IMAGE_CACHE_CONTENT_SECURITY_POLICY } from "./userland-content-security.js";
 
 const CONTENT_TYPE_BY_EXT = new Map<string, string>([
     [".gif", "image/gif"],
@@ -42,7 +44,11 @@ export function registerTokenImageCacheStaticRoutes(
                 return reply.code(404).send({ error: "media not found" });
             }
         }
-        const target = resolveCachePath(cacheDir, relativePath);
+        const target = resolveCachePath(
+            cacheDir,
+            relativePath,
+            publicAdmission !== null,
+        );
         if (!target) {
             return reply.code(404).send({ error: "media not found" });
         }
@@ -86,24 +92,19 @@ function normalizeCachePath(request: FastifyRequest): string | null {
 function resolveCachePath(
     cacheDir: string,
     relativePath: string,
+    scoped: boolean,
 ): string | null {
-    const resolved = path.resolve(cacheDir, relativePath);
-    if (!resolved.startsWith(`${cacheDir}${path.sep}`)) {
-        return null;
-    }
-    if (!existsSync(resolved)) {
-        return null;
-    }
-    let stats;
+    // The cache may first appear after Backend startup.
+    let root: string;
     try {
-        stats = statSync(resolved);
+        root = realpathSync(cacheDir);
     } catch {
         return null;
     }
-    if (!stats.isFile()) {
-        return null;
-    }
-    return resolved;
+    const target = resolveStaticFile(root, relativePath);
+    // A public URL's admission applies only to the requested storage identity.
+    if (scoped && target !== path.resolve(root, relativePath)) return null;
+    return target;
 }
 
 function sendFile(filePath: string, reply: FastifyReply) {
@@ -111,5 +112,14 @@ function sendFile(filePath: string, reply: FastifyReply) {
     const contentType =
         CONTENT_TYPE_BY_EXT.get(ext) || "application/octet-stream";
     const payload = readFileSync(filePath);
-    return reply.type(contentType).send(payload);
+    // An original SVG is active content when navigated to directly. Its URL is
+    // on the application origin, so image-embedding rules alone are insufficient.
+    staticSecurityHeaders(reply);
+    return reply
+        .header(
+            "Content-Security-Policy",
+            TOKEN_IMAGE_CACHE_CONTENT_SECURITY_POLICY,
+        )
+        .type(contentType)
+        .send(payload);
 }

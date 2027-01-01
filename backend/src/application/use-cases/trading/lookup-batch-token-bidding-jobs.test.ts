@@ -391,7 +391,6 @@ function bidBook(bids: ReturnType<typeof bidBookRow>[]) {
             lastError: null,
         },
         biddingBotStatus: TRADING_BOT_LIFECYCLE_STATUS.Inactive,
-        biddingAuthorization: null,
         ownMakerAddress: null,
         bids,
     };

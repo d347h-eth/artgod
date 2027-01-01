@@ -30,6 +30,7 @@ vi.mock('$lib/backend-api', () => ({
 
 import {
 	createTokenPreviewController as createController,
+	TOKEN_PREVIEW_CACHE_LIMITS,
 	TOKEN_PREVIEW_CONTEXT_KIND,
 	TOKEN_PREVIEW_STATUS,
 	tokenPreviewStyle
@@ -410,6 +411,58 @@ describe('token-preview-controller', () => {
 		await controller.setTokenPreviewMediaVariant(TEST_MEDIA.Variant.ModernAlternate);
 
 		expect(getTokenPreviewMock).toHaveBeenCalledTimes(3);
+	});
+
+	it('evicts the least recently viewed snapshot at the entry limit', async () => {
+		getTokenPreviewMock.mockImplementation(async (_fetch, _chain, _collection, tokenId: string) =>
+			tokenResponse({ tokenId, media: snapshotMedia() })
+		);
+		const controller = createTokenPreviewController();
+		const open = (id: number) =>
+			controller.openTokenPreview({
+				chainRef: 'ethereum',
+				collectionRef: 'terraforms',
+				tokenId: String(id),
+				selectedMediaMode: COLLECTION_MEDIA_MODES.Snapshot,
+				availableMediaModes: SOURCE_OPTIONS
+			});
+		const limit = TOKEN_PREVIEW_CACHE_LIMITS.entries;
+		for (let id = 1; id <= limit; id++) await open(id);
+		await open(1);
+		await open(limit + 1);
+		await open(1);
+		expect(getTokenPreviewMock).toHaveBeenCalledTimes(limit + 1);
+		await open(2);
+		expect(getTokenPreviewMock).toHaveBeenCalledTimes(limit + 2);
+	});
+
+	it('bounds cached snapshot bytes without preventing a large preview from opening', async () => {
+		const large = 'a'.repeat(TOKEN_PREVIEW_CACHE_LIMITS.bytes / 3);
+		getTokenPreviewMock.mockImplementation(async (_fetch, _chain, _collection, tokenId: string) =>
+			tokenResponse({
+				tokenId,
+				media: snapshotMedia(),
+				traitSummary: tokenId === '3' ? large + large : large
+			})
+		);
+		const controller = createTokenPreviewController();
+		for (const tokenId of ['1', '2', '1', '3', '3', '1']) {
+			await controller.openTokenPreview({
+				chainRef: 'ethereum',
+				collectionRef: 'terraforms',
+				tokenId,
+				selectedMediaMode: COLLECTION_MEDIA_MODES.Snapshot,
+				availableMediaModes: SOURCE_OPTIONS
+			});
+			expect(get(controller.state).frame?.tokenId).toBe(tokenId);
+		}
+		expect(getTokenPreviewMock.mock.calls.map((args) => args[3])).toEqual([
+			'1',
+			'2',
+			'1',
+			'3',
+			'3'
+		]);
 	});
 
 	it('reads a saved template instead of reusing an empty cached summary', async () => {

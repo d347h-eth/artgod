@@ -3,6 +3,33 @@ use std::{
     process::{Child, Command},
 };
 
+mod node;
+pub use node::{NODE_DISABLE_SIGNAL_INSPECTOR_ARG, protected_node_arguments};
+
+mod parent_bound_child;
+pub use parent_bound_child::run as run_parent_bound_child;
+pub use parent_bound_child::run_with_input as run_parent_bound_child_with_input;
+pub use parent_bound_child::run_with_observer as run_parent_bound_child_with_observer;
+
+/// Private start barrier for native guards whose children need no bootstrap frame.
+/// The supervisor sends this only after attaching the guard to platform containment.
+pub const PARENT_BOUND_CHILD_START_MARKER: [u8; 1] = [1];
+
+/// Consume exactly the start marker, leaving the same pipe open for parent liveness.
+/// In particular, Windows grandchildren must not start before their guard belongs
+/// to the supervisor's kill-on-close Job Object.
+pub fn read_parent_bound_child_start_marker(input: &mut impl io::Read) -> io::Result<()> {
+    let mut marker = [0u8; 1];
+    input.read_exact(&mut marker)?;
+    if marker != PARENT_BOUND_CHILD_START_MARKER {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid parent-bound child start marker",
+        ));
+    }
+    Ok(())
+}
+
 /// Prepared platform containment that must be attached immediately after spawning the child.
 #[must_use = "prepared containment must be attached to the spawned child"]
 pub struct PreparedProcessContainment {
@@ -336,7 +363,10 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
-    use super::{harden_current_process, prepare_process_containment};
+    use super::{
+        PARENT_BOUND_CHILD_START_MARKER, harden_current_process, prepare_process_containment,
+        read_parent_bound_child_start_marker,
+    };
     use std::process::Command;
 
     const CURRENT_PROCESS_HARDENING_ENTRY: &str = "tests::current_process_hardening_entry";
@@ -345,6 +375,36 @@ mod tests {
     const SENSITIVE_CHILD_CORE_LIMIT_ENTRY: &str = "tests::sensitive_child_core_limit_entry";
     #[cfg(unix)]
     const SENSITIVE_CHILD_CORE_LIMIT_MODE_ENV: &str = "ARTGOD_SENSITIVE_CHILD_CORE_LIMIT_TEST_MODE";
+
+    #[test]
+    fn guard_start_marker_requires_admission_and_preserves_the_liveness_channel() {
+        use std::io::{Cursor, ErrorKind};
+
+        let mut input = Cursor::new([PARENT_BOUND_CHILD_START_MARKER[0], 42]);
+        read_parent_bound_child_start_marker(&mut input).expect("start marker accepted");
+        assert_eq!(
+            input.position(),
+            1,
+            "later input belongs to liveness monitoring"
+        );
+        for marker in 0..=u8::MAX {
+            if marker == PARENT_BOUND_CHILD_START_MARKER[0] {
+                continue;
+            }
+            assert_eq!(
+                read_parent_bound_child_start_marker(&mut Cursor::new([marker]))
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::InvalidData,
+            );
+        }
+        assert_eq!(
+            read_parent_bound_child_start_marker(&mut Cursor::new([]))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::UnexpectedEof,
+        );
+    }
 
     #[test]
     fn configured_containment_allows_a_child_to_run() {

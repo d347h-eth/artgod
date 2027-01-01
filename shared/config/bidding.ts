@@ -1,9 +1,26 @@
+import { maxUint256 } from "viem";
 import {
     getSettingDefaultBoolean,
     getSettingDefaultNumber,
     type SettingsDefaultKey,
 } from "./generated-settings-defaults.js";
 import { parseBoolean, parsePositiveInteger } from "../utils/env.js";
+
+// Application limit per order, independent of batch token job selection.
+export const MAX_BIDDING_QUANTITY = 1_000;
+
+export function isBiddingQuantity(value: unknown): value is number {
+    return (
+        typeof value === "number" &&
+        Number.isSafeInteger(value) &&
+        value > 0 &&
+        value <= MAX_BIDDING_QUANTITY
+    );
+}
+
+export function isBiddingWeiAmount(value: bigint): boolean {
+    return value > 0n && value <= maxUint256;
+}
 
 // OpenSea Seaport EVM offer duration bounds (seconds) and signing headroom.
 export const OPEN_SEA_OFFER_DURATION_BOUNDS = {

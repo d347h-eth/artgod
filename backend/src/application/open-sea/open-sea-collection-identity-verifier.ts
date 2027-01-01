@@ -3,6 +3,15 @@ import {
     BOOTSTRAP_OUTPUT_STATUS as Status,
     type BootstrapOutputReporter,
 } from "@artgod/shared/bootstrap/operation-output";
+
+/** The read-only marketplace verification expired before a sync could start. */
+export class OpenSeaCollectionVerificationTimeoutError extends Error {
+    constructor() {
+        super("OpenSea collection verification timed out. Retry the action.");
+        this.name = "OpenSeaCollectionVerificationTimeoutError";
+    }
+}
+
 // Marketplace lookup needed to identify a collection through one known token.
 export interface OpenSeaCollectionIdentityLookupPort {
     resolveCollectionSlugByToken(

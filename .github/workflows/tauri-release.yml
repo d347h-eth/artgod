@@ -160,6 +160,8 @@ jobs:
                       libxdo-dev \
                       patchelf \
                       squashfs-tools \
+                      libnss3-tools \
+                      xz-utils \
                       file \
                       xdg-utils \
                       python3 \
@@ -193,6 +195,9 @@ jobs:
             - name: Test release Admin WebView shell ACL
               if: runner.os == 'Linux'
               run: cargo test --manifest-path src-tauri/Cargo.toml --locked --test webview_capability_security
+
+            - name: Test browser trust and identity
+              run: cargo test --manifest-path src-tauri/crates/artgod-runtime-identity/Cargo.toml --locked
 
             - name: Test Linux runtime resource layout
               if: runner.os == 'Linux'

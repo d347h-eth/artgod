@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it, vi } from "vitest";
+import { OPEN_SEA_OFFER_DURATION_BOUNDS } from "@artgod/shared/config/bidding";
 import { OPEN_SEA_ERROR_CATEGORY } from "@artgod/shared/trading/open-sea-error-codes";
 import {
     OPEN_SEA_OFFER_DURATION_EVENT_OUTCOME,
@@ -8,6 +9,40 @@ import {
 } from "./open-sea-offer-duration-policy.js";
 
 describe("OpenSeaOfferDurationPolicy", () => {
+    it.each(Object.values(OPEN_SEA_OFFER_DURATION_ORDER_TYPE))(
+        "keeps the previous safe limits when %s bounds are outside the static range or leave no signing time",
+        async (type) => {
+            const policy = new OpenSeaOfferDurationPolicy({
+                itemOfferExpirationSeconds: 7200,
+                collectionTraitOfferExpirationSeconds: 1800,
+            });
+            const { ItemMinSeconds, CollectionTraitMinSeconds, MaxSeconds } =
+                OPEN_SEA_OFFER_DURATION_BOUNDS;
+            const minimum =
+                type === OPEN_SEA_OFFER_DURATION_ORDER_TYPE.ItemOffer
+                    ? ItemMinSeconds
+                    : CollectionTraitMinSeconds;
+            const previous = policy.snapshot()[type];
+            for (const [minDurationSeconds, maxDurationSeconds] of [
+                [MaxSeconds * 2, MaxSeconds * 3],
+                [minimum, MaxSeconds + 1],
+                [minimum - 1, MaxSeconds],
+                [minimum + 0.1, MaxSeconds],
+                [MaxSeconds, MaxSeconds],
+            ]) {
+                await policy.syncFromOpenSea(
+                    async () => ({
+                        minDurationSeconds,
+                        maxDurationSeconds,
+                        presetDurationsSeconds: [],
+                    }),
+                    [type],
+                );
+                assert.deepEqual(policy.snapshot()[type], previous);
+            }
+        },
+    );
+
     it("applies separate configured expirations and enforces static signing headroom", () => {
         const policy = new OpenSeaOfferDurationPolicy({
             itemOfferExpirationSeconds: 3600,

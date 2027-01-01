@@ -1,4 +1,7 @@
 import type { Page, Request } from 'playwright/test';
+import { API_CSRF_ROUTE_PATH } from '@artgod/shared/http/api-security';
+import { RUNTIME_SECURITY } from '@artgod/shared/security/runtime-contract';
+import { installBrowserSessionMock } from './browser-session';
 import { buildCollectionViewsPath } from '@artgod/shared/http/collection-routes';
 import type { ApiBiddingJob, ApiCollection } from '../../src/lib/api-types';
 import {
@@ -131,9 +134,14 @@ export async function installBiddingAutomationApiMock(
 			})
 	);
 
-	await page.route('**/api/security/csrf', async (route) => {
+	const { headers, operationRecovery } = RUNTIME_SECURITY;
+	await page.route(`**${API_CSRF_ROUTE_PATH}`, async (route) => {
 		await route.fulfill({
 			status: 200,
+			headers:
+				route.request().headers()[headers.operationRecovery] === operationRecovery.lookup
+					? { [headers.operationRecovery]: operationRecovery.lookup }
+					: {},
 			contentType: 'application/json',
 			body: JSON.stringify({ token: 'e2e-csrf-token' })
 		});
@@ -437,6 +445,10 @@ export async function installBiddingAutomationApiMock(
 			body: JSON.stringify(response)
 		});
 	});
+
+	if (process.env.ARTGOD_E2E_BUILT_USERLAND === '1') {
+		await installBrowserSessionMock(page);
+	}
 
 	return {
 		mutations,

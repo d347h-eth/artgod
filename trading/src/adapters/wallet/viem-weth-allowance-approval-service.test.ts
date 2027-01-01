@@ -55,6 +55,7 @@ describe("ViemWethAllowanceApprovalService", () => {
 
         const result = await service.ensureAllowance({
             ownerAddress: OWNER,
+            canIncrease: () => true,
         });
 
         assert.equal(result.status, WETH_ALLOWANCE_RECONCILIATION_STATUS.Exact);
@@ -94,6 +95,7 @@ describe("ViemWethAllowanceApprovalService", () => {
 
         const result = await service.ensureAllowance({
             ownerAddress: OWNER,
+            canIncrease: () => true,
         });
 
         assert.equal(result.status, WETH_ALLOWANCE_RECONCILIATION_STATUS.Exact);
@@ -136,6 +138,7 @@ describe("ViemWethAllowanceApprovalService", () => {
 
         const result = await service.ensureAllowance({
             ownerAddress: OWNER,
+            canIncrease: () => false,
         });
 
         assert.equal(
@@ -148,11 +151,82 @@ describe("ViemWethAllowanceApprovalService", () => {
         assert.equal(allowanceReadCalls, 2);
     });
 
+    it("defers a low allowance without estimating gas or broadcasting a transaction", async () => {
+        const service = new ViemWethAllowanceApprovalService(
+            {
+                ...createTransactionPolicyReadDefaults(),
+                async readContract() {
+                    return 10n;
+                },
+                async estimateContractGas() {
+                    throw new Error("no ETH for gas");
+                },
+                async waitForTransactionReceipt() {
+                    throw new Error("unexpected receipt");
+                },
+            },
+            {
+                async writeContract() {
+                    throw new Error("unexpected approval");
+                },
+            },
+            WETH,
+            CONDUIT,
+            approvalAuthorization(75n),
+        );
+        const result = await service.ensureAllowance({
+            ownerAddress: OWNER,
+            canIncrease: () => false,
+        });
+        assert.equal(
+            result.status,
+            WETH_ALLOWANCE_RECONCILIATION_STATUS.IncreaseDeferred,
+        );
+        assert.equal(result.currentAllowanceWei, 10n);
+    });
+
+    it("does not send an approval when the job becomes ineligible during fee preparation", async () => {
+        let enabled = true;
+        const service = new ViemWethAllowanceApprovalService(
+            {
+                ...createTransactionPolicyReadDefaults(),
+                async readContract() {
+                    return 10n;
+                },
+                async estimateContractGas() {
+                    enabled = false;
+                    return 50_000n;
+                },
+                async waitForTransactionReceipt() {
+                    throw new Error("unexpected receipt");
+                },
+            },
+            {
+                async writeContract() {
+                    throw new Error("unexpected approval");
+                },
+            },
+            WETH,
+            CONDUIT,
+            approvalAuthorization(75n),
+        );
+        const result = await service.ensureAllowance({
+            ownerAddress: OWNER,
+            canIncrease: () => enabled,
+        });
+        assert.equal(enabled, false);
+        assert.equal(
+            result.status,
+            WETH_ALLOWANCE_RECONCILIATION_STATUS.IncreaseDeferred,
+        );
+    });
+
     it("approves the exact configured allowance and waits for confirmation when allowance is low", async () => {
         const writes: Array<{
             functionName: string;
             args: readonly [string, bigint];
             gas: bigint;
+            nonce: number;
             maxFeePerGas: bigint;
             maxPriorityFeePerGas: bigint;
         }> = [];
@@ -231,6 +305,7 @@ describe("ViemWethAllowanceApprovalService", () => {
                         functionName: args.functionName,
                         args: args.args,
                         gas: args.gas,
+                        nonce: args.nonce,
                         maxFeePerGas: args.maxFeePerGas,
                         maxPriorityFeePerGas: args.maxPriorityFeePerGas,
                     });
@@ -244,6 +319,7 @@ describe("ViemWethAllowanceApprovalService", () => {
 
         const result = await service.ensureAllowance({
             ownerAddress: OWNER,
+            canIncrease: () => true,
             onProgress(detail) {
                 progress.push(detail);
             },
@@ -262,6 +338,7 @@ describe("ViemWethAllowanceApprovalService", () => {
                 functionName: "approve",
                 args: [CONDUIT_CHECKSUM, 75n],
                 gas: 60_000n,
+                nonce: 7,
                 maxFeePerGas: 51_000_000_000n,
                 maxPriorityFeePerGas: 1_000_000_000n,
             },
@@ -321,6 +398,7 @@ describe("ViemWethAllowanceApprovalService", () => {
 
         const result = await service.ensureAllowance({
             ownerAddress: OWNER,
+            canIncrease: () => true,
             dryRun: true,
         });
 
@@ -359,6 +437,7 @@ describe("ViemWethAllowanceApprovalService", () => {
             () =>
                 service.ensureAllowance({
                     ownerAddress: OWNER,
+                    canIncrease: () => true,
                 }),
             new RegExp(WETH_ALLOWANCE_POST_CONFIRMATION_ERROR),
         );
@@ -392,6 +471,7 @@ describe("ViemWethAllowanceApprovalService", () => {
             () =>
                 service.ensureAllowance({
                     ownerAddress: OWNER,
+                    canIncrease: () => true,
                 }),
             new RegExp(WETH_APPROVAL_GAS_FEE_CAP_ERROR),
         );
@@ -455,6 +535,7 @@ describe("ViemWethAllowanceApprovalService", () => {
 
         await service.ensureAllowance({
             ownerAddress: OWNER,
+            canIncrease: () => true,
         });
 
         assert.deepEqual(writes, [
@@ -495,6 +576,7 @@ describe("ViemWethAllowanceApprovalService", () => {
             () =>
                 service.ensureAllowance({
                     ownerAddress: OWNER,
+                    canIncrease: () => true,
                 }),
             /pending nonce queue detected/,
         );

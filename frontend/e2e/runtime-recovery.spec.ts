@@ -43,6 +43,8 @@ async function open(
 }
 
 async function surface(page: Page, info: TestInfo, name: string) {
+	const runtime = page.getByRole('tabpanel', { name: 'Runtime', exact: true });
+	await expect(runtime.getByRole('heading')).toHaveCount(0);
 	const path = info.outputPath(`${name}.png`);
 	await page.screenshot({ path, fullPage: true });
 	await info.attach(name, { path, contentType: 'image/png' });
@@ -62,6 +64,15 @@ async function surface(page: Page, info: TestInfo, name: string) {
 	);
 }
 
+test('opening Runtime before startup shows the stopped status without a heading', async ({ page }, info) => {
+	await open(page);
+	await page.getByRole('button', { name: 'runtime', exact: true }).click();
+	const runtime = page.getByRole('tabpanel', { name: 'Runtime' });
+	await expect(runtime.getByText('Runtime stopped. Waiting for start command...', { exact: true })).toBeVisible();
+	await expect(runtime.getByRole('button', { name: 'logs', exact: true })).toBeEnabled();
+	await surface(page, info, 'initial-stopped');
+});
+
 test('manual start, extended checking, services and confirmed Userland readiness', async ({
 	page
 }, info) => {
@@ -75,6 +86,8 @@ test('manual start, extended checking, services and confirmed Userland readiness
 	);
 	await expect(page.getByRole('button', { name: 'start infra', exact: true })).toBeEnabled();
 	await expect(page.getByRole('button', { name: 'stop infra', exact: true })).toBeDisabled();
+	const logs = page.getByRole('button', { name: 'logs', exact: true });
+	await expect(logs).toHaveCount(0);
 	await surface(page, info, 'before-start');
 	await page.getByRole('button', { name: 'start infra', exact: true }).click();
 	await expect(page.getByText('Checking queued work…', { exact: true }).first()).toBeVisible();
@@ -82,16 +95,19 @@ test('manual start, extended checking, services and confirmed Userland readiness
 	await expect(page.getByRole('button', { name: 'enter the userland' })).toBeDisabled();
 	await surface(page, info, 'checking');
 	await page.clock.fastForward(45_000);
-	await expect(page.getByRole('heading', { name: 'Preparing Runtime' })).toBeVisible();
+	await expect(page.locator('.desktop-lifecycle-current-action')).toHaveText('Checking queued work…');
 	expect(await page.evaluate(() => window.runtimeRecoveryFixture.calls.includes('probe'))).toBe(
 		false
 	);
 	await surface(page, info, 'extended-checking');
-	await page.getByRole('button', { name: 'logs', exact: true }).click();
+	await expect(logs).toContainText('↗');
+	await logs.click();
+	expect(await page.evaluate(() => window.runtimeRecoveryFixture.calls)).toContain('openLogs');
 	await page.getByRole('button', { name: 'config', exact: true }).click();
+	await expect(logs).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'stop infra', exact: true })).toBeEnabled();
 	await surface(page, info, 'config-during-checking');
-	await page.getByRole('button', { name: 'system', exact: true }).click();
+	await page.getByRole('button', { name: 'runtime', exact: true }).click();
 	await page.evaluate(() => window.runtimeRecoveryFixture.services());
 	await page.clock.fastForward(60_000);
 	await expect(page.getByText('Starting local services…', { exact: true }).first()).toBeVisible();
@@ -104,9 +120,14 @@ test('manual start, extended checking, services and confirmed Userland readiness
 	await surface(page, info, 'api-wait');
 	await page.evaluate(() => window.runtimeRecoveryFixture.finishProbe());
 	await expect(page.getByRole('button', { name: 'enter the userland' })).toBeEnabled();
+	const runtime = page.getByRole('tabpanel', { name: 'Runtime' });
+	await expect(runtime.getByText('Runtime ready', { exact: true }).first()).toBeVisible();
+	await expect(runtime.getByRole('button', { name: 'logs', exact: true })).toBeEnabled();
 	await surface(page, info, 'ready');
 	await page.getByRole('button', { name: 'enter the userland' }).click();
-	expect(await page.evaluate(() => window.runtimeRecoveryFixture.calls)).toContain('openUserland');
+	await expect
+		.poll(() => page.evaluate(() => window.runtimeRecoveryFixture.calls))
+		.toContain('openUserland');
 });
 
 test('browser fetch failure saves diagnostic context through failure, Stop and retry', async ({
@@ -127,7 +148,7 @@ test('browser fetch failure saves diagnostic context through failure, Stop and r
 		)
 		.toBe(true);
 	await page.clock.fastForward(12_100);
-	await expect(page.getByRole('heading', { name: 'Runtime Failed' })).toBeVisible();
+	await expect(page.locator('.desktop-lifecycle-current-action')).toContainText('Local services are not responding.');
 	const failure = await page.evaluate(
 		(code) => window.runtimeRecoveryFixture.diagnostics.findLast((record) => record.code === code),
 		LIFECYCLE_API_EVENT_CODES.failure
@@ -183,7 +204,7 @@ test('browser fetch failure saves diagnostic context through failure, Stop and r
 for (const reason of Object.values(RECOVERY_FAILURE_REASONS)) {
 	test(`${reason} exposes cleanup, failure and a working manual retry`, async ({ page }, info) => {
 		await open(page, RECOVERY_HARNESS_SCENARIOS.attached);
-		await page.getByRole('button', { name: 'system', exact: true }).click();
+		await page.getByRole('button', { name: 'runtime', exact: true }).click();
 		await page.evaluate(() => window.runtimeRecoveryFixture.cleanup());
 		await expect(
 			page.getByText('Cleaning up startup processes…', { exact: true }).first()
@@ -191,12 +212,14 @@ for (const reason of Object.values(RECOVERY_FAILURE_REASONS)) {
 		await expect(page.getByRole('button', { name: 'start infra', exact: true })).toBeDisabled();
 		await surface(page, info, 'cleanup');
 		await page.evaluate((reason) => window.runtimeRecoveryFixture.fail(reason), reason);
-		await expect(page.getByRole('heading', { name: 'Runtime Failed' })).toBeVisible();
+		await expect(page.locator('.desktop-lifecycle-current-action')).toContainText('Open logs for details, then retry start.');
+		await expect(page.getByRole('button', { name: /^(open )?logs$/ })).toHaveCount(1);
+		await expect(page.getByRole('button', { name: 'open config', exact: true })).toContainText('↗');
 		await expect(page.getByRole('button', { name: 'retry start', exact: true })).toBeEnabled();
 		await surface(page, info, reason);
 		const oldId = await page.evaluate(() => window.runtimeRecoveryFixture.status().operationId);
 		await page.getByRole('button', { name: 'retry start', exact: true }).click();
-		await expect(page.getByRole('heading', { name: 'Preparing Runtime' })).toBeVisible();
+		await expect(page.locator('.desktop-lifecycle-current-action')).toHaveText('Checking queued work…');
 		expect(
 			await page.evaluate(() => window.runtimeRecoveryFixture.status().operationId)
 		).toBeGreaterThan(oldId);
@@ -212,7 +235,7 @@ test('Stop cancels recovery, waits for cleanup and ignores late success', async 
 	await open(page, RECOVERY_HARNESS_SCENARIOS.autoStart);
 	await expect(page.getByRole('button', { name: 'stop infra', exact: true })).toBeEnabled();
 	await page.getByRole('button', { name: 'stop infra', exact: true }).click();
-	await expect(page.getByRole('heading', { name: 'Stopping Runtime' })).toBeVisible();
+	await expect(page.locator('.desktop-lifecycle-current-action')).toHaveText('Shutting down local runtime processes...');
 	await expect(page.getByRole('button', { name: 'start infra', exact: true })).toBeDisabled();
 	await surface(page, info, 'stopping');
 	await page.evaluate(() => window.runtimeRecoveryFixture.finishStop());
@@ -221,12 +244,14 @@ test('Stop cancels recovery, waits for cleanup and ignores late success', async 
 	await expect(page.getByRole('button', { name: 'enter the userland' })).toBeDisabled();
 	await surface(page, info, 'stopped');
 	await page.getByRole('button', { name: 'start infra', exact: true }).click();
-	await expect(page.getByRole('heading', { name: 'Preparing Runtime' })).toBeVisible();
+	await expect(page.locator('.desktop-lifecycle-current-action')).toHaveText('Checking queued work…');
 });
 
 test('standalone lifecycle drawer offers Stop during preparation', async ({ page }, info) => {
 	await open(page, RECOVERY_HARNESS_SCENARIOS.drawer);
 	await expect(page.getByRole('heading', { name: 'Preparing Runtime' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'open logs', exact: true })).toContainText('↗');
+	await expect(page.getByRole('button', { name: 'logs', exact: true })).not.toContainText('↗');
 	await expect(page.getByRole('button', { name: 'stop infra', exact: true })).toBeEnabled();
 	await surface(page, info, 'standalone-drawer');
 	await page.getByRole('button', { name: 'status', exact: true }).click();
@@ -248,7 +273,7 @@ for (const scenario of [RECOVERY_HARNESS_SCENARIOS.attached, RECOVERY_HARNESS_SC
 	}, info) => {
 		await open(page, scenario);
 		if (scenario === RECOVERY_HARNESS_SCENARIOS.attached)
-			await page.getByRole('button', { name: 'system', exact: true }).click();
+			await page.getByRole('button', { name: 'runtime', exact: true }).click();
 		await page.evaluate(() => window.runtimeRecoveryFixture.sqlite());
 		await expect(page.getByText('Checking market data…', { exact: true }).first()).toBeVisible();
 		await expect(page.getByRole('button', { name: 'stop infra', exact: true })).toBeEnabled();

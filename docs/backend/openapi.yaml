@@ -919,7 +919,6 @@ paths:
                 Token-scoped offers and trait-scoped bid rows below 10% of the top collection-wide bid are hidden; token-card offer counts also exclude hidden token offers.
                 Source is `bot_snapshot` when enabled collection jobs exist, the bidding bot heartbeat is live, and projection metadata is fresh; otherwise source is `orders`.
                 `biddingBotStatus` is independent of source: `starting` requires a fresh bootstrapping heartbeat, `active` requires a fresh running heartbeat, and `inactive` covers stopped, missing, or stale heartbeat state.
-                Private Userland reads also return the collection's session-bound `biddingAuthorization`; public reads return `null` and do not expose local authorization details.
                 Private Userland reads accept `ownership=own` to include locally owned market bids and addressless local job intent. It cannot be combined with `maker`.
             operationId: listCollectionBiddingBidBook
             parameters:
@@ -991,26 +990,6 @@ paths:
                     $ref: "#/components/responses/BadRequest"
                 "404":
                     $ref: "#/components/responses/NotFound"
-                "500":
-                    $ref: "#/components/responses/InternalError"
-
-    /api/{chain_ref}/bidding/jobs/ceiling-prefills:
-        get:
-            tags: [Trading]
-            summary: List bidding job ceiling prefills
-            description: Returns one maximum ceiling per collection across all enabled and paused bidding job scopes. This admin-only batch read defines current bidding-authorization membership and supplies editable price prefills; archived jobs are excluded.
-            operationId: listBiddingJobCeilingPrefills
-            parameters:
-                - $ref: "#/components/parameters/ChainRef"
-            responses:
-                "200":
-                    description: Bidding job ceiling prefills
-                    content:
-                        application/json:
-                            schema:
-                                $ref: "#/components/schemas/ListBiddingJobCeilingPrefillsResponse"
-                "400":
-                    $ref: "#/components/responses/BadRequest"
                 "500":
                     $ref: "#/components/responses/InternalError"
 
@@ -1833,7 +1812,7 @@ paths:
         get:
             tags: [Trading]
             summary: Get token bid book
-            description: Returns display-only bid rows applicable to the token across collection, trait, token-set, and exact-token scopes. Private Userland reads include the current collection bidding authorization; public reads return `null` for that field.
+            description: Returns display-only bid rows applicable to the token across collection, trait, token-set, and exact-token scopes.
             operationId: getTokenBiddingBidBook
             parameters:
                 - $ref: "#/components/parameters/TraitView"
@@ -4251,8 +4230,15 @@ components:
             enum: [enabled, paused, archived]
 
         BiddingJobMutationStatus:
+            description: Enabling requires a live collection with a completed OpenSea snapshot, a nonempty slug and an eligible NFT contract. A job can still be paused if the collection loses readiness.
             type: string
             enum: [enabled, paused]
+
+        BiddingJobQuantity:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 1
 
         BiddingJobPricingSource:
             oneOf:
@@ -4489,8 +4475,7 @@ components:
                     type: string
                     nullable: true
                 quantity:
-                    type: integer
-                    minimum: 1
+                    $ref: "#/components/schemas/BiddingJobQuantity"
                 targetTraits:
                     type: array
                     minItems: 1
@@ -4518,8 +4503,7 @@ components:
                     type: string
                     nullable: true
                 quantity:
-                    type: integer
-                    minimum: 1
+                    $ref: "#/components/schemas/BiddingJobQuantity"
 
         BiddingTokenBatchSelection:
             oneOf:
@@ -4655,8 +4639,7 @@ components:
                           type: string
                           enum: [collection]
                       quantity:
-                          type: integer
-                          minimum: 1
+                          $ref: "#/components/schemas/BiddingJobQuantity"
                 - type: object
                   required: [type, targetTraits]
                   additionalProperties: false
@@ -4665,8 +4648,7 @@ components:
                           type: string
                           enum: [trait]
                       quantity:
-                          type: integer
-                          minimum: 1
+                          $ref: "#/components/schemas/BiddingJobQuantity"
                       targetTraits:
                           type: array
                           minItems: 1
@@ -4703,29 +4685,6 @@ components:
             type: string
             enum: [starting, active, inactive]
 
-        BiddingAuthorizationStatus:
-            type: string
-            enum:
-                [included, not_included, update_required, inactive, unavailable]
-
-        BiddingAuthorization:
-            type: object
-            required: [status, maxUnitBidWei, maxUnitBidEth, maxQuantity]
-            additionalProperties: false
-            nullable: true
-            properties:
-                status:
-                    $ref: "#/components/schemas/BiddingAuthorizationStatus"
-                maxUnitBidWei:
-                    type: string
-                    nullable: true
-                maxUnitBidEth:
-                    type: string
-                    nullable: true
-                maxQuantity:
-                    type: integer
-                    nullable: true
-
         BiddingBidScopeKind:
             type: string
             enum: [collection, trait, token, token_set, unknown]
@@ -4740,8 +4699,6 @@ components:
                     unconfirmed,
                     queued,
                     paused,
-                    authorization_required,
-                    authorization_unavailable,
                     replacing,
                     canceling,
                     cancel_failed,
@@ -4809,8 +4766,6 @@ components:
                             unconfirmed,
                             queued,
                             paused,
-                            authorization_required,
-                            authorization_unavailable,
                             replacing,
                             canceling,
                             cancel_failed,
@@ -4841,12 +4796,6 @@ components:
                             type: integer
                             minimum: 0
                         paused:
-                            type: integer
-                            minimum: 0
-                        authorization_required:
-                            type: integer
-                            minimum: 0
-                        authorization_unavailable:
                             type: integer
                             minimum: 0
                         replacing:
@@ -4919,8 +4868,6 @@ components:
                 [
                     queued,
                     waiting_for_bot,
-                    authorization_required,
-                    authorization_unavailable,
                     paused,
                     verifying,
                     unconfirmed,
@@ -5209,7 +5156,6 @@ components:
                 [
                     state,
                     biddingBotStatus,
-                    biddingAuthorization,
                     ownMakerAddress,
                     bids,
                 ]
@@ -5219,8 +5165,6 @@ components:
                     $ref: "#/components/schemas/BiddingBidBookState"
                 biddingBotStatus:
                     $ref: "#/components/schemas/TradingBotLifecycleStatus"
-                biddingAuthorization:
-                    $ref: "#/components/schemas/BiddingAuthorization"
                 ownMakerAddress:
                     type: string
                     nullable: true
@@ -5597,30 +5541,6 @@ components:
                     type: array
                     items:
                         $ref: "#/components/schemas/BiddingJob"
-
-        BiddingJobCeilingPrefill:
-            type: object
-            required: [collectionId, maxCeilingEth]
-            additionalProperties: false
-            properties:
-                collectionId:
-                    type: integer
-                    minimum: 1
-                maxCeilingEth:
-                    type: string
-                    description: Maximum WETH-per-NFT ceiling across enabled and paused jobs for this collection.
-
-        ListBiddingJobCeilingPrefillsResponse:
-            type: object
-            required: [chain, prefills]
-            additionalProperties: false
-            properties:
-                chain:
-                    $ref: "#/components/schemas/ChainRecord"
-                prefills:
-                    type: array
-                    items:
-                        $ref: "#/components/schemas/BiddingJobCeilingPrefill"
 
         ListCollectionBiddingPriceTiersResponse:
             type: object
