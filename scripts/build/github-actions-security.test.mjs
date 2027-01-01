@@ -190,12 +190,107 @@ test("pins every external GitHub Action to a full commit SHA", async () => {
     }
 });
 
+test("Tauri checks run on every PR and main push with platform selection only on dispatch", async () => {
+    const workflow = await readFile(
+        path.join(workflowsDirectory, "tauri-build-check.yml"),
+        "utf8",
+    );
+    assert.equal(
+        workflow.split("\njobs:\n")[0].trimEnd(),
+        `name: Tauri Build Check
+
+on:
+    pull_request:
+    push:
+        branches:
+            - main
+    workflow_dispatch:
+        inputs:
+            platform:
+                description: Platform to check (Windows runs checks only)
+                type: choice
+                default: All
+                options:
+                    - All
+                    - macOS
+                    - Linux
+                    - Windows
+
+permissions:
+    contents: read`,
+    );
+    assert.doesNotMatch(
+        workflow,
+        /^ +(?:ref|permissions|continue-on-error):|secrets\./m,
+    );
+});
+
+test("only successful manual builds upload the verified QA packages", async () => {
+    const workflow = await readFile(
+        path.join(workflowsDirectory, "tauri-build-check.yml"),
+        "utf8",
+    );
+    const release = await readFile(
+        path.join(workflowsDirectory, "tauri-release.yml"),
+        "utf8",
+    );
+    const uploadAction = extractWorkflowStep(
+        release,
+        "Upload Linux build artifacts",
+    ).match(
+        /^ {14}uses: (actions\/upload-artifact@[a-f0-9]{40}(?: # .*)?)$/m,
+    )[1];
+    const linuxBundle = `src-tauri/target/${TAURI_LINUX_BUNDLER_TARGET}/release/bundle`;
+    const macosBundle = `src-tauri/target/${DESKTOP_RUST_TARGET.DarwinUniversal}/release/bundle`;
+    const linux = extractWorkflowJob(workflow, "tauri-check");
+    const macos = extractWorkflowJob(workflow, macosPromptContainmentJobName);
+    assert.equal(countOccurrences(workflow, "actions/upload-artifact@"), 3);
+    assertUpload(
+        linux,
+        "Build and verify Linux bundles",
+        "Linux",
+        "AppImage",
+        `${linuxBundle}/appimage/*.AppImage`,
+    );
+    assertUpload(
+        linux,
+        "Build and verify Linux bundles",
+        "Linux",
+        "deb",
+        `${linuxBundle}/deb/*.deb`,
+    );
+    assertUpload(
+        macos,
+        "Verify unsigned universal macOS DMG contents",
+        "macOS",
+        "DMG",
+        `${macosBundle}/dmg/*.dmg`,
+    );
+
+    function assertUpload(job, verification, platform, format, packagePath) {
+        const stepName = `Upload unsigned ${platform} ${format} for QA`;
+        assertStepPrecedes(job, verification, stepName);
+        assert.equal(
+            extractWorkflowStep(job, stepName).trimEnd(),
+            `            - name: ${stepName}
+              if: success() && github.event_name == 'workflow_dispatch'
+              uses: ${uploadAction}
+              with:
+                  name: ArtGod-QA-${platform}-${format}-\${{ github.sha }}-attempt-\${{ github.run_attempt }}
+                  path: ${packagePath}
+                  retention-days: 7
+                  if-no-files-found: error`,
+        );
+    }
+});
+
 test("CI consumes the ordered Linux verification owner", async () => {
     const workflow = await readFile(
         path.join(workflowsDirectory, "tauri-build-check.yml"),
         "utf8",
     );
     const job = extractWorkflowJob(workflow, "tauri-check");
+    assertBuildCheckCondition(job, "Linux");
     assert.match(job, /runs-on: ubuntu-22\.04/);
     let previous = "Install workspace dependencies";
     for (const [stepName, phase] of [
@@ -1111,7 +1206,7 @@ test("runs listener, runtime, and prompt proofs in an ordinary required macOS jo
     const cacheStep = extractWorkflowStep(macosJob, yarnArtifactCacheStepName);
 
     assert.match(macosJob, /^ {8}runs-on: macos-latest$/m);
-    assert.doesNotMatch(macosJob, /^ {8}if:/m);
+    assertBuildCheckCondition(macosJob, "macOS");
     assert.doesNotMatch(macosJob, /^ {8}continue-on-error:/m);
     assert.equal(
         countOccurrences(
@@ -1259,7 +1354,7 @@ test("compiles the Windows sensitive-process hardening path", async () => {
     );
 
     assert.match(windowsJob, /^ {8}runs-on: windows-latest$/m);
-    assert.doesNotMatch(windowsJob, /^ {8}if:/m);
+    assertBuildCheckCondition(windowsJob, "Windows");
     let previousStep = "Setup Node";
     for (const [stepName, command] of [
         ["Enable Corepack", "corepack enable"],
@@ -1327,6 +1422,13 @@ async function readWorkflows() {
             source: await readFile(path.join(workflowsDirectory, name), "utf8"),
         })),
     );
+}
+
+function assertBuildCheckCondition(job, platform) {
+    // Automatic events ignore inputs. Omitted and explicit All select every job.
+    assert.deepEqual(job.match(/^ {8}if:.*(?:\n {9,}.+)*/gm), [
+        `        if: github.event_name != 'workflow_dispatch' || inputs.platform == '' || inputs.platform == 'All' || inputs.platform == '${platform}'`,
+    ]);
 }
 
 function extractWorkflowJob(source, jobName) {
