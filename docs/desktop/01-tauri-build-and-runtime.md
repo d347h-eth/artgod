@@ -1291,11 +1291,43 @@ Tauri commands used by desktop frontend runtime UI/state:
 - `bot_start`
 - `bot_stop`
 
+## Manual desktop QA builds
+
+In GitHub **Actions → Tauri Build Check → Run workflow**, select an existing
+remote branch, choose a platform and click **Run workflow**. GitHub uses the
+workflow file and code on that branch. Push the workflow change to the selected
+branch before requesting QA packages from it.
+
+- **macOS** builds and verifies a DMG containing the Universal 2 app.
+- **Linux** builds and verifies an x64 AppImage and `.deb`, available separately.
+- **Windows** runs prerequisites, tests and `cargo check` only. It produces no
+  installer.
+- **All** (the default, including when omitted) runs all three jobs.
+
+The equivalent GitHub CLI command for macOS on `main` is
+
+```sh
+gh workflow run tauri-build-check.yml --repo d347h-eth/artgod --ref main -f platform=macOS
+```
+
+Replace `main` with the branch name. Open the run's **Summary → Artifacts**
+and download the `ArtGod-QA-` archive for the platform, format, commit SHA and
+run attempt you tested. Each job uploads only after its package checks pass.
+Extract the archive. For the AppImage, run `chmod +x ./*.AppImage` in the
+extracted directory before launching it.
+
+Artifacts are retained for seven days. Anyone signed in to GitHub can download
+them from this public repository. Use only trusted revisions for QA. These
+unsigned builds lack release signatures, signed checksums and release provenance.
+The macOS app has no Developer ID signature or Apple notarization and Gatekeeper
+may block it. Pull requests and pushes to `main` run all three checks without
+uploading QA packages.
+
 ## CI Release Pipeline
 
-Public release workflow:
+Desktop workflows:
 
-- `.github/workflows/tauri-build-check.yml` (no-bundle Linux check)
+- `.github/workflows/tauri-build-check.yml` (Linux and macOS package checks, Windows checks and manual QA downloads)
 - `.github/workflows/tauri-release.yml`
 - `.github/workflows/tauri-repro-check.yml` (unsigned Linux reproducibility parity check; temporarily disabled)
 
@@ -1323,7 +1355,7 @@ Release metadata:
 
 Build-check trigger policy:
 
-- The build check runs the no-write project version contract before package
+- The Linux job runs the no-write project version contract before package
   installation, so version drift fails on pull requests and `main`.
 - Its Linux job uses Ubuntu 22.04, matching release packaging. The shared
   `check:linux-release-build` owner runs prerequisites, debug no-bundle checks,

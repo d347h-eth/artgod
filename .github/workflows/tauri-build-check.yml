@@ -6,12 +6,23 @@ on:
         branches:
             - main
     workflow_dispatch:
+        inputs:
+            platform:
+                description: Platform to check (Windows runs checks only)
+                type: choice
+                default: All
+                options:
+                    - All
+                    - macOS
+                    - Linux
+                    - Windows
 
 permissions:
     contents: read
 
 jobs:
     tauri-check:
+        if: github.event_name != 'workflow_dispatch' || inputs.platform == '' || inputs.platform == 'All' || inputs.platform == 'Linux'
         runs-on: ubuntu-22.04
 
         steps:
@@ -89,7 +100,26 @@ jobs:
                   GITHUB_TOKEN: ${{ github.token }}
               run: yarn check:linux-release-build --phase bundle
 
+            - name: Upload unsigned Linux AppImage for QA
+              if: success() && github.event_name == 'workflow_dispatch'
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: ArtGod-QA-Linux-AppImage-${{ github.sha }}-attempt-${{ github.run_attempt }}
+                  path: src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
+                  retention-days: 7
+                  if-no-files-found: error
+
+            - name: Upload unsigned Linux deb for QA
+              if: success() && github.event_name == 'workflow_dispatch'
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: ArtGod-QA-Linux-deb-${{ github.sha }}-attempt-${{ github.run_attempt }}
+                  path: src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
+                  retention-days: 7
+                  if-no-files-found: error
+
     macos-prompt-containment-check:
+        if: github.event_name != 'workflow_dispatch' || inputs.platform == '' || inputs.platform == 'All' || inputs.platform == 'macOS'
         runs-on: macos-latest
 
         steps:
@@ -167,7 +197,17 @@ jobs:
             - name: Verify unsigned universal macOS DMG contents
               run: node ./scripts/build/macos-code-signing.mjs verify-unsigned-dmg "src-tauri/target/universal-apple-darwin/release/bundle/dmg" "src-tauri/target"
 
+            - name: Upload unsigned macOS DMG for QA
+              if: success() && github.event_name == 'workflow_dispatch'
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: ArtGod-QA-macOS-DMG-${{ github.sha }}-attempt-${{ github.run_attempt }}
+                  path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+                  retention-days: 7
+                  if-no-files-found: error
+
     windows-containment-check:
+        if: github.event_name != 'workflow_dispatch' || inputs.platform == '' || inputs.platform == 'All' || inputs.platform == 'Windows'
         runs-on: windows-latest
         env:
             CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
