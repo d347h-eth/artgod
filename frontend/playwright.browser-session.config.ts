@@ -1,9 +1,10 @@
 import { defineConfig } from 'playwright/test';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { SESSION_HARNESS } from './src/lib/e2e/browser-session-fixtures';
 
 const baseURL = SESSION_HARNESS.baseUrl;
+mkdirSync(new URL('../tmp/', import.meta.url), { recursive: true });
 export default defineConfig({
 	testDir: './e2e',
 	testMatch: 'browser-session.spec.ts',

@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { DESKTOP_ADMIN_CONFIG_SCHEMA } from '$lib/e2e/generated-desktop-admin-config';
+	import { serializeRpcEndpointConfigList } from '@artgod/shared/config/rpc-endpoints';
 	import { page } from '$app/state';
 	import { RUNTIME_STATUS_STATES } from '$lib/runtime/lifecycle/ports';
 	import AdminShell from '$lib/admin/components/AdminShell.svelte';
@@ -17,7 +19,13 @@
 	}
 	const hold = page.url.searchParams.get(SESSION_HARNESS.admissionParameter) === SESSION_HARNESS.heldAdmission;
 	const approval = Promise.withResolvers<boolean>();
-	const firstLaunch = trustScenario === SESSION_HARNESS.firstLaunch;
+	const guideLaunch = trustScenario === SESSION_HARNESS.guideLaunch;
+	const firstLaunch = trustScenario === SESSION_HARNESS.firstLaunch || guideLaunch;
+	if (guideLaunch) {
+		primary.label = 'Firefox — default-release';
+		native.trust.fingerprint = 'e7244198e3c8413a82ca5876ef070af5c07c49cf3e3654e3996d864c568012ae';
+		native.trust.expiresAt = Date.UTC(2029, 11, 31, 11) / 1000;
+	}
 	const heldStartup = trustScenario === SESSION_HARNESS.heldStartup;
 	const heldRemoval = trustScenario === SESSION_HARNESS.heldRemoval;
 	if (firstLaunch || trustScenario === SESSION_HARNESS.inspectionFailure) {
@@ -60,7 +68,25 @@
 	}
 	let statusCalls = $state(0);
 	const fixture = createRuntimeRecoveryFixture();
-	if (firstLaunch) {
+	if (guideLaunch) {
+		// Let the guide exercise the real Config form from empty first-launch defaults.
+		const port = fixture.configPort;
+		const getConfig = port.getConfig;
+		port.getConfig = async () => ({
+			...await getConfig(), configured: false,
+			groups: DESKTOP_ADMIN_CONFIG_SCHEMA.groups.map((group) => ({
+				...group, fields: group.fields.map((field) => ({ ...field, options: [...field.options] }))
+			})),
+			values: { ...DESKTOP_ADMIN_CONFIG_SCHEMA.defaults },
+			defaults: { ...DESKTOP_ADMIN_CONFIG_SCHEMA.defaults }
+		});
+		const benchmark = port.benchmarkRpcEndpoints;
+		port.benchmarkRpcEndpoints = async (input) => ({
+			...await benchmark(input),
+			sourceDescription: 'embedded Chainlist file',
+			encodedEndpoints: input.rpcUrlList ?? serializeRpcEndpointConfigList([{ url: 'https://rpc.example', weight: 1 }])
+		});
+	} else if (firstLaunch) {
 		const getConfig = fixture.configPort.getConfig;
 		fixture.configPort.getConfig = async () => ({ ...await getConfig(), configured: false });
 	}

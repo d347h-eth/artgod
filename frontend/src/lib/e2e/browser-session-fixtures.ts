@@ -19,6 +19,7 @@ export const SESSION_HARNESS = {
 	origin: 'https://artgod.localhost:42710',
 	trustProfileParameter: 'trust_profiles',
 	firstLaunch: 'first-launch',
+	guideLaunch: 'guide-launch',
 	inspectionFailure: 'inspection-failure',
 	managerFailure: 'manager-failure',
 	managerError: 'The browser trust store could not be inspected.',

@@ -16,7 +16,16 @@ import { DESKTOP_ADMIN_CONFIG_SCHEMA } from './generated-desktop-admin-config';
 // Query key owned by the deterministic Admin wallet limits harness.
 export const ADMIN_BOTS_SCENARIO_QUERY_PARAM = 'scenario';
 
+// The guide sets the wallet allowance to the ceiling of its single example bid.
+export const OPERATOR_GUIDE_BID = {
+	floorEth: '0.75',
+	ceilingEth: '0.79',
+	deltaEth: '0.001'
+} as const;
+
 export const ADMIN_BOTS_SCENARIO = {
+	ImportedWallet: 'imported_wallet',
+	AssignWallet: 'assign_wallet',
 	Stopped: 'stopped',
 	Starting: 'starting',
 	AwaitingUnlock: 'awaiting_unlock',
@@ -65,13 +74,18 @@ export function createAdminBotsFixture(scenario: AdminBotsScenario): {
 	botPort: AdminBotPort;
 	walletPort: AdminWalletPort;
 } {
+	const assigning =
+		scenario === ADMIN_BOTS_SCENARIO.AssignWallet ||
+		scenario === ADMIN_BOTS_SCENARIO.ImportedWallet;
+	const wallet = assigning ? { ...WALLET, label: 'Bidding', assignedBotKinds: [] } : WALLET;
 	let record = botRecord(resolveState(scenario), hasActiveLimits(scenario) ? ACTIVE_LIMITS : null);
+	if (assigning) record.assignedWallet = null;
 	const botPort: AdminBotPort = {
 		async listBots() {
 			return [record];
 		},
 		async assignWallet(_botKind: AdminBotKind, walletId: string | null) {
-			record = { ...record, assignedWallet: walletId ? assignedWallet() : null };
+			record = { ...record, assignedWallet: walletId ? assignedWallet(wallet) : null };
 			return record;
 		},
 		async startBot() {
@@ -95,7 +109,7 @@ export function createAdminBotsFixture(scenario: AdminBotsScenario): {
 			};
 		},
 		async listWallets() {
-			return [WALLET];
+			return [wallet];
 		},
 		async importWallet() {
 			return { outcome: 'cancelled' };
@@ -155,12 +169,12 @@ function botRecord(
 	};
 }
 
-function assignedWallet() {
+function assignedWallet(wallet = WALLET) {
 	return {
-		walletId: WALLET.walletId,
-		label: WALLET.label,
-		address: WALLET.address,
-		status: WALLET.status
+		walletId: wallet.walletId,
+		label: wallet.label,
+		address: wallet.address,
+		status: wallet.status
 	};
 }
 
@@ -176,6 +190,10 @@ function configState(scenario: AdminBotsScenario): AdminConfigState {
 		[BIDDING_CONFIG_ENV_KEY.ItemOfferExpirationSeconds]: '13920',
 		[BIDDING_CONFIG_ENV_KEY.CollectionTraitOfferExpirationSeconds]: '13920'
 	};
+	if (scenario === ADMIN_BOTS_SCENARIO.AssignWallet) {
+		values[BIDDING_CONFIG_ENV_KEY.TrustOpenSeaSignedZoneTraitOffers] = 'false';
+		values[BIDDING_CONFIG_ENV_KEY.WethAllowanceCapEth] = OPERATOR_GUIDE_BID.ceilingEth;
+	}
 	if (scenario === ADMIN_BOTS_SCENARIO.ConfigDrift) {
 		Object.assign(values, {
 			[BIDDING_CONFIG_ENV_KEY.TrustOpenSeaSignedZoneTraitOffers]: 'false',

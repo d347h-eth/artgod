@@ -91,6 +91,7 @@
         "config:generate": "node ./scripts/config/generate-env-example.mjs",
         "config:check": "node ./scripts/config/generate-env-example.mjs --check",
         "check:docs": "node ./scripts/docs/verify-documentation.mjs",
+        "docs:operator-guide:screenshots": "yarn workspace @artgod/frontend docs:operator-guide:screenshots",
         "test:security:trusted-userland": "node ./scripts/security/trusted-userland-poc/run.mjs",
         "test:security:browser-ui": "yarn workspace @artgod/frontend test:security:browser-ui",
         "security:generate": "node ./scripts/security/generate-runtime-contract.mjs && node --import tsx ./scripts/security/generate-nats-role-permissions.ts",

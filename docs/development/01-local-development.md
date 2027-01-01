@@ -422,6 +422,9 @@ yarn test:public:web
 # Run deterministic Terraforms media source, preference, version, retry, and responsive-layout checks.
 yarn test:terraforms:media
 
+# Refresh the Operator Guide screenshots using the isolated Playwright fixtures.
+yarn docs:operator-guide:screenshots
+
 # Run deterministic Terraforms Hypercastle page checks with browser probing and screenshot artifacts.
 yarn test:terraforms:hypercastle
 
@@ -450,6 +453,19 @@ SVG/interaction probe, and writes full-page default/hover screenshots plus
 `frontend/test-results/playwright-terraforms-hypercastle/` for visual iteration.
 The attached smoke suite intentionally stays small because it depends on
 whatever local app/data is currently running.
+
+### Operator Guide screenshots
+
+Run `yarn docs:operator-guide:screenshots` from the repository root with
+Playwright Chromium available. It uses the browser session test server on
+port 42711 and writes directly to `docs/assets/operator-guide/`. Run it
+separately from `yarn test:security:browser-ui`.
+
+The scenarios in `frontend/e2e/operator-guide/` use the production components,
+simulated services and local copies of Milady Maker images 0–2. No installed
+app, wallet, network provider or live order is needed. When a screen changes,
+update its scenario and the matching [guide step](../project/02-public-alpha-starter-guide.md),
+inspect the regenerated images and run `yarn check:docs`.
 
 ## Ad-Hoc Web-Hosted Deploy
 

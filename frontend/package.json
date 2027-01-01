@@ -13,6 +13,7 @@
 		"build": "yarn prepare && vite build",
 		"preview": "vite preview",
 		"prepare": "svelte-kit sync",
+		"docs:operator-guide:screenshots": "yarn prepare && playwright test -c playwright.operator-guide.config.ts",
 		"check": "yarn prepare && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "yarn prepare && svelte-check --tsconfig ./tsconfig.json --watch",
 		"format": "prettier --write .",
