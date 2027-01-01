@@ -116,11 +116,10 @@ export async function bootstrapTradingBot(
                 });
 
                 try {
-                    writeLifecyclePayload(
-                        createReadyPayload(metadata, signingAccount.address),
+                    await announceReadyAndWaitForShutdown(
+                        metadata,
+                        signingAccount.address,
                     );
-
-                    await waitForShutdownSignal();
                 } finally {
                     await runtime.shutdown();
                 }
@@ -131,10 +130,7 @@ export async function bootstrapTradingBot(
             return;
         }
 
-        writeLifecyclePayload(
-            createReadyPayload(metadata, signingAccount.address),
-        );
-        await waitForShutdownSignal();
+        await announceReadyAndWaitForShutdown(metadata, signingAccount.address);
     } finally {
         // Release stdin only after runtime and metrics cleanup so graceful SIGTERM can exit.
         parentSecretChannel.releaseAfterCleanup();
@@ -257,17 +253,20 @@ function createBiddingLifecyclePort(
     };
 }
 
-function createReadyPayload(
+function announceReadyAndWaitForShutdown(
     metadata: TradingSecretEnvelopeMetadata,
     address: string,
-): ReadyPayload {
-    return {
+): Promise<void> {
+    // The supervisor can send SIGTERM as soon as it reads bot_ready.
+    const shutdown = waitForShutdownSignal();
+    writeLifecyclePayload({
         event: "bot_ready",
         botKind: metadata.botKind,
         walletId: metadata.walletId,
         address,
         chainId: metadata.chainId,
-    };
+    });
+    return shutdown;
 }
 
 function writeLifecyclePayload(payload: TradingBotLifecyclePayload): void {

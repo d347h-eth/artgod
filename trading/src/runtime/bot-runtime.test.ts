@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { TRADING_BOT_KIND } from "@artgod/shared/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -83,6 +84,39 @@ afterEach(() => {
 });
 
 describe("bootstrapTradingBot", () => {
+    it.each([TRADING_BOT_KIND.Sniping, TRADING_BOT_KIND.Bidding])(
+        "accepts SIGTERM as soon as %s publishes bot_ready",
+        async (botKind) => {
+            const bidding = botKind === TRADING_BOT_KIND.Bidding;
+            mocks.frame = createSecretEnvelopeTestFrame({
+                botKind,
+                biddingMandate: bidding ? undefined : null,
+            }).frame;
+            const shutdown = vi.fn(async () => {});
+            if (bidding)
+                mocks.startBiddingRuntime.mockResolvedValueOnce({ shutdown });
+            const existing = process.listeners("SIGTERM");
+            vi.spyOn(process.stdout, "write").mockImplementation(((
+                chunk: string | Uint8Array,
+            ) => {
+                expect(JSON.parse(chunk.toString()).event).toBe("bot_ready");
+                // Deliver immediately to this bot without signaling the test runner.
+                const stop = process
+                    .listeners("SIGTERM")
+                    .find((listener) => !existing.includes(listener));
+                expect(stop).toBeDefined();
+                stop?.("SIGTERM");
+                return true;
+            }) as typeof process.stdout.write);
+
+            await bootstrapTradingBot(botKind);
+
+            expect(process.listeners("SIGTERM")).toEqual(existing);
+            expect(shutdown).toHaveBeenCalledTimes(bidding ? 1 : 0);
+            expect(mocks.releaseAfterCleanup).toHaveBeenCalledOnce();
+        },
+    );
+
     it("wipes the source frame before bootstrap and keeps failures and lifecycle output key-free", async () => {
         const fixture = createSecretEnvelopeTestFrame();
         const bootstrapFailure = new Error(
