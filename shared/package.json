@@ -1,6 +1,6 @@
 {
     "name": "@artgod/shared",
-    "version": "0.1.4-alpha",
+    "version": "0.2.0-alpha",
     "private": true,
     "type": "module",
     "main": "./types/index.ts",
